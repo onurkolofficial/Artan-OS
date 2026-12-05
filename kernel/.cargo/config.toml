@@ -1,0 +1,8 @@
+# Higher-half bare-metal linker flags for `artan-kernel` (0xFFFFFFFF80000000).
+# Cargo executes `rustc` from the workspace root, so `-Tkernel/linker.ld` is relative to root.
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "link-arg=-Tkernel/linker.ld",
+    "-C", "relocation-model=static",
+    "-C", "code-model=kernel",
+]

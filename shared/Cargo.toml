@@ -1,0 +1,11 @@
+[package]
+name = "artan-shared"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared ABI structures and boot handoff contract between the Artan OS bootloader and kernel."
+
+[lib]
+name = "artan_shared"
+path = "src/lib.rs"

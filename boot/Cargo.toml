@@ -1,0 +1,10 @@
+[package]
+name = "artan-boot"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Custom from-scratch UEFI bootloader for Artan OS (zero external crates)."
+
+[dependencies]
+artan-shared = { path = "../shared" }

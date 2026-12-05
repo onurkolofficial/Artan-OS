@@ -1,0 +1,6 @@
+# Artan OS Build Artifacts and IDE Files
+/target/
+/build/
+**/*.rs.bk
+.DS_Store
+Thumbs.db

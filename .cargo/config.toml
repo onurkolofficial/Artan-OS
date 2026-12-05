@@ -1,0 +1,4 @@
+# Workspace-level Cargo configuration.
+# Note: `kernel/` and `user/` both target `x86_64-unknown-none` with different
+# virtual address layouts (higher-half vs lower-half Ring 3), so target-specific
+# linker scripts live in `kernel/.cargo/config.toml` and `user/.cargo/config.toml`.

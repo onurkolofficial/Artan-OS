@@ -1,0 +1,5 @@
+# Pins the Rust toolchain and bare-metal/UEFI compilation targets for Artan OS.
+[toolchain]
+channel = "stable"
+components = ["rust-src", "llvm-tools"]
+targets = ["x86_64-unknown-uefi", "x86_64-unknown-none"]

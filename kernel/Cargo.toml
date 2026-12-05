@@ -1,0 +1,10 @@
+[package]
+name = "artan-kernel"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "64-bit bare-metal kernel for Artan OS."
+
+[dependencies]
+artan-shared = { path = "../shared" }
