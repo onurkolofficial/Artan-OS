@@ -1,0 +1,1517 @@
+//! # Artan Vitre Dynamic Window Manager (`kernel/src/ui/window.rs`)
+//!
+//! Manages an arbitrary number of floating, minimizable, maximizable, closable,
+//! and 8-way edge/corner-resizable desktop windows hosting [`DesktopApp`] instances.
+//!
+//! ## Key Capabilities
+//! - **Dynamic Window Lifecycle:** Drives exact `onCreate -> onStart -> onResume <-> onPause -> onSaveState -> onClose`
+//!   transitions with serial diagnostics (`[LIFECYCLE]`).
+//! - **3 Window Controls:** Minimize (`—`), Maximize / Restore (`□`), and real Close (`×`),
+//!   plus title-bar double-click maximize and pull-down unmaximize.
+//! - **8-Way Interactive Resize:** Grabbable `N`, `S`, `E`, `W`, `NW`, `NE`, `SW`, `SE` borders
+//!   and corners with automatic cursor shape feedback and per-app `(min_w, min_h)` clamping.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::drivers::{mouse::MouseState, timer};
+use crate::framebuffer::RgbColor;
+use crate::serial_println;
+use crate::ui::animation::{
+    blend_rgb, modulate_alpha, scaled_centered_rect, Easing, RectTween, ScalarTween,
+};
+use crate::ui::compositor::{Compositor, CursorShape};
+use crate::ui::effects::{self, GlassStyle};
+use crate::ui::lifecycle::{
+    AppContext, AppMouseEvent, AppState, DesktopAction, DesktopApp, WindowId,
+};
+use crate::ui::panel::PanelWindowEntry;
+use crate::ui::theme::{scale_color, Rect, VitreTheme};
+
+/// Height of each window's draggable title bar in pixels.
+pub const TITLE_BAR_H: i32 = 28;
+
+/// Client-area horizontal padding inside window frame borders.
+const CLIENT_PAD_X: i32 = 8;
+
+/// Client-area top padding below `TITLE_BAR_H`.
+const CLIENT_PAD_TOP: i32 = 6;
+
+/// Client-area bottom padding above bottom frame border.
+const CLIENT_PAD_BOTTOM: i32 = 6;
+
+/// Thickness in pixels of the interactive edge resize hit zone (`6px` inside + `2px` outside).
+const RESIZE_INNER_BAND: i32 = 6;
+const RESIZE_OUTER_BAND: i32 = 2;
+
+/// Distance from a corner along either axis within which an edge grab promotes to a 2-axis corner resize.
+const CORNER_SPAN: i32 = 14;
+
+/// Maximum interval between two left clicks on a title bar (`35 ticks = 350 ms`) to count as a double-click.
+const DOUBLE_CLICK_TICKS: u64 = 35;
+
+/// Presentation state of a managed desktop window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    /// Floating movable and 8-way resizable window.
+    Normal,
+    /// Hidden from the desktop canvas; kept in the panel taskbar until restored.
+    Minimized { was_maximized: bool },
+    /// Expanded to fill the entire usable `WorkArea` between active panels.
+    Maximized,
+}
+
+impl WindowState {
+    #[inline]
+    pub const fn is_minimized(&self) -> bool {
+        matches!(self, Self::Minimized { .. })
+    }
+
+    #[inline]
+    pub const fn is_maximized(&self) -> bool {
+        matches!(self, Self::Maximized)
+    }
+
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Minimized { .. } => "Minimized",
+            Self::Maximized => "Maximized",
+        }
+    }
+}
+
+/// Active edge or corner being dragged during an interactive window resize.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthWest,
+    NorthEast,
+    SouthWest,
+    SouthEast,
+}
+
+impl ResizeEdge {
+    /// Maps a resize direction to its visual pointer cursor shape.
+    pub const fn cursor_shape(&self) -> CursorShape {
+        match self {
+            Self::East | Self::West => CursorShape::ResizeHorizontal,
+            Self::North | Self::South => CursorShape::ResizeVertical,
+            Self::NorthWest | Self::SouthEast => CursorShape::ResizeDiagNWSE,
+            Self::NorthEast | Self::SouthWest => CursorShape::ResizeDiagNESW,
+        }
+    }
+}
+
+/// Three standard title-bar window control buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleButton {
+    Minimize,
+    MaximizeRestore,
+    Close,
+}
+
+/// Ongoing interactive mouse drag operation on a window.
+#[derive(Debug, Clone, Copy)]
+enum DragOperation {
+    Move {
+        id: WindowId,
+        grab_dx: i32,
+        grab_dy: i32,
+        start_mx: i32,
+        start_my: i32,
+    },
+    Resize {
+        id: WindowId,
+        edge: ResizeEdge,
+        start_mx: i32,
+        start_my: i32,
+        start_rect: Rect,
+    },
+}
+
+/// Read-only diagnostic summary of an open window for shell inspection (`wm` / `windows`).
+pub struct WindowDiagnostic {
+    pub id: WindowId,
+    pub title: String,
+    pub rect: Rect,
+    pub win_state: WindowState,
+    pub app_state: AppState,
+}
+
+/// Ephemeral visual shell rendered while a closed or newly-minimized window animates out.
+struct WindowGhost {
+    title: String,
+    was_focused: bool,
+    rect_tween: RectTween,
+    opacity_tween: ScalarTween,
+}
+
+/// Single live desktop window hosting a boxed [`DesktopApp`].
+pub struct Window {
+    pub id: WindowId,
+    pub title: String,
+    pub rect: Rect,
+    pub saved_rect: Rect,
+    pub min_w: i32,
+    pub min_h: i32,
+    pub win_state: WindowState,
+    pub app_state: AppState,
+    pub rect_tween: RectTween,
+    pub opacity_tween: ScalarTween,
+    pub focus_tween: ScalarTween,
+    pub app: Box<dyn DesktopApp>,
+}
+
+impl Window {
+    #[inline]
+    fn client_rect_for(outer: Rect) -> Rect {
+        Rect::new(
+            outer.x + CLIENT_PAD_X,
+            outer.y + TITLE_BAR_H + CLIENT_PAD_TOP,
+            (outer.w - CLIENT_PAD_X * 2).max(1),
+            (outer.h - TITLE_BAR_H - CLIENT_PAD_TOP - CLIENT_PAD_BOTTOM).max(1),
+        )
+    }
+
+    /// Computes the logical inner client rectangle where `DesktopApp` layout is anchored.
+    #[inline]
+    pub fn client_rect(&self) -> Rect {
+        Self::client_rect_for(self.rect)
+    }
+
+    #[inline]
+    fn close_btn_for(outer: Rect) -> Rect {
+        Rect::new(outer.right() - 25, outer.y + 5, 18, 18)
+    }
+
+    #[inline]
+    fn max_btn_for(outer: Rect) -> Rect {
+        Rect::new(outer.right() - 47, outer.y + 5, 18, 18)
+    }
+
+    #[inline]
+    fn min_btn_for(outer: Rect) -> Rect {
+        Rect::new(outer.right() - 69, outer.y + 5, 18, 18)
+    }
+
+    #[inline]
+    fn close_btn_rect(&self) -> Rect {
+        Self::close_btn_for(self.rect)
+    }
+
+    #[inline]
+    fn max_btn_rect(&self) -> Rect {
+        Self::max_btn_for(self.rect)
+    }
+
+    #[inline]
+    fn min_btn_rect(&self) -> Rect {
+        Self::min_btn_for(self.rect)
+    }
+
+    fn hit_title_button(&self, mx: i32, my: i32) -> Option<TitleButton> {
+        if self.close_btn_rect().contains(mx, my) {
+            Some(TitleButton::Close)
+        } else if self.max_btn_rect().contains(mx, my) {
+            Some(TitleButton::MaximizeRestore)
+        } else if self.min_btn_rect().contains(mx, my) {
+            Some(TitleButton::Minimize)
+        } else {
+            None
+        }
+    }
+
+    /// Hit-tests all 4 edges and 4 corners on a `WindowState::Normal` window.
+    fn hit_resize_edge(&self, mx: i32, my: i32) -> Option<ResizeEdge> {
+        if self.win_state != WindowState::Normal {
+            return None;
+        }
+
+        let r = self.rect;
+        let expanded = Rect::new(
+            r.x - RESIZE_OUTER_BAND,
+            r.y - RESIZE_OUTER_BAND,
+            r.w + RESIZE_OUTER_BAND * 2,
+            r.h + RESIZE_OUTER_BAND * 2,
+        );
+        if !expanded.contains(mx, my) {
+            return None;
+        }
+
+        // Never hijack clicks aimed directly at the 3 title-bar buttons.
+        if self.hit_title_button(mx, my).is_some() {
+            return None;
+        }
+
+        // Bottom-right visual resize grip (`12x12`) always initiates `SouthEast` resize.
+        if mx >= r.right() - 12 && my >= r.bottom() - 12 {
+            return Some(ResizeEdge::SouthEast);
+        }
+
+        let on_left = mx < r.x + RESIZE_INNER_BAND;
+        let on_right = mx >= r.right() - RESIZE_INNER_BAND;
+        // Keep top edge band slightly tighter (`5px`) so dragging the title bar text feels natural.
+        let on_top = my < r.y + 5;
+        let on_bottom = my >= r.bottom() - RESIZE_INNER_BAND;
+
+        if !on_left && !on_right && !on_top && !on_bottom {
+            return None;
+        }
+
+        let near_left = mx < r.x + CORNER_SPAN;
+        let near_right = mx >= r.right() - CORNER_SPAN;
+        let near_top = my < r.y + CORNER_SPAN;
+        let near_bottom = my >= r.bottom() - CORNER_SPAN;
+
+        if (on_top && near_left) || (on_left && near_top) {
+            Some(ResizeEdge::NorthWest)
+        } else if (on_top && near_right) || (on_right && near_top) {
+            Some(ResizeEdge::NorthEast)
+        } else if (on_bottom && near_left) || (on_left && near_bottom) {
+            Some(ResizeEdge::SouthWest)
+        } else if (on_bottom && near_right) || (on_right && near_bottom) {
+            Some(ResizeEdge::SouthEast)
+        } else if on_left {
+            Some(ResizeEdge::West)
+        } else if on_right {
+            Some(ResizeEdge::East)
+        } else if on_top {
+            Some(ResizeEdge::North)
+        } else {
+            Some(ResizeEdge::South)
+        }
+    }
+
+    fn apply_ctx_updates(&mut self, ctx: &mut AppContext, out_actions: &mut Vec<DesktopAction>) {
+        if let Some(new_title) = ctx.updated_title.take() {
+            self.title = new_title;
+        }
+        out_actions.append(&mut ctx.actions);
+    }
+}
+
+/// Coordinates stacking (`z_order`), explicit window focus, animations, lifecycle transitions, and resizing.
+pub struct WindowManager {
+    /// Open windows in stable creation order (used for consistent taskbar pill ordering).
+    windows: Vec<Window>,
+    /// Stacking order from back (`0`) to front (`len - 1` = topmost).
+    z_order: Vec<WindowId>,
+    /// Short-lived exit/minimize animations after a window closes or minimizes.
+    ghosts: Vec<WindowGhost>,
+    /// Cached taskbar pill locations `(WindowId, Rect)` for minimize/unminimize trajectories.
+    pill_rects: Vec<(WindowId, Rect)>,
+    /// Explicit active focused window (`None` when `FocusTarget::Desktop` holds focus!).
+    active_focus: Option<WindowId>,
+    next_id: WindowId,
+    drag_op: Option<DragOperation>,
+    last_title_click: Option<(WindowId, u64)>,
+}
+
+impl WindowManager {
+    /// Creates an empty `WindowManager` with no focused window (`FocusTarget::Desktop`).
+    pub fn new() -> Self {
+        Self {
+            windows: Vec::new(),
+            z_order: Vec::new(),
+            ghosts: Vec::new(),
+            pill_rects: Vec::new(),
+            active_focus: None,
+            next_id: 1,
+            drag_op: None,
+            last_title_click: None,
+        }
+    }
+
+    /// Updates cached taskbar pill rectangles so minimize/restore animations target exact pill bounds.
+    pub fn sync_pill_rects(&mut self, pills: &[(WindowId, Rect)]) {
+        self.pill_rects.clear();
+        self.pill_rects.extend_from_slice(pills);
+    }
+
+    fn pill_for(&self, id: WindowId) -> Option<Rect> {
+        self.pill_rects
+            .iter()
+            .find(|&&(wid, _)| wid == id)
+            .map(|&(_, r)| r)
+    }
+
+    /// Reaps finished exit ghosts and returns `true` if any window or ghost animation is active.
+    pub fn has_active_animations(&mut self, now_tick: u64) -> bool {
+        self.ghosts
+            .retain(|g| g.rect_tween.is_active(now_tick) || g.opacity_tween.is_active(now_tick));
+        if !self.ghosts.is_empty() {
+            return true;
+        }
+        for w in &self.windows {
+            if w.win_state.is_minimized() {
+                continue;
+            }
+            if w.rect_tween.is_active(now_tick)
+                || w.opacity_tween.is_active(now_tick)
+                || w.focus_tween.is_active(now_tick)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` if a move or resize drag is currently active.
+    #[inline]
+    pub fn is_dragging(&self) -> bool {
+        self.drag_op.is_some()
+    }
+
+    /// Number of currently open (including minimized) windows.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
+    }
+
+    /// Finds an existing open window matching `app_id` (used for single-instance Settings focus).
+    pub fn find_by_app_id(&self, app_id: &str) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|w| w.app.app_id() == app_id)
+            .map(|w| w.id)
+    }
+
+    fn idx_of(&self, id: WindowId) -> Option<usize> {
+        self.windows.iter().position(|w| w.id == id)
+    }
+
+    /// Returns the `WindowId` that currently holds active input focus, or `None` when the Desktop is focused.
+    #[inline]
+    pub fn focused_window_id(&self) -> Option<WindowId> {
+        self.active_focus
+    }
+
+    /// Returns the topmost non-minimized window in `z_order` (used when handing off focus after close/minimize).
+    pub fn topmost_visible_window_id(&self) -> Option<WindowId> {
+        for &id in self.z_order.iter().rev() {
+            if let Some(idx) = self.idx_of(id) {
+                if !self.windows[idx].win_state.is_minimized() {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
+    /// Removes active focus from all open windows (invoking `onPause` on the previously `Resumed` window)
+    /// when the user focuses the Desktop workspace (`FocusTarget::Desktop`).
+    pub fn unfocus_all(&mut self) -> (bool, Vec<DesktopAction>) {
+        if self.active_focus.is_none() {
+            return (false, Vec::new());
+        }
+        let now = timer::ticks();
+        self.active_focus = None;
+        let mut actions = Vec::new();
+        for win in &mut self.windows {
+            if win.app_state == AppState::Resumed {
+                win.app_state = AppState::Paused;
+                win.focus_tween.retarget(0, now, 14, Easing::SmoothStep);
+                serial_println!(
+                    "[LIFECYCLE] win#{} ({}) -> onPause (desktop focused)",
+                    win.id,
+                    win.app.app_id()
+                );
+                let mut ctx = AppContext::new(win.id);
+                win.app.onPause(&mut ctx);
+                win.apply_ctx_updates(&mut ctx, &mut actions);
+            }
+        }
+        (true, actions)
+    }
+
+    /// Spawns a new window hosting `app` at `initial_rect`, running `onCreate -> onResize -> onStart -> (onResume | onPause)`.
+    pub fn spawn_window(
+        &mut self,
+        app: Box<dyn DesktopApp>,
+        initial_rect: Rect,
+        focus: bool,
+        work_area: Rect,
+    ) -> (WindowId, Vec<DesktopAction>) {
+        let mut actions = Vec::new();
+        let now = timer::ticks();
+        let id = self.next_id;
+        self.next_id += 1;
+
+        if focus {
+            self.pause_currently_resumed(&mut actions);
+        }
+
+        let (min_w, min_h) = app.min_size();
+        let clamped_w = initial_rect.w.max(min_w).min(work_area.w.max(min_w));
+        let clamped_h = initial_rect.h.max(min_h).min(work_area.h.max(min_h));
+        let clamped_x = initial_rect
+            .x
+            .clamp(work_area.x, (work_area.right() - clamped_w).max(work_area.x));
+        let clamped_y = initial_rect
+            .y
+            .clamp(work_area.y, (work_area.bottom() - clamped_h).max(work_area.y));
+        let rect = Rect::new(clamped_x, clamped_y, clamped_w, clamped_h);
+        let launch_from = scaled_centered_rect(rect, 88, 12);
+
+        let title = String::from(app.default_title());
+        let mut win = Window {
+            id,
+            title,
+            rect,
+            saved_rect: rect,
+            min_w,
+            min_h,
+            win_state: WindowState::Normal,
+            app_state: AppState::Created,
+            rect_tween: RectTween::animate(launch_from, rect, now, 18, Easing::SpringOut),
+            opacity_tween: ScalarTween::animate(28, 255, now, 14, Easing::CubicOut),
+            focus_tween: ScalarTween::settled(if focus { 256 } else { 0 }),
+            app,
+        };
+
+        // 1. onCreate
+        serial_println!("[LIFECYCLE] win#{} ({}) -> onCreate", id, win.app.app_id());
+        let mut ctx = AppContext::new(id);
+        win.app.onCreate(&mut ctx);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+
+        // 2. Initial onResize with inner client geometry
+        let client = win.client_rect();
+        win.app.onResize(&mut ctx, client.w, client.h);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+
+        // 3. onStart (entering visible workspace)
+        win.app_state = AppState::Started;
+        serial_println!("[LIFECYCLE] win#{} ({}) -> onStart", id, win.app.app_id());
+        win.app.onStart(&mut ctx);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+
+        // 4. onResume (if spawned focused) or onPause (if spawned behind focused window)
+        if focus {
+            win.app_state = AppState::Resumed;
+            serial_println!("[LIFECYCLE] win#{} ({}) -> onResume", id, win.app.app_id());
+            win.app.onResume(&mut ctx);
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+            self.z_order.push(id);
+            self.active_focus = Some(id);
+        } else {
+            win.app_state = AppState::Paused;
+            serial_println!("[LIFECYCLE] win#{} ({}) -> onPause", id, win.app.app_id());
+            win.app.onPause(&mut ctx);
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+            self.z_order.insert(0, id);
+        }
+
+        self.windows.push(win);
+        (id, actions)
+    }
+
+    fn pause_currently_resumed(&mut self, actions: &mut Vec<DesktopAction>) {
+        let now = timer::ticks();
+        self.active_focus = None;
+        for win in &mut self.windows {
+            if win.app_state == AppState::Resumed {
+                win.app_state = AppState::Paused;
+                win.focus_tween.retarget(0, now, 14, Easing::SmoothStep);
+                serial_println!(
+                    "[LIFECYCLE] win#{} ({}) -> onPause",
+                    win.id,
+                    win.app.app_id()
+                );
+                let mut ctx = AppContext::new(win.id);
+                win.app.onPause(&mut ctx);
+                win.apply_ctx_updates(&mut ctx, actions);
+            }
+        }
+    }
+
+    fn promote_z_order(&mut self, id: WindowId) {
+        if let Some(pos) = self.z_order.iter().position(|&wid| wid == id) {
+            self.z_order.remove(pos);
+        }
+        self.z_order.push(id);
+    }
+
+    /// Unminimizes (if minimized), raises `id` to the front, pauses the previous window, and invokes `onResume`.
+    pub fn focus_window(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+
+        if self.active_focus == Some(id)
+            && !self.windows[idx].win_state.is_minimized()
+            && self.windows[idx].app_state == AppState::Resumed
+            && self.z_order.last().copied() == Some(id)
+        {
+            return actions;
+        }
+
+        let now = timer::ticks();
+        let pill_origin = self.pill_for(id);
+        self.pause_currently_resumed(&mut actions);
+        self.promote_z_order(id);
+
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+        let win = &mut self.windows[idx];
+        let mut ctx = AppContext::new(id);
+
+        // If restoring from Minimized, bloom smoothly out from its taskbar pill!
+        if let WindowState::Minimized { was_maximized } = win.win_state {
+            if was_maximized {
+                win.win_state = WindowState::Maximized;
+                win.rect = work_area;
+            } else {
+                win.win_state = WindowState::Normal;
+                win.rect = win.saved_rect;
+            }
+            let from_rect = pill_origin.unwrap_or_else(|| scaled_centered_rect(win.rect, 75, 24));
+            win.rect_tween = RectTween::animate(from_rect, win.rect, now, 18, Easing::CubicOut);
+            win.opacity_tween = ScalarTween::animate(48, 255, now, 15, Easing::CubicOut);
+
+            let client = win.client_rect();
+            win.app.onResize(&mut ctx, client.w, client.h);
+            win.app_state = AppState::Started;
+            serial_println!(
+                "[LIFECYCLE] win#{} ({}) -> onStart (unminimized)",
+                id,
+                win.app.app_id()
+            );
+            win.app.onStart(&mut ctx);
+        }
+
+        win.app_state = AppState::Resumed;
+        win.focus_tween.retarget(256, now, 14, Easing::SmoothStep);
+        self.active_focus = Some(id);
+        serial_println!("[LIFECYCLE] win#{} ({}) -> onResume", id, win.app.app_id());
+        win.app.onResume(&mut ctx);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+        actions
+    }
+
+    /// Minimizes `id` (`—` button or clicking focused taskbar pill), flying into its taskbar pill!
+    pub fn minimize_window(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+
+        if self.windows[idx].win_state.is_minimized() {
+            return actions;
+        }
+
+        let now = timer::ticks();
+        let pill_target = self.pill_for(id);
+        let was_focused = self.active_focus == Some(id);
+        if was_focused {
+            self.active_focus = None;
+        }
+
+        {
+            let win = &mut self.windows[idx];
+            let cur_vis = win.rect_tween.value(now);
+            let target_box = pill_target.unwrap_or_else(|| scaled_centered_rect(cur_vis, 40, 80));
+            self.ghosts.push(WindowGhost {
+                title: win.title.clone(),
+                was_focused,
+                rect_tween: RectTween::animate(cur_vis, target_box, now, 16, Easing::CubicIn),
+                opacity_tween: ScalarTween::animate(235, 16, now, 16, Easing::SmoothStep),
+            });
+
+            let was_maximized = win.win_state.is_maximized();
+            if win.win_state == WindowState::Normal {
+                win.saved_rect = win.rect;
+            }
+            if win.app_state == AppState::Resumed {
+                win.app_state = AppState::Paused;
+                win.focus_tween.snap(0);
+                serial_println!(
+                    "[LIFECYCLE] win#{} ({}) -> onPause (minimized)",
+                    id,
+                    win.app.app_id()
+                );
+                let mut ctx = AppContext::new(id);
+                win.app.onPause(&mut ctx);
+                win.apply_ctx_updates(&mut ctx, &mut actions);
+            }
+            win.win_state = WindowState::Minimized { was_maximized };
+        }
+
+        if was_focused {
+            if let Some(next_top) = self.topmost_visible_window_id() {
+                actions.extend(self.focus_window(next_top, work_area));
+            }
+        }
+        actions
+    }
+
+    /// Toggles `id` between `WindowState::Normal` and `WindowState::Maximized` with `CubicOut` morphing.
+    pub fn toggle_maximize_window(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
+        let mut actions = self.focus_window(id, work_area);
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+
+        let now = timer::ticks();
+        let win = &mut self.windows[idx];
+        match win.win_state {
+            WindowState::Normal => {
+                win.saved_rect = win.rect;
+                win.rect = work_area;
+                win.win_state = WindowState::Maximized;
+            }
+            WindowState::Maximized => {
+                win.rect = win.saved_rect;
+                win.win_state = WindowState::Normal;
+            }
+            WindowState::Minimized { .. } => return actions,
+        }
+        win.rect_tween.retarget(win.rect, now, 17, Easing::CubicOut);
+
+        let client = win.client_rect();
+        let mut ctx = AppContext::new(id);
+        serial_println!(
+            "[LIFECYCLE] win#{} ({}) -> onResize({}x{}, state={})",
+            id,
+            win.app.app_id(),
+            client.w,
+            client.h,
+            win.win_state.as_str()
+        );
+        win.app.onResize(&mut ctx, client.w, client.h);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+        actions
+    }
+
+    /// Executes `onSaveState -> onPause -> onClose`, spawns a smooth close dissolve ghost, and frees `id`.
+    pub fn close_window(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+
+        let was_focused = self.active_focus == Some(id);
+        let allow_close = {
+            let win = &mut self.windows[idx];
+            let mut ctx = AppContext::new(id);
+
+            serial_println!(
+                "[LIFECYCLE] win#{} ({}) -> onSaveState",
+                id,
+                win.app.app_id()
+            );
+            win.app.onSaveState(&mut ctx);
+
+            if win.app_state == AppState::Resumed {
+                win.app_state = AppState::Paused;
+                serial_println!("[LIFECYCLE] win#{} ({}) -> onPause", id, win.app.app_id());
+                win.app.onPause(&mut ctx);
+            }
+
+            serial_println!("[LIFECYCLE] win#{} ({}) -> onClose", id, win.app.app_id());
+            let ok = win.app.onClose(&mut ctx);
+            if ok {
+                win.app_state = AppState::Closed;
+            }
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+            ok
+        };
+
+        if !allow_close {
+            return actions;
+        }
+
+        if was_focused {
+            self.active_focus = None;
+        }
+        let now = timer::ticks();
+        let removed = self.windows.remove(idx);
+        if !removed.win_state.is_minimized() {
+            let cur_vis = removed.rect_tween.value(now);
+            let shrink_to = scaled_centered_rect(cur_vis, 86, 10);
+            self.ghosts.push(WindowGhost {
+                title: removed.title.clone(),
+                was_focused,
+                rect_tween: RectTween::animate(cur_vis, shrink_to, now, 14, Easing::CubicIn),
+                opacity_tween: ScalarTween::animate(230, 0, now, 14, Easing::CubicOut),
+            });
+        }
+        if let Some(zpos) = self.z_order.iter().position(|&wid| wid == id) {
+            self.z_order.remove(zpos);
+        }
+        if matches!(
+            self.drag_op,
+            Some(DragOperation::Move { id: did, .. } | DragOperation::Resize { id: did, .. }) if did == id
+        ) {
+            self.drag_op = None;
+        }
+        serial_println!(
+            "[LIFECYCLE] win#{} ('{}') destroyed and memory freed.",
+            id,
+            removed.title
+        );
+
+        if was_focused {
+            if let Some(next_top) = self.topmost_visible_window_id() {
+                actions.extend(self.focus_window(next_top, work_area));
+            }
+        }
+        actions
+    }
+
+    /// Handles clicking a window's taskbar pill (minimizes if actively focused, restores/focuses otherwise).
+    pub fn toggle_taskbar_pill(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
+        let Some(idx) = self.idx_of(id) else {
+            return Vec::new();
+        };
+        if !self.windows[idx].win_state.is_minimized() && self.active_focus == Some(id) {
+            self.minimize_window(id, work_area)
+        } else {
+            self.focus_window(id, work_area)
+        }
+    }
+
+    /// Cycles focus across open windows (`Tab` shortcut; jumps into topmost window when Desktop is focused).
+    pub fn cycle_focus(&mut self, work_area: Rect) -> Vec<DesktopAction> {
+        if self.z_order.is_empty() {
+            return Vec::new();
+        }
+        let next_id = if self.active_focus.is_none() {
+            self.topmost_visible_window_id()
+                .unwrap_or(self.z_order[self.z_order.len() - 1])
+        } else {
+            self.z_order[0]
+        };
+        self.focus_window(next_id, work_area)
+    }
+
+    /// Reflows maximized and floating windows whenever the user switches [`crate::ui::panel::PanelMode`].
+    pub fn on_work_area_changed(&mut self, work_area: Rect) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        let now = timer::ticks();
+        let max_float_h = (work_area.h - 16).max(180);
+        let pad_bottom = (work_area.bottom() - 8).max(work_area.y + TITLE_BAR_H);
+
+        for win in &mut self.windows {
+            match win.win_state {
+                WindowState::Maximized => {
+                    win.rect = work_area;
+                    win.rect_tween.retarget(win.rect, now, 16, Easing::CubicOut);
+                    let client = win.client_rect();
+                    let mut ctx = AppContext::new(win.id);
+                    win.app.onResize(&mut ctx, client.w, client.h);
+                    win.apply_ctx_updates(&mut ctx, &mut actions);
+                }
+                WindowState::Normal => {
+                    let old_w = win.rect.w;
+                    let old_h = win.rect.h;
+                    let nh = win.rect.h.min(max_float_h.max(win.min_h));
+                    let mut ny = win.rect.y.max(work_area.y + 6);
+                    if ny + nh > pad_bottom {
+                        ny = (pad_bottom - nh).max(work_area.y + 4);
+                    }
+                    win.rect.y = ny;
+                    win.rect.h = nh;
+                    win.saved_rect = win.rect;
+                    win.rect_tween.retarget(win.rect, now, 16, Easing::CubicOut);
+                    if win.rect.w != old_w || win.rect.h != old_h {
+                        let client = win.client_rect();
+                        let mut ctx = AppContext::new(win.id);
+                        win.app.onResize(&mut ctx, client.w, client.h);
+                        win.apply_ctx_updates(&mut ctx, &mut actions);
+                    }
+                }
+                WindowState::Minimized { .. } => {
+                    let nh = win.saved_rect.h.min(max_float_h.max(win.min_h));
+                    let mut ny = win.saved_rect.y.max(work_area.y + 6);
+                    if ny + nh > pad_bottom {
+                        ny = (pad_bottom - nh).max(work_area.y + 4);
+                    }
+                    win.saved_rect.y = ny;
+                    win.saved_rect.h = nh;
+                }
+            }
+        }
+        actions
+    }
+
+    /// Invokes `onSaveState` across all open windows (e.g., when `sync` is run).
+    pub fn save_all_states(&mut self) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        for win in &mut self.windows {
+            let mut ctx = AppContext::new(win.id);
+            win.app.onSaveState(&mut ctx);
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+        }
+        actions
+    }
+
+    /// Builds taskbar descriptors in stable creation order for [`crate::ui::panel::PanelManager`].
+    pub fn taskbar_entries(&self) -> Vec<PanelWindowEntry> {
+        let focused = self.focused_window_id();
+        self.windows
+            .iter()
+            .map(|w| PanelWindowEntry {
+                id: w.id,
+                title: w.title.clone(),
+                is_focused: focused == Some(w.id) && !w.win_state.is_minimized(),
+                is_minimized: w.win_state.is_minimized(),
+                app_state: w.app_state,
+            })
+            .collect()
+    }
+
+    /// Returns diagnostic snapshots of all open windows for shell `wm` / `windows` command.
+    pub fn diagnostics(&self) -> Vec<WindowDiagnostic> {
+        self.windows
+            .iter()
+            .map(|w| WindowDiagnostic {
+                id: w.id,
+                title: w.title.clone(),
+                rect: w.rect,
+                win_state: w.win_state,
+                app_state: w.app_state,
+            })
+            .collect()
+    }
+
+    /// Determines the appropriate mouse cursor shape at `(mx, my)` (arrow vs 8-way resize arrows).
+    pub fn cursor_shape_at(&self, mx: i32, my: i32) -> CursorShape {
+        if let Some(DragOperation::Resize { edge, .. }) = self.drag_op {
+            return edge.cursor_shape();
+        }
+
+        for &wid in self.z_order.iter().rev() {
+            let Some(idx) = self.idx_of(wid) else {
+                continue;
+            };
+            let win = &self.windows[idx];
+            if win.win_state.is_minimized() {
+                continue;
+            }
+            if let Some(edge) = win.hit_resize_edge(mx, my) {
+                return edge.cursor_shape();
+            }
+            if win.rect.contains(mx, my) {
+                return CursorShape::Arrow;
+            }
+        }
+        CursorShape::Arrow
+    }
+
+    /// Delivers a keyboard character to the focused (`Resumed`) window.
+    pub fn handle_key(&mut self, ch: char, work_area: Rect) -> (bool, Vec<DesktopAction>) {
+        if ch == '\t' {
+            let actions = self.cycle_focus(work_area);
+            return (true, actions);
+        }
+
+        let Some(fid) = self.focused_window_id() else {
+            return (false, Vec::new());
+        };
+        let Some(idx) = self.idx_of(fid) else {
+            return (false, Vec::new());
+        };
+
+        let win = &mut self.windows[idx];
+        let mut ctx = AppContext::new(fid);
+        let dirty = win.app.onKey(&mut ctx, ch);
+        let mut actions = Vec::new();
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+        (dirty || !actions.is_empty(), actions)
+    }
+
+    /// Delivers `100 ms` periodic ticks to all open windows (`onTick`).
+    pub fn handle_tick(&mut self, tick: u64) -> (bool, Vec<DesktopAction>) {
+        let mut any_dirty = false;
+        let mut actions = Vec::new();
+        for win in &mut self.windows {
+            let mut ctx = AppContext::new(win.id);
+            if win.app.onTick(&mut ctx, tick) {
+                any_dirty = true;
+            }
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+        }
+        (any_dirty || !actions.is_empty(), actions)
+    }
+
+    /// Routes asynchronous Ring 3 / background console output to an active `TerminalApp`
+    /// and notifies other windows (`ExplorerApp`) to refresh if files changed.
+    pub fn push_async_output(&mut self, msg: &str, theme: &VitreTheme) -> bool {
+        let mut delivered = false;
+
+        // 1. Prefer the Terminal window actively waiting on a foreground Ring 3 PID.
+        for win in &mut self.windows {
+            if win.app.hasActiveProcess() && win.app.onAsyncOutput(msg, theme) {
+                delivered = true;
+                break;
+            }
+        }
+
+        // 2. Otherwise deliver to the topmost Terminal window.
+        if !delivered {
+            for &wid in self.z_order.iter().rev() {
+                if let Some(idx) = self.idx_of(wid) {
+                    if self.windows[idx].app.onAsyncOutput(msg, theme) {
+                        delivered = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 3. Notify non-terminal windows (e.g. Explorer) via empty refresh cue if needed.
+        for win in &mut self.windows {
+            if win.app.app_id() == "artan.explorer" {
+                let _ = win.app.onAsyncOutput("", theme);
+            }
+        }
+
+        delivered
+    }
+
+    /// Runs `path` (`args`) inside the topmost open Terminal window, returning `true` if handled.
+    pub fn run_elf_in_existing_terminal(
+        &mut self,
+        path: &str,
+        args: &str,
+        theme: &VitreTheme,
+        work_area: Rect,
+    ) -> (bool, Vec<DesktopAction>) {
+        let mut target_id = None;
+        for &wid in self.z_order.iter().rev() {
+            if let Some(idx) = self.idx_of(wid) {
+                if self.windows[idx].app.app_id() == "artan.terminal" {
+                    target_id = Some(wid);
+                    break;
+                }
+            }
+        }
+
+        let Some(tid) = target_id else {
+            return (false, Vec::new());
+        };
+
+        let actions = self.focus_window(tid, work_area);
+        if let Some(idx) = self.idx_of(tid) {
+            let _ = self.windows[idx].app.onRunElf(path, args, theme);
+        }
+        (true, actions)
+    }
+
+    /// Processes mouse movement, button edges, moving, 8-way resizing, and client-area clicks.
+    /// Returns `(scene_dirty, hit_any_window, emitted_actions)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_mouse(
+        &mut self,
+        mouse: MouseState,
+        just_pressed: bool,
+        just_right_pressed: bool,
+        work_area: Rect,
+        tick: u64,
+    ) -> (bool, bool, Vec<DesktopAction>) {
+        let mut actions = Vec::new();
+
+        if !mouse.left {
+            self.drag_op = None;
+        }
+
+        // 1. Continue ongoing Move or 8-Way Resize drag operation while left button is held.
+        if let Some(op) = self.drag_op {
+            match op {
+                DragOperation::Move {
+                    id,
+                    grab_dx,
+                    grab_dy,
+                    start_mx,
+                    start_my,
+                } => {
+                    let Some(idx) = self.idx_of(id) else {
+                        self.drag_op = None;
+                        return (false, true, actions);
+                    };
+                    let win = &mut self.windows[idx];
+
+                    // Pull-down unmaximize: dragging a Maximized title bar past 6px restores floating size!
+                    if win.win_state.is_maximized() {
+                        if (mouse.x - start_mx).abs() > 6 || (mouse.y - start_my).abs() > 6 {
+                            let restored_w = win.saved_rect.w;
+                            let restored_h = win.saved_rect.h;
+                            let new_grab_dx = (restored_w / 2).min(grab_dx.max(48));
+                            let nx = (mouse.x - new_grab_dx)
+                                .clamp(work_area.x - restored_w + 96, work_area.right() - 96);
+                            let ny = (mouse.y - grab_dy).max(work_area.y);
+                            win.win_state = WindowState::Normal;
+                            win.rect = Rect::new(nx, ny, restored_w, restored_h);
+                            win.saved_rect = win.rect;
+                            win.rect_tween.snap(win.rect);
+                            self.drag_op = Some(DragOperation::Move {
+                                id,
+                                grab_dx: new_grab_dx,
+                                grab_dy,
+                                start_mx: mouse.x,
+                                start_my: mouse.y,
+                            });
+                            let client = win.client_rect();
+                            let mut ctx = AppContext::new(id);
+                            win.app.onResize(&mut ctx, client.w, client.h);
+                            win.apply_ctx_updates(&mut ctx, &mut actions);
+                            return (true, true, actions);
+                        }
+                        return (false, true, actions);
+                    }
+
+                    let nx = (mouse.x - grab_dx)
+                        .clamp(work_area.x - win.rect.w + 96, work_area.right() - 96);
+                    let ny = (mouse.y - grab_dy)
+                        .clamp(work_area.y, (work_area.bottom() - TITLE_BAR_H).max(work_area.y));
+                    if nx != win.rect.x || ny != win.rect.y {
+                        win.rect.x = nx;
+                        win.rect.y = ny;
+                        win.saved_rect = win.rect;
+                        win.rect_tween.snap(win.rect);
+                        return (true, true, actions);
+                    }
+                    return (false, true, actions);
+                }
+                DragOperation::Resize {
+                    id,
+                    edge,
+                    start_mx,
+                    start_my,
+                    start_rect,
+                } => {
+                    let Some(idx) = self.idx_of(id) else {
+                        self.drag_op = None;
+                        return (false, true, actions);
+                    };
+                    let win = &mut self.windows[idx];
+                    let dx = mouse.x - start_mx;
+                    let dy = mouse.y - start_my;
+
+                    let mut nx = start_rect.x;
+                    let mut ny = start_rect.y;
+                    let mut nw = start_rect.w;
+                    let mut nh = start_rect.h;
+                    let anchor_right = start_rect.right();
+                    let anchor_bottom = start_rect.bottom();
+
+                    match edge {
+                        ResizeEdge::East | ResizeEdge::NorthEast | ResizeEdge::SouthEast => {
+                            let max_w = (work_area.right() + 64 - start_rect.x).max(win.min_w);
+                            nw = (start_rect.w + dx).clamp(win.min_w, max_w);
+                        }
+                        ResizeEdge::West | ResizeEdge::NorthWest | ResizeEdge::SouthWest => {
+                            let max_left = anchor_right - win.min_w;
+                            nx = (start_rect.x + dx).clamp(work_area.x - 64, max_left);
+                            nw = anchor_right - nx;
+                        }
+                        _ => {}
+                    }
+
+                    match edge {
+                        ResizeEdge::South | ResizeEdge::SouthEast | ResizeEdge::SouthWest => {
+                            let max_h = (work_area.bottom() - start_rect.y).max(win.min_h);
+                            nh = (start_rect.h + dy).clamp(win.min_h, max_h);
+                        }
+                        ResizeEdge::North | ResizeEdge::NorthEast | ResizeEdge::NorthWest => {
+                            let max_top = anchor_bottom - win.min_h;
+                            ny = (start_rect.y + dy).clamp(work_area.y, max_top);
+                            nh = anchor_bottom - ny;
+                        }
+                        _ => {}
+                    }
+
+                    let new_rect = Rect::new(nx, ny, nw, nh);
+                    if new_rect != win.rect {
+                        win.rect = new_rect;
+                        win.saved_rect = new_rect;
+                        win.rect_tween.snap(new_rect);
+                        let client = win.client_rect();
+                        let mut ctx = AppContext::new(id);
+                        win.app.onResize(&mut ctx, client.w, client.h);
+                        win.apply_ctx_updates(&mut ctx, &mut actions);
+                        return (true, true, actions);
+                    }
+                    return (false, true, actions);
+                }
+            }
+        }
+
+        if !just_pressed && !just_right_pressed {
+            return (false, false, actions);
+        }
+
+        // 2. Hit-test visible windows from front to back (including the 2px outer resize halo).
+        let mut hit_id: Option<(WindowId, Option<ResizeEdge>)> = None;
+        for &wid in self.z_order.iter().rev() {
+            let Some(idx) = self.idx_of(wid) else {
+                continue;
+            };
+            let win = &self.windows[idx];
+            if win.win_state.is_minimized() {
+                continue;
+            }
+            if let Some(edge) = win.hit_resize_edge(mouse.x, mouse.y) {
+                hit_id = Some((wid, Some(edge)));
+                break;
+            }
+            if win.rect.contains(mouse.x, mouse.y) {
+                hit_id = Some((wid, None));
+                break;
+            }
+        }
+
+        let Some((wid, maybe_edge)) = hit_id else {
+            return (false, false, actions);
+        };
+
+        let Some(initial_idx) = self.idx_of(wid) else {
+            return (false, true, actions);
+        };
+
+        // Handle Minimize (`—`) and Close (`×`) before `focus_window` so minimizing/closing
+        // a background window does not steal focus from the currently active surface/window!
+        if just_pressed && maybe_edge.is_none() {
+            match self.windows[initial_idx].hit_title_button(mouse.x, mouse.y) {
+                Some(TitleButton::Minimize) => {
+                    actions.extend(self.minimize_window(wid, work_area));
+                    return (true, true, actions);
+                }
+                Some(TitleButton::Close) => {
+                    actions.extend(self.close_window(wid, work_area));
+                    return (true, true, actions);
+                }
+                _ => {}
+            }
+        }
+
+        // Focus clicked window (`onResume`) before handling Maximize, Move, Resize, or Client click.
+        actions.extend(self.focus_window(wid, work_area));
+
+        let Some(idx) = self.idx_of(wid) else {
+            return (true, true, actions);
+        };
+
+        if just_pressed {
+            // 3a. 8-way edge/corner resize start.
+            if let Some(edge) = maybe_edge {
+                let start_rect = self.windows[idx].rect;
+                self.drag_op = Some(DragOperation::Resize {
+                    id: wid,
+                    edge,
+                    start_mx: mouse.x,
+                    start_my: mouse.y,
+                    start_rect,
+                });
+                return (true, true, actions);
+            }
+
+            // 3b. Maximize / Restore (`□`) button.
+            if self.windows[idx].hit_title_button(mouse.x, mouse.y)
+                == Some(TitleButton::MaximizeRestore)
+            {
+                actions.extend(self.toggle_maximize_window(wid, work_area));
+                return (true, true, actions);
+            }
+
+            // 3c. Title-bar double-click maximize OR drag move start.
+            let win_rect = self.windows[idx].rect;
+            if mouse.y < win_rect.y + TITLE_BAR_H {
+                if let Some((prev_id, prev_tick)) = self.last_title_click {
+                    if prev_id == wid && tick.saturating_sub(prev_tick) <= DOUBLE_CLICK_TICKS {
+                        self.last_title_click = None;
+                        actions.extend(self.toggle_maximize_window(wid, work_area));
+                        return (true, true, actions);
+                    }
+                }
+                self.last_title_click = Some((wid, tick));
+                self.drag_op = Some(DragOperation::Move {
+                    id: wid,
+                    grab_dx: mouse.x - win_rect.x,
+                    grab_dy: mouse.y - win_rect.y,
+                    start_mx: mouse.x,
+                    start_my: mouse.y,
+                });
+                return (true, true, actions);
+            }
+        }
+
+        // 4. Client-area click delivered via `DesktopApp::onMouse`.
+        let win = &mut self.windows[idx];
+        let client = win.client_rect();
+        if client.contains(mouse.x, mouse.y) {
+            let ev = AppMouseEvent {
+                x: mouse.x - client.x,
+                y: mouse.y - client.y,
+                client_w: client.w,
+                client_h: client.h,
+                left_pressed: just_pressed,
+                left_held: mouse.left,
+                right_pressed: just_right_pressed,
+            };
+            let mut ctx = AppContext::new(wid);
+            let _ = win.app.onMouse(&mut ctx, ev);
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+        }
+
+        (true, true, actions)
+    }
+
+    /// Renders all visible windows in back-to-front `z_order`, followed by active exit/minimize ghosts.
+    pub fn render_windows(&self, comp: &mut Compositor, theme: &VitreTheme, tick: u64) {
+        let focused = self.focused_window_id();
+        for &wid in &self.z_order {
+            let Some(idx) = self.idx_of(wid) else {
+                continue;
+            };
+            let win = &self.windows[idx];
+            if win.win_state.is_minimized() {
+                continue;
+            }
+            self.render_single_window(comp, theme, win, focused == Some(wid), tick);
+        }
+
+        for ghost in &self.ghosts {
+            self.render_ghost(comp, theme, ghost, tick);
+        }
+    }
+
+    fn render_ghost(
+        &self,
+        comp: &mut Compositor,
+        theme: &VitreTheme,
+        ghost: &WindowGhost,
+        tick: u64,
+    ) {
+        let op_i32 = ghost.opacity_tween.value(tick).clamp(0, 255);
+        if op_i32 <= 6 {
+            return;
+        }
+        let op = op_i32 as u8;
+        let r = ghost.rect_tween.value(tick);
+        if r.w < 24 || r.h < 18 {
+            return;
+        }
+
+        let border = if ghost.was_focused {
+            theme.border_active
+        } else {
+            theme.border_inactive
+        };
+        let mut glass =
+            GlassStyle::window_frame(theme.surface, border, ghost.was_focused, theme.is_light());
+        glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
+        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
+        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
+
+        let title_h = TITLE_BAR_H.min(r.h - 2).max(4);
+        let (title_top, title_bot, caption_fg) = if ghost.was_focused {
+            (
+                theme.accent,
+                scale_color(theme.accent, 3, 4),
+                RgbColor::new(255, 255, 255),
+            )
+        } else {
+            (
+                theme.title_inactive,
+                scale_color(theme.title_inactive, 19, 20),
+                theme.title_inactive_text,
+            )
+        };
+
+        comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
+        comp.fill_top_rounded_gradient(
+            r.x + 1,
+            r.y + 1,
+            (r.w - 2).max(2),
+            title_h,
+            (glass.corner_radius - 1).max(0),
+            title_top,
+            title_bot,
+            modulate_alpha(220, op),
+        );
+        if op >= 96 && r.w > 72 && title_h >= 20 {
+            comp.draw_text_clipped(
+                r.x + 12,
+                r.y + 6,
+                &ghost.title,
+                caption_fg,
+                (r.w - 32).max(16),
+            );
+        }
+    }
+
+    fn render_single_window(
+        &self,
+        comp: &mut Compositor,
+        theme: &VitreTheme,
+        win: &Window,
+        is_focused: bool,
+        tick: u64,
+    ) {
+        let op = win.opacity_tween.value(tick).clamp(0, 255) as u8;
+        if op <= 4 {
+            return;
+        }
+
+        let r = win.rect_tween.value(tick);
+        let f_blend = win.focus_tween.value(tick).clamp(0, 256);
+
+        let fx = effects::config();
+        let border = blend_rgb(theme.border_inactive, theme.border_active, f_blend);
+        let mut glass =
+            GlassStyle::window_frame(theme.surface, border, is_focused, theme.is_light());
+        if win.win_state.is_maximized() && !win.rect_tween.is_active(tick) {
+            glass.corner_radius = 0;
+        }
+        glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
+        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
+        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
+
+        // 1. Multi-ring soft drop shadow with smooth focus-interpolated depth.
+        if !win.win_state.is_maximized() || win.rect_tween.is_active(tick) {
+            let base_sh = theme.shadow_unfocused as i32
+                + (((theme.shadow_focused as i32 - theme.shadow_unfocused as i32) * f_blend) >> 8);
+            comp.draw_soft_shadow(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                glass.corner_radius,
+                fx.shadow_spread as i32,
+                modulate_alpha(base_sh.clamp(0, 255) as u8, op),
+            );
+        }
+
+        // 2. Frosted backdrop blur + translucent glass surface + specular border.
+        comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
+
+        // 3. Smoothly cross-faded top-rounded gradient title bar (`SmoothStep` focus transition!).
+        let title_top = blend_rgb(theme.title_inactive, theme.accent, f_blend);
+        let title_bot = blend_rgb(
+            scale_color(theme.title_inactive, 19, 20),
+            scale_color(theme.accent, 3, 4),
+            f_blend,
+        );
+        let title_alpha = modulate_alpha((206 + ((26 * f_blend) >> 8)) as u8, op);
+        let caption_fg = blend_rgb(
+            theme.title_inactive_text,
+            RgbColor::new(255, 255, 255),
+            f_blend,
+        );
+
+        let bar_h = TITLE_BAR_H.min((r.h - 2).max(4));
+        comp.fill_top_rounded_gradient(
+            r.x + 1,
+            r.y + 1,
+            (r.w - 2).max(2),
+            bar_h,
+            (glass.corner_radius - 1).max(0),
+            title_top,
+            title_bot,
+            title_alpha,
+        );
+
+        if op >= 80 && r.h >= TITLE_BAR_H + 16 && r.w >= 120 {
+            // 4. Window title caption.
+            comp.draw_text_clipped(
+                r.x + 12,
+                r.y + 6,
+                &win.title,
+                caption_fg,
+                (r.w - 92).max(24),
+            );
+
+            // 5. Render the 3 Window Control Buttons anchored to animated `r`.
+            let ctl_bg = blend_rgb(theme.control_btn_bg, scale_color(theme.accent, 3, 5), f_blend);
+            let ctl_fg = blend_rgb(theme.control_btn_fg, RgbColor::new(245, 249, 255), f_blend);
+
+            let min_r = Window::min_btn_for(r);
+            comp.fill_rounded_rect_alpha(
+                min_r.x,
+                min_r.y,
+                min_r.w,
+                min_r.h,
+                4,
+                ctl_bg,
+                modulate_alpha(224, op),
+            );
+            comp.fill_rect(min_r.x + 5, min_r.y + 11, 8, 2, ctl_fg);
+
+            let max_r = Window::max_btn_for(r);
+            let max_bg = if win.win_state.is_maximized() {
+                RgbColor::new(34, 118, 178)
+            } else {
+                ctl_bg
+            };
+            let max_fg = if win.win_state.is_maximized() {
+                RgbColor::new(245, 249, 255)
+            } else {
+                ctl_fg
+            };
+            comp.fill_rounded_rect_alpha(
+                max_r.x,
+                max_r.y,
+                max_r.w,
+                max_r.h,
+                4,
+                max_bg,
+                modulate_alpha(224, op),
+            );
+            if win.win_state.is_maximized() {
+                comp.stroke_rect(max_r.x + 6, max_r.y + 4, 7, 7, max_fg);
+                comp.fill_rect(max_r.x + 4, max_r.y + 6, 7, 7, max_bg);
+                comp.stroke_rect(max_r.x + 4, max_r.y + 6, 7, 7, max_fg);
+            } else {
+                comp.stroke_rect(max_r.x + 5, max_r.y + 5, 8, 8, max_fg);
+                comp.fill_rect(max_r.x + 5, max_r.y + 5, 8, 2, max_fg);
+            }
+
+            let cls_r = Window::close_btn_for(r);
+            comp.fill_rounded_rect_alpha(
+                cls_r.x,
+                cls_r.y,
+                cls_r.w,
+                cls_r.h,
+                4,
+                theme.danger_red,
+                modulate_alpha(236, op),
+            );
+            let close_fg = RgbColor::new(255, 255, 255);
+            for i in 0..7 {
+                comp.fill_rect(cls_r.x + 5 + i, cls_r.y + 5 + i, 2, 2, close_fg);
+                comp.fill_rect(cls_r.x + 11 - i, cls_r.y + 5 + i, 2, 2, close_fg);
+            }
+        }
+
+        // 6. Render hosted application's client area inside animated `r` once sufficiently unfurled.
+        if op >= 110 && r.h >= TITLE_BAR_H + 56 && r.w >= 180 {
+            let client = Window::client_rect_for(r);
+            win.app.onRender(comp, theme, client, is_focused, tick);
+        }
+
+        // 7. Subtle bottom-right diagonal resize grip on floating (`Normal`) windows.
+        if op >= 160 && win.win_state == WindowState::Normal {
+            let grip_col = blend_rgb(theme.text_muted, theme.border_active, f_blend);
+            let gx = r.right() - 5;
+            let gy = r.bottom() - 5;
+            for step in 0..3 {
+                let d = step * 3;
+                comp.fill_rect(gx - d, gy, 2, 2, grip_col);
+                if step > 0 {
+                    comp.fill_rect(gx, gy - d, 2, 2, grip_col);
+                }
+            }
+            comp.fill_rect(gx - 3, gy - 3, 2, 2, grip_col);
+        }
+    }
+}

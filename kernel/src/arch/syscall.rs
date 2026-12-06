@@ -14,16 +14,18 @@
 use alloc::format;
 use alloc::string::String;
 use core::arch::global_asm;
+use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_EXIT, SYS_GETPID, SYS_LIST_DIR, SYS_MKDIR, SYS_READ_FILE, SYS_REMOVE,
-    SYS_SLEEP_MS, SYS_SYNC, SYS_UPTIME_MS, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYSCALL_ERR, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_LIST_DIR, SYS_MKDIR, SYS_READ_FILE,
+    SYS_REMOVE, SYS_SLEEP_MS, SYS_SYNC, SYS_UPTIME_MS, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
+use artan_shared::RtcDateTime;
 
 use crate::arch::gdt::KERNEL_CODE_SELECTOR;
 use crate::arch::idt::InterruptFrame;
-use crate::drivers::timer;
+use crate::drivers::{rtc, timer};
 use crate::fs::VfsNodeKind;
 use crate::memory::vmm;
 use crate::serial_println;
@@ -173,10 +175,10 @@ pub fn init() {
         let efer = rdmsr(MSR_EFER);
         wrmsr(MSR_EFER, efer | EFER_SCE);
 
-        // 2. Configure STAR:
+        // 2. Configure STAR (must set RPL=3 -> `0x0013` in bits 48..63 for real AMD64 CPUs!):
         //    - Bits 32..47 = 0x0008 (SYSCALL loads CS=0x08, SS=0x10)
-        //    - Bits 48..63 = 0x0010 (SYSRETQ loads SS=(0x10+8)|3=0x1B, CS=(0x10+16)|3=0x23)
-        let star: u64 = ((0x0010u64) << 48) | ((KERNEL_CODE_SELECTOR as u64) << 32);
+        //    - Bits 48..63 = 0x0013 (SYSRETQ loads SS=0x0013+8=0x1B, CS=(0x0013+16)|3=0x23)
+        let star: u64 = ((0x0013u64) << 48) | ((KERNEL_CODE_SELECTOR as u64) << 32);
         wrmsr(MSR_STAR, star);
 
         // 3. Point LSTAR at our assembly `syscall_entry` trampoline and set FMASK.
@@ -373,6 +375,19 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
         }
         SYS_SYNC => {
             f.rax = if crate::fs::sync().is_ok() { 0 } else { SYSCALL_ERR };
+            frame
+        }
+        SYS_GET_DATETIME => {
+            let need = size_of::<RtcDateTime>();
+            if !vmm::is_user_range_accessible(arg0, need, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let now = rtc::now_local();
+            unsafe {
+                core::ptr::write_unaligned(arg0 as *mut RtcDateTime, now);
+            }
+            f.rax = 0;
             frame
         }
         SYS_EXIT => {

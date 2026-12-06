@@ -45,6 +45,19 @@ pub unsafe fn io_wait() {
     outb(0x80, 0);
 }
 
+/// Writes a 16-bit word to the specified 16-bit x86 I/O port (`out dx, ax`).
+///
+/// Used by ACPI PM1a control registers (system poweroff).
+#[inline]
+pub unsafe fn outw(port: u16, value: u16) {
+    core::arch::asm!(
+        "out dx, ax",
+        in("dx") port,
+        in("ax") value,
+        options(nomem, nostack, preserves_flags)
+    );
+}
+
 /// Writes a 32-bit doubleword to the specified 16-bit x86 I/O port (`out dx, eax`).
 ///
 /// Used primarily for PCI Configuration Mechanism #1 (`0xCF8` / `0xCFC`).

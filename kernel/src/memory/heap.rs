@@ -11,7 +11,7 @@
 //!   ascending virtual address order and merged with adjacent left/right free
 //!   neighbors in `O(n)` list traversal with zero external metadata overhead.
 //! - **On-Demand Growth:** Starts at `1 MiB` (`0xFFFFFFFFA0000000`) and can
-//!   dynamically map additional 4 KiB frames up to `32 MiB` via PMM + VMM.
+//!   dynamically map additional 4 KiB frames up to `96 MiB` via PMM + VMM.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::size_of;
@@ -29,8 +29,8 @@ pub const KERNEL_HEAP_START: usize = 0xFFFF_FFFF_A000_0000;
 /// Initial heap size mapped during `heap::init` (`1 MiB` = 256 pages).
 pub const INITIAL_HEAP_SIZE: usize = 1024 * 1024;
 
-/// Maximum virtual size to which the kernel heap may grow on demand (`32 MiB`).
-pub const MAX_HEAP_SIZE: usize = 32 * 1024 * 1024;
+/// Maximum virtual size to which the kernel heap may grow on demand (`96 MiB`).
+pub const MAX_HEAP_SIZE: usize = 96 * 1024 * 1024;
 
 /// Minimum allocation quantum and alignment (`16` bytes >= `sizeof(FreeBlock)`).
 const MIN_BLOCK_SIZE: usize = 16;

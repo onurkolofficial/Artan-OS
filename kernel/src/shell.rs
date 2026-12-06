@@ -13,13 +13,14 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 
 use crate::arch::{self, syscall};
-use crate::drivers::{ahci, keyboard, timer};
+use crate::drivers::{ahci, keyboard, mouse, rtc, timer};
 use crate::framebuffer::RgbColor;
 use crate::fs::{self, fat, VfsNodeKind};
 use crate::memory::{heap, pmm};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::task;
+use crate::ui;
 
 /// Abstract terminal surface receiving colored text and clear requests from the shell.
 pub trait ShellSink {
@@ -110,7 +111,8 @@ fn locate_elf_binary(prog: &str) -> Option<String> {
     None
 }
 
-/// Waits in foreground on `PID 0` while `pid` executes in Ring 3, streaming its console output live.
+/// Waits in foreground on `PID 0` while `pid` executes in Ring 3 (used only for synchronous/headless runs).
+#[allow(dead_code)]
 pub fn wait_foreground_process(pid: u64, sink: &mut dyn ShellSink) {
     let async_green = RgbColor::new(86, 211, 100);
     let security_amber = RgbColor::new(240, 136, 62);
@@ -144,8 +146,20 @@ pub fn wait_foreground_process(pid: u64, sink: &mut dyn ShellSink) {
     task::reap_zombies();
 }
 
-/// Launches a Ring 3 ELF64 program by name or path (`background = true` when `&` suffix is used).
-pub fn launch_elf_command(target: &str, raw_args: &str, sink: &mut dyn ShellSink) -> bool {
+/// Launches a Ring 3 ELF64 program non-blockingly for GUI terminals (`Some(pid)` if foreground tracked).
+pub fn launch_elf_gui(target: &str, raw_args: &str, sink: &mut dyn ShellSink) -> Option<u64> {
+    let (detected, tracked_pid) = launch_elf_internal(target, raw_args, sink, false);
+    let _ = detected;
+    tracked_pid
+}
+
+/// Internal ELF64 launcher supporting both synchronous (`blocking_fg = true`) and non-blocking GUI execution.
+fn launch_elf_internal(
+    target: &str,
+    raw_args: &str,
+    sink: &mut dyn ShellSink,
+    blocking_fg: bool,
+) -> (bool, Option<u64>) {
     let (clean_args, background) = if let Some(stripped) = raw_args.trim_end().strip_suffix('&') {
         (stripped.trim(), true)
     } else {
@@ -154,7 +168,7 @@ pub fn launch_elf_command(target: &str, raw_args: &str, sink: &mut dyn ShellSink
 
     let elf_path = match locate_elf_binary(target) {
         Some(p) => p,
-        None => return false,
+        None => return (false, None),
     };
 
     let ok_green = RgbColor::new(63, 185, 80);
@@ -172,24 +186,48 @@ pub fn launch_elf_command(target: &str, raw_args: &str, sink: &mut dyn ShellSink
             );
             if background {
                 sink.set_color(ok_green);
-                let _ = writeln!(SinkWriter(sink), "Started '{}' in background (PID={})", elf_path, pid);
-            } else {
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Started '{}' in background (PID={})",
+                    elf_path,
+                    pid
+                );
+                (true, None)
+            } else if blocking_fg {
                 wait_foreground_process(pid, sink);
+                (true, None)
+            } else {
+                (true, Some(pid))
             }
         }
         Err(err) => {
             sink.set_color(warn_amber);
             let _ = writeln!(SinkWriter(sink), "exec error ({}): {}", elf_path, err);
+            (true, None)
         }
     }
-    true
 }
 
-/// Executes a single command line and writes output to `sink` and COM1 serial.
+/// Executes a single command line synchronously (blocking on foreground ELF processes).
+#[allow(dead_code)]
 pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
+    let _ = execute_command_internal(line, sink, true);
+}
+
+/// Executes a single command line non-blockingly for `TerminalApp`, returning `Some(pid)` if a
+/// foreground Ring 3 ELF64 binary was spawned so the UI event loop stays 100% responsive.
+pub fn execute_command_gui(line: &str, sink: &mut dyn ShellSink) -> Option<u64> {
+    execute_command_internal(line, sink, false)
+}
+
+fn execute_command_internal(
+    line: &str,
+    sink: &mut dyn ShellSink,
+    blocking_fg: bool,
+) -> Option<u64> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
-        return;
+        return None;
     }
 
     serial_println!("[SHELL] > {}", trimmed);
@@ -209,15 +247,15 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             sink.set_color(text_primary);
             let _ = writeln!(
                 SinkWriter(sink),
-                "FS  : ls [p] | cd [p] | pwd | cat <p> | write <p> <t> | mkdir | rm | sync | disk"
+                "FS  : ls [p] | cd [p] | pwd | cat <p> | stat <p> | write | mkdir | rm | sync | disk"
             );
             let _ = writeln!(
                 SinkWriter(sink),
-                "Apps: run <app> | hello [name] | sysinfo | listdir [path] | note [text|clear]"
+                "Apps: open <terminal|files|monitor|settings> | wm | start | run <app> | note"
             );
             let _ = writeln!(
                 SinkWriter(sink),
-                "Core: tasks | ring3 | ring3fault | spawn | mem | heaptest | uptime | clear"
+                "UI  : theme [dark|light] | panel [top|bottom|both] | anim [on|off|slow|fast] | fx"
             );
         }
         "pwd" => {
@@ -291,7 +329,7 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             if rest.is_empty() {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Usage: cat <path>");
-                return;
+                return None;
             }
             let target = resolve_path(rest);
             match fs::read_file(&target) {
@@ -329,7 +367,7 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             if raw_path.is_empty() {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Usage: write /Data/Temp/<file> <text>");
-                return;
+                return None;
             }
             let target = resolve_path(raw_path);
             let mut payload = String::from(content);
@@ -355,7 +393,7 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             if rest.is_empty() {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Usage: mkdir <path>");
-                return;
+                return None;
             }
             let target = resolve_path(rest);
             match fs::create_dir(&target) {
@@ -373,7 +411,7 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             if rest.is_empty() {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Usage: rm <path>");
-                return;
+                return None;
             }
             let target = resolve_path(rest);
             match fs::remove(&target) {
@@ -391,32 +429,208 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             if rest.is_empty() {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Usage: run <app_or_path> [args]");
-                return;
+                return None;
             }
             let (app, app_args) = match rest.find(' ') {
                 Some(idx) => (&rest[..idx], rest[idx + 1..].trim()),
                 None => (rest, ""),
             };
-            if !launch_elf_command(app, app_args, sink) {
+            let (found, pid) = launch_elf_internal(app, app_args, sink, blocking_fg);
+            if !found {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Application not found: '{}'", app);
             }
+            return pid;
         }
-        "sync" => match fs::sync() {
-            Ok(()) => {
-                let io = ahci::io_stats();
+        "sync" => {
+            ui::request_save_all_states();
+            match fs::sync() {
+                Ok(()) => {
+                    let io = ahci::io_stats();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Disk cache & app states synced (read={}s, written={}s, flushes={})",
+                        io.sectors_read, io.sectors_written, io.flushes
+                    );
+                }
+                Err(err) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "sync error: {}", err);
+                }
+            }
+        }
+        "panel" => {
+            if rest.is_empty() {
+                let cur = ui::panel::current_mode();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Active Panel Mode: {} ({}) | Config: {}",
+                    cur.as_cfg_str(),
+                    cur.label_tr(),
+                    ui::panel::DESKTOP_CFG_PATH
+                );
+                sink.set_color(text_primary);
+                let _ = writeln!(SinkWriter(sink), "Usage: panel <top | bottom | both>");
+            } else if let Some(mode) = ui::panel::PanelMode::from_name(rest) {
+                ui::request_panel_mode(mode);
                 sink.set_color(ok_green);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Disk cache flushed (read={}s, written={}s, flushes={})",
-                    io.sectors_read, io.sectors_written, io.flushes
+                    "Panel layout -> '{}' ({})",
+                    mode.as_cfg_str(),
+                    mode.label_tr()
+                );
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Unknown panel mode '{}'. Choose: top (ust), bottom (alt), both (ikisi)",
+                    rest
                 );
             }
-            Err(err) => {
+        }
+        "open" => {
+            if rest.is_empty() {
                 sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "sync error: {}", err);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: open <terminal | files | monitor | settings>"
+                );
+                return None;
             }
-        },
+            if let Some(kind) = ui::lifecycle::BuiltinAppKind::from_name(rest) {
+                ui::request_spawn_app(kind);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Opening window: {:?}", kind);
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Unknown desktop app '{}'. Try: terminal, files, monitor, settings",
+                    rest
+                );
+            }
+        }
+        "theme" | "tema" => {
+            if rest.is_empty() {
+                let cur = ui::theme::current_theme_mode();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Active Theme: {} ({}) | Usage: theme <dark | light | toggle>",
+                    cur.as_cfg_str(),
+                    cur.label_tr()
+                );
+            } else if rest.eq_ignore_ascii_case("toggle") {
+                let next = ui::theme::current_theme_mode().toggle();
+                ui::request_theme_mode(next);
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Theme switched -> '{}' ({})",
+                    next.as_cfg_str(),
+                    next.label_tr()
+                );
+            } else if let Some(tmode) = ui::theme::ThemeMode::from_name(rest) {
+                ui::request_theme_mode(tmode);
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Theme switched -> '{}' ({})",
+                    tmode.as_cfg_str(),
+                    tmode.label_tr()
+                );
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Unknown theme '{}'. Choose: dark (koyu), light (aydinlik), toggle",
+                    rest
+                );
+            }
+        }
+        "start" | "menu" => {
+            ui::request_toggle_start_menu();
+            sink.set_color(ok_green);
+            let _ = writeln!(SinkWriter(sink), "Toggled Artan Start Menu.");
+        }
+        "anim" => {
+            if rest.is_empty() || rest.eq_ignore_ascii_case("status") {
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Animation Engine: enabled={}, speed={}% (Curves: SpringOut, CubicOut, CubicIn, SmoothStep)",
+                    ui::animation::is_enabled(),
+                    ui::animation::speed_percent()
+                );
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: anim <on | off | slow | normal | fast>"
+                );
+            } else if rest.eq_ignore_ascii_case("on") {
+                ui::animation::set_enabled(true);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Animations enabled.");
+            } else if rest.eq_ignore_ascii_case("off") {
+                ui::animation::set_enabled(false);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Animations disabled (instant snap).");
+            } else if rest.eq_ignore_ascii_case("slow") {
+                ui::animation::set_enabled(true);
+                ui::animation::set_speed_percent(55);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Animation speed -> 55% (cinematic slow-motion).");
+            } else if rest.eq_ignore_ascii_case("normal") {
+                ui::animation::set_enabled(true);
+                ui::animation::set_speed_percent(100);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Animation speed -> 100% (default).");
+            } else if rest.eq_ignore_ascii_case("fast") {
+                ui::animation::set_enabled(true);
+                ui::animation::set_speed_percent(175);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Animation speed -> 175% (snappy).");
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Unknown anim option '{}'. Try: on, off, slow, normal, fast",
+                    rest
+                );
+            }
+        }
+        "shutdown" | "poweroff" | "kapat" => {
+            sink.set_color(warn_amber);
+            let _ = writeln!(SinkWriter(sink), "Syncing disk and powering off Artan OS...");
+            ui::request_save_all_states();
+            arch::power::shutdown();
+        }
+        "reboot" | "yenidenbaslat" => {
+            sink.set_color(warn_amber);
+            let _ = writeln!(SinkWriter(sink), "Syncing disk and rebooting Artan OS...");
+            ui::request_save_all_states();
+            arch::power::reboot();
+        }
+        "wm" | "windows" => {
+            let snap = ui::window_snapshot_lines();
+            let focus = ui::focus_summary();
+            sink.set_color(dir_cyan);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Open Windows ({} active, panel={}, focus={}):",
+                snap.len(),
+                ui::panel::current_mode().as_cfg_str(),
+                focus
+            );
+            sink.set_color(text_primary);
+            for line in &snap {
+                let _ = writeln!(SinkWriter(sink), "{}", line);
+                serial_println!("[WM] {}", line);
+            }
+        }
         "disk" => {
             sink.set_color(text_primary);
             let io = ahci::io_stats();
@@ -493,14 +707,26 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
             );
         }
         "ring3" => match task::user::spawn_demo_user_process("user-demo") {
-            Ok(pid) => wait_foreground_process(pid, sink),
+            Ok(pid) => {
+                if blocking_fg {
+                    wait_foreground_process(pid, sink);
+                } else {
+                    return Some(pid);
+                }
+            }
             Err(err) => {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Failed to spawn Ring 3 process: {}", err);
             }
         },
         "ring3fault" => match task::user::spawn_fault_user_process("user-gp-test") {
-            Ok(pid) => wait_foreground_process(pid, sink),
+            Ok(pid) => {
+                if blocking_fg {
+                    wait_foreground_process(pid, sink);
+                } else {
+                    return Some(pid);
+                }
+            }
             Err(err) => {
                 sink.set_color(warn_amber);
                 let _ = writeln!(
@@ -571,23 +797,298 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
                 after.used_bytes
             );
         }
+        "date" | "clock" | "time" => {
+            let local = rtc::now_local();
+            let hw_utc = rtc::read_hardware_utc();
+            let (up_s, up_t) = timer::uptime_parts();
+            let sign = if local.tz_offset_mins >= 0 { '+' } else { '-' };
+            let abs_m = local.tz_offset_mins.abs();
+
+            sink.set_color(ok_green);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Local   : {}, {:04}-{:02}-{:02} {:02}:{:02}:{:02} (UTC{}{:02}:{:02})",
+                rtc::weekday_name_tr(local.weekday),
+                local.year,
+                local.month,
+                local.day,
+                local.hour,
+                local.minute,
+                local.second,
+                sign,
+                abs_m / 60,
+                abs_m % 60
+            );
+            sink.set_color(text_primary);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "CMOS UTC: {:04}-{:02}-{:02} {:02}:{:02}:{:02}Z | Uptime: {}.{}s",
+                hw_utc.year,
+                hw_utc.month,
+                hw_utc.day,
+                hw_utc.hour,
+                hw_utc.minute,
+                hw_utc.second,
+                up_s,
+                up_t
+            );
+            serial_println!(
+                "[DATE] Local={:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC{}{:02}:{:02} | CMOS={:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
+                local.year,
+                local.month,
+                local.day,
+                local.hour,
+                local.minute,
+                local.second,
+                sign,
+                abs_m / 60,
+                abs_m % 60,
+                hw_utc.year,
+                hw_utc.month,
+                hw_utc.day,
+                hw_utc.hour,
+                hw_utc.minute,
+                hw_utc.second
+            );
+        }
+        "tz" => {
+            if rest.is_empty() {
+                let mins = rtc::timezone_offset_mins();
+                let sign = if mins >= 0 { '+' } else { '-' };
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Active timezone: UTC{}{:02}:{:02} ({} mins). Usage: tz +3 | tz 0 | tz -5 | tz +5:30",
+                    sign,
+                    mins.abs() / 60,
+                    mins.abs() % 60,
+                    mins
+                );
+                return None;
+            }
+            match parse_tz_spec(rest) {
+                Some(mins) => {
+                    rtc::set_timezone_offset_mins(mins);
+                    let cfg = format!("tz_offset_mins={}\n", rtc::timezone_offset_mins());
+                    let persisted = fs::write_file("/Data/System/clock.cfg", cfg.as_bytes()).is_ok();
+                    let sign = if mins >= 0 { '+' } else { '-' };
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Timezone set to UTC{}{:02}:{:02} (persisted={})",
+                        sign,
+                        mins.abs() / 60,
+                        mins.abs() % 60,
+                        persisted
+                    );
+                    serial_println!("[TZ] offset_mins={} persisted={}", mins, persisted);
+                }
+                None => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Invalid offset '{}'. Examples: tz +3, tz 0, tz -5", rest);
+                }
+            }
+        }
+        "stat" => {
+            if rest.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: stat <path>");
+                return None;
+            }
+            let target = resolve_path(rest);
+            let stamp_str = match fs::modified_timestamp(&target) {
+                Some((yr, mo, da, hr, mi, sc)) => {
+                    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", yr, mo, da, hr, mi, sc)
+                }
+                None => String::from("(in-memory / RamFS)"),
+            };
+            if fs::dir_exists(&target) {
+                sink.set_color(dir_cyan);
+                let _ = writeln!(SinkWriter(sink), "Directory: {} | Modified: {}", target, stamp_str);
+                serial_println!("[STAT] DIR {} mtime={}", target, stamp_str);
+            } else {
+                match fs::read_file(&target) {
+                    Ok(bytes) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "File: {} | Size: {} B | Modified: {}",
+                            target,
+                            bytes.len(),
+                            stamp_str
+                        );
+                        serial_println!(
+                            "[STAT] FILE {} size={} mtime={}",
+                            target,
+                            bytes.len(),
+                            stamp_str
+                        );
+                    }
+                    Err(err) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "stat error ({}): {}", target, err);
+                    }
+                }
+            }
+        }
         "uptime" => {
             let (secs, tenths) = timer::uptime_parts();
             sink.set_color(text_primary);
             let _ = writeln!(
                 SinkWriter(sink),
-                "Uptime: {}.{}s ({} ticks @ 100 Hz, {} keyboard IRQs)",
+                "Uptime: {}.{}s ({} ticks @ 100 Hz, {} kbd IRQs, {} mouse pkts)",
                 secs,
                 tenths,
                 timer::ticks(),
-                keyboard::irq_count()
+                keyboard::irq_count(),
+                mouse::packet_count()
             );
+        }
+        "imginfo" => {
+            if rest.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: imginfo </System/ui/Images/logo.png>");
+                return None;
+            }
+            let target = resolve_path(rest);
+            let t0 = timer::ticks();
+            match ui::image::ImageBuffer::load_from_vfs_fit(&target, 320, 180) {
+                Ok(img) => {
+                    let dt_ms = timer::ticks().saturating_sub(t0) * 10;
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "{}: {} {}x{} (alpha={}, decoded in {}ms)",
+                        target,
+                        img.format.as_str(),
+                        img.orig_width,
+                        img.orig_height,
+                        img.has_alpha,
+                        dt_ms
+                    );
+                    serial_println!(
+                        "[IMGINFO] {} -> {} {}x{} alpha={} ({}ms)",
+                        target,
+                        img.format.as_str(),
+                        img.orig_width,
+                        img.orig_height,
+                        img.has_alpha,
+                        dt_ms
+                    );
+                }
+                Err(err) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "imginfo error ({}): {}", target, err);
+                    serial_println!("[IMGINFO] ERROR {}: {}", target, err);
+                }
+            }
+        }
+        "fx" => {
+            if rest.is_empty() {
+                let c = ui::effects::config();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Vitre FX: blur={}px | alpha={} | panel={} | shadow={}px | radius={}px",
+                    c.blur_radius, c.window_alpha, c.panel_alpha, c.shadow_spread, c.corner_radius
+                );
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Set: fx blur <0..16> | fx alpha <96..255> | fx shadow <0..16> | fx wp [path]"
+                );
+                return None;
+            }
+            let (sub, val_str) = match rest.find(' ') {
+                Some(idx) => (&rest[..idx], rest[idx + 1..].trim()),
+                None => (rest, ""),
+            };
+            match sub {
+                "blur" => match val_str.parse::<u8>() {
+                    Ok(v) => {
+                        ui::effects::set_blur_radius(v);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Frosted blur radius -> {}px", v.min(16));
+                    }
+                    Err(_) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: fx blur <0..16>");
+                    }
+                },
+                "alpha" => match val_str.parse::<u8>() {
+                    Ok(v) => {
+                        ui::effects::set_window_alpha(v);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Window translucency alpha -> {}",
+                            v.clamp(96, 255)
+                        );
+                    }
+                    Err(_) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: fx alpha <96..255>");
+                    }
+                },
+                "shadow" => match val_str.parse::<u8>() {
+                    Ok(v) => {
+                        ui::effects::set_shadow_spread(v);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Ambient shadow spread -> {}px", v.min(16));
+                    }
+                    Err(_) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: fx shadow <0..16>");
+                    }
+                },
+                "radius" => match val_str.parse::<u8>() {
+                    Ok(v) => {
+                        ui::effects::set_corner_radius(v);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Window corner radius -> {}px", v.min(16));
+                    }
+                    Err(_) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: fx radius <0..16>");
+                    }
+                },
+                "wp" => {
+                    if val_str.eq_ignore_ascii_case("default") {
+                        ui::request_wallpaper_change(None);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Restored procedural Vitre backdrop.");
+                    } else {
+                        let wp = if val_str.is_empty() {
+                            String::from("/System/ui/Wallpapers/wallpaper_06.jpg")
+                        } else {
+                            resolve_path(val_str)
+                        };
+                        if fs::read_file(&wp).is_ok() {
+                            ui::request_wallpaper_change(Some(&wp));
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Loading wallpaper '{}'...", wp);
+                        } else {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Wallpaper file not found: {}", wp);
+                        }
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Unknown fx option '{}'. Try: blur, alpha, shadow, radius, wp",
+                        sub
+                    );
+                }
+            }
         }
         "clear" => {
             sink.clear();
         }
         other => {
-            if !launch_elf_command(other, rest, sink) {
+            let (found, pid) = launch_elf_internal(other, rest, sink, blocking_fg);
+            if !found {
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
@@ -595,6 +1096,44 @@ pub fn execute_command(line: &str, sink: &mut dyn ShellSink) {
                     other
                 );
             }
+            return pid;
         }
+    }
+    None
+}
+
+/// Parses timezone strings like `"+3"`, `"-5"`, `"0"`, `"+5:30"`, or `"-03:30"` into minutes.
+fn parse_tz_spec(spec: &str) -> Option<i16> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (sign, rest) = if let Some(r) = s.strip_prefix('+') {
+        (1i16, r)
+    } else if let Some(r) = s.strip_prefix('-') {
+        (-1i16, r)
+    } else {
+        (1i16, s)
+    };
+
+    let (hrs, mins) = if let Some(colon) = rest.find(':') {
+        let h = rest[..colon].parse::<i16>().ok()?;
+        let m = rest[colon + 1..].parse::<i16>().ok()?;
+        if !(0..60).contains(&m) {
+            return None;
+        }
+        (h, m)
+    } else {
+        (rest.parse::<i16>().ok()?, 0i16)
+    };
+
+    if !(0..=14).contains(&hrs) {
+        return None;
+    }
+    let total = sign * (hrs * 60 + mins);
+    if (-720..=840).contains(&total) {
+        Some(total)
+    } else {
+        None
     }
 }

@@ -141,6 +141,30 @@ impl BootInfo {
     }
 }
 
+/// Wall-clock calendar timestamp shared across kernel (`Ring 0`) and user space (`Ring 3`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtcDateTime {
+    /// Full 4-digit Gregorian year (e.g. `2026`).
+    pub year: u16,
+    /// Month of year (`1..=12`).
+    pub month: u8,
+    /// Day of month (`1..=31`).
+    pub day: u8,
+    /// Hour in 24-hour format (`0..=23`).
+    pub hour: u8,
+    /// Minute (`0..=59`).
+    pub minute: u8,
+    /// Second (`0..=59`).
+    pub second: u8,
+    /// ISO-8601 day of week (`1` = Monday .. `7` = Sunday).
+    pub weekday: u8,
+    /// Active timezone offset east of UTC in minutes (e.g. `+180` for `UTC+03:00`).
+    pub tz_offset_mins: i16,
+    /// Explicit alignment padding keeping `sizeof(RtcDateTime) == 12`.
+    pub _pad: u16,
+}
+
 /// System call numbers shared between `artan-kernel` (`Ring 0`) and `libartan` (`Ring 3`).
 pub mod syscall {
     /// Write UTF-8 text to console (`rdi=buf_ptr`, `rsi=len`) -> bytes written.
@@ -165,6 +189,8 @@ pub mod syscall {
     pub const SYS_REMOVE: u64 = 10;
     /// Flush persistent storage caches to disk -> `0` on success.
     pub const SYS_SYNC: u64 = 11;
+    /// Read local wall-clock `RtcDateTime` (`rdi=out_ptr`) -> `0` on success.
+    pub const SYS_GET_DATETIME: u64 = 12;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).

@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::drivers::ahci;
+use crate::drivers::{ahci, rtc};
 use crate::serial_println;
 
 /// Node classification inside VFS directory listings.
@@ -144,13 +144,38 @@ pub fn init() -> FsInitReport {
 
     let fat_writable = fat::is_writable_mounted();
 
-    // Persist live boot diagnostics into `/System/Logs/boot.log`.
+    // Restore persisted timezone configuration (`/Data/System/clock.cfg`) if present on disk.
+    if let Ok(cfg_bytes) = read_file("/Data/System/clock.cfg") {
+        if let Ok(cfg_txt) = core::str::from_utf8(&cfg_bytes) {
+            for line in cfg_txt.lines() {
+                if let Some(val) = line.strip_prefix("tz_offset_mins=") {
+                    if let Ok(mins) = val.trim().parse::<i16>() {
+                        rtc::set_timezone_offset_mins(mins);
+                    }
+                }
+            }
+        }
+    }
+
+    // Persist live boot diagnostics (stamped with real CMOS/RTC local timestamp) into `/System/Logs/boot.log`.
+    let now = rtc::now_local();
     let disk_desc = ahci::disk_info()
         .map(|d| format!("{} ({} MiB)", d.model, (d.total_sectors * 512) / (1024 * 1024)))
         .unwrap_or_else(|| String::from("None"));
     let boot_log = format!(
-        "Artan OS Kernel Boot Log\nRoot Layout : /Boot, /Artan, /Data, /System\nSATA Device : {}\nFAT Volume  : {} ({}, writable={})\nStatus      : OK\n",
-        disk_desc, fat_label, fat_kind_str, fat_writable
+        "Artan OS Kernel Boot Log\nBoot Time   : {:04}-{:02}-{:02} {:02}:{:02}:{:02} (UTC{:+03}:{:02})\nRoot Layout : /Boot, /Artan, /Data, /System\nSATA Device : {}\nFAT Volume  : {} ({}, writable={})\nStatus      : OK\n",
+        now.year,
+        now.month,
+        now.day,
+        now.hour,
+        now.minute,
+        now.second,
+        now.tz_offset_mins / 60,
+        now.tz_offset_mins.abs() % 60,
+        disk_desc,
+        fat_label,
+        fat_kind_str,
+        fat_writable
     );
     let _ = write_file("/System/Logs/boot.log", boot_log.as_bytes());
 
@@ -320,4 +345,13 @@ pub fn remove(path: &str) -> Result<(), &'static str> {
 /// Explicitly flushes any pending SATA disk cache writes to persistent media.
 pub fn sync() -> Result<(), &'static str> {
     fat::sync()
+}
+
+/// Returns the FAT last-modified `(year, month, day, hour, minute, second)` of `path` if backed by disk.
+pub fn modified_timestamp(path: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    let rel = trim_root(path);
+    if rel.is_empty() || is_ephemeral_temp(rel) {
+        return None;
+    }
+    fat::modified_timestamp(rel)
 }

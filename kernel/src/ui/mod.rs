@@ -1,75 +1,311 @@
 //! # Artan Vitre Graphical User Interface Subsystem (`kernel/src/ui/mod.rs`)
 //!
 //! Drives the main interrupt-driven (`sti; hlt`) event loop of the Artan Vitre
-//! Desktop Environment, coordinating PS/2 mouse packets, PS/2 keyboard input,
-//! asynchronous Ring 3 / background task output, zombie reclamation, and
-//! tear-free double-buffered composition onto the UEFI GOP framebuffer.
+//! Desktop Environment (Phase 7C) with:
+//! - Persistent `DesktopConfig` (Light/Dark theme, 3-mode panels, and VFS wallpapers),
+//! - Frosted-glass Artan Start Menu + Wallpaper & Appearance Manager,
+//! - Dynamic 3-control, 8-way resizable `WindowManager` + `DesktopApp` lifecycle,
+//! - Fast `O(1)` cursor sprite restoration (`scene_cache`) & scanline diff blitter (`present_diff`).
 
+pub mod animation;
+pub mod apps;
 pub mod compositor;
 pub mod desktop;
+pub mod effects;
+pub mod image;
+pub mod lifecycle;
+pub mod panel;
+pub mod start_menu;
+pub mod surface;
+pub mod theme;
+pub mod window;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use artan_shared::FramebufferInfo;
 
 use crate::arch;
 use crate::drivers::{keyboard, mouse, timer};
 use crate::serial_println;
+use crate::sync::IrqSpinLock;
 use crate::task;
 use crate::ui::compositor::Compositor;
 use crate::ui::desktop::VitreDesktop;
+use crate::ui::lifecycle::BuiltinAppKind;
+use crate::ui::panel::PanelMode;
+use crate::ui::surface::FocusTarget;
+use crate::ui::theme::ThemeMode;
+use crate::ui::window::WindowDiagnostic;
+
+/// Pending wallpaper path requested from shell (`Some("")` resets procedural Vitre backdrop).
+static PENDING_WALLPAPER: IrqSpinLock<Option<String>> = IrqSpinLock::new(None);
+
+/// Pending panel layout switch requested from shell (`panel top|bottom|both`).
+static PENDING_PANEL_MODE: IrqSpinLock<Option<PanelMode>> = IrqSpinLock::new(None);
+
+/// Pending Light/Dark theme switch requested from shell (`theme light|dark|toggle`).
+static PENDING_THEME_MODE: IrqSpinLock<Option<ThemeMode>> = IrqSpinLock::new(None);
+
+/// Pending Start Menu toggle requested from shell (`start`).
+static PENDING_START_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Pending built-in app window spawn requests from shell (`open terminal|files|monitor|settings`).
+static PENDING_APP_SPAWNS: IrqSpinLock<Vec<BuiltinAppKind>> = IrqSpinLock::new(Vec::new());
+
+/// Flag set by shell `sync` to run `onSaveState` on all open desktop windows.
+static PENDING_SAVE_STATES: AtomicBool = AtomicBool::new(false);
+
+/// Latest formatted window-manager diagnostic lines for shell `wm` / `windows` inspection.
+static WINDOW_SNAPSHOT: IrqSpinLock<Vec<String>> = IrqSpinLock::new(Vec::new());
+
+/// Latest active focus target summary (`"Desktop"` or `"Window#N"`).
+static FOCUS_SUMMARY: IrqSpinLock<String> = IrqSpinLock::new(String::new());
+
+/// Schedules a live & persistent desktop wallpaper update (`None` = procedural Vitre, `Some(path)` = VFS image).
+pub fn request_wallpaper_change(path: Option<&str>) {
+    let mut slot = PENDING_WALLPAPER.lock();
+    *slot = Some(match path {
+        Some(p) => String::from(p),
+        None => String::new(),
+    });
+}
+
+/// Schedules a live & persistent panel layout switch (`TopOnly`, `BottomOnly`, `TopAndBottom`).
+pub fn request_panel_mode(mode: PanelMode) {
+    *PENDING_PANEL_MODE.lock() = Some(mode);
+}
+
+/// Schedules a live & persistent system theme switch (`ThemeMode::Dark` vs `ThemeMode::Light`).
+pub fn request_theme_mode(mode: ThemeMode) {
+    *PENDING_THEME_MODE.lock() = Some(mode);
+}
+
+/// Schedules toggling the Artan Start Menu overlay.
+pub fn request_toggle_start_menu() {
+    PENDING_START_TOGGLE.store(true, Ordering::Relaxed);
+}
+
+/// Schedules spawning a new window hosting `kind` (`open <app>`).
+pub fn request_spawn_app(kind: BuiltinAppKind) {
+    PENDING_APP_SPAWNS.lock().push(kind);
+}
+
+/// Requests invoking `onSaveState` across all open windows on the next UI tick.
+pub fn request_save_all_states() {
+    PENDING_SAVE_STATES.store(true, Ordering::Relaxed);
+}
+
+/// Returns a formatted snapshot of all currently open windows for the `wm` / `windows` shell command.
+pub fn window_snapshot_lines() -> Vec<String> {
+    WINDOW_SNAPSHOT.lock().clone()
+}
+
+/// Returns a short description of the currently focused surface (`"Desktop"` vs `"Window#1"`).
+pub fn focus_summary() -> String {
+    let s = FOCUS_SUMMARY.lock().clone();
+    if s.is_empty() {
+        String::from("Desktop")
+    } else {
+        s
+    }
+}
+
+fn publish_window_snapshot(diags: &[WindowDiagnostic], focus: FocusTarget) {
+    let mut lines = Vec::with_capacity(diags.len());
+    for d in diags {
+        lines.push(format!(
+            "  #{:<2} {:<15} ({:>4},{:>3} {:>3}x{:<3}) {:<9} {}",
+            d.id,
+            d.title,
+            d.rect.x,
+            d.rect.y,
+            d.rect.w,
+            d.rect.h,
+            d.win_state.as_str(),
+            d.app_state.as_str()
+        ));
+    }
+    *WINDOW_SNAPSHOT.lock() = lines;
+    *FOCUS_SUMMARY.lock() = match focus {
+        FocusTarget::Desktop => String::from("Desktop"),
+        FocusTarget::Window(id) => format!("Window#{}", id),
+    };
+}
+
+fn apply_shell_ui_requests(desktop: &mut VitreDesktop, comp: &mut Compositor) -> bool {
+    let mut dirty = false;
+
+    if let Some(req) = PENDING_WALLPAPER.lock().take() {
+        if req.is_empty() {
+            desktop.set_wallpaper(None);
+        } else {
+            desktop.set_wallpaper(Some(req));
+        }
+        dirty = true;
+    }
+
+    if let Some(tmode) = PENDING_THEME_MODE.lock().take() {
+        desktop.set_theme_mode(tmode, comp.has_custom_wallpaper());
+        dirty = true;
+    }
+
+    if let Some(pmode) = PENDING_PANEL_MODE.lock().take() {
+        desktop.set_panel_mode(pmode);
+        dirty = true;
+    }
+
+    if PENDING_START_TOGGLE.swap(false, Ordering::Relaxed) {
+        desktop.toggle_start_menu();
+        dirty = true;
+    }
+
+    let spawns: Vec<BuiltinAppKind> = {
+        let mut q = PENDING_APP_SPAWNS.lock();
+        if q.is_empty() {
+            Vec::new()
+        } else {
+            core::mem::take(&mut *q)
+        }
+    };
+    for kind in spawns {
+        desktop.spawn_builtin(kind);
+        dirty = true;
+    }
+
+    if PENDING_SAVE_STATES.swap(false, Ordering::Relaxed) {
+        desktop.save_all_states();
+    }
+
+    if desktop.sync_compositor(comp) {
+        dirty = true;
+    }
+
+    dirty
+}
 
 /// Launches the Artan Vitre graphical desktop environment and enters the main UI loop.
 pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
     mouse::set_bounds(fb_info.width, fb_info.height);
 
-    let mut comp = Compositor::new(fb_info);
-    let mut desktop = VitreDesktop::new(comp.width(), comp.height());
+    let mut desktop = VitreDesktop::new(fb_info.width as i32, fb_info.height as i32);
+    let mut comp = Compositor::new(fb_info, desktop.theme_mode());
+    let _ = desktop.sync_compositor(&mut comp);
+    publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
 
     // Render initial desktop frame immediately prior to enabling interrupts.
     let initial_mouse = mouse::state();
-    desktop.render(&mut comp, initial_mouse, timer::ticks());
-    comp.present_all();
+    let initial_shape = desktop.cursor_shape_at(initial_mouse.x, initial_mouse.y);
+    desktop.render_scene(&mut comp, timer::ticks());
+    comp.commit_scene_and_draw_cursor(initial_mouse.x, initial_mouse.y, initial_shape);
+    comp.present_diff();
+
+    let mut prev_cx = initial_mouse.x;
+    let mut prev_cy = initial_mouse.y;
+    let mut prev_shape = initial_shape;
 
     arch::enable_interrupts();
     serial_println!(
-        "[UI] Artan Vitre Desktop active ({}x{}, double-buffered, PS/2 mouse ready).",
+        "[UI] Artan Vitre Desktop active ({}x{}, StartMenu + DualTheme + Persistent WP).",
         fb_info.width,
         fb_info.height
     );
 
     let mut last_periodic_tick = 0u64;
+    let mut last_scene_tick = 0u64;
+    let mut deferred_drag_dirty = false;
 
     loop {
         task::reap_zombies();
-        let mut dirty = false;
+        let mut scene_dirty = false;
+        let mut cursor_moved = false;
+        let now_ticks = timer::ticks();
 
-        // 1. Drain asynchronous output from Ring 3 ELF64 apps and Ring 0 workers.
+        // 1. Apply pending shell / UI requests and compositor wallpaper syncs.
+        if apply_shell_ui_requests(&mut desktop, &mut comp) {
+            scene_dirty = true;
+        }
+
+        // 2. Drain asynchronous output from Ring 3 ELF64 apps and Ring 0 workers.
         if let Some(msg) = task::take_console_output() {
             desktop.push_async_output(&msg);
-            dirty = true;
+            scene_dirty = true;
         }
 
-        // 2. Process all queued PS/2 keyboard events.
+        // 3. Process all queued PS/2 keyboard events.
         while let Some(ch) = keyboard::pop_char() {
-            desktop.handle_key(ch);
-            dirty = true;
+            if desktop.handle_key(ch) {
+                scene_dirty = true;
+            }
+            if ch == '\n' {
+                if apply_shell_ui_requests(&mut desktop, &mut comp) {
+                    scene_dirty = true;
+                }
+                publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
+            }
         }
 
-        // 3. Process all queued PS/2 mouse motion, dragging, and button events in exact order.
+        // 4. Process all queued PS/2 mouse motion, Start Menu clicks, resizing, and desktop focus.
+        let mut mouse_scene_dirty = false;
         while let Some(mstate) = mouse::pop_event() {
-            desktop.handle_mouse(mstate, comp.width(), comp.height());
-            dirty = true;
+            if desktop.handle_mouse(mstate, now_ticks) {
+                mouse_scene_dirty = true;
+            }
+            cursor_moved = true;
         }
 
-        // 4. Refresh live gauges & blinking cursor every 10 ticks (100 ms).
-        let now_ticks = timer::ticks();
+        if desktop.sync_compositor(&mut comp) {
+            mouse_scene_dirty = true;
+        }
+
+        if mouse_scene_dirty {
+            publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
+            if desktop.is_dragging() && now_ticks.saturating_sub(last_scene_tick) < 2 {
+                deferred_drag_dirty = true;
+            } else {
+                scene_dirty = true;
+                deferred_drag_dirty = false;
+            }
+        }
+        if deferred_drag_dirty && now_ticks.saturating_sub(last_scene_tick) >= 2 {
+            scene_dirty = true;
+            deferred_drag_dirty = false;
+        }
+
+        // 5. Advance smooth 50 FPS (`20 ms`) animations while active; otherwise refresh clock at `100 ms`.
+        if desktop.has_active_animations(now_ticks) && now_ticks.saturating_sub(last_scene_tick) >= 2
+        {
+            scene_dirty = true;
+        }
+
         if now_ticks.saturating_sub(last_periodic_tick) >= 10 {
             last_periodic_tick = now_ticks;
-            dirty = true;
+            let _ = desktop.handle_tick(now_ticks);
+            scene_dirty = true;
         }
 
-        if dirty {
-            desktop.render(&mut comp, mouse::state(), now_ticks);
-            comp.present_all();
+        if scene_dirty {
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            desktop.render_scene(&mut comp, now_ticks);
+            comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+            comp.present_diff();
+            prev_cx = cur.x;
+            prev_cy = cur.y;
+            prev_shape = cur_shape;
+            last_scene_tick = now_ticks;
+        } else if cursor_moved {
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            if cur.x != prev_cx || cur.y != prev_cy || cur_shape != prev_shape {
+                comp.move_cursor_fast(prev_cx, prev_cy, prev_shape, cur.x, cur.y, cur_shape);
+                comp.present_diff();
+                prev_cx = cur.x;
+                prev_cy = cur.y;
+                prev_shape = cur_shape;
+            }
         }
 
         arch::enable_interrupts_and_halt();

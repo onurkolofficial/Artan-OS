@@ -5,6 +5,7 @@
 
 pub mod gdt;
 pub mod idt;
+pub mod power;
 pub mod syscall;
 
 use crate::serial_println;

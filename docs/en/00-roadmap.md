@@ -57,3 +57,26 @@ This document outlines the phased, sequential plan for building **Artan OS** com
 - AHCI SATA `WRITE DMA EXT` (`0x35`) / `WRITE DMA` (`0xCA`) and `FLUSH CACHE` (`0xEA` / `0xE7`) hardware block writes.
 - Writable `FAT16`/`FAT32` driver with mirrored FAT updates, VFAT `LFN` creation, copy-on-write `write_file`, `create_dir`, and `remove`.
 - Persistent `64 MiB` MBR + FAT16 raw disk image (`build/artan-disk.img`), `SYS_MKDIR` / `SYS_REMOVE` / `SYS_SYNC` syscalls, Ring 3 `/Artan/Apps/note.elf`, and `assets/` -> `/System/ui/{Images,Wallpapers}` staging.
+
+### Phase 7A — Image Decoder (PNG/JPEG) & Vitre Effects Engine (Completed)
+- Zero-dependency `#![no_std]` **PNG** (Zlib/DEFLATE + 5 scanline filters + RGBA8888 alpha) and **JPEG** (Baseline `SOF0` + Progressive `SOF2` DCT, `4:2:0`/`4:4:4`) decoders with area-averaged smooth scaling (`scale_smooth`).
+- **Artan Vitre Effects Engine (`effects.rs`):** O(1) sliding-window separable frosted-glass backdrop blur, alpha blending, multi-layer soft ambient drop shadows, rounded corners, and specular glass border profiles.
+- Live `artan-icon.png` top-bar badge, live PNG/JPEG thumbnail preview inside **File Explorer**, and `imginfo` / `fx` shell commands.
+
+### Phase 7B — Real-Time Clock (CMOS / RTC) & Desktop Architecture (Completed)
+- `x86_64` CMOS/RTC hardware clock driver (BCD/Binary decoding, century & timezone offset support).
+- Live date/time display on active panels and real FAT creation/modification timestamps on persistent disk writes.
+- **Modular Vitre Desktop Architecture:** 3-mode persistent `PanelManager` (`TopOnly`, `BottomOnly`, `TopAndBottom`), dynamic `WindowManager` with 3 controls (`—`, `□`, `×`) + 8-way edge/corner resizing, and formal `onCreate -> onStart -> onResume <-> onPause -> onSaveState -> onClose` `DesktopApp` lifecycle.
+
+### Phase 7C — Artan Start Menu, Wallpaper Manager & Light/Dark Themes (Completed)
+- Panel-aware frosted-glass **Artan Start Menu** (`logo.png` header, app launchers, quick theme toggle, and hardware **Reboot / ACPI Shutdown** power controls).
+- Live system-wide **Light Theme (`Vitre Light`)** and **Dark Theme (`Vitre Dark`)** switching.
+- Interactive **Wallpaper & Appearance** app previewing and applying `/System/ui/Wallpapers/wallpaper_01..09.jpg` and persisting theme, panel, and wallpaper choices across cold reboots in `/Data/System/desktop.cfg` & `/System/ui/Themes/vitre.cfg`.
+
+### Phase 7D — System Animation Engine & Bicubic Wallpaper Pipeline (Completed)
+- `100 Hz` timer-synchronized `Q16` fixed-point tweening engine with 6 easing curves (`Linear`, `SmoothStep`, `CubicOut`, `CubicIn`, `QuartOut`, `SpringOut`) and live `anim` shell control.
+- Smooth window open spring bloom, close dissolve, fly-to-pill minimize/unminimize, maximize/panel reflow glides, focus gradient cross-fades, and Start Menu slide/fade animations.
+- Ortho-normalized JPEG `IDCT`, JFIF `4:2:0` bilinear chroma interpolation, and single-pass 2-stage separable **Catmull-Rom Bicubic** (`load_from_vfs_cover`) wallpaper resampling.
+
+### Phase 7E — ArtanUI Component Toolkit (Planned)
+- Reusable native **ArtanUI** widget hierarchy and hit-testing/focus dispatch: `Button`, `TextBox`, `CheckBox` / `SelectBox`, `Slider`, `ProgressBar`, `Tabs`, and `ListView`.

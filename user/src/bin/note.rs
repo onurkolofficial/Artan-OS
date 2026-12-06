@@ -1,19 +1,21 @@
 //! # Artan OS Persistent User Notes Utility (`/Artan/Apps/note.elf`)
 //!
 //! Ring 3 user-space application demonstrating persistent disk storage across
-//! reboots under `/Artan/Users/notes.txt` using `SYS_READ_FILE`, `SYS_WRITE_FILE`,
-//! `SYS_REMOVE`, and `SYS_SYNC`.
+//! reboots under `/Artan/Users/notes.txt` using `SYS_GET_DATETIME`, `SYS_READ_FILE`,
+//! `SYS_WRITE_FILE`, `SYS_REMOVE`, and `SYS_SYNC`.
 //!
 //! Usage:
 //! - `note`         — Displays all saved notes from `/Artan/Users/notes.txt`.
-//! - `note <text>`  — Appends a timestamped note and flushes it to SATA disk.
+//! - `note <text>`  — Appends a real-time calendar-stamped note and flushes to SATA disk.
 //! - `note clear`   — Deletes `/Artan/Users/notes.txt` from disk.
 
 #![no_std]
 #![no_main]
 
 use core::fmt::Write;
-use libartan::{entry_point, getpid, print, println, read_file, remove, sync, uptime_ms, write_file};
+use libartan::{
+    datetime, entry_point, getpid, print, println, read_file, remove, sync, uptime_ms, write_file,
+};
 
 const NOTES_PATH: &str = "/Artan/Users/notes.txt";
 
@@ -81,7 +83,15 @@ fn main(args: &str) -> i32 {
 
     let existing_len = read_file(NOTES_PATH, &mut file_buf).unwrap_or(0).min(3800);
     let mut writer = StackBuf::new(&mut file_buf, existing_len);
-    let _ = writeln!(writer, "[{}ms] {}", uptime_ms(), trimmed);
+    if let Some(dt) = datetime() {
+        let _ = writeln!(
+            writer,
+            "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}] {}",
+            dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, trimmed
+        );
+    } else {
+        let _ = writeln!(writer, "[{}ms] {}", uptime_ms(), trimmed);
+    }
     let final_len = writer.len;
 
     match write_file(NOTES_PATH, &file_buf[..final_len]) {

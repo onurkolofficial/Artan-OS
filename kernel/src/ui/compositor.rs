@@ -4,20 +4,23 @@
 //! before blitting scanlines to the hardware GOP linear framebuffer, eliminating
 //! screen tearing and flicker during window dragging and live updates.
 //!
-//! Supports:
-//! - Pre-rendered Vitre gradient & subtle grid wallpaper buffer.
-//! - Signed `i32` clipped rectangles, 1px glass bevel borders, and alpha blending.
-//! - Crisp `8x16` (`9 px` advance) transparent-background text rendering.
-//! - Hardware-style `12x18` outlined arrow mouse cursor sprite.
+//! Integrates with [`crate::ui::effects`] (Phase 7A) to provide:
+//! - Luminous procedural Vitre backdrop AND dynamic decoded image wallpapers.
+//! - Zero-allocation-per-frame frosted-glass backdrop blur (`blur_scratch`).
+//! - Rounded glass panels, soft multi-ring drop shadows, vertical gradients,
+//!   and per-pixel RGBA8888 image blitting.
 
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr;
 
-use artan_shared::{FramebufferInfo, PixelFormat};
+use artan_shared::FramebufferInfo;
 
 use crate::font::{glyph_for, GLYPH_HEIGHT, GLYPH_WIDTH};
 use crate::framebuffer::RgbColor;
+use crate::ui::effects::{self, GlassStyle};
+use crate::ui::image::ImageBuffer;
+use crate::ui::theme::ThemeMode;
 
 /// Horizontal character cell advance in pixels for `8x16` UI/Terminal text.
 pub const UI_CHAR_W: i32 = 9;
@@ -25,81 +28,279 @@ pub const UI_CHAR_W: i32 = 9;
 /// Vertical line advance in pixels for `8x16` UI/Terminal text.
 pub const UI_LINE_H: i32 = 18;
 
-/// 12x18 mouse arrow cursor sprite (`0` = transparent, `1` = dark border, `2` = white fill).
-const CURSOR_W: usize = 12;
+/// Maximum cursor sprite bounding box (`16x18`) used by the fast `O(1)` cursor restorer.
+const CURSOR_W: usize = 16;
 const CURSOR_H: usize = 18;
+
+/// Visual pointer shape rendered by the compositor (switches automatically on resize edges/corners).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Arrow,
+    ResizeHorizontal,
+    ResizeVertical,
+    ResizeDiagNWSE,
+    ResizeDiagNESW,
+}
+
+impl CursorShape {
+    /// `(hotspot_x, hotspot_y)` offset subtracted from `(mouse.x, mouse.y)` when drawing centered resize cursors.
+    #[inline]
+    pub const fn hotspot(&self) -> (i32, i32) {
+        match self {
+            Self::Arrow => (0, 0),
+            Self::ResizeHorizontal
+            | Self::ResizeVertical
+            | Self::ResizeDiagNWSE
+            | Self::ResizeDiagNESW => (7, 7),
+        }
+    }
+}
 
 #[rustfmt::skip]
 static ARROW_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0],
-    [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0],
-    [1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1],
-    [1, 2, 2, 2, 1, 2, 2, 1, 0, 0, 0, 0],
-    [1, 2, 2, 1, 0, 1, 2, 2, 1, 0, 0, 0],
-    [1, 2, 1, 0, 0, 1, 2, 2, 1, 0, 0, 0],
-    [1, 1, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0],
-    [1, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0],
-    [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0],
+    [1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
+    [1, 2, 2, 2, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 2, 1, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [1, 2, 1, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [1, 1, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
 ];
 
-/// Double-buffered surface managing offscreen composition and GOP hardware presentation.
+#[rustfmt::skip]
+static RESIZE_H_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0],
+    [0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0],
+    [0, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0],
+    [0, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 0, 0],
+    [0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0],
+    [0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+#[rustfmt::skip]
+static RESIZE_V_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
+    [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 1, 1, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 1, 1, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+#[rustfmt::skip]
+static RESIZE_NWSE_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
+    [0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 1, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 1, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+#[rustfmt::skip]
+static RESIZE_NESW_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 1, 2, 1, 0],
+    [0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 1, 1, 0],
+    [0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+/// Double-buffered surface managing offscreen composition, glass effects, and GOP presentation.
 pub struct Compositor {
     info: FramebufferInfo,
     width: i32,
     height: i32,
     wallpaper: Vec<u32>,
+    custom_wallpaper_active: bool,
+    scene_cache: Vec<u32>,
     backbuffer: Vec<u32>,
+    vram_shadow: Vec<u32>,
+    blur_scratch: Vec<u32>,
 }
 
 impl Compositor {
-    /// Allocates the RAM backbuffer and pre-renders the Artan Vitre desktop wallpaper.
-    pub fn new(info: FramebufferInfo) -> Self {
+    /// Allocates the RAM backbuffer, scene/VRAM diff caches, and pre-renders the Vitre wallpaper.
+    pub fn new(info: FramebufferInfo, initial_theme: ThemeMode) -> Self {
         let width = info.width as i32;
         let height = info.height as i32;
         let total_pixels = (width as usize) * (height as usize);
 
-        let mut wallpaper = vec![0u32; total_pixels];
-        let backbuffer = vec![0u32; total_pixels];
-
-        // Pre-bake a rich slate-blue vertical gradient with subtle Vitre grid accents.
-        for y in 0..height {
-            let t = (y * 255) / height.max(1);
-            let base_r = (10 + (t * 8) / 255) as u8;
-            let base_g = (15 + (t * 16) / 255) as u8;
-            let base_b = (26 + (t * 28) / 255) as u8;
-
-            for x in 0..width {
-                let mut r = base_r;
-                let mut g = base_g;
-                let mut b = base_b;
-
-                // Subtle 64px architectural grid lines for the Vitre desktop backdrop.
-                if (x % 64 == 0) || (y % 64 == 0) {
-                    r = r.saturating_add(4);
-                    g = g.saturating_add(7);
-                    b = b.saturating_add(12);
-                }
-
-                wallpaper[(y as usize) * (width as usize) + (x as usize)] =
-                    RgbColor::new(r, g, b).encode(info.pixel_format);
-            }
-        }
-
-        Self {
+        let mut comp = Self {
             info,
             width,
             height,
-            wallpaper,
-            backbuffer,
+            wallpaper: vec![0u32; total_pixels],
+            custom_wallpaper_active: false,
+            scene_cache: vec![0u32; total_pixels],
+            backbuffer: vec![0u32; total_pixels],
+            vram_shadow: vec![u32::MAX; total_pixels],
+            blur_scratch: Vec::with_capacity((width as usize) * 64),
+        };
+        comp.reset_procedural_wallpaper(initial_theme);
+        comp
+    }
+
+    /// Returns `true` if a decoded VFS image wallpaper is currently active instead of procedural Vitre.
+    #[inline]
+    pub const fn has_custom_wallpaper(&self) -> bool {
+        self.custom_wallpaper_active
+    }
+
+    /// Generates the procedural Vitre backdrop (`Dark` = Slate-Aurora, `Light` = Daylight Sky-Crystal).
+    pub fn reset_procedural_wallpaper(&mut self, mode: ThemeMode) {
+        self.custom_wallpaper_active = false;
+        let width = self.width;
+        let height = self.height;
+        let fmt = self.info.pixel_format;
+
+        let c1x = width / 4;
+        let c1y = height / 3;
+        let c2x = (width * 3) / 4;
+        let c2y = (height * 2) / 3;
+        let rad_sq = ((height.max(360) as i64) * (height.max(360) as i64)) / 3;
+
+        for y in 0..height {
+            let t = (y * 255) / height.max(1);
+            let (base_r, base_g, base_b) = match mode {
+                ThemeMode::Dark => (9 + (t * 9) / 255, 15 + (t * 18) / 255, 28 + (t * 34) / 255),
+                ThemeMode::Light => (
+                    178 + (t * 42) / 255,
+                    204 + (t * 34) / 255,
+                    236 + (t * 16) / 255,
+                ),
+            };
+
+            for x in 0..width {
+                let d1 = ((x - c1x) as i64) * ((x - c1x) as i64)
+                    + ((y - c1y) as i64) * ((y - c1y) as i64);
+                let d2 = ((x - c2x) as i64) * ((x - c2x) as i64)
+                    + ((y - c2y) as i64) * ((y - c2y) as i64);
+
+                let g1 = if d1 < rad_sq {
+                    (((rad_sq - d1) * 42) / rad_sq) as i32
+                } else {
+                    0
+                };
+                let g2 = if d2 < rad_sq {
+                    (((rad_sq - d2) * 38) / rad_sq) as i32
+                } else {
+                    0
+                };
+
+                let (mut r, mut g, mut b) = match mode {
+                    ThemeMode::Dark => (
+                        (base_r + (g2 * 2) / 3).min(255) as u8,
+                        (base_g + g1 + g2 / 4).min(255) as u8,
+                        (base_b + (g1 * 3) / 2 + g2).min(255) as u8,
+                    ),
+                    ThemeMode::Light => (
+                        (base_r + g1 / 2 + g2 / 3).min(255) as u8,
+                        (base_g + g1 / 2 + g2 / 4).min(255) as u8,
+                        (base_b + g1 / 3 + g2 / 2).min(255) as u8,
+                    ),
+                };
+
+                if (x % 48 == 0) || (y % 48 == 0) {
+                    match mode {
+                        ThemeMode::Dark => {
+                            r = r.saturating_add(7);
+                            g = g.saturating_add(12);
+                            b = b.saturating_add(20);
+                        }
+                        ThemeMode::Light => {
+                            r = r.saturating_sub(8);
+                            g = g.saturating_sub(6);
+                            b = b.saturating_sub(3);
+                        }
+                    }
+                }
+
+                self.wallpaper[(y as usize) * (width as usize) + (x as usize)] =
+                    RgbColor::new(r, g, b).encode(fmt);
+            }
+        }
+    }
+
+    /// Replaces the cached desktop wallpaper with a cover-scaled decoded `ImageBuffer`.
+    pub fn set_wallpaper_image(&mut self, img: &ImageBuffer) {
+        self.custom_wallpaper_active = true;
+        let fmt = self.info.pixel_format;
+        if img.width == self.width as u32 && img.height == self.height as u32 {
+            for (dst, &argb) in self.wallpaper.iter_mut().zip(img.pixels.iter()) {
+                let r = ((argb >> 16) & 0xFF) as u8;
+                let g = ((argb >> 8) & 0xFF) as u8;
+                let b = (argb & 0xFF) as u8;
+                *dst = RgbColor::new(r, g, b).encode(fmt);
+            }
+        } else {
+            let fitted = img.scale_cover(self.width as u32, self.height as u32);
+            for (dst, &argb) in self.wallpaper.iter_mut().zip(fitted.pixels.iter()) {
+                let r = ((argb >> 16) & 0xFF) as u8;
+                let g = ((argb >> 8) & 0xFF) as u8;
+                let b = (argb & 0xFF) as u8;
+                *dst = RgbColor::new(r, g, b).encode(fmt);
+            }
         }
     }
 
@@ -116,6 +317,160 @@ impl Compositor {
     /// Resets the backbuffer to the cached desktop wallpaper in a single fast slice copy.
     pub fn restore_wallpaper(&mut self) {
         self.backbuffer.copy_from_slice(&self.wallpaper);
+    }
+
+    /// Renders a complete frosted-glass panel `(x, y, w, h)` (backdrop blur + translucent tint + specular border).
+    pub fn draw_glass_surface(&mut self, x: i32, y: i32, w: i32, h: i32, style: GlassStyle) {
+        let stride = self.width as usize;
+        let fmt = self.info.pixel_format;
+
+        if style.blur_radius > 0 && style.tint_alpha < 255 {
+            effects::blur_rounded_rect(
+                &mut self.backbuffer,
+                stride,
+                self.width,
+                self.height,
+                fmt,
+                &mut self.blur_scratch,
+                x,
+                y,
+                w,
+                h,
+                style.corner_radius,
+                style.blur_radius,
+                style.blur_passes,
+            );
+        }
+
+        effects::fill_rounded_rect_alpha(
+            &mut self.backbuffer,
+            stride,
+            self.width,
+            self.height,
+            fmt,
+            x,
+            y,
+            w,
+            h,
+            style.corner_radius,
+            style.tint,
+            style.tint_alpha,
+        );
+
+        effects::stroke_rounded_glass_border(
+            &mut self.backbuffer,
+            stride,
+            self.width,
+            self.height,
+            fmt,
+            x,
+            y,
+            w,
+            h,
+            style.corner_radius,
+            style.border,
+            style.border_alpha,
+            style.highlight_alpha,
+        );
+    }
+
+    /// Draws a feathered multi-ring ambient drop shadow behind `(x, y, w, h)`.
+    pub fn draw_soft_shadow(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        corner_radius: i32,
+        spread: i32,
+        max_alpha: u8,
+    ) {
+        effects::draw_soft_shadow(
+            &mut self.backbuffer,
+            self.width as usize,
+            self.width,
+            self.height,
+            self.info.pixel_format,
+            x,
+            y,
+            w,
+            h,
+            corner_radius,
+            spread,
+            max_alpha,
+        );
+    }
+
+    /// Fills a rounded rectangle `(x, y, w, h)` with alpha translucency.
+    pub fn fill_rounded_rect_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: RgbColor,
+        alpha: u8,
+    ) {
+        effects::fill_rounded_rect_alpha(
+            &mut self.backbuffer,
+            self.width as usize,
+            self.width,
+            self.height,
+            self.info.pixel_format,
+            x,
+            y,
+            w,
+            h,
+            radius,
+            color,
+            alpha,
+        );
+    }
+
+    /// Fills a top-rounded vertical gradient (used for Vitre window title bars).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_top_rounded_gradient(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        top_radius: i32,
+        top_color: RgbColor,
+        bottom_color: RgbColor,
+        alpha: u8,
+    ) {
+        effects::fill_top_rounded_gradient(
+            &mut self.backbuffer,
+            self.width as usize,
+            self.width,
+            self.height,
+            self.info.pixel_format,
+            x,
+            y,
+            w,
+            h,
+            top_radius,
+            top_color,
+            bottom_color,
+            alpha,
+        );
+    }
+
+    /// Blits a decoded RGBA `ImageBuffer` onto the backbuffer with per-pixel alpha blending.
+    pub fn blit_image(&mut self, img: &ImageBuffer, x: i32, y: i32, opacity: u8) {
+        effects::blit_image_alpha(
+            &mut self.backbuffer,
+            self.width as usize,
+            self.width,
+            self.height,
+            self.info.pixel_format,
+            img,
+            x,
+            y,
+            opacity,
+        );
     }
 
     /// Fills a clipped solid rectangle `(x, y, w, h)` in the backbuffer.
@@ -141,52 +496,9 @@ impl Compositor {
         }
     }
 
-    /// Blends a translucent rectangle `(x, y, w, h)` with `alpha` (`0..=255`) for glass/shadow effects.
+    /// Blends a translucent axis-aligned rectangle `(x, y, w, h)` with `alpha` (`0..=255`).
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, color: RgbColor, alpha: u8) {
-        if w <= 0 || h <= 0 || alpha == 0 {
-            return;
-        }
-        if alpha == 255 {
-            self.fill_rect(x, y, w, h, color);
-            return;
-        }
-
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x + w).min(self.width);
-        let y1 = (y + h).min(self.height);
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-
-        let a = alpha as u32;
-        let inv_a = 256 - a;
-        let sr_a = ((color.0 >> 16) & 0xFF) * a;
-        let sg_a = ((color.0 >> 8) & 0xFF) * a;
-        let sb_a = (color.0 & 0xFF) * a;
-        let fmt = self.info.pixel_format;
-        let stride = self.width as usize;
-        let ux0 = x0 as usize;
-        let ux1 = x1 as usize;
-
-        for py in y0..y1 {
-            let row_off = (py as usize) * stride;
-            let row_slice = &mut self.backbuffer[row_off + ux0..row_off + ux1];
-            for dst_px in row_slice.iter_mut() {
-                let dst = *dst_px;
-                let (dr, dg, db) = match fmt {
-                    PixelFormat::Rgb => (dst & 0xFF, (dst >> 8) & 0xFF, (dst >> 16) & 0xFF),
-                    PixelFormat::Bgr | PixelFormat::Unknown => {
-                        ((dst >> 16) & 0xFF, (dst >> 8) & 0xFF, dst & 0xFF)
-                    }
-                };
-
-                let out_r = ((sr_a + dr * inv_a) >> 8) as u8;
-                let out_g = ((sg_a + dg * inv_a) >> 8) as u8;
-                let out_b = ((sb_a + db * inv_a) >> 8) as u8;
-                *dst_px = RgbColor::new(out_r, out_g, out_b).encode(fmt);
-            }
-        }
+        self.fill_rounded_rect_alpha(x, y, w, h, 0, color, alpha);
     }
 
     /// Draws a 1-pixel outline rectangle around `(x, y, w, h)`.
@@ -247,14 +559,25 @@ impl Compositor {
         }
     }
 
-    /// Draws a `12x18` outlined mouse cursor sprite at `(cx, cy)`.
-    pub fn draw_cursor(&mut self, cx: i32, cy: i32) {
+    /// Draws a `16x18` outlined mouse cursor sprite (`shape`) centered around its hotspot at `(cx, cy)`.
+    pub fn draw_cursor(&mut self, cx: i32, cy: i32, shape: CursorShape) {
         let outline = RgbColor::new(10, 14, 20).encode(self.info.pixel_format);
         let fill = RgbColor::new(245, 248, 255).encode(self.info.pixel_format);
         let stride = self.width as usize;
+        let (hx, hy) = shape.hotspot();
+        let ox = cx - hx;
+        let oy = cy - hy;
 
-        for (ry, row) in ARROW_CURSOR.iter().enumerate() {
-            let py = cy + (ry as i32);
+        let sprite = match shape {
+            CursorShape::Arrow => &ARROW_CURSOR,
+            CursorShape::ResizeHorizontal => &RESIZE_H_CURSOR,
+            CursorShape::ResizeVertical => &RESIZE_V_CURSOR,
+            CursorShape::ResizeDiagNWSE => &RESIZE_NWSE_CURSOR,
+            CursorShape::ResizeDiagNESW => &RESIZE_NESW_CURSOR,
+        };
+
+        for (ry, row) in sprite.iter().enumerate() {
+            let py = oy + (ry as i32);
             if py < 0 || py >= self.height {
                 continue;
             }
@@ -263,7 +586,7 @@ impl Compositor {
                 if px_kind == 0 {
                     continue;
                 }
-                let px = cx + (rx as i32);
+                let px = ox + (rx as i32);
                 if px >= 0 && px < self.width {
                     self.backbuffer[row_base + (px as usize)] =
                         if px_kind == 1 { outline } else { fill };
@@ -272,38 +595,90 @@ impl Compositor {
         }
     }
 
-    /// Copies the entire composed backbuffer into the hardware GOP framebuffer.
-    pub fn present_all(&self) {
-        self.present_rect(0, 0, self.width, self.height);
+    /// Snapshots the composed cursor-free desktop into `scene_cache` and draws `shape` at `(cx, cy)`.
+    pub fn commit_scene_and_draw_cursor(&mut self, cx: i32, cy: i32, shape: CursorShape) {
+        self.scene_cache.copy_from_slice(&self.backbuffer);
+        self.draw_cursor(cx, cy, shape);
     }
 
-    /// Copies only the clipped rectangle `(x, y, w, h)` from the backbuffer to GOP VRAM.
-    pub fn present_rect(&self, x: i32, y: i32, w: i32, h: i32) {
-        if !self.info.is_available() || w <= 0 || h <= 0 {
-            return;
-        }
-        let x0 = x.max(0) as usize;
-        let y0 = y.max(0) as usize;
-        let x1 = (x + w).min(self.width).max(0) as usize;
-        let y1 = (y + h).min(self.height).max(0) as usize;
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
+    /// Fast O(1) cursor update: restores `(prev_x, prev_y, prev_shape)` from `scene_cache` and draws
+    /// `(new_x, new_y, new_shape)` without recomputing any window blur or desktop widgets.
+    pub fn move_cursor_fast(
+        &mut self,
+        prev_x: i32,
+        prev_y: i32,
+        prev_shape: CursorShape,
+        new_x: i32,
+        new_y: i32,
+        new_shape: CursorShape,
+    ) {
+        let stride = self.width as usize;
+        let (hx, hy) = prev_shape.hotspot();
+        let ox = prev_x - hx;
+        let oy = prev_y - hy;
 
-        let row_pixels = x1 - x0;
-        let src_stride = self.width as usize;
+        for ry in 0..(CURSOR_H as i32) {
+            let py = oy + ry;
+            if py < 0 || py >= self.height {
+                continue;
+            }
+            let x0 = ox.max(0) as usize;
+            let x1 = (ox + CURSOR_W as i32).min(self.width).max(0) as usize;
+            if x0 < x1 {
+                let row_off = (py as usize) * stride;
+                self.backbuffer[row_off + x0..row_off + x1]
+                    .copy_from_slice(&self.scene_cache[row_off + x0..row_off + x1]);
+            }
+        }
+        self.draw_cursor(new_x, new_y, new_shape);
+    }
+
+    /// Scanline dirty-span presenter: compares `backbuffer` against `vram_shadow` in fast cached RAM
+    /// and writes ONLY modified pixel spans to hardware MMIO GOP VRAM (minimizing hypervisor VM-exits).
+    pub fn present_diff(&mut self) {
+        if !self.info.is_available() {
+            return;
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
         let dst_stride = self.info.pixels_per_scanline as usize;
         let vram_ptr = self.info.base_address as *mut u32;
 
-        for py in y0..y1 {
-            let src_off = py * src_stride + x0;
+        for py in 0..h {
+            let src_base = py * w;
+            let src_row = &self.backbuffer[src_base..src_base + w];
+            let shd_row = &mut self.vram_shadow[src_base..src_base + w];
+
+            let mut first_diff: Option<usize> = None;
+            for x in 0..w {
+                if src_row[x] != shd_row[x] {
+                    first_diff = Some(x);
+                    break;
+                }
+            }
+
+            let Some(x0) = first_diff else {
+                continue;
+            };
+
+            let mut x1 = x0;
+            for x in (x0 + 1..w).rev() {
+                if src_row[x] != shd_row[x] {
+                    x1 = x;
+                    break;
+                }
+            }
+
+            let span_len = x1 - x0 + 1;
+            shd_row[x0..=x1].copy_from_slice(&src_row[x0..=x1]);
+
             let dst_off = py * dst_stride + x0;
-            if (dst_off + row_pixels) * 4 <= self.info.size_bytes {
+            if (dst_off + span_len) * 4 <= self.info.size_bytes {
                 unsafe {
                     ptr::copy_nonoverlapping(
-                        self.backbuffer.as_ptr().add(src_off),
+                        src_row.as_ptr().add(x0),
                         vram_ptr.add(dst_off),
-                        row_pixels,
+                        span_len,
                     );
                 }
             }

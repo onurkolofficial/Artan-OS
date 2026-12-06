@@ -16,7 +16,10 @@ param(
     [switch]$Release,
     [switch]$Run,
     [switch]$ResetDisk,
-    [switch]$BootOnly
+    [switch]$BootOnly,
+    [switch]$SoftwareTcg,
+    [string]$Memory = "4G",
+    [int]$Cpus = 6
 )
 
 $ErrorActionPreference = "Stop"
@@ -177,7 +180,7 @@ if (-not $BootOnly) {
     )
     [System.IO.File]::WriteAllText(
         (Join-Path $EspRoot "System\Drivers\loaded.txt"),
-        "uart_16550`npic_8259a`npit_8254`nps2_8042`npci_bus`nahci_sata_dma_rw`n"
+        "uart_16550`npic_8259a`npit_8254`nrtc_mc146818`nps2_8042`npci_bus`nahci_sata_dma_rw`n"
     )
     [System.IO.File]::WriteAllText(
         (Join-Path $EspRoot "System\Fonts\vga8x8.fnt"),
@@ -216,10 +219,19 @@ if ($Run -or $BootOnly) {
         throw "UEFI firmware (edk2-x86_64-code.fd / OVMF.fd) not found in C:\Program Files\qemu\share."
     }
 
-    Write-Host "[Artan OS] Launching QEMU with persistent SATA disk: $DiskImgPath" -ForegroundColor Cyan
+    $AccelArgs = if ($SoftwareTcg) {
+        @("-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max")
+    } else {
+        @("-accel", "whpx,kernel-irqchip=off", "-cpu", "qemu64")
+    }
+
+    Write-Host "[Artan OS] Launching QEMU ($Cpus vCPUs, $Memory RAM, Accel=$($AccelArgs[1]))..." -ForegroundColor Cyan
     & $QemuExe.Source `
+        @AccelArgs `
+        -smp $Cpus `
+        -m $Memory `
+        -rtc base=utc `
         -machine q35 `
-        -m 256M `
         -drive if=pflash,format=raw,readonly=on,file="$OvmfPath" `
         -drive format=raw,file="$DiskImgPath" `
         -serial stdio `

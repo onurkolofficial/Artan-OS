@@ -8,6 +8,7 @@ pub mod keyboard;
 pub mod mouse;
 pub mod pci;
 pub mod pic;
+pub mod rtc;
 pub mod timer;
 
 use crate::serial_println;
@@ -21,6 +22,19 @@ pub fn init() {
     serial_println!(
         "[DRV] 8254 PIT initialized at {} Hz (10 ms tick).",
         timer::TIMER_HZ
+    );
+
+    let boot_dt = rtc::init();
+    serial_println!(
+        "[DRV] MC146818 CMOS RTC synchronized: {:04}-{:02}-{:02} {:02}:{:02}:{:02} (UTC{:+03}:{:02}).",
+        boot_dt.year,
+        boot_dt.month,
+        boot_dt.day,
+        boot_dt.hour,
+        boot_dt.minute,
+        boot_dt.second,
+        boot_dt.tz_offset_mins / 60,
+        (boot_dt.tz_offset_mins.abs()) % 60
     );
 
     keyboard::init();

@@ -17,7 +17,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::drivers::ahci::{self, SECTOR_SIZE};
+use crate::drivers::{
+    ahci::{self, SECTOR_SIZE},
+    rtc,
+};
 use crate::fs::{VfsDirEntry, VfsNodeKind};
 use crate::sync::IrqSpinLock;
 
@@ -66,6 +69,8 @@ struct RawFatEntry {
     is_dir: bool,
     first_cluster: u32,
     size: usize,
+    wrt_time: u16,
+    wrt_date: u16,
     /// Byte offset of the first LFN slot (or `entry_offset` if no LFN precedes it).
     span_start_offset: usize,
     /// Byte offset of the 32-byte 8.3 short directory entry inside the directory table.
@@ -754,6 +759,8 @@ impl FatVolume {
                 FatType::Fat12 | FatType::Fat16 => lo,
             };
             let size = le_u32(ent, 28) as usize;
+            let wrt_time = le_u16(ent, 22);
+            let wrt_date = le_u16(ent, 24);
 
             entries.push(RawFatEntry {
                 name,
@@ -761,6 +768,8 @@ impl FatVolume {
                 is_dir,
                 first_cluster,
                 size,
+                wrt_time,
+                wrt_date,
                 span_start_offset: span_start,
                 entry_offset: cur_off,
             });
@@ -832,15 +841,24 @@ impl FatVolume {
         // Initialize `.` and `..` 32-byte records inside `new_cluster`.
         let cluster_bytes = (self.sectors_per_cluster as usize) * SECTOR_SIZE;
         let mut sub_buf = vec![0u8; cluster_bytes];
+        let (fat_date, fat_time) = encode_current_fat_datetime();
         // `.` points to `new_cluster`
         sub_buf[0..11].copy_from_slice(b".          ");
         sub_buf[11] = 0x10;
+        put_le_u16(&mut sub_buf[0..32], 14, fat_time);
+        put_le_u16(&mut sub_buf[0..32], 16, fat_date);
+        put_le_u16(&mut sub_buf[0..32], 22, fat_time);
+        put_le_u16(&mut sub_buf[0..32], 24, fat_date);
         write_entry_cluster(&mut sub_buf[0..32], self.fat_type, new_cluster);
 
         // `..` points to `0` when parent is Root (per Microsoft FAT spec), else `parent_cluster`.
         let dotdot_cluster = parent_cluster.unwrap_or(0);
         sub_buf[32..43].copy_from_slice(b"..         ");
         sub_buf[43] = 0x10;
+        put_le_u16(&mut sub_buf[32..64], 14, fat_time);
+        put_le_u16(&mut sub_buf[32..64], 16, fat_date);
+        put_le_u16(&mut sub_buf[32..64], 22, fat_time);
+        put_le_u16(&mut sub_buf[32..64], 24, fat_date);
         write_entry_cluster(&mut sub_buf[32..64], self.fat_type, dotdot_cluster);
 
         if let Err(e) = ahci::write_sectors(
@@ -950,8 +968,12 @@ impl FatVolume {
             let new_first_cluster = self.write_data_chain(data)?;
             let old_first_cluster = found.first_cluster;
 
+            let (fat_date, fat_time) = encode_current_fat_datetime();
             let ent_slice = &mut dir_raw[found.entry_offset..found.entry_offset + 32];
             ent_slice[11] = 0x20; // Archive attribute
+            put_le_u16(ent_slice, 18, fat_date); // Last access date
+            put_le_u16(ent_slice, 22, fat_time); // Last write time
+            put_le_u16(ent_slice, 24, fat_date); // Last write date
             write_entry_cluster(ent_slice, self.fat_type, new_first_cluster);
             put_le_u32(ent_slice, 28, data.len() as u32);
 
@@ -1218,12 +1240,15 @@ fn build_dir_records(
         }
     }
 
+    let (fat_date, fat_time) = encode_current_fat_datetime();
     let mut short_ent = [0u8; 32];
     short_ent[0..11].copy_from_slice(&short11);
     short_ent[11] = attr;
-    // Set valid baseline FAT date/time (`2026-01-01 00:00:00` -> date `(46 << 9) | (1 << 5) | 1 = 0x5C21`).
-    put_le_u16(&mut short_ent, 16, 0x5C21);
-    put_le_u16(&mut short_ent, 24, 0x5C21);
+    put_le_u16(&mut short_ent, 14, fat_time); // Creation time
+    put_le_u16(&mut short_ent, 16, fat_date); // Creation date
+    put_le_u16(&mut short_ent, 18, fat_date); // Last access date
+    put_le_u16(&mut short_ent, 22, fat_time); // Last write time
+    put_le_u16(&mut short_ent, 24, fat_date); // Last write date
     write_entry_cluster(&mut short_ent, fat_type, first_cluster);
     put_le_u32(&mut short_ent, 28, if (attr & 0x10) != 0 { 0 } else { size });
     out.extend_from_slice(&short_ent);
@@ -1389,6 +1414,53 @@ pub fn remove(rel_path: &str) -> Result<(), &'static str> {
     let mut guard = FAT_MOUNT.lock();
     let vol = guard.as_mut().ok_or("FAT volume is not mounted")?;
     vol.remove(rel_path)
+}
+
+/// Encodes the current local `RtcDateTime` into standard 16-bit FAT `(date, time)` words.
+fn encode_current_fat_datetime() -> (u16, u16) {
+    let dt = rtc::now_local();
+    let yr = dt.year.clamp(1980, 2107) - 1980;
+    let fat_date = (yr << 9) | ((dt.month.clamp(1, 12) as u16) << 5) | (dt.day.clamp(1, 31) as u16);
+    let fat_time = ((dt.hour.min(23) as u16) << 11)
+        | ((dt.minute.min(59) as u16) << 5)
+        | ((dt.second.min(59) as u16) / 2);
+    (fat_date, fat_time)
+}
+
+/// Decodes 16-bit FAT `(wrt_date, wrt_time)` words into `(year, month, day, hour, minute, second)`.
+fn decode_fat_datetime(fat_date: u16, fat_time: u16) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    if fat_date == 0 {
+        return None;
+    }
+    let year = 1980 + ((fat_date >> 9) & 0x7F);
+    let month = ((fat_date >> 5) & 0x0F) as u8;
+    let day = (fat_date & 0x1F) as u8;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let hour = ((fat_time >> 11) & 0x1F).min(23) as u8;
+    let minute = ((fat_time >> 5) & 0x3F).min(59) as u8;
+    let second = (((fat_time & 0x1F) * 2).min(59)) as u8;
+    Some((year, month, day, hour, minute, second))
+}
+
+/// Reads the last-modified `(year, month, day, hour, minute, second)` recorded in the FAT directory entry of `rel_path`.
+pub fn modified_timestamp(rel_path: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    let guard = FAT_MOUNT.lock();
+    let vol = guard.as_ref()?;
+    let trimmed = rel_path.trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (parent_path, name) = match trimmed.rfind('/') {
+        Some(pos) => (&trimmed[..pos], &trimmed[pos + 1..]),
+        None => ("", trimmed),
+    };
+    let dir_cluster = vol.resolve_dir_cluster(parent_path).ok()?;
+    let raw = vol.read_dir_table(dir_cluster).ok()?;
+    let list = vol.parse_directory(&raw);
+    let found = list.into_iter().find(|e| e.name.eq_ignore_ascii_case(name))?;
+    decode_fat_datetime(found.wrt_date, found.wrt_time)
 }
 
 /// Flushes underlying SATA drive caches if a FAT volume is mounted.

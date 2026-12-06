@@ -44,14 +44,20 @@ Artan OS Core/
 │       │   ├── mod.rs
 │       │   ├── fat.rs
 │       │   └── ramfs.rs
-│       ├── ui/             # Double-buffered Artan Vitre Desktop & Window Manager
+│       ├── ui/             # Artan Vitre Desktop, Effects Engine & Image Codec
 │       │   ├── mod.rs
 │       │   ├── compositor.rs
-│       │   └── desktop.rs
-│       └── drivers/        # Platform drivers (PIC, PIT, PS/2 Kbd+Mouse, PCI, AHCI)
+│       │   ├── effects.rs
+│       │   ├── desktop.rs
+│       │   └── image/      # From-scratch PNG (Zlib/DEFLATE) & JPEG (SOF0/SOF2) decoders
+│       │       ├── mod.rs
+│       │       ├── png.rs
+│       │       └── jpeg.rs
+│       └── drivers/        # Platform drivers (PIC, PIT, RTC, PS/2 Kbd+Mouse, PCI, AHCI)
 │           ├── mod.rs
 │           ├── pic.rs
 │           ├── timer.rs
+│           ├── rtc.rs
 │           ├── keyboard.rs
 │           ├── mouse.rs
 │           ├── pci.rs

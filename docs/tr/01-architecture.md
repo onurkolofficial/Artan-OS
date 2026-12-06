@@ -44,14 +44,20 @@ Artan OS Core/
 │       │   ├── mod.rs
 │       │   ├── fat.rs
 │       │   └── ramfs.rs
-│       ├── ui/             # Çift tamponlu Artan Vitre Masaüstü ve Pencere Yöneticisi
+│       ├── ui/             # Artan Vitre Masaüstü, Efekt Motoru ve Görsel Çözücü
 │       │   ├── mod.rs
 │       │   ├── compositor.rs
-│       │   └── desktop.rs
-│       └── drivers/        # Donanım sürücüleri (PIC, PIT, PS/2 Klavye+Fare, PCI, AHCI)
+│       │   ├── effects.rs
+│       │   ├── desktop.rs
+│       │   └── image/      # Sıfırdan PNG (Zlib/DEFLATE) ve JPEG (SOF0/SOF2) çözücüleri
+│       │       ├── mod.rs
+│       │       ├── png.rs
+│       │       └── jpeg.rs
+│       └── drivers/        # Donanım sürücüleri (PIC, PIT, RTC, PS/2 Klavye+Fare, PCI, AHCI)
 │           ├── mod.rs
 │           ├── pic.rs
 │           ├── timer.rs
+│           ├── rtc.rs
 │           ├── keyboard.rs
 │           ├── mouse.rs
 │           ├── pci.rs

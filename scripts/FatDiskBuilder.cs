@@ -363,11 +363,17 @@ public static class FatDiskBuilder
             }
         }
 
+        ushort fatDate, fatTime;
+        EncodeHostFatDateTime(DateTime.Now, out fatDate, out fatTime);
+
         byte[] ent = new byte[32];
         Buffer.BlockCopy(short11, 0, ent, 0, 11);
         ent[11] = attr;
-        WriteU16(ent, 16, 0x5C21); // 2026-01-01
-        WriteU16(ent, 24, 0x5C21);
+        WriteU16(ent, 14, fatTime);
+        WriteU16(ent, 16, fatDate);
+        WriteU16(ent, 18, fatDate);
+        WriteU16(ent, 22, fatTime);
+        WriteU16(ent, 24, fatDate);
         WriteU16(ent, 26, firstCluster);
         WriteU32(ent, 28, (attr & 0x10) != 0 ? 0u : size);
         dirStream.AddRange(ent);
@@ -375,14 +381,27 @@ public static class FatDiskBuilder
 
     private static byte[] MakeRawShortEntry(string raw11Ascii, byte attr, ushort cluster, uint size)
     {
+        ushort fatDate, fatTime;
+        EncodeHostFatDateTime(DateTime.Now, out fatDate, out fatTime);
+
         byte[] ent = new byte[32];
         WriteAsciiPadded(ent, 0, raw11Ascii, 11);
         ent[11] = attr;
-        WriteU16(ent, 16, 0x5C21);
-        WriteU16(ent, 24, 0x5C21);
+        WriteU16(ent, 14, fatTime);
+        WriteU16(ent, 16, fatDate);
+        WriteU16(ent, 18, fatDate);
+        WriteU16(ent, 22, fatTime);
+        WriteU16(ent, 24, fatDate);
         WriteU16(ent, 26, cluster);
         WriteU32(ent, 28, size);
         return ent;
+    }
+
+    private static void EncodeHostFatDateTime(DateTime dt, out ushort fatDate, out ushort fatTime)
+    {
+        int yr = Math.Max(1980, Math.Min(2107, dt.Year)) - 1980;
+        fatDate = (ushort)((yr << 9) | (dt.Month << 5) | dt.Day);
+        fatTime = (ushort)((dt.Hour << 11) | (dt.Minute << 5) | (dt.Second / 2));
     }
 
     private static byte[] GenerateShort11(string name, HashSet<string> used, out bool needLfn)

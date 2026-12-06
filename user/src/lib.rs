@@ -10,9 +10,10 @@
 use core::fmt;
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_EXIT, SYS_GETPID, SYS_LIST_DIR, SYS_MKDIR, SYS_READ_FILE, SYS_REMOVE,
-    SYS_SLEEP_MS, SYS_SYNC, SYS_UPTIME_MS, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYSCALL_ERR, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_LIST_DIR, SYS_MKDIR, SYS_READ_FILE,
+    SYS_REMOVE, SYS_SLEEP_MS, SYS_SYNC, SYS_UPTIME_MS, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
+pub use artan_shared::RtcDateTime;
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
 #[inline]
@@ -185,6 +186,26 @@ pub fn remove(path: &str) -> bool {
 /// Flushes persistent storage caches to disk via `SYS_SYNC`.
 pub fn sync() -> bool {
     syscall0(SYS_SYNC) == 0
+}
+
+/// Queries the current local wall-clock date and time via `SYS_GET_DATETIME`.
+pub fn datetime() -> Option<RtcDateTime> {
+    let mut dt = RtcDateTime {
+        year: 2026,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        weekday: 4,
+        tz_offset_mins: 0,
+        _pad: 0,
+    };
+    if syscall1(SYS_GET_DATETIME, (&mut dt as *mut RtcDateTime) as u64) == 0 {
+        Some(dt)
+    } else {
+        None
+    }
 }
 
 /// Terminates the calling Ring 3 process with `exit_code` via `SYS_EXIT`.

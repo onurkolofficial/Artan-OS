@@ -1,14 +1,15 @@
 //! # `/System/Apps/sysinfo.elf` — Artan OS Ring 3 System Inspector
 //!
-//! Standalone Ring 3 ELF64 utility querying PID and uptime, reading Artan OS's
-//! active UI theme (`/System/ui/Themes/vitre.cfg`) from the SATA disk, and
-//! recording an audit stamp in `/Data/Temp/last_sysinfo.txt`.
+//! Standalone Ring 3 ELF64 utility querying PID, wall-clock `RtcDateTime`
+//! (`SYS_GET_DATETIME`), and monotonic uptime, reading Artan OS's active UI
+//! theme (`/System/ui/Themes/vitre.cfg`) from the SATA disk, and recording an
+//! audit stamp in `/Data/Temp/last_sysinfo.txt`.
 
 #![no_std]
 #![no_main]
 
 use core::fmt::Write;
-use libartan::{entry_point, getpid, println, read_file, uptime_ms, write_file};
+use libartan::{datetime, entry_point, getpid, println, read_file, uptime_ms, write_file};
 
 entry_point!(main);
 
@@ -53,13 +54,28 @@ fn main(_args: &str) -> i32 {
         "Unavailable"
     };
 
-    println!(
-        "[sysinfo.elf PID={}] Uptime={}ms | Theme='{}'",
-        pid, up_ms, theme_name
-    );
+    if let Some(dt) = datetime() {
+        println!(
+            "[sysinfo.elf PID={}] {:04}-{:02}-{:02} {:02}:{:02}:{:02} | Uptime={}ms | Theme='{}'",
+            pid, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, up_ms, theme_name
+        );
+    } else {
+        println!(
+            "[sysinfo.elf PID={}] Uptime={}ms | Theme='{}'",
+            pid, up_ms, theme_name
+        );
+    }
 
-    let mut stamp = BufStr::<128>::new();
-    let _ = writeln!(stamp, "last_sysinfo_pid={}\nuptime_ms={}", pid, up_ms);
+    let mut stamp = BufStr::<160>::new();
+    if let Some(dt) = datetime() {
+        let _ = writeln!(
+            stamp,
+            "last_sysinfo_pid={}\ntimestamp={:04}-{:02}-{:02} {:02}:{:02}:{:02}\nuptime_ms={}",
+            pid, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, up_ms
+        );
+    } else {
+        let _ = writeln!(stamp, "last_sysinfo_pid={}\nuptime_ms={}", pid, up_ms);
+    }
     if write_file("/Data/Temp/last_sysinfo.txt", stamp.as_bytes()).is_some() {
         println!("[sysinfo.elf] Saved report to /Data/Temp/last_sysinfo.txt");
     }
