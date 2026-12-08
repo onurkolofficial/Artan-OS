@@ -23,7 +23,7 @@ Artan OS; `/bin`, `/etc`, `/usr` gibi Linux/POSIX kalıpları yerine doğrudan `
     ├── Languages/          # Dil paketleri (tr-TR.txt, en-US.txt)
     ├── Logs/               # Sistem günlükleri (boot.log)
     └── ui/
-        ├── Themes/         # Arayüz temaları (vitre.cfg)
+        ├── Themes/         # Arayüz temaları (artan-ui.cfg)
         ├── Cursors/        # İmleç tanımları (default.cur)
         └── Images/         # Arayüz görselleri
 ```
@@ -38,5 +38,5 @@ Artan OS; `/bin`, `/etc`, `/usr` gibi Linux/POSIX kalıpları yerine doğrudan `
 
 - `user/src/lib.rs` (`libartan`): `#![no_std]` sistem çağrısı sarmalayıcıları (`write_str`, `read_file`, `write_file`, `list_dir`, `getpid`, `uptime_ms`, `exit`), `print!` / `println!` makroları ve `entry_point!` giriş makrosu.
 - `/Artan/Apps/hello.elf`: Komut satırı argümanını ve `/System/Languages/tr-TR.txt` dil dosyasını okuyarak kullanıcıyı selamlar.
-- `/System/Apps/sysinfo.elf`: `PID`, çalışma süresi ve `/System/ui/Themes/vitre.cfg` temasını sorgulayıp `/Data/Temp/last_sysinfo.txt` raporunu yazar.
+- `/System/Apps/sysinfo.elf`: `PID`, çalışma süresi ve `/System/ui/Themes/artan-ui.cfg` temasını sorgulayıp `/Data/Temp/last_sysinfo.txt` raporunu yazar.
 - `/System/Apps/listdir.elf`: `SYS_LIST_DIR` çağrısıyla herhangi bir Artan OS dizinini `Ring 3` içinden listeler.

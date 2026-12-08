@@ -1,6 +1,6 @@
 //! # Artan OS Interactive Shell (`kernel/src/shell.rs`)
 //!
-//! Evaluates interactive commands for both the Vitre Desktop Terminal window
+//! Evaluates interactive commands for both the Artan UI Desktop Terminal window
 //! and headless/fallback consoles via the [`ShellSink`] output trait.
 //! Supports native Artan OS directory navigation (`cd`, `pwd`, `ls`, `cat`,
 //! `write`, `mkdir`, `rm`, `disk`), Ring 3 ELF64 execution (`run`, `hello`,
@@ -251,7 +251,7 @@ fn execute_command_internal(
             );
             let _ = writeln!(
                 SinkWriter(sink),
-                "Apps: open <terminal|files|monitor|settings> | wm | start | run <app> | note"
+                "Apps: open <terminal|filemanager|monitor|settings|uikit> | wm | start | run <app>"
             );
             let _ = writeln!(
                 SinkWriter(sink),
@@ -463,16 +463,65 @@ fn execute_command_internal(
         "panel" => {
             if rest.is_empty() {
                 let cur = ui::panel::current_mode();
+                let fl = ui::panel::is_floating();
                 sink.set_color(dir_cyan);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Active Panel Mode: {} ({}) | Config: {}",
+                    "Active Panel: {} ({}), floating={} | Config: {}",
                     cur.as_cfg_str(),
                     cur.label_tr(),
+                    fl,
                     ui::panel::DESKTOP_CFG_PATH
                 );
                 sink.set_color(text_primary);
-                let _ = writeln!(SinkWriter(sink), "Usage: panel <top | bottom | both>");
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: panel <top | bottom | both | float [on|off]>"
+                );
+            } else if rest.eq_ignore_ascii_case("float")
+                || rest.eq_ignore_ascii_case("yuzen")
+                || rest.eq_ignore_ascii_case("floating")
+            {
+                let next = !ui::panel::is_floating();
+                ui::request_panel_floating(next);
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Floating panel mode -> {}",
+                    if next { "ON (Yuzen)" } else { "OFF (Sabit)" }
+                );
+            } else if let Some(arg) = rest
+                .strip_prefix("float ")
+                .or_else(|| rest.strip_prefix("yuzen "))
+            {
+                let a = arg.trim();
+                let target = if a.eq_ignore_ascii_case("on")
+                    || a.eq_ignore_ascii_case("true")
+                    || a.eq_ignore_ascii_case("ac")
+                    || a == "1"
+                {
+                    Some(true)
+                } else if a.eq_ignore_ascii_case("off")
+                    || a.eq_ignore_ascii_case("false")
+                    || a.eq_ignore_ascii_case("kapat")
+                    || a == "0"
+                {
+                    Some(false)
+                } else {
+                    None
+                };
+                if let Some(fl) = target {
+                    ui::request_panel_floating(fl);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Floating panel mode -> {}",
+                        if fl { "ON (Yuzen)" } else { "OFF (Sabit)" }
+                    );
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: panel float <on | off>");
+                }
             } else if let Some(mode) = ui::panel::PanelMode::from_name(rest) {
                 ui::request_panel_mode(mode);
                 sink.set_color(ok_green);
@@ -486,7 +535,7 @@ fn execute_command_internal(
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Unknown panel mode '{}'. Choose: top (ust), bottom (alt), both (ikisi)",
+                    "Unknown panel option '{}'. Choose: top, bottom, both, float [on|off]",
                     rest
                 );
             }
@@ -496,7 +545,7 @@ fn execute_command_internal(
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Usage: open <terminal | files | monitor | settings>"
+                    "Usage: open <terminal | filemanager | monitor | settings | uikit>"
                 );
                 return None;
             }
@@ -508,7 +557,7 @@ fn execute_command_internal(
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Unknown desktop app '{}'. Try: terminal, files, monitor, settings",
+                    "Unknown desktop app '{}'. Try: terminal, filemanager, monitor, settings, uikit",
                     rest
                 );
             }
@@ -989,7 +1038,7 @@ fn execute_command_internal(
                 sink.set_color(dir_cyan);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Vitre FX: blur={}px | alpha={} | panel={} | shadow={}px | radius={}px",
+                    "Artan UI FX: blur={}px | alpha={} | panel={} | shadow={}px | radius={}px",
                     c.blur_radius, c.window_alpha, c.panel_alpha, c.shadow_spread, c.corner_radius
                 );
                 sink.set_color(text_primary);
@@ -1056,7 +1105,7 @@ fn execute_command_internal(
                     if val_str.eq_ignore_ascii_case("default") {
                         ui::request_wallpaper_change(None);
                         sink.set_color(ok_green);
-                        let _ = writeln!(SinkWriter(sink), "Restored procedural Vitre backdrop.");
+                        let _ = writeln!(SinkWriter(sink), "Restored procedural Artan UI backdrop.");
                     } else {
                         let wp = if val_str.is_empty() {
                             String::from("/System/ui/Wallpapers/wallpaper_06.jpg")

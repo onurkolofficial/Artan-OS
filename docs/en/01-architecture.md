@@ -44,11 +44,14 @@ Artan OS Core/
 │       │   ├── mod.rs
 │       │   ├── fat.rs
 │       │   └── ramfs.rs
-│       ├── ui/             # Artan Vitre Desktop, Effects Engine & Image Codec
+│       ├── ui/             # Artan UI Desktop, Component Toolkit, Effects Engine & Image Codec
 │       │   ├── mod.rs
 │       │   ├── compositor.rs
 │       │   ├── effects.rs
+│       │   ├── animation.rs
 │       │   ├── desktop.rs
+│       │   ├── kit/        # Artan UI System Component Toolkit (Button, TextBox, Slider, ListView...)
+│       │   ├── apps/       # Built-in Desktop Applications (Terminal, FileManager, Monitor, Settings, UiKit)
 │       │   └── image/      # From-scratch PNG (Zlib/DEFLATE) & JPEG (SOF0/SOF2) decoders
 │       │       ├── mod.rs
 │       │       ├── png.rs

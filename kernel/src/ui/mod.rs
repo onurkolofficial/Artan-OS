@@ -1,7 +1,7 @@
-//! # Artan Vitre Graphical User Interface Subsystem (`kernel/src/ui/mod.rs`)
+//! # Artan UI Graphical User Interface Subsystem (`kernel/src/ui/mod.rs`)
 //!
-//! Drives the main interrupt-driven (`sti; hlt`) event loop of the Artan Vitre
-//! Desktop Environment (Phase 7C) with:
+//! Drives the main interrupt-driven (`sti; hlt`) event loop of the Artan UI
+//! Desktop Environment with:
 //! - Persistent `DesktopConfig` (Light/Dark theme, 3-mode panels, and VFS wallpapers),
 //! - Frosted-glass Artan Start Menu + Wallpaper & Appearance Manager,
 //! - Dynamic 3-control, 8-way resizable `WindowManager` + `DesktopApp` lifecycle,
@@ -11,12 +11,15 @@ pub mod animation;
 pub mod apps;
 pub mod compositor;
 pub mod desktop;
+pub mod dock_preview;
 pub mod effects;
 pub mod image;
+pub mod kit;
 pub mod lifecycle;
 pub mod panel;
 pub mod start_menu;
 pub mod surface;
+pub mod task_switcher;
 pub mod theme;
 pub mod window;
 
@@ -33,18 +36,21 @@ use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::task;
 use crate::ui::compositor::Compositor;
-use crate::ui::desktop::VitreDesktop;
+use crate::ui::desktop::ArtanDesktop;
 use crate::ui::lifecycle::BuiltinAppKind;
 use crate::ui::panel::PanelMode;
 use crate::ui::surface::FocusTarget;
 use crate::ui::theme::ThemeMode;
 use crate::ui::window::WindowDiagnostic;
 
-/// Pending wallpaper path requested from shell (`Some("")` resets procedural Vitre backdrop).
+/// Pending wallpaper path requested from shell (`Some("")` resets procedural Artan UI backdrop).
 static PENDING_WALLPAPER: IrqSpinLock<Option<String>> = IrqSpinLock::new(None);
 
 /// Pending panel layout switch requested from shell (`panel top|bottom|both`).
 static PENDING_PANEL_MODE: IrqSpinLock<Option<PanelMode>> = IrqSpinLock::new(None);
+
+/// Pending floating panel toggle requested from shell (`panel float [on|off]`).
+static PENDING_PANEL_FLOATING: IrqSpinLock<Option<bool>> = IrqSpinLock::new(None);
 
 /// Pending Light/Dark theme switch requested from shell (`theme light|dark|toggle`).
 static PENDING_THEME_MODE: IrqSpinLock<Option<ThemeMode>> = IrqSpinLock::new(None);
@@ -52,7 +58,7 @@ static PENDING_THEME_MODE: IrqSpinLock<Option<ThemeMode>> = IrqSpinLock::new(Non
 /// Pending Start Menu toggle requested from shell (`start`).
 static PENDING_START_TOGGLE: AtomicBool = AtomicBool::new(false);
 
-/// Pending built-in app window spawn requests from shell (`open terminal|files|monitor|settings`).
+/// Pending built-in app window spawn requests from shell (`open terminal|filemanager|monitor|settings`).
 static PENDING_APP_SPAWNS: IrqSpinLock<Vec<BuiltinAppKind>> = IrqSpinLock::new(Vec::new());
 
 /// Flag set by shell `sync` to run `onSaveState` on all open desktop windows.
@@ -64,7 +70,7 @@ static WINDOW_SNAPSHOT: IrqSpinLock<Vec<String>> = IrqSpinLock::new(Vec::new());
 /// Latest active focus target summary (`"Desktop"` or `"Window#N"`).
 static FOCUS_SUMMARY: IrqSpinLock<String> = IrqSpinLock::new(String::new());
 
-/// Schedules a live & persistent desktop wallpaper update (`None` = procedural Vitre, `Some(path)` = VFS image).
+/// Schedules a live & persistent desktop wallpaper update (`None` = procedural Artan UI, `Some(path)` = VFS image).
 pub fn request_wallpaper_change(path: Option<&str>) {
     let mut slot = PENDING_WALLPAPER.lock();
     *slot = Some(match path {
@@ -76,6 +82,11 @@ pub fn request_wallpaper_change(path: Option<&str>) {
 /// Schedules a live & persistent panel layout switch (`TopOnly`, `BottomOnly`, `TopAndBottom`).
 pub fn request_panel_mode(mode: PanelMode) {
     *PENDING_PANEL_MODE.lock() = Some(mode);
+}
+
+/// Schedules toggling floating inset panel mode (`true` = floating with margins, `false` = edge-docked).
+pub fn request_panel_floating(floating: bool) {
+    *PENDING_PANEL_FLOATING.lock() = Some(floating);
 }
 
 /// Schedules a live & persistent system theme switch (`ThemeMode::Dark` vs `ThemeMode::Light`).
@@ -135,7 +146,7 @@ fn publish_window_snapshot(diags: &[WindowDiagnostic], focus: FocusTarget) {
     };
 }
 
-fn apply_shell_ui_requests(desktop: &mut VitreDesktop, comp: &mut Compositor) -> bool {
+fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) -> bool {
     let mut dirty = false;
 
     if let Some(req) = PENDING_WALLPAPER.lock().take() {
@@ -154,6 +165,11 @@ fn apply_shell_ui_requests(desktop: &mut VitreDesktop, comp: &mut Compositor) ->
 
     if let Some(pmode) = PENDING_PANEL_MODE.lock().take() {
         desktop.set_panel_mode(pmode);
+        dirty = true;
+    }
+
+    if let Some(pfloat) = PENDING_PANEL_FLOATING.lock().take() {
+        desktop.set_panel_floating(pfloat);
         dirty = true;
     }
 
@@ -186,11 +202,11 @@ fn apply_shell_ui_requests(desktop: &mut VitreDesktop, comp: &mut Compositor) ->
     dirty
 }
 
-/// Launches the Artan Vitre graphical desktop environment and enters the main UI loop.
+/// Launches the Artan UI graphical desktop environment and enters the main UI loop.
 pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
     mouse::set_bounds(fb_info.width, fb_info.height);
 
-    let mut desktop = VitreDesktop::new(fb_info.width as i32, fb_info.height as i32);
+    let mut desktop = ArtanDesktop::new(fb_info.width as i32, fb_info.height as i32);
     let mut comp = Compositor::new(fb_info, desktop.theme_mode());
     let _ = desktop.sync_compositor(&mut comp);
     publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
@@ -208,7 +224,7 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
 
     arch::enable_interrupts();
     serial_println!(
-        "[UI] Artan Vitre Desktop active ({}x{}, StartMenu + DualTheme + Persistent WP).",
+        "[UI] Artan UI Desktop active ({}x{}, StartMenu + DualTheme + Animations).",
         fb_info.width,
         fb_info.height
     );

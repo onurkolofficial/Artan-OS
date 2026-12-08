@@ -14,6 +14,18 @@ const PS2_DATA_PORT: u16 = 0x60;
 /// 8042 PS/2 status (read) and command (write) port.
 const PS2_STATUS_CMD_PORT: u16 = 0x64;
 
+/// Extended non-ASCII navigation key codes emitted by `0xE0` PS/2 scancodes for Artan UI widgets.
+pub const KEY_UP: char = '\x11';
+pub const KEY_DOWN: char = '\x12';
+pub const KEY_LEFT: char = '\x13';
+pub const KEY_RIGHT: char = '\x14';
+pub const KEY_HOME: char = '\x15';
+pub const KEY_END: char = '\x16';
+pub const KEY_ALT_TAB: char = '\x18';
+pub const KEY_ALT_SHIFT_TAB: char = '\x19';
+pub const KEY_ALT_RELEASE: char = '\x1A';
+pub const KEY_DELETE: char = '\x7F';
+
 /// Capacity of the lock-free keyboard input ring buffer (must be a power of two).
 const KEY_BUFFER_SIZE: usize = 256;
 
@@ -24,6 +36,7 @@ static READ_IDX: AtomicUsize = AtomicUsize::new(0);
 
 /// Modifier key states updated exclusively inside the `IRQ1` handler.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
+static ALT_HELD: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_PREFIX: AtomicBool = AtomicBool::new(false);
 
@@ -121,7 +134,34 @@ pub fn process_scancode_byte(scancode: u8) {
         return;
     }
     if EXTENDED_PREFIX.swap(false, Ordering::Relaxed) {
-        // Ignore extended keys (arrows/multimedia) for now so they don't emit false chars.
+        match scancode {
+            // Right Alt (AltGr) pressed (`0xE0 0x38`) / released (`0xE0 0xB8`)
+            0x38 => {
+                ALT_HELD.store(true, Ordering::Relaxed);
+            }
+            0xB8 => {
+                if ALT_HELD.swap(false, Ordering::Relaxed) {
+                    push_byte(KEY_ALT_RELEASE as u8);
+                }
+            }
+            // Standard navigation make codes (`bit 7 == 0`) for Artan UI widgets.
+            code if (code & 0x80) == 0 => {
+                let nav_byte = match code {
+                    0x48 => Some(KEY_UP as u8),
+                    0x50 => Some(KEY_DOWN as u8),
+                    0x4B => Some(KEY_LEFT as u8),
+                    0x4D => Some(KEY_RIGHT as u8),
+                    0x47 => Some(KEY_HOME as u8),
+                    0x4F => Some(KEY_END as u8),
+                    0x53 => Some(KEY_DELETE as u8),
+                    _ => None,
+                };
+                if let Some(b) = nav_byte {
+                    push_byte(b);
+                }
+            }
+            _ => {}
+        }
         return;
     }
 
@@ -134,6 +174,15 @@ pub fn process_scancode_byte(scancode: u8) {
         0xAA | 0xB6 => {
             SHIFT_HELD.store(false, Ordering::Relaxed);
         }
+        // Left Alt (0x38) pressed / (0xB8) released
+        0x38 => {
+            ALT_HELD.store(true, Ordering::Relaxed);
+        }
+        0xB8 => {
+            if ALT_HELD.swap(false, Ordering::Relaxed) {
+                push_byte(KEY_ALT_RELEASE as u8);
+            }
+        }
         // Caps Lock (0x3A) pressed -> toggle state
         0x3A => {
             let prev = CAPS_LOCK.load(Ordering::Relaxed);
@@ -141,6 +190,14 @@ pub fn process_scancode_byte(scancode: u8) {
         }
         // Ignore key-release (break) codes (`bit 7 == 1`)
         0x80..=0xFF => {}
+        // Tab (0x0F) while Alt is held -> emit `Alt+Tab` / `Alt+Shift+Tab` switcher control codes
+        0x0F if ALT_HELD.load(Ordering::Relaxed) => {
+            if SHIFT_HELD.load(Ordering::Relaxed) {
+                push_byte(KEY_ALT_SHIFT_TAB as u8);
+            } else {
+                push_byte(KEY_ALT_TAB as u8);
+            }
+        }
         // Translate key-press (make) code into ASCII
         make_code => {
             let shift = SHIFT_HELD.load(Ordering::Relaxed);

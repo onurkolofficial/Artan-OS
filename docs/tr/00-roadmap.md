@@ -49,34 +49,35 @@ Bu belge, **Artan OS** projesinin sıfırdan, yavaş ve planlı şekilde nasıl 
 - Süreç başına izole `CR3` sanal adres alanı ve `Ring 3` ELF64 program yükleyici (`elf_loader.rs`).
 - `user/` altında `libartan` kütüphanesi ve derlenen gerçek `Ring 3` uygulamaları (`hello.elf`, `sysinfo.elf`, `listdir.elf`).
 
-### Faz 5C — Artan OS Grafik Masaüstü ve PS/2 Fare (Tamamlandı)
-- 8042 PS/2 yardımcı fare sürücüsü (`IRQ12`) ve çift tamponlu (*double-buffered*) Vitre birleştirici (`Compositor`).
-- `/System/ui/Themes/vitre.cfg` temalı Artan Vitre Pencere Yöneticisi: taşınabilir **Artan Terminal**, tıklanabilir **Dosya Gezgini** ve canlı **Sistem İzleyici** pencereleri.
+### Faz 5C — Artan UI Grafik Masaüstü ve PS/2 Fare (Tamamlandı)
+- 8042 PS/2 yardımcı fare sürücüsü (`IRQ12`) ve çift tamponlu (*double-buffered*) Artan UI birleştirici (`Compositor`).
+- `/System/ui/Themes/artan-ui.cfg` temalı Artan UI Pencere Yöneticisi: taşınabilir **Artan Terminal**, tıklanabilir **Dosya Yöneticisi (`filemanager`)** ve canlı **Sistem İzleyici** pencereleri.
 
 ### Faz 6 — Kalıcı Disk Yazma ve Sistem Görsel Varlıkları (Tamamlandı)
 - AHCI SATA `WRITE DMA EXT` (`0x35`) / `WRITE DMA` (`0xCA`) ve `FLUSH CACHE` (`0xEA` / `0xE7`) donanım yazma desteği.
 - İkiz FAT tablo güncellemeli, VFAT `LFN` destekli yazılabilir `FAT16`/`FAT32` sürücüsü (`write_file`, `create_dir`, `remove`).
 - Standart `64 MiB` MBR + FAT16 kalıcı disk imajı (`build/artan-disk.img`), `SYS_MKDIR` / `SYS_REMOVE` / `SYS_SYNC` çağrıları, Ring 3 `/Artan/Apps/note.elf` uygulaması ve `assets/` -> `/System/ui/{Images,Wallpapers}` varlık düzeni.
 
-### Faz 7A — Görsel Çözücü (PNG/JPEG) ve Vitre Efekt Motoru (Tamamlandı)
+### Faz 7A — Görsel Çözücü (PNG/JPEG) ve Artan UI Efekt Motoru (Tamamlandı)
 - Sıfırdan `#![no_std]` **PNG** (Zlib/DEFLATE + 5 tarama filtresi + RGBA8888 alfa) ve **JPEG** (Baseline `SOF0` + Progressive `SOF2` DCT, `4:2:0`/`4:4:4`) çözücüleri ile pürüzsüz alan-ortalamalı ölçekleme (`scale_smooth`).
-- **Artan Vitre Efekt Motoru (`effects.rs`):** O(1) kayan pencereli ayrılabilir buzlu cam bulanıklığı (*frosted backdrop blur*), alfa saydamlık harmanlama, çok katmanlı yumuşak pencere gölgeleri, yuvarlatılmış köşeler ve cam yansıma (*specular highlight*) profilleri.
-- Üst barda gerçek `artan-icon.png` gösterimi, **Dosya Gezgini** içinde canlı PNG/JPEG küçük resim önizlemesi ve kabukta `imginfo` / `fx` komutları.
+- **Artan UI Efekt Motoru (`effects.rs`):** O(1) kayan pencereli ayrılabilir buzlu cam bulanıklığı (*frosted backdrop blur*), alfa saydamlık harmanlama, çok katmanlı yumuşak pencere gölgeleri, yuvarlatılmış köşeler ve cam yansıma (*specular highlight*) profilleri.
+- Üst barda gerçek `artan-icon.png` gösterimi, **Dosya Yöneticisi** içinde canlı PNG/JPEG küçük resim önizlemesi ve kabukta `imginfo` / `fx` komutları.
 
 ### Faz 7B — Gerçek Zaman Saati (CMOS / RTC) ve Masaüstü Mimarisi (Tamamlandı)
 - `x86_64` CMOS/RTC sürücüsü ile donanımdan gerçek tarih ve saat okuma (BCD/İkili dönüşüm, yüzyıl ve saat dilimi desteği).
 - Üst/alt panelde canlı saat/tarih gösterimi ve kalıcı FAT dosya kayıtlarına gerçek oluşturulma/değiştirilme zaman damgası yazılması.
-- **Modüler Vitre Masaüstü Mimarisi:** 3 seçenekli kalıcı panel düzeni (`Sadece Üst`, `Sadece Alt`, `Üst ve Alt`), 3 başlıklı kontrol (`—`, `□`, `×`) + 8 yönlü kenar-köşe yeniden boyutlandırılabilir dinamik `WindowManager` ve resmi `onCreate -> onStart -> onResume <-> onPause -> onSaveState -> onClose` uygulama yaşam döngüsü (`DesktopApp`).
+- **Modüler Artan UI Masaüstü Mimarisi:** 3 seçenekli kalıcı panel düzeni (`Sadece Üst`, `Sadece Alt`, `Üst ve Alt`), 3 başlıklı kontrol (`—`, `□`, `×`) + 8 yönlü kenar-köşe yeniden boyutlandırılabilir dinamik `WindowManager` ve resmi `onCreate -> onStart -> onResume <-> onPause -> onSaveState -> onClose` uygulama yaşam döngüsü (`DesktopApp`).
 
 ### Faz 7C — Artan Başlat Menüsü, Duvar Kağıdı Yöneticisi ve Aydınlık/Koyu Tema (Tamamlandı)
 - Aktif panel düzenine duyarlı buzlu cam **Artan Başlat Menüsü** (`logo.png` başlığı, uygulama başlatıcılar, hızlı tema değiştirici ve donanımsal **Yeniden Başlat / Sistemi Kapat** ACPI güç kontrolü).
-- Sistem genelinde anlık **Aydınlık Tema (`Vitre Light`)** ve **Koyu Tema (`Vitre Dark`)** desteği.
-- `/System/ui/Wallpapers/wallpaper_01..09.jpg` görsellerini canlı küçük resim önizlemesiyle masaüstüne uygulayan ve tema/panel/duvar kağıdı seçimlerini `/Data/System/desktop.cfg` + `/System/ui/Themes/vitre.cfg` içine kalıcı olarak kaydeden **Görünüm ve Duvar Kağıdı** uygulaması.
+- Sistem genelinde anlık **Aydınlık Tema (`Artan UI Light`)** ve **Koyu Tema (`Artan UI Dark`)** desteği.
+- `/System/ui/Wallpapers/wallpaper_01..09.jpg` görsellerini canlı küçük resim önizlemesiyle masaüstüne uygulayan ve tema/panel/duvar kağıdı seçimlerini `/Data/System/desktop.cfg` + `/System/ui/Themes/artan-ui.cfg` içine kalıcı olarak kaydeden **Görünüm ve Duvar Kağıdı** uygulaması.
 
 ### Faz 7D — Sistem Animasyon Motoru ve Bikübik Duvar Kağıdı Kalitesi (Tamamlandı)
 - `100 Hz` donanım zamanlayıcısına kenetli `Q16` sabit noktalı *tweening* ve 6 *easing* eğrisi (`Linear`, `SmoothStep`, `CubicOut`, `CubicIn`, `QuartOut`, `SpringOut`) ile `anim` kontrol komutu.
 - Pencere açılış yaylanması, kapanış erimesi, görev çubuğu düğmesine süzülerek küçülme/geri dönme, tam ekran/panel kaymaları, odak renk geçişleri ve Başlat Menüsü kayma/belirme animasyonları.
 - Ortonormal JPEG `IDCT` düzeltmesi, JFIF `4:2:0` doğrusal renk ara değerlemesi ve 2-aşamalı ayrılabilir **Catmull-Rom Bikübik** (`load_from_vfs_cover`) duvar kağıdı örnekleyicisi.
 
-### Faz 7E — ArtanUI Sistem Bileşen Kütüphanesi (Planlandı)
-- Tekrar kullanılabilir yerel **ArtanUI** bileşen ağacı ve olay yönlendirmesi: Buton (`Button`), Metin Alanı (`TextBox`), Seçim Kutusu (`CheckBox` / `SelectBox`), Kaydırıcı (`Slider`), İlerleme Çubuğu (`ProgressBar`), Sekme (`Tabs`) ve Liste Görünümü (`ListView`).
+### Faz 7E — Artan UI Sistem Bileşen Kütüphanesi (Tamamlandı)
+- Tekrar kullanılabilir yerel **Artan UI** bileşen ağacı (`kernel/src/ui/kit/`), istemci fare yakalama/hover ve klavye gezinme desteği: `Button`, `TextBox`, `CheckBox`, `ToggleSwitch`, `SelectBox`, `Slider`, `ProgressBar`, `TabBar` ve `ListView`.
+- 3 sekmeli canlı efekt/animasyon kaydırıcılı **Görünüm ve Duvar Kağıdı** (`SettingsApp`) entegrasyonu ve etkileşimli **Artan UI Bileşen Vitrini** (`open uikit`) uygulaması.

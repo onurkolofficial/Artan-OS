@@ -1,7 +1,7 @@
-//! # Artan Vitre Graphical Effects Engine (`kernel/src/ui/effects.rs`)
+//! # Artan UI Graphical Effects Engine (`kernel/src/ui/effects.rs`)
 //!
 //! Provides hardware-independent, zero-allocation-per-frame visual primitives
-//! defining the signature **Artan Vitre** (*frosted glass*) aesthetic:
+//! defining the signature **Artan UI** (*frosted glass*) aesthetic:
 //! - **Frosted Backdrop Blur (`blur_rounded_rect`):** Multi-pass separable
 //!   `O(1)`-per-pixel sliding-window blur with fixed-point reciprocals and
 //!   rounded-corner clipping.
@@ -20,14 +20,14 @@ use artan_shared::PixelFormat;
 use crate::framebuffer::RgbColor;
 use crate::ui::image::ImageBuffer;
 
-/// Live runtime-tunable parameters of the Vitre Effects Engine (`fx` command).
+/// Live runtime-tunable parameters of the Artan UI Effects Engine (`fx` command).
 static FX_BLUR_RADIUS: AtomicU8 = AtomicU8::new(6);
 static FX_WINDOW_ALPHA: AtomicU8 = AtomicU8::new(204);
 static FX_PANEL_ALPHA: AtomicU8 = AtomicU8::new(184);
 static FX_SHADOW_SPREAD: AtomicU8 = AtomicU8::new(8);
 static FX_CORNER_RADIUS: AtomicU8 = AtomicU8::new(8);
 
-/// Snapshot of active global Vitre visual effect settings.
+/// Snapshot of active global Artan UI visual effect settings.
 #[derive(Debug, Clone, Copy)]
 pub struct EffectsConfig {
     pub blur_radius: u8,
@@ -37,7 +37,7 @@ pub struct EffectsConfig {
     pub corner_radius: u8,
 }
 
-/// Returns the current runtime Vitre effects configuration.
+/// Returns the current runtime Artan UI effects configuration.
 pub fn config() -> EffectsConfig {
     EffectsConfig {
         blur_radius: FX_BLUR_RADIUS.load(Ordering::Relaxed),
@@ -68,7 +68,7 @@ pub fn set_corner_radius(radius: u8) {
     FX_CORNER_RADIUS.store(radius.min(16), Ordering::Relaxed);
 }
 
-/// Declarative material profile for a Vitre frosted-glass surface.
+/// Declarative material profile for an Artan UI frosted-glass surface.
 #[derive(Clone, Copy)]
 pub struct GlassStyle {
     pub blur_radius: u8,
@@ -82,8 +82,8 @@ pub struct GlassStyle {
 }
 
 impl GlassStyle {
-    /// Frosted glass style used by desktop top/bottom panels in both Dark and Light themes.
-    pub fn panel_bar(tint: RgbColor, border: RgbColor, is_light: bool) -> Self {
+    /// Frosted glass style used by desktop top/bottom panels (docked or floating) in Dark and Light themes.
+    pub fn panel_bar(tint: RgbColor, border: RgbColor, is_light: bool, floating: bool) -> Self {
         let cfg = config();
         Self {
             blur_radius: cfg.blur_radius,
@@ -95,13 +95,25 @@ impl GlassStyle {
                 cfg.panel_alpha
             },
             border,
-            border_alpha: if is_light { 205 } else { 190 },
-            highlight_alpha: if is_light { 150 } else { 42 },
-            corner_radius: 0,
+            border_alpha: if floating {
+                if is_light { 225 } else { 215 }
+            } else if is_light {
+                205
+            } else {
+                190
+            },
+            highlight_alpha: if floating {
+                if is_light { 175 } else { 68 }
+            } else if is_light {
+                150
+            } else {
+                42
+            },
+            corner_radius: if floating { 10 } else { 0 },
         }
     }
 
-    /// Frosted glass style used by floating Vitre desktop windows.
+    /// Frosted glass style used by floating Artan UI desktop windows.
     pub fn window_frame(surface: RgbColor, border: RgbColor, is_focused: bool, is_light: bool) -> Self {
         let cfg = config();
         let base_alpha = if is_light {
@@ -404,7 +416,7 @@ pub fn fill_rounded_rect_alpha(
     }
 }
 
-/// Fills a top-rounded vertical linear gradient (ideal for Vitre window title bars).
+/// Fills a top-rounded vertical linear gradient (ideal for Artan UI window title bars).
 #[allow(clippy::too_many_arguments)]
 pub fn fill_top_rounded_gradient(
     buf: &mut [u32],

@@ -1,4 +1,4 @@
-//! # Artan Vitre Desktop Workspace Surface (`kernel/src/ui/surface.rs`)
+//! # Artan UI Desktop Workspace Surface (`kernel/src/ui/surface.rs`)
 //!
 //! Represents the interactive desktop workspace layer (`Layer 1`) rendered directly
 //! above the wallpaper (`Layer 0`) and strictly underneath floating windows (`Layer 2`)
@@ -22,7 +22,7 @@ use crate::drivers::mouse::MouseState;
 use crate::serial_println;
 use crate::ui::compositor::Compositor;
 use crate::ui::lifecycle::{DesktopAction, WindowId};
-use crate::ui::theme::{Rect, VitreTheme};
+use crate::ui::theme::{ArtanTheme, Rect};
 
 /// Width of a single desktop shortcut grid cell in pixels (reserved for post-7C desktop icons).
 pub const DESKTOP_CELL_W: i32 = 86;
@@ -185,7 +185,7 @@ impl DesktopSurface {
     }
 
     /// Renders `Layer 1` desktop surface elements (shortcut icons & marquee selection in post-7C phases).
-    pub fn onRender(&self, _comp: &mut Compositor, _theme: &VitreTheme, _tick: u64) {
+    pub fn onRender(&self, _comp: &mut Compositor, _theme: &ArtanTheme, _tick: u64) {
         // Intentional clean Layer-1 hook: desktop shortcuts and marquee selection rectangle
         // will render here directly onto `WorkArea` beneath all floating windows.
     }

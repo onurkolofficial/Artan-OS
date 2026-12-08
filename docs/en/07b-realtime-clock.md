@@ -12,10 +12,10 @@ This document describes the **MC146818 CMOS Real-Time Clock driver (`rtc.rs`)**,
 ## 2. Real FAT16 / FAT32 File Timestamps (`kernel/src/fs/fat.rs`)
 
 - Encodes live `RtcDateTime` creation (`14..18`) and last-write (`22..26`) 16-bit FAT date/time words on every `write_file` and `create_dir` operation.
-- Exposed via `fs::modified_timestamp`, the `stat <path>` shell command, and the **File Explorer** inspector bar.
+- Exposed via `fs::modified_timestamp`, the `stat <path>` shell command, and the **File Manager** inspector bar.
 
 ## 3. `SYS_GET_DATETIME` Syscall & Desktop Integration
 
 - **`SYS_GET_DATETIME (12)`:** Exposes `artan_shared::RtcDateTime` to `Ring 3` ELF64 applications via `libartan::datetime()`.
 - **Updated `Ring 3` Apps:** `note.elf` stamps persistent notes in `/Artan/Users/notes.txt` with real `[YYYY-MM-DD HH:MM:SS]` calendar timestamps, and `sysinfo.elf` reports live wall-clock date/time.
-- **Vitre Top Bar Clock Pill:** Displays a live frosted weekday, date, and clock pill (`Paz 06.12.2026  15:00:xx`) in the top-right corner.
+- **Artan UI Top Bar Clock Pill:** Displays a live frosted weekday, date, and clock pill (`Paz 06.12.2026  15:00:xx`) in the top-right corner.

@@ -1,4 +1,4 @@
-//! # Artan Vitre System Animation Engine (`kernel/src/ui/animation.rs`)
+//! # Artan UI System Animation Engine (`kernel/src/ui/animation.rs`)
 //!
 //! Pure `#![no_std]`, zero-floating-point (`Q16` = `65536` fixed-point) tweening
 //! and easing engine synchronized to the hardware `100 Hz` (`10 ms` per tick) timer.

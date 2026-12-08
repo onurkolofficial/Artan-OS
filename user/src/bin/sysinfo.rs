@@ -2,7 +2,7 @@
 //!
 //! Standalone Ring 3 ELF64 utility querying PID, wall-clock `RtcDateTime`
 //! (`SYS_GET_DATETIME`), and monotonic uptime, reading Artan OS's active UI
-//! theme (`/System/ui/Themes/vitre.cfg`) from the SATA disk, and recording an
+//! theme (`/System/ui/Themes/artan-ui.cfg`) from the SATA disk, and recording an
 //! audit stamp in `/Data/Temp/last_sysinfo.txt`.
 
 #![no_std]
@@ -45,7 +45,7 @@ fn main(_args: &str) -> i32 {
     let up_ms = uptime_ms();
 
     let mut theme_buf = [0u8; 256];
-    let theme_name = if let Some(n) = read_file("/System/ui/Themes/vitre.cfg", &mut theme_buf) {
+    let theme_name = if let Some(n) = read_file("/System/ui/Themes/artan-ui.cfg", &mut theme_buf) {
         let s = core::str::from_utf8(&theme_buf[..n]).unwrap_or("");
         s.lines()
             .find_map(|l| l.strip_prefix("theme="))

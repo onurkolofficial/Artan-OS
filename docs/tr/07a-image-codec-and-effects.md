@@ -1,6 +1,6 @@
-# Artan OS — Faz 7A: Görsel Çözücü (PNG / JPEG) ve Vitre Efekt Motoru
+# Artan OS — Faz 7A: Görsel Çözücü (PNG / JPEG) ve Artan UI Efekt Motoru
 
-Bu belge, **Faz 7A** kapsamında hiçbir harici kütüphane (`crate`) kullanılmadan `#![no_std]` Rust ile sıfırdan geliştirilen **PNG ve Progressive/Baseline JPEG görsel çözücülerini** ve **Artan Vitre Efekt Motorunu (`effects.rs`)** açıklar.
+Bu belge, **Faz 7A** kapsamında hiçbir harici kütüphane (`crate`) kullanılmadan `#![no_std]` Rust ile sıfırdan geliştirilen **PNG ve Progressive/Baseline JPEG görsel çözücülerini** ve **Artan UI Efekt Motorunu (`effects.rs`)** açıklar.
 
 ## 1. Birleşik Görsel Çözücü ve Ölçekleyici (`kernel/src/ui/image/`)
 
@@ -14,7 +14,7 @@ Bu belge, **Faz 7A** kapsamında hiçbir harici kütüphane (`crate`) kullanılm
 - **Pürüzsüz Ölçekleme (`mod.rs`):**
   - Küçültmelerde *alfa ağırlıklı alan ortalaması* (`scale_smooth` — simge kenarlarında kararma/tırtıklanmayı önler), büyütmelerde çift doğrusal (*bilinear*) enterpolasyon ve en-boy oranını koruyan `scale_cover`.
 
-## 2. Artan Vitre Efekt Motoru (`kernel/src/ui/effects.rs`)
+## 2. Artan UI Efekt Motoru (`kernel/src/ui/effects.rs`)
 
 - **Buzlu Cam Arka Plan Bulanıklığı (`blur_rounded_rect`):**
   - Yatay + dikey ayrılabilir kayan pencereli (*sliding-window*) toplayıcı ve `16-bit` sabit noktalı çarpan ile yarıçaptan bağımsız **piksel başına O(1)** karmaşıklıkta çalışır.
@@ -26,8 +26,8 @@ Bu belge, **Faz 7A** kapsamında hiçbir harici kütüphane (`crate`) kullanılm
 
 ## 3. Masaüstü Entegrasyonu ve Canlı Komutlar
 
-- **Üst Panel Logosu:** Açılışta `/System/ui/Images/artan-icon.png` (`512x512` RGBA PNG) çözülerek üst sol **ARTAN VITRE** rozetine pürüzsüz `20x20` alfa harmanlamalı simge olarak yerleştirilir.
-- **Dosya Gezgini Görsel Önizleme Kartı:** Herhangi bir `.png` veya `.jpg` dosyasına tıklandığında buzlu cam kart üzerinde şeffaflık damalı zeminiyle birlikte canlı küçük resim, çözünürlük ve çözme süresi (`ms`) gösterilir.
+- **Üst Panel Logosu:** Açılışta `/System/ui/Images/artan-icon.png` (`512x512` RGBA PNG) çözülerek üst sol **ARTAN OS** rozetine pürüzsüz `20x20` alfa harmanlamalı simge olarak yerleştirilir.
+- **Dosya Yöneticisi Görsel Önizleme Kartı:** Herhangi bir `.png` veya `.jpg` dosyasına tıklandığında buzlu cam kart üzerinde şeffaflık damalı zeminiyle birlikte canlı küçük resim, çözünürlük ve çözme süresi (`ms`) gösterilir.
 - **Kabuk Komutları:**
   - `imginfo <yol>`: Görselin biçimini, boyutunu, alfa kanalını ve çözme süresini raporlar.
   - `fx`: Canlı efekt parametrelerini (`fx blur <0..16>`, `fx alpha <96..255>`, `fx shadow <0..16>`, `fx radius <0..16>`, `fx wp [yol|default]`) anlık olarak değiştirir.

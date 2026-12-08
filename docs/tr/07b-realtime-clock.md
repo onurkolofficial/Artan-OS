@@ -12,10 +12,10 @@ Bu belge, **Faz 7B** kapsamında sıfırdan geliştirilen **MC146818 CMOS Gerçe
 ## 2. Kalıcı FAT Dosya Zaman Damgaları (`kernel/src/fs/fat.rs`)
 
 - Oluşturulan veya güncellenen her dosya ve dizinin 32 baytlık FAT dizin kaydına (`14..18` oluşturulma ve `22..26` son değiştirilme alanları) gerçek yerel `RtcDateTime` tarih ve saati kodlanır.
-- `stat <yol>` komutu ve **Dosya Gezgini** önizleme çubuğu, diskteki FAT dizin kaydından gerçek son değiştirilme zamanını okuyup gösterir.
+- `stat <yol>` komutu ve **Dosya Yöneticisi** önizleme çubuğu, diskteki FAT dizin kaydından gerçek son değiştirilme zamanını okuyup gösterir.
 
 ## 3. Sistem Çağrısı (`SYS_GET_DATETIME`) ve Masaüstü Entegrasyonu
 
 - **`SYS_GET_DATETIME (12)`:** `artan_shared::RtcDateTime` yapısını `Ring 3` kullanıcı alanı uygulamalarına (`libartan::datetime()`) sunar.
 - **Güncellenen `Ring 3` Uygulamaları:** `note.elf` artık kalıcı notları `[YYYY-AA-GG SS:DD:SN]` gerçek zaman damgasıyla kaydeder; `sysinfo.elf` sistem tarih/saatini raporlar.
-- **Vitre Üst Çubuk Saati:** Sağ üst köşede canlı gün, tarih ve saat rozeti (`Paz 06.12.2026  15:00:xx`) yer alır.
+- **Artan UI Üst Çubuk Saati:** Sağ üst köşede canlı gün, tarih ve saat rozeti (`Paz 06.12.2026  15:00:xx`) yer alır.

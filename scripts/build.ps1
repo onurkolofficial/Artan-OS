@@ -171,8 +171,8 @@ if (-not $BootOnly) {
         )
     }
     [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\ui\Themes\vitre.cfg"),
-        "theme=Artan Vitre Dark`naccent=#1F6FEB`nsurface=#161B22`ncanvas=#0D1117`n"
+        (Join-Path $EspRoot "System\ui\Themes\artan-ui.cfg"),
+        "theme=Artan UI Dark`naccent=#1F6FEB`nsurface=#161B22`ncanvas=#0D1117`n"
     )
     [System.IO.File]::WriteAllText(
         (Join-Path $EspRoot "System\ui\Cursors\default.cur"),

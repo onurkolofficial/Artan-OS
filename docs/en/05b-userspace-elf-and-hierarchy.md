@@ -23,7 +23,7 @@ Rather than copying Linux/POSIX paths (`/bin`, `/etc`, `/usr`), Artan OS organiz
     ├── Languages/          # Localization files (tr-TR.txt, en-US.txt)
     ├── Logs/               # Kernel & system logs (boot.log)
     └── ui/
-        ├── Themes/         # UI themes (vitre.cfg)
+        ├── Themes/         # UI themes (artan-ui.cfg)
         ├── Cursors/        # Cursor definitions (default.cur)
         └── Images/         # UI image assets
 ```
@@ -38,5 +38,5 @@ Rather than copying Linux/POSIX paths (`/bin`, `/etc`, `/usr`), Artan OS organiz
 
 - `user/src/lib.rs` (`libartan`): `#![no_std]` syscall wrappers (`write_str`, `read_file`, `write_file`, `list_dir`, `getpid`, `uptime_ms`, `exit`), `print!` / `println!`, and `entry_point!`.
 - `/Artan/Apps/hello.elf`: Reads CLI arguments and `/System/Languages/tr-TR.txt` to print a localized greeting from Ring 3.
-- `/System/Apps/sysinfo.elf`: Queries `PID`, uptime, and `/System/ui/Themes/vitre.cfg`, then writes `/Data/Temp/last_sysinfo.txt`.
+- `/System/Apps/sysinfo.elf`: Queries `PID`, uptime, and `/System/ui/Themes/artan-ui.cfg`, then writes `/Data/Temp/last_sysinfo.txt`.
 - `/System/Apps/listdir.elf`: Lists any Artan OS directory from Ring 3 via `SYS_LIST_DIR`.

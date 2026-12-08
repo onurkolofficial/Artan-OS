@@ -1,6 +1,6 @@
-//! # Artan Vitre Desktop Coordinator (`kernel/src/ui/desktop.rs`)
+//! # Artan UI Desktop Coordinator (`kernel/src/ui/desktop.rs`)
 //!
-//! Unites the 5-layer Artan Vitre Desktop Environment (Phase 7C):
+//! Unites the 5-layer Artan UI Desktop Environment:
 //! - **Layer 0 — Wallpaper Backdrop** (`Compositor::restore_wallpaper`, procedural or JPEG/PNG)
 //! - **Layer 1 — Desktop Workspace Surface** ([`crate::ui::surface::DesktopSurface`])
 //! - **Layer 2 — Floating / Maximized Windows** ([`crate::ui::window::WindowManager`])
@@ -12,43 +12,54 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::arch::power;
-use crate::drivers::{mouse::MouseState, timer};
+use crate::drivers::{
+    keyboard::{
+        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP,
+    },
+    mouse::MouseState,
+    timer,
+};
 use crate::serial_println;
 use crate::ui::apps;
 use crate::ui::compositor::{Compositor, CursorShape};
+use crate::ui::dock_preview::{DockPreview, DockPreviewClick};
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::{BuiltinAppKind, DesktopAction};
 use crate::ui::panel::{PanelHit, PanelManager, PanelMode};
 use crate::ui::start_menu::{StartMenu, StartMenuClick};
 use crate::ui::surface::{DesktopSurface, FocusTarget};
-use crate::ui::theme::{DesktopConfig, Rect, ThemeMode, VitreTheme};
+use crate::ui::task_switcher::{SwitcherClick, TaskSwitcher};
+use crate::ui::theme::{ArtanTheme, DesktopConfig, Rect, ThemeMode};
 use crate::ui::window::{WindowDiagnostic, WindowManager};
 
-/// Top-level coordinator for the Artan Vitre Desktop session.
-pub struct VitreDesktop {
+/// Top-level coordinator for the Artan UI Desktop session.
+pub struct ArtanDesktop {
     screen_w: i32,
     screen_h: i32,
     config: DesktopConfig,
-    theme: VitreTheme,
+    theme: ArtanTheme,
     brand_icon: Option<ImageBuffer>,
     panel: PanelManager,
     surface: DesktopSurface,
     wm: WindowManager,
     start_menu: StartMenu,
+    dock_preview: DockPreview,
+    task_switcher: TaskSwitcher,
     pending_wallpaper_sync: Option<Option<String>>,
     prev_left_btn: bool,
     prev_right_btn: bool,
     term_instances: u32,
-    exp_instances: u32,
+    fm_instances: u32,
     mon_instances: u32,
     set_instances: u32,
+    uikit_instances: u32,
 }
 
-impl VitreDesktop {
+impl ArtanDesktop {
     /// Initializes persistent `DesktopConfig`, Light/Dark theme, panels, Start Menu, and initial windows.
     pub fn new(screen_w: i32, screen_h: i32) -> Self {
         let config = DesktopConfig::load();
-        let theme = VitreTheme::for_mode(config.theme_mode);
+        let theme = ArtanTheme::for_mode(config.theme_mode);
         serial_println!(
             "[UI] Loaded DesktopConfig: theme='{}', panel='{}', wallpaper='{}'.",
             config.theme_mode.as_cfg_str(),
@@ -72,7 +83,7 @@ impl VitreDesktop {
             }
         };
 
-        let mut panel = PanelManager::new();
+        let mut panel = PanelManager::new(config.panel_floating);
         if panel.mode() != config.panel_mode {
             panel.set_mode(config.panel_mode);
         }
@@ -80,6 +91,8 @@ impl VitreDesktop {
         let surface = DesktopSurface::new(wa);
         let wm = WindowManager::new();
         let start_menu = StartMenu::new();
+        let dock_preview = DockPreview::new();
+        let task_switcher = TaskSwitcher::new();
         let initial_wp = config.wallpaper_path.clone().map(Some);
 
         let mut desktop = Self {
@@ -92,13 +105,16 @@ impl VitreDesktop {
             surface,
             wm,
             start_menu,
+            dock_preview,
+            task_switcher,
             pending_wallpaper_sync: initial_wp,
             prev_left_btn: false,
             prev_right_btn: false,
             term_instances: 0,
-            exp_instances: 0,
+            fm_instances: 0,
             mon_instances: 0,
             set_instances: 0,
+            uikit_instances: 0,
         };
 
         // Compute clean default startup layout inside the active `WorkArea`.
@@ -108,8 +124,8 @@ impl VitreDesktop {
         let term_h = (wa.h - 32).max(300);
 
         let mon_h = 264.min((wa.h - 44) / 2);
-        let exp_y = wa.y + 16 + mon_h + 14;
-        let exp_h = (wa.bottom() - exp_y - 16).max(240);
+        let fm_y = wa.y + 16 + mon_h + 14;
+        let fm_h = (wa.bottom() - fm_y - 16).max(240);
 
         desktop.term_instances += 1;
         let (term_id, mut init_actions) = desktop.wm.spawn_window(
@@ -119,10 +135,10 @@ impl VitreDesktop {
             wa,
         );
 
-        desktop.exp_instances += 1;
+        desktop.fm_instances += 1;
         let (_, a2) = desktop.wm.spawn_window(
-            apps::create_builtin_app(BuiltinAppKind::FileExplorer, desktop.exp_instances),
-            Rect::new(right_col_x, exp_y, right_col_w, exp_h),
+            apps::create_builtin_app(BuiltinAppKind::FileManager, desktop.fm_instances),
+            Rect::new(right_col_x, fm_y, right_col_w, fm_h),
             false,
             wa,
         );
@@ -213,12 +229,17 @@ impl VitreDesktop {
 
     /// Toggles the Artan Start Menu open/closed with slide/fade animation.
     pub fn toggle_start_menu(&mut self) {
-        self.start_menu.toggle(timer::ticks());
+        let now = timer::ticks();
+        let _ = self.dock_preview.dismiss(now);
+        self.start_menu.toggle(now);
     }
 
-    /// Returns `true` if any window, close/minimize ghost, or Start Menu tween is actively animating.
+    /// Returns `true` if any window, ghost, Start Menu, dockbar preview, or Alt+Tab tween is active.
     pub fn has_active_animations(&mut self, now_tick: u64) -> bool {
-        self.start_menu.is_animating(now_tick) || self.wm.has_active_animations(now_tick)
+        self.start_menu.is_animating(now_tick)
+            || self.dock_preview.is_animating(now_tick)
+            || self.task_switcher.is_animating(now_tick)
+            || self.wm.has_active_animations(now_tick)
     }
 
     /// Spawns a new dynamic window instance for `kind` (focuses existing instance for `Appearance`).
@@ -243,10 +264,10 @@ impl VitreDesktop {
                     Rect::new(wa.x + 36 + cascade, wa.y + 28 + cascade, 680, 420),
                 )
             }
-            BuiltinAppKind::FileExplorer => {
-                self.exp_instances += 1;
+            BuiltinAppKind::FileManager => {
+                self.fm_instances += 1;
                 (
-                    self.exp_instances,
+                    self.fm_instances,
                     Rect::new(wa.x + 120 + cascade, wa.y + 44 + cascade, 480, 380),
                 )
             }
@@ -261,7 +282,14 @@ impl VitreDesktop {
                 self.set_instances += 1;
                 (
                     self.set_instances,
-                    Rect::new(wa.x + 210 + cascade, wa.y + 38 + cascade, 536, 404),
+                    Rect::new(wa.x + 210 + cascade, wa.y + 38 + cascade, 548, 412),
+                )
+            }
+            BuiltinAppKind::UiKitDemo => {
+                self.uikit_instances += 1;
+                (
+                    self.uikit_instances,
+                    Rect::new(wa.x + 170 + cascade, wa.y + 34 + cascade, 544, 416),
                 )
             }
         };
@@ -286,12 +314,26 @@ impl VitreDesktop {
         self.process_actions(actions);
     }
 
+    /// Toggles floating inset panel mode (edge margins + rounded corners) live & persists.
+    pub fn set_panel_floating(&mut self, floating: bool) {
+        if self.panel.floating() == floating {
+            return;
+        }
+        self.panel.set_floating(floating);
+        self.config.panel_floating = floating;
+        let _ = self.config.save();
+        let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        self.surface.onWorkAreaChanged(new_wa);
+        let actions = self.wm.on_work_area_changed(new_wa);
+        self.process_actions(actions);
+    }
+
     /// Switches between **Koyu Tema (`Dark`)** and **Aydınlık Tema (`Light`)** live & persists.
     pub fn set_theme_mode(&mut self, mode: ThemeMode, custom_wp_active: bool) {
         if self.theme.mode == mode {
             return;
         }
-        self.theme = VitreTheme::for_mode(mode);
+        self.theme = ArtanTheme::for_mode(mode);
         self.config.theme_mode = mode;
         let saved = self.config.save();
         serial_println!(
@@ -305,7 +347,7 @@ impl VitreDesktop {
         }
     }
 
-    /// Applies and persists a new wallpaper (`None` = procedural Vitre, `Some(path)` = VFS image).
+    /// Applies and persists a new wallpaper (`None` = procedural Artan UI, `Some(path)` = VFS image).
     pub fn set_wallpaper(&mut self, wp: Option<String>) {
         self.config.wallpaper_path = wp.clone();
         let saved = self.config.save();
@@ -340,6 +382,9 @@ impl VitreDesktop {
                 }
                 DesktopAction::SetPanelMode(mode) => {
                     self.set_panel_mode(mode);
+                }
+                DesktopAction::SetPanelFloating(floating) => {
+                    self.set_panel_floating(floating);
                 }
                 DesktopAction::SetThemeMode(mode) => {
                     let custom_wp = self.config.wallpaper_path.is_some();
@@ -393,12 +438,30 @@ impl VitreDesktop {
         if self.wm.is_dragging() {
             return self.wm.cursor_shape_at(mx, my);
         }
+        if self.task_switcher.is_open() {
+            return CursorShape::Arrow;
+        }
         if self.start_menu.is_open()
             && self
                 .start_menu
-                .bounds(self.panel.mode(), self.screen_w, self.screen_h)
+                .bounds(
+                    self.panel.mode(),
+                    self.panel.floating(),
+                    self.screen_w,
+                    self.screen_h,
+                )
                 .contains(mx, my)
         {
+            return CursorShape::Arrow;
+        }
+        if self.dock_preview.contains_point(
+            mx,
+            my,
+            self.panel.mode(),
+            self.screen_w,
+            self.screen_h,
+            timer::ticks(),
+        ) {
             return CursorShape::Arrow;
         }
         if self.surface.is_pointer_captured() {
@@ -420,15 +483,58 @@ impl VitreDesktop {
         let _ = self.wm.push_async_output(msg, &self.theme);
     }
 
-    /// Routes keyboard input (`Esc` closes Start Menu if open; `Tab` cycles window focus).
+    /// Routes keyboard input (`Alt+Tab` live preview switcher, `Esc`, `Tab`, and focused window input).
     pub fn handle_key(&mut self, ch: char) -> bool {
         let now = timer::ticks();
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+
+        // 1. Live-Preview `Alt+Tab` / `Alt+Shift+Tab` Task Switcher (`Layer 5`).
+        if ch == KEY_ALT_TAB || ch == KEY_ALT_SHIFT_TAB {
+            self.start_menu.close(now);
+            let _ = self.dock_preview.dismiss(now);
+            let mru = self.wm.mru_entries();
+            return self
+                .task_switcher
+                .step(mru, ch == KEY_ALT_SHIFT_TAB, now);
+        }
+        if ch == KEY_ALT_RELEASE {
+            if let Some(wid) = self.task_switcher.commit(now) {
+                let entries = self.wm.taskbar_entries();
+                let pills = self.panel.all_pill_rects(self.screen_w, self.screen_h, &entries);
+                self.wm.sync_pill_rects(&pills);
+                let actions = self.wm.focus_window(wid, wa);
+                self.process_actions(actions);
+                return true;
+            }
+            return false;
+        }
+        if self.task_switcher.is_open() {
+            return match ch {
+                KEY_RIGHT | '\t' => self.task_switcher.move_grid(1, 0),
+                KEY_LEFT => self.task_switcher.move_grid(-1, 0),
+                KEY_DOWN => self.task_switcher.move_grid(0, 1),
+                KEY_UP => self.task_switcher.move_grid(0, -1),
+                '\n' => {
+                    if let Some(wid) = self.task_switcher.commit(now) {
+                        let entries = self.wm.taskbar_entries();
+                        let pills =
+                            self.panel.all_pill_rects(self.screen_w, self.screen_h, &entries);
+                        self.wm.sync_pill_rects(&pills);
+                        let actions = self.wm.focus_window(wid, wa);
+                        self.process_actions(actions);
+                    }
+                    true
+                }
+                '\x1b' => self.task_switcher.cancel(now),
+                _ => false,
+            };
+        }
+
         if ch == '\x1b' && self.start_menu.is_open() {
             self.start_menu.close(now);
             return true;
         }
 
-        let wa = self.panel.work_area(self.screen_w, self.screen_h);
         if ch == '\t' {
             self.start_menu.close(now);
             let actions = self.wm.cycle_focus(wa);
@@ -450,14 +556,18 @@ impl VitreDesktop {
         }
     }
 
-    /// Delivers `100 ms` periodic ticks to open applications (`onTick`).
+    /// Delivers `100 ms` periodic ticks to open applications (`onTick`) and dockbar hover dwell timers.
     pub fn handle_tick(&mut self, tick: u64) -> bool {
-        let (dirty, actions) = self.wm.handle_tick(tick);
+        let (mut dirty, actions) = self.wm.handle_tick(tick);
         self.process_actions(actions);
+        let entries = self.wm.taskbar_entries();
+        if self.dock_preview.on_tick(&entries, self.screen_w, tick) {
+            dirty = true;
+        }
         dirty
     }
 
-    /// Handles mouse events across Start Menu (`L4`), Panels (`L3`), Windows (`L2`), and Desktop (`L1`).
+    /// Handles mouse events across Start Menu / Dock Preview (`L4`), Panels (`L3`), Windows (`L2`), and Desktop (`L1`).
     pub fn handle_mouse(&mut self, mouse: MouseState, tick: u64) -> bool {
         let just_pressed = mouse.left && !self.prev_left_btn;
         let just_right_pressed = mouse.right && !self.prev_right_btn;
@@ -466,8 +576,37 @@ impl VitreDesktop {
 
         let wa = self.panel.work_area(self.screen_w, self.screen_h);
 
+        // 0. Modal `Alt+Tab` Task Switcher (`Layer 5`) gets top mouse priority when open.
+        if self.task_switcher.is_open() {
+            if just_pressed {
+                match self
+                    .task_switcher
+                    .handle_click(mouse.x, mouse.y, self.screen_w, self.screen_h, tick)
+                {
+                    SwitcherClick::SelectWindow(wid) => {
+                        let entries = self.wm.taskbar_entries();
+                        let pills =
+                            self.panel.all_pill_rects(self.screen_w, self.screen_h, &entries);
+                        self.wm.sync_pill_rects(&pills);
+                        let actions = self.wm.focus_window(wid, wa);
+                        self.process_actions(actions);
+                        return true;
+                    }
+                    SwitcherClick::ConsumedInside => return false,
+                    SwitcherClick::ClickedOutside => return true,
+                }
+            }
+            if just_right_pressed {
+                return self.task_switcher.cancel(tick);
+            }
+            return self
+                .task_switcher
+                .on_mouse_move(mouse.x, mouse.y, self.screen_w, self.screen_h);
+        }
+
         // 1. Ongoing window move/resize drag.
         if self.wm.is_dragging() {
+            let _ = self.dock_preview.dismiss(tick);
             let (dirty, _, actions) =
                 self.wm
                     .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
@@ -477,15 +616,60 @@ impl VitreDesktop {
 
         // 2. Ongoing desktop pointer capture (future marquee drag).
         if self.surface.is_pointer_captured() {
+            let _ = self.dock_preview.dismiss(tick);
             let (dirty, actions) = self.surface.onMouse(mouse, just_pressed, just_right_pressed);
             self.process_actions(actions);
             return dirty;
         }
 
-        // 3. Check Start Menu (`Layer 4`) and `ARTAN VITRE` Brand Button first!
-        let mut menu_closed_dirty = false;
+        // 2b. Track Dockbar Hover Preview (`Layer 4`) on pointer movement & clicks when Start Menu is closed.
+        let entries = self.wm.taskbar_entries();
+        let mut preview_dirty = false;
         if just_pressed {
-            let entries = self.wm.taskbar_entries();
+            match self.dock_preview.handle_click(
+                mouse.x,
+                mouse.y,
+                self.panel.mode(),
+                self.screen_w,
+                self.screen_h,
+                tick,
+            ) {
+                DockPreviewClick::FocusWindow(wid) => {
+                    let pills = self
+                        .panel
+                        .all_pill_rects(self.screen_w, self.screen_h, &entries);
+                    self.wm.sync_pill_rects(&pills);
+                    let actions = self.wm.focus_window(wid, wa);
+                    self.process_actions(actions);
+                    return true;
+                }
+                DockPreviewClick::CloseWindow(wid) => {
+                    let actions = self.wm.close_window(wid, wa);
+                    self.process_actions(actions);
+                    return true;
+                }
+                DockPreviewClick::Outside => {}
+            }
+        } else if !self.start_menu.is_open() {
+            let hovered_pill =
+                self.panel
+                    .pill_at(mouse.x, mouse.y, self.screen_w, self.screen_h, &entries);
+            if self.dock_preview.on_mouse_move(
+                mouse.x,
+                mouse.y,
+                hovered_pill,
+                self.panel.mode(),
+                self.screen_w,
+                self.screen_h,
+                tick,
+            ) {
+                preview_dirty = true;
+            }
+        }
+
+        // 3. Check Start Menu (`Layer 4`) and `ARTAN OS` Brand Button first!
+        let mut menu_closed_dirty = preview_dirty;
+        if just_pressed {
             let pills = self
                 .panel
                 .all_pill_rects(self.screen_w, self.screen_h, &entries);
@@ -496,6 +680,7 @@ impl VitreDesktop {
                 .hit_test(mouse.x, mouse.y, self.screen_w, self.screen_h, &entries);
 
             if phit == PanelHit::BrandButton {
+                let _ = self.dock_preview.dismiss(tick);
                 self.start_menu.toggle(tick);
                 return true;
             }
@@ -505,6 +690,7 @@ impl VitreDesktop {
                     mouse.x,
                     mouse.y,
                     self.panel.mode(),
+                    self.panel.floating(),
                     self.screen_w,
                     self.screen_h,
                     &self.theme,
@@ -528,25 +714,36 @@ impl VitreDesktop {
 
             match phit {
                 PanelHit::Outside | PanelHit::BrandButton => {}
-                PanelHit::PanelBackground => return menu_closed_dirty,
+                PanelHit::PanelBackground => {
+                    let _ = self.dock_preview.dismiss(tick);
+                    return menu_closed_dirty;
+                }
                 PanelHit::QuickLaunch(kind) => {
+                    let _ = self.dock_preview.dismiss(tick);
                     self.spawn_builtin(kind);
                     return true;
                 }
                 PanelHit::WindowPill(wid) => {
+                    let _ = self.dock_preview.dismiss(tick);
                     let actions = self.wm.toggle_taskbar_pill(wid, wa);
                     self.process_actions(actions);
                     return true;
                 }
                 PanelHit::CycleMode => {
+                    let _ = self.dock_preview.dismiss(tick);
                     let next = self.panel.mode().next();
                     self.set_panel_mode(next);
                     return true;
                 }
             }
-        } else if just_right_pressed && self.start_menu.is_open() {
-            self.start_menu.close(tick);
-            menu_closed_dirty = true;
+        } else if just_right_pressed {
+            if self.dock_preview.dismiss(tick) {
+                menu_closed_dirty = true;
+            }
+            if self.start_menu.is_open() {
+                self.start_menu.close(tick);
+                menu_closed_dirty = true;
+            }
         }
 
         // 4. Hit-test visible windows (`Layer 2`).
@@ -573,11 +770,16 @@ impl VitreDesktop {
     }
 
     /// Composes the 5-layer cursor-free desktop frame:
-    /// `Wallpaper (L0) -> DesktopSurface (L1) -> Windows (L2) -> Panels (L3) -> StartMenu (L4)`.
-    pub fn render_scene(&self, comp: &mut Compositor, tick: u64) {
+    /// `Wallpaper (L0) -> DesktopSurface (L1) -> Windows (L2) -> Panels (L3) -> DockPreview & StartMenu (L4)`.
+    pub fn render_scene(&mut self, comp: &mut Compositor, tick: u64) {
         comp.restore_wallpaper();
         self.surface.onRender(comp, &self.theme, tick);
-        self.wm.render_windows(comp, &self.theme, tick);
+
+        let preview_wid = self
+            .task_switcher
+            .selected_window_id()
+            .or_else(|| self.dock_preview.visible_window_id());
+        self.wm.render_windows(comp, &self.theme, tick, preview_wid);
 
         let entries = self.wm.taskbar_entries();
         self.panel.render(
@@ -586,8 +788,28 @@ impl VitreDesktop {
             self.brand_icon.as_ref(),
             &entries,
             self.start_menu.is_open(),
+            self.dock_preview.hovered_pill_id(),
+        );
+
+        let preview_thumb = self
+            .dock_preview
+            .render_window_id()
+            .and_then(|id| self.wm.preview_thumbnail(id));
+        self.dock_preview.render(
+            comp,
+            &self.theme,
+            self.panel.mode(),
+            &entries,
+            preview_thumb,
+            tick,
         );
         self.start_menu
-            .render(comp, &self.theme, self.panel.mode(), tick);
+            .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
+        self.task_switcher.render(
+            comp,
+            &self.theme,
+            |id| self.wm.preview_thumbnail(id),
+            tick,
+        );
     }
 }

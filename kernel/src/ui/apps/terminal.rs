@@ -17,7 +17,7 @@ use crate::shell::{self, ShellSink};
 use crate::task;
 use crate::ui::compositor::{Compositor, UI_CHAR_W, UI_LINE_H};
 use crate::ui::lifecycle::{AppContext, DesktopApp};
-use crate::ui::theme::{Rect, VitreTheme};
+use crate::ui::theme::{ArtanTheme, Rect};
 
 /// Persistent state file recording the last working directory / command across sessions.
 const TERMINAL_STATE_PATH: &str = "/Data/Artan/terminal.state";
@@ -157,12 +157,12 @@ impl DesktopApp for TerminalApp {
 
         self.buffer.set_color(RgbColor::new(88, 178, 255));
         self.buffer.write_text(&format!(
-            "Artan OS Vitre Terminal (Pencere #{}) // Mimari & Yasam Dongusu Hazir\n",
+            "Artan UI Terminal (Pencere #{}) // Mimari & Yasam Dongusu Hazir\n",
             ctx.window_id
         ));
         self.buffer.set_color(RgbColor::new(148, 162, 180));
         self.buffer
-            .write_text("Komutlar: panel [top|bottom|both], open [terminal|files|monitor], wm, help\n");
+            .write_text("Komutlar: panel [top|bottom|both], open [terminal|filemanager|monitor|settings], wm\n");
 
         // Restore last saved command hint if `/Data/Artan/terminal.state` exists.
         if let Ok(bytes) = fs::read_file(TERMINAL_STATE_PATH) {
@@ -265,7 +265,7 @@ impl DesktopApp for TerminalApp {
         self.poll_foreground_pid()
     }
 
-    fn onAsyncOutput(&mut self, msg: &str, theme: &VitreTheme) -> bool {
+    fn onAsyncOutput(&mut self, msg: &str, theme: &ArtanTheme) -> bool {
         if msg.is_empty() {
             return false;
         }
@@ -288,10 +288,10 @@ impl DesktopApp for TerminalApp {
         self.active_fg_pid.is_some()
     }
 
-    fn onRunElf(&mut self, path: &str, args: &str, theme: &VitreTheme) -> bool {
+    fn onRunElf(&mut self, path: &str, args: &str, theme: &ArtanTheme) -> bool {
         self.buffer.set_color(theme.dir_cyan);
         self.buffer
-            .write_text(&format!("[Gezgin] Calistiriliyor: {}\n", path));
+            .write_text(&format!("[Dosya Yoneticisi] Calistiriliyor: {}\n", path));
         self.buffer.set_color(theme.text_primary);
         if let Some(pid) = shell::launch_elf_gui(path, args, &mut self.buffer) {
             if task::is_pid_running(pid) {
@@ -304,7 +304,7 @@ impl DesktopApp for TerminalApp {
     fn onRender(
         &self,
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         rect: Rect,
         is_focused: bool,
         tick: u64,
@@ -353,7 +353,7 @@ impl DesktopApp for TerminalApp {
 
 /// Maps terminal line colors smoothly onto `theme` so scrollback lines remain high-contrast
 /// when switching live between Dark Mode and Light Mode.
-fn adapt_terminal_color(raw: RgbColor, theme: &VitreTheme) -> RgbColor {
+fn adapt_terminal_color(raw: RgbColor, theme: &ArtanTheme) -> RgbColor {
     if !theme.is_light() {
         return raw;
     }

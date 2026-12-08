@@ -1,6 +1,6 @@
-# Artan OS — Phase 7A: Image Decoder (PNG / JPEG) & Vitre Effects Engine
+# Artan OS — Phase 7A: Image Decoder (PNG / JPEG) & Artan UI Effects Engine
 
-This document describes the zero-dependency `#![no_std]` **PNG and Baseline/Progressive JPEG decoders** and the **Artan Vitre Effects Engine (`effects.rs`)** implemented from scratch in **Phase 7A**.
+This document describes the zero-dependency `#![no_std]` **PNG and Baseline/Progressive JPEG decoders** and the **Artan UI Effects Engine (`effects.rs`)** implemented from scratch in **Phase 7A**.
 
 ## 1. Unified Image Codec & Resampler (`kernel/src/ui/image/`)
 
@@ -14,7 +14,7 @@ This document describes the zero-dependency `#![no_std]` **PNG and Baseline/Prog
 - **Smooth Scaling (`mod.rs`):**
   - Alpha-weighted area integration (`scale_smooth`) for crisp, halo-free icon/photo downscaling, fixed-point bilinear interpolation for upscaling, and aspect-preserving `scale_cover`.
 
-## 2. Artan Vitre Effects Engine (`kernel/src/ui/effects.rs`)
+## 2. Artan UI Effects Engine (`kernel/src/ui/effects.rs`)
 
 - **Frosted Backdrop Blur (`blur_rounded_rect`):**
   - Multi-pass separable horizontal + vertical sliding-window accumulator using `16-bit` fixed-point reciprocals for **`O(1)` per-pixel cost** independent of blur radius.
@@ -26,8 +26,8 @@ This document describes the zero-dependency `#![no_std]` **PNG and Baseline/Prog
 
 ## 3. Desktop Integration & Interactive Commands
 
-- **Top Bar Brand Icon:** Decodes `/System/ui/Images/artan-icon.png` (`512x512` RGBA PNG) at boot into an anti-aliased `20x20` badge in the top-left **ARTAN VITRE** pill.
-- **File Explorer Live Image Inspector:** Clicking any `.png` or `.jpg` file opens a frosted-glass inspector card rendering the decoded thumbnail over an alpha checkerboard alongside resolution and decode latency (`ms`).
+- **Top Bar Brand Icon:** Decodes `/System/ui/Images/artan-icon.png` (`512x512` RGBA PNG) at boot into an anti-aliased `20x20` badge in the top-left **ARTAN OS** pill.
+- **File Manager Live Image Inspector:** Clicking any `.png` or `.jpg` file opens a frosted-glass inspector card rendering the decoded thumbnail over an alpha checkerboard alongside resolution and decode latency (`ms`).
 - **Shell Commands:**
   - `imginfo <path>`: Decodes and prints format, resolution, alpha channel status, and decode time.
-  - `fx`: Inspects or live-tunes Vitre effects (`fx blur <0..16>`, `fx alpha <96..255>`, `fx shadow <0..16>`, `fx radius <0..16>`, `fx wp [path|default]`).
+  - `fx`: Inspects or live-tunes Artan UI effects (`fx blur <0..16>`, `fx alpha <96..255>`, `fx shadow <0..16>`, `fx radius <0..16>`, `fx wp [path|default]`).

@@ -1,7 +1,7 @@
-//! # Artan Vitre Start Menu Overlay (`kernel/src/ui/start_menu.rs`)
+//! # Artan UI Start Menu Overlay (`kernel/src/ui/start_menu.rs`)
 //!
 //! Renders and hit-tests the frosted-glass **Artan Start Menu** (`Layer 4` overlay),
-//! anchored dynamically to the `ARTAN VITRE` brand button across all three panel
+//! anchored dynamically to the `ARTAN OS` brand button across all three panel
 //! modes (`TopOnly`, `BottomOnly`, `TopAndBottom`).
 //!
 //! ## Phase 7D Animations
@@ -17,14 +17,17 @@ use crate::ui::compositor::{Compositor, UI_CHAR_W};
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::{BuiltinAppKind, DesktopAction};
-use crate::ui::panel::{PanelMode, BOTTOM_BAR_H, DUAL_TOP_BAR_H, TOP_ONLY_BAR_H};
-use crate::ui::theme::{Rect, VitreTheme};
+use crate::ui::panel::{
+    PanelMode, BOTTOM_BAR_H, DUAL_TOP_BAR_H, PANEL_FLOAT_MARGIN_X, PANEL_FLOAT_MARGIN_Y,
+    TOP_ONLY_BAR_H,
+};
+use crate::ui::theme::{ArtanTheme, Rect};
 
 /// Width of the frosted-glass Start Menu popup in pixels.
 pub const START_MENU_W: i32 = 344;
 
 /// Height of the frosted-glass Start Menu popup in pixels.
-pub const START_MENU_H: i32 = 384;
+pub const START_MENU_H: i32 = 434;
 
 struct MenuEntrySpec {
     badge: &'static str,
@@ -32,15 +35,15 @@ struct MenuEntrySpec {
     subtitle: &'static str,
 }
 
-const MENU_ENTRIES: [MenuEntrySpec; 5] = [
+const MENU_ENTRIES: [MenuEntrySpec; 6] = [
     MenuEntrySpec {
         badge: ">_",
         title: "Artan Terminal",
         subtitle: "Komut kabugu ve Ring 3 calistirici",
     },
     MenuEntrySpec {
-        badge: "DG",
-        title: "Dosya Gezgini",
+        badge: "DY",
+        title: "Dosya Yoneticisi",
         subtitle: "Disk dizinleri ve gorsel onizleme",
     },
     MenuEntrySpec {
@@ -51,7 +54,12 @@ const MENU_ENTRIES: [MenuEntrySpec; 5] = [
     MenuEntrySpec {
         badge: "GD",
         title: "Gorunum ve Duvar Kagidi",
-        subtitle: "Aydinlik/Koyu tema, panel ve arka plan",
+        subtitle: "Tema, panel, efektler ve arka plan",
+    },
+    MenuEntrySpec {
+        badge: "UI",
+        title: "Artan UI Bilesenleri",
+        subtitle: "Buton, metin, kaydirici ve liste vitrini",
     },
     MenuEntrySpec {
         badge: "NT",
@@ -134,12 +142,13 @@ impl StartMenu {
     }
 
     /// Computes the resting outer bounds of the Start Menu anchored to the active panel bar.
-    pub fn bounds(&self, panel_mode: PanelMode, _screen_w: i32, screen_h: i32) -> Rect {
-        let x = 8;
+    pub fn bounds(&self, panel_mode: PanelMode, floating: bool, _screen_w: i32, screen_h: i32) -> Rect {
+        let x = if floating { PANEL_FLOAT_MARGIN_X } else { 8 };
+        let fy = if floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
         let y = match panel_mode {
-            PanelMode::TopOnly => TOP_ONLY_BAR_H + 6,
-            PanelMode::TopAndBottom => DUAL_TOP_BAR_H + 6,
-            PanelMode::BottomOnly => (screen_h - BOTTOM_BAR_H - START_MENU_H - 6).max(6),
+            PanelMode::TopOnly => TOP_ONLY_BAR_H + fy + 6,
+            PanelMode::TopAndBottom => DUAL_TOP_BAR_H + fy + 6,
+            PanelMode::BottomOnly => (screen_h - BOTTOM_BAR_H - fy - START_MENU_H - 6).max(6),
         };
         Rect::new(x, y, START_MENU_W, START_MENU_H)
     }
@@ -163,16 +172,18 @@ impl StartMenu {
     }
 
     /// Hit-tests a left mouse click at `(mx, my)` when `self.is_open()` is `true`.
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_click(
         &self,
         mx: i32,
         my: i32,
         panel_mode: PanelMode,
+        floating: bool,
         screen_w: i32,
         screen_h: i32,
-        current_theme: &VitreTheme,
+        current_theme: &ArtanTheme,
     ) -> StartMenuClick {
-        let menu = self.bounds(panel_mode, screen_w, screen_h);
+        let menu = self.bounds(panel_mode, floating, screen_w, screen_h);
         if !menu.contains(mx, my) {
             return StartMenuClick::ClickedOutside;
         }
@@ -188,9 +199,10 @@ impl StartMenu {
             if Self::item_rect(menu, idx).contains(mx, my) {
                 let action = match idx {
                     0 => DesktopAction::SpawnApp(BuiltinAppKind::Terminal),
-                    1 => DesktopAction::SpawnApp(BuiltinAppKind::FileExplorer),
+                    1 => DesktopAction::SpawnApp(BuiltinAppKind::FileManager),
                     2 => DesktopAction::SpawnApp(BuiltinAppKind::SystemMonitor),
                     3 => DesktopAction::SpawnApp(BuiltinAppKind::Appearance),
+                    4 => DesktopAction::SpawnApp(BuiltinAppKind::UiKitDemo),
                     _ => DesktopAction::RunElfInTerminal {
                         path: String::from("/Artan/Apps/note.elf"),
                         args: String::new(),
@@ -223,8 +235,9 @@ impl StartMenu {
     pub fn render(
         &self,
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         panel_mode: PanelMode,
+        floating: bool,
         now_tick: u64,
     ) {
         let op_i32 = self.reveal.value(now_tick).clamp(0, 255);
@@ -233,7 +246,7 @@ impl StartMenu {
         }
         let op = op_i32 as u8;
 
-        let base = self.bounds(panel_mode, comp.width(), comp.height());
+        let base = self.bounds(panel_mode, floating, comp.width(), comp.height());
         let slide_px = ((255 - op_i32) * 18) / 255;
         let anim_y = match panel_mode {
             PanelMode::BottomOnly => base.y + slide_px,
@@ -326,6 +339,7 @@ impl StartMenu {
                 1 => RgbColor::new(24, 132, 198),
                 2 => RgbColor::new(28, 150, 82),
                 3 => RgbColor::new(146, 84, 222),
+                4 => RgbColor::new(22, 156, 168),
                 _ => RgbColor::new(204, 126, 28),
             };
             comp.fill_rounded_rect_alpha(

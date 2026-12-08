@@ -1,7 +1,7 @@
 //! # Linear Framebuffer Primitives (`kernel/src/framebuffer.rs`)
 //!
 //! Provides `RgbColor` pixel encoding and a direct fallback framebuffer text
-//! console when running without the double-buffered Vitre Desktop compositor.
+//! console when running without the double-buffered Artan UI Desktop compositor.
 
 #![allow(dead_code)]
 

@@ -1,11 +1,11 @@
-//! # Artan Vitre Double-Buffered Compositor (`kernel/src/ui/compositor.rs`)
+//! # Artan UI Double-Buffered Compositor (`kernel/src/ui/compositor.rs`)
 //!
 //! Renders the entire graphical desktop into a fast RAM backbuffer (`Vec<u32>`)
 //! before blitting scanlines to the hardware GOP linear framebuffer, eliminating
 //! screen tearing and flicker during window dragging and live updates.
 //!
 //! Integrates with [`crate::ui::effects`] (Phase 7A) to provide:
-//! - Luminous procedural Vitre backdrop AND dynamic decoded image wallpapers.
+//! - Luminous procedural Artan UI backdrop AND dynamic decoded image wallpapers.
 //! - Zero-allocation-per-frame frosted-glass backdrop blur (`blur_scratch`).
 //! - Rounded glass panels, soft multi-ring drop shadows, vertical gradients,
 //!   and per-pixel RGBA8888 image blitting.
@@ -14,13 +14,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr;
 
-use artan_shared::FramebufferInfo;
+use artan_shared::{FramebufferInfo, PixelFormat};
 
 use crate::font::{glyph_for, GLYPH_HEIGHT, GLYPH_WIDTH};
 use crate::framebuffer::RgbColor;
 use crate::ui::effects::{self, GlassStyle};
-use crate::ui::image::ImageBuffer;
-use crate::ui::theme::ThemeMode;
+use crate::ui::image::{ImageBuffer, ImageFormat};
+use crate::ui::theme::{Rect, ThemeMode};
 
 /// Horizontal character cell advance in pixels for `8x16` UI/Terminal text.
 pub const UI_CHAR_W: i32 = 9;
@@ -180,7 +180,7 @@ pub struct Compositor {
 }
 
 impl Compositor {
-    /// Allocates the RAM backbuffer, scene/VRAM diff caches, and pre-renders the Vitre wallpaper.
+    /// Allocates the RAM backbuffer, scene/VRAM diff caches, and pre-renders the Artan UI wallpaper.
     pub fn new(info: FramebufferInfo, initial_theme: ThemeMode) -> Self {
         let width = info.width as i32;
         let height = info.height as i32;
@@ -201,13 +201,13 @@ impl Compositor {
         comp
     }
 
-    /// Returns `true` if a decoded VFS image wallpaper is currently active instead of procedural Vitre.
+    /// Returns `true` if a decoded VFS image wallpaper is currently active instead of procedural Artan UI.
     #[inline]
     pub const fn has_custom_wallpaper(&self) -> bool {
         self.custom_wallpaper_active
     }
 
-    /// Generates the procedural Vitre backdrop (`Dark` = Slate-Aurora, `Light` = Daylight Sky-Crystal).
+    /// Generates the procedural Artan UI backdrop (`Dark` = Slate-Aurora, `Light` = Daylight Sky-Crystal).
     pub fn reset_procedural_wallpaper(&mut self, mode: ThemeMode) {
         self.custom_wallpaper_active = false;
         let width = self.width;
@@ -428,7 +428,7 @@ impl Compositor {
         );
     }
 
-    /// Fills a top-rounded vertical gradient (used for Vitre window title bars).
+    /// Fills a top-rounded vertical gradient (used for Artan UI window title bars).
     #[allow(clippy::too_many_arguments)]
     pub fn fill_top_rounded_gradient(
         &mut self,
@@ -471,6 +471,88 @@ impl Compositor {
             y,
             opacity,
         );
+    }
+
+    /// Captures and aspect-preserving box-downsamples `region` from the current offscreen backbuffer
+    /// into a crisp RGBA `ImageBuffer` thumbnail (used for live dockbar hover previews).
+    pub fn capture_thumbnail(&self, region: Rect, max_w: u32, max_h: u32) -> Option<ImageBuffer> {
+        let x0 = region.x.clamp(0, self.width);
+        let y0 = region.y.clamp(0, self.height);
+        let x1 = region.right().clamp(0, self.width);
+        let y1 = region.bottom().clamp(0, self.height);
+        let sw = (x1 - x0) as u32;
+        let sh = (y1 - y0) as u32;
+        if sw < 16 || sh < 16 || max_w == 0 || max_h == 0 {
+            return None;
+        }
+
+        // Compute aspect-preserving target dimensions fitting inside `(max_w, max_h)`.
+        let (dw, dh) = if sw <= max_w && sh <= max_h {
+            (sw, sh)
+        } else if (sw as u64) * (max_h as u64) >= (sh as u64) * (max_w as u64) {
+            let h = (((sh as u64) * (max_w as u64)) / (sw as u64)).max(1) as u32;
+            (max_w, h.min(max_h))
+        } else {
+            let w = (((sw as u64) * (max_h as u64)) / (sh as u64)).max(1) as u32;
+            (w.min(max_w), max_h)
+        };
+
+        let mut pixels = vec![0u32; (dw as usize) * (dh as usize)];
+        let stride = self.width as usize;
+        let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr);
+
+        for dy in 0..dh {
+            let sy_a = y0 as u32 + ((dy as u64 * sh as u64) / dh as u64) as u32;
+            let sy_b = (y0 as u32 + (((dy + 1) as u64 * sh as u64) / dh as u64) as u32)
+                .max(sy_a + 1)
+                .min(y1 as u32);
+            let sy_mid = (sy_a + sy_b - 1) >> 1;
+
+            let row_a = (sy_a as usize) * stride;
+            let row_m = (sy_mid as usize) * stride;
+            let dst_row = (dy as usize) * (dw as usize);
+
+            for dx in 0..dw {
+                let sx_a = x0 as u32 + ((dx as u64 * sw as u64) / dw as u64) as u32;
+                let sx_b = (x0 as u32 + (((dx + 1) as u64 * sw as u64) / dw as u64) as u32)
+                    .max(sx_a + 1)
+                    .min(x1 as u32);
+                let sx_mid = (sx_a + sx_b - 1) >> 1;
+
+                // Crisp 2x2 sub-box filter per destination pixel (preserves thin text & borders cleanly)
+                let p0 = self.backbuffer[row_a + sx_a as usize];
+                let p1 = self.backbuffer[row_a + sx_mid as usize];
+                let p2 = self.backbuffer[row_m + sx_a as usize];
+                let p3 = self.backbuffer[row_m + sx_mid as usize];
+
+                let c0 = ((p0 >> 16) & 0xFF)
+                    + ((p1 >> 16) & 0xFF)
+                    + ((p2 >> 16) & 0xFF)
+                    + ((p3 >> 16) & 0xFF);
+                let c1 = ((p0 >> 8) & 0xFF)
+                    + ((p1 >> 8) & 0xFF)
+                    + ((p2 >> 8) & 0xFF)
+                    + ((p3 >> 8) & 0xFF);
+                let c2 = (p0 & 0xFF) + (p1 & 0xFF) + (p2 & 0xFF) + (p3 & 0xFF);
+
+                let (r, g, b) = if is_bgr {
+                    ((c0 + 2) >> 2, (c1 + 2) >> 2, (c2 + 2) >> 2)
+                } else {
+                    ((c2 + 2) >> 2, (c1 + 2) >> 2, (c0 + 2) >> 2)
+                };
+                pixels[dst_row + dx as usize] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+            }
+        }
+
+        Some(ImageBuffer {
+            width: dw,
+            height: dh,
+            orig_width: sw,
+            orig_height: sh,
+            format: ImageFormat::Png,
+            has_alpha: false,
+            pixels,
+        })
     }
 
     /// Fills a clipped solid rectangle `(x, y, w, h)` in the backbuffer.

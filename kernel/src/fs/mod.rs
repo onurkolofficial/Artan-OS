@@ -187,7 +187,7 @@ pub fn init() -> FsInitReport {
     // Self-test 2: Persistent AHCI SATA FAT read & DMA write/flush round-trip.
     let disk_ok = if fat_mounted {
         let boot_cfg_ok = read_file("/Boot/boot.cfg").map(|b| !b.is_empty()).unwrap_or(false)
-            && read_file("/System/ui/Themes/vitre.cfg")
+            && read_file("/System/ui/Themes/artan-ui.cfg")
                 .map(|b| !b.is_empty())
                 .unwrap_or(false);
         let write_rt_ok = if fat_writable {

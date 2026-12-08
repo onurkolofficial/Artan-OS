@@ -1,4 +1,4 @@
-//! # Artan Vitre Dynamic Window Manager (`kernel/src/ui/window.rs`)
+//! # Artan UI Dynamic Window Manager (`kernel/src/ui/window.rs`)
 //!
 //! Manages an arbitrary number of floating, minimizable, maximizable, closable,
 //! and 8-way edge/corner-resizable desktop windows hosting [`DesktopApp`] instances.
@@ -23,11 +23,12 @@ use crate::ui::animation::{
 };
 use crate::ui::compositor::{Compositor, CursorShape};
 use crate::ui::effects::{self, GlassStyle};
+use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::{
     AppContext, AppMouseEvent, AppState, DesktopAction, DesktopApp, WindowId,
 };
 use crate::ui::panel::PanelWindowEntry;
-use crate::ui::theme::{scale_color, Rect, VitreTheme};
+use crate::ui::theme::{scale_color, ArtanTheme, Rect};
 
 /// Height of each window's draggable title bar in pixels.
 pub const TITLE_BAR_H: i32 = 28;
@@ -164,6 +165,8 @@ pub struct Window {
     pub rect_tween: RectTween,
     pub opacity_tween: ScalarTween,
     pub focus_tween: ScalarTween,
+    pub preview_thumb: Option<ImageBuffer>,
+    pub preview_tick: u64,
     pub app: Box<dyn DesktopApp>,
 }
 
@@ -309,6 +312,7 @@ pub struct WindowManager {
     active_focus: Option<WindowId>,
     next_id: WindowId,
     drag_op: Option<DragOperation>,
+    client_capture: Option<WindowId>,
     last_title_click: Option<(WindowId, u64)>,
 }
 
@@ -323,6 +327,7 @@ impl WindowManager {
             active_focus: None,
             next_id: 1,
             drag_op: None,
+            client_capture: None,
             last_title_click: None,
         }
     }
@@ -361,10 +366,10 @@ impl WindowManager {
         false
     }
 
-    /// Returns `true` if a move or resize drag is currently active.
+    /// Returns `true` if a move, resize, or client-widget drag capture is currently active.
     #[inline]
     pub fn is_dragging(&self) -> bool {
-        self.drag_op.is_some()
+        self.drag_op.is_some() || self.client_capture.is_some()
     }
 
     /// Number of currently open (including minimized) windows.
@@ -402,6 +407,41 @@ impl WindowManager {
             }
         }
         None
+    }
+
+    /// Returns all open windows ordered Most-Recently-Used (focused window first, then visible
+    /// windows front-to-back in `z_order`, followed by minimized windows) for the `Alt+Tab` switcher.
+    pub fn mru_entries(&self) -> Vec<PanelWindowEntry> {
+        let mut out = Vec::with_capacity(self.windows.len());
+        let focused = self.focused_window_id();
+
+        let make_entry = |w: &Window| PanelWindowEntry {
+            id: w.id,
+            title: w.title.clone(),
+            is_focused: focused == Some(w.id),
+            is_minimized: w.win_state.is_minimized(),
+            app_state: w.app_state,
+        };
+
+        // 1. Visible windows in front-to-back `z_order` (active focused window is already at top).
+        for &id in self.z_order.iter().rev() {
+            if let Some(idx) = self.idx_of(id) {
+                let w = &self.windows[idx];
+                if !w.win_state.is_minimized() {
+                    out.push(make_entry(w));
+                }
+            }
+        }
+        // 2. Minimized windows follow so `Alt+Tab` can also restore them cleanly.
+        for &id in self.z_order.iter().rev() {
+            if let Some(idx) = self.idx_of(id) {
+                let w = &self.windows[idx];
+                if w.win_state.is_minimized() {
+                    out.push(make_entry(w));
+                }
+            }
+        }
+        out
     }
 
     /// Removes active focus from all open windows (invoking `onPause` on the previously `Resumed` window)
@@ -472,6 +512,8 @@ impl WindowManager {
             rect_tween: RectTween::animate(launch_from, rect, now, 18, Easing::SpringOut),
             opacity_tween: ScalarTween::animate(28, 255, now, 14, Easing::CubicOut),
             focus_tween: ScalarTween::settled(if focus { 256 } else { 0 }),
+            preview_thumb: None,
+            preview_tick: 0,
             app,
         };
 
@@ -614,6 +656,9 @@ impl WindowManager {
         if was_focused {
             self.active_focus = None;
         }
+        if self.client_capture == Some(id) {
+            self.client_capture = None;
+        }
 
         {
             let win = &mut self.windows[idx];
@@ -752,6 +797,9 @@ impl WindowManager {
             Some(DragOperation::Move { id: did, .. } | DragOperation::Resize { id: did, .. }) if did == id
         ) {
             self.drag_op = None;
+        }
+        if self.client_capture == Some(id) {
+            self.client_capture = None;
         }
         serial_println!(
             "[LIFECYCLE] win#{} ('{}') destroyed and memory freed.",
@@ -944,8 +992,8 @@ impl WindowManager {
     }
 
     /// Routes asynchronous Ring 3 / background console output to an active `TerminalApp`
-    /// and notifies other windows (`ExplorerApp`) to refresh if files changed.
-    pub fn push_async_output(&mut self, msg: &str, theme: &VitreTheme) -> bool {
+    /// and notifies other windows (`FileManagerApp`) to refresh if files changed.
+    pub fn push_async_output(&mut self, msg: &str, theme: &ArtanTheme) -> bool {
         let mut delivered = false;
 
         // 1. Prefer the Terminal window actively waiting on a foreground Ring 3 PID.
@@ -968,9 +1016,9 @@ impl WindowManager {
             }
         }
 
-        // 3. Notify non-terminal windows (e.g. Explorer) via empty refresh cue if needed.
+        // 3. Notify non-terminal windows (e.g. File Manager) via empty refresh cue if needed.
         for win in &mut self.windows {
-            if win.app.app_id() == "artan.explorer" {
+            if win.app.app_id() == "artan.filemanager" {
                 let _ = win.app.onAsyncOutput("", theme);
             }
         }
@@ -983,7 +1031,7 @@ impl WindowManager {
         &mut self,
         path: &str,
         args: &str,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         work_area: Rect,
     ) -> (bool, Vec<DesktopAction>) {
         let mut target_id = None;
@@ -1146,7 +1194,79 @@ impl WindowManager {
             }
         }
 
+        // 1b. Continue ongoing client-widget pointer capture (e.g., Slider drag, Button press/release).
+        if let Some(cid) = self.client_capture {
+            let released = !mouse.left;
+            if released {
+                self.client_capture = None;
+            }
+            if let Some(idx) = self.idx_of(cid) {
+                let win = &mut self.windows[idx];
+                if !win.win_state.is_minimized() {
+                    let client = win.client_rect();
+                    let ev = AppMouseEvent {
+                        x: mouse.x - client.x,
+                        y: mouse.y - client.y,
+                        client_w: client.w,
+                        client_h: client.h,
+                        left_pressed: false,
+                        left_held: mouse.left,
+                        left_released: released,
+                        right_pressed: just_right_pressed,
+                    };
+                    let mut ctx = AppContext::new(cid);
+                    let dirty = win.app.onMouse(&mut ctx, ev);
+                    win.apply_ctx_updates(&mut ctx, &mut actions);
+                    return (dirty || !actions.is_empty(), true, actions);
+                }
+            }
+            return (false, true, actions);
+        }
+
+        // 1c. Hover dispatch to the focused window (zero redraw cost when hover state is unchanged).
         if !just_pressed && !just_right_pressed {
+            if let Some(fid) = self.active_focus {
+                let mut topmost_hit: Option<WindowId> = None;
+                for &wid in self.z_order.iter().rev() {
+                    let Some(idx) = self.idx_of(wid) else {
+                        continue;
+                    };
+                    let win = &self.windows[idx];
+                    if win.win_state.is_minimized() {
+                        continue;
+                    }
+                    if win.rect.contains(mouse.x, mouse.y) {
+                        topmost_hit = Some(wid);
+                        break;
+                    }
+                }
+                if let Some(idx) = self.idx_of(fid) {
+                    let win = &mut self.windows[idx];
+                    if !win.win_state.is_minimized() {
+                        let client = win.client_rect();
+                        let (lx, ly) = if topmost_hit == Some(fid) && client.contains(mouse.x, mouse.y)
+                        {
+                            (mouse.x - client.x, mouse.y - client.y)
+                        } else {
+                            (-10_000, -10_000)
+                        };
+                        let ev = AppMouseEvent {
+                            x: lx,
+                            y: ly,
+                            client_w: client.w,
+                            client_h: client.h,
+                            left_pressed: false,
+                            left_held: false,
+                            left_released: false,
+                            right_pressed: false,
+                        };
+                        let mut ctx = AppContext::new(fid);
+                        let dirty = win.app.onMouse(&mut ctx, ev);
+                        win.apply_ctx_updates(&mut ctx, &mut actions);
+                        return (dirty || !actions.is_empty(), topmost_hit.is_some(), actions);
+                    }
+                }
+            }
             return (false, false, actions);
         }
 
@@ -1249,6 +1369,9 @@ impl WindowManager {
         let win = &mut self.windows[idx];
         let client = win.client_rect();
         if client.contains(mouse.x, mouse.y) {
+            if just_pressed {
+                self.client_capture = Some(wid);
+            }
             let ev = AppMouseEvent {
                 x: mouse.x - client.x,
                 y: mouse.y - client.y,
@@ -1256,6 +1379,7 @@ impl WindowManager {
                 client_h: client.h,
                 left_pressed: just_pressed,
                 left_held: mouse.left,
+                left_released: false,
                 right_pressed: just_right_pressed,
             };
             let mut ctx = AppContext::new(wid);
@@ -1266,18 +1390,48 @@ impl WindowManager {
         (true, true, actions)
     }
 
-    /// Renders all visible windows in back-to-front `z_order`, followed by active exit/minimize ghosts.
-    pub fn render_windows(&self, comp: &mut Compositor, theme: &VitreTheme, tick: u64) {
+    /// Returns the latest cached live thumbnail snapshot for `id` (preserved even when minimized).
+    pub fn preview_thumbnail(&self, id: WindowId) -> Option<&ImageBuffer> {
+        let idx = self.idx_of(id)?;
+        self.windows[idx].preview_thumb.as_ref()
+    }
+
+    /// Renders all visible windows in back-to-front `z_order`, refreshing unobstructed live
+    /// thumbnails for dockbar hover previews before front windows occlude them, then draws ghosts.
+    pub fn render_windows(
+        &mut self,
+        comp: &mut Compositor,
+        theme: &ArtanTheme,
+        tick: u64,
+        preview_target: Option<WindowId>,
+    ) {
         let focused = self.focused_window_id();
-        for &wid in &self.z_order {
+        let z_len = self.z_order.len();
+        for zi in 0..z_len {
+            let wid = self.z_order[zi];
             let Some(idx) = self.idx_of(wid) else {
                 continue;
             };
-            let win = &self.windows[idx];
-            if win.win_state.is_minimized() {
+            if self.windows[idx].win_state.is_minimized() {
                 continue;
             }
-            self.render_single_window(comp, theme, win, focused == Some(wid), tick);
+            let is_focused = focused == Some(wid);
+            self.render_single_window(comp, theme, &self.windows[idx], is_focused, tick);
+
+            // Capture unobstructed live thumbnail right after drawing `win` (before front windows cover it).
+            let win = &mut self.windows[idx];
+            let settled =
+                !win.rect_tween.is_active(tick) && !win.opacity_tween.is_active(tick);
+            let is_previewed = preview_target == Some(wid);
+            let needs_capture = win.preview_thumb.is_none()
+                || (is_previewed && tick.saturating_sub(win.preview_tick) >= 15)
+                || (is_focused && tick.saturating_sub(win.preview_tick) >= 60);
+            if settled && needs_capture {
+                if let Some(thumb) = comp.capture_thumbnail(win.rect, 212, 124) {
+                    win.preview_thumb = Some(thumb);
+                    win.preview_tick = tick;
+                }
+            }
         }
 
         for ghost in &self.ghosts {
@@ -1288,7 +1442,7 @@ impl WindowManager {
     fn render_ghost(
         &self,
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         ghost: &WindowGhost,
         tick: u64,
     ) {
@@ -1353,7 +1507,7 @@ impl WindowManager {
     fn render_single_window(
         &self,
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         win: &Window,
         is_focused: bool,
         tick: u64,

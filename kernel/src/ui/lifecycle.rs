@@ -1,7 +1,7 @@
 //! # Artan OS Desktop Application Lifecycle (`kernel/src/ui/lifecycle.rs`)
 //!
 //! Defines the formal state machine and event-driven callback contract (`DesktopApp`)
-//! shared by all graphical applications running inside the Artan Vitre Window Manager.
+//! shared by all graphical applications running inside the Artan UI Window Manager.
 //!
 //! ## Lifecycle Callback Order
 //! 1. `onCreate`    — Instance allocated and bound to a unique `WindowId` (restore state).
@@ -19,18 +19,19 @@ use alloc::vec::Vec;
 
 use crate::ui::compositor::Compositor;
 use crate::ui::panel::PanelMode;
-use crate::ui::theme::{Rect, ThemeMode, VitreTheme};
+use crate::ui::theme::{ArtanTheme, Rect, ThemeMode};
 
 /// Monotonically increasing unique identifier assigned to each desktop window.
 pub type WindowId = u32;
 
-/// Built-in Artan Vitre desktop application types that can be spawned dynamically.
+/// Built-in Artan UI desktop application types that can be spawned dynamically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinAppKind {
     Terminal,
-    FileExplorer,
+    FileManager,
     SystemMonitor,
     Appearance,
+    UiKitDemo,
 }
 
 impl BuiltinAppKind {
@@ -42,13 +43,15 @@ impl BuiltinAppKind {
             || s.eq_ignore_ascii_case("kabuk")
         {
             Some(Self::Terminal)
-        } else if s.eq_ignore_ascii_case("files")
-            || s.eq_ignore_ascii_case("explorer")
+        } else if s.eq_ignore_ascii_case("filemanager")
+            || s.eq_ignore_ascii_case("files")
+            || s.eq_ignore_ascii_case("fm")
             || s.eq_ignore_ascii_case("dosya")
             || s.eq_ignore_ascii_case("dosyalar")
-            || s.eq_ignore_ascii_case("gezgin")
+            || s.eq_ignore_ascii_case("yonetici")
+            || s.eq_ignore_ascii_case("dosyayoneticisi")
         {
-            Some(Self::FileExplorer)
+            Some(Self::FileManager)
         } else if s.eq_ignore_ascii_case("monitor")
             || s.eq_ignore_ascii_case("sysmon")
             || s.eq_ignore_ascii_case("sistem")
@@ -64,6 +67,15 @@ impl BuiltinAppKind {
             || s.eq_ignore_ascii_case("tema")
         {
             Some(Self::Appearance)
+        } else if s.eq_ignore_ascii_case("uikit")
+            || s.eq_ignore_ascii_case("ui")
+            || s.eq_ignore_ascii_case("kit")
+            || s.eq_ignore_ascii_case("bilesenler")
+            || s.eq_ignore_ascii_case("components")
+            || s.eq_ignore_ascii_case("demo")
+            || s.eq_ignore_ascii_case("vitrin")
+        {
+            Some(Self::UiKitDemo)
         } else {
             None
         }
@@ -103,9 +115,11 @@ pub enum DesktopAction {
     RunElfInTerminal { path: String, args: String },
     /// Switches the desktop panel arrangement (`TopOnly`, `BottomOnly`, `TopAndBottom`).
     SetPanelMode(PanelMode),
+    /// Toggles floating inset panel mode (rounded corners + edge margins + soft shadow) on or off.
+    SetPanelFloating(bool),
     /// Switches the system color theme (`ThemeMode::Dark` vs `ThemeMode::Light`).
     SetThemeMode(ThemeMode),
-    /// Applies and persists a desktop wallpaper (`None` = procedural Vitre backdrop, `Some(path)` = VFS image).
+    /// Applies and persists a desktop wallpaper (`None` = procedural Artan UI backdrop, `Some(path)` = VFS image).
     SetWallpaper(Option<String>),
     /// Flushes disk state and powers off the machine via ACPI.
     PowerShutdown,
@@ -129,8 +143,9 @@ pub struct AppMouseEvent {
     /// `true` on the exact frame the left mouse button transitions from up to down.
     pub left_pressed: bool,
     /// `true` while the left mouse button remains held down.
-    #[allow(dead_code)]
     pub left_held: bool,
+    /// `true` on the exact frame the left mouse button transitions from down to up.
+    pub left_released: bool,
     /// `true` on the exact frame the right mouse button transitions from up to down.
     #[allow(dead_code)]
     pub right_pressed: bool,
@@ -159,15 +174,15 @@ impl AppContext {
         self.updated_title = Some(title.into());
     }
 
-    /// Enqueues a high-level action for [`crate::ui::desktop::VitreDesktop`] to process.
+    /// Enqueues a high-level action for [`crate::ui::desktop::ArtanDesktop`] to process.
     pub fn emit(&mut self, action: DesktopAction) {
         self.actions.push(action);
     }
 }
 
-/// Formal lifecycle and event interface implemented by every Artan Vitre desktop application.
+/// Formal lifecycle and event interface implemented by every Artan UI desktop application.
 pub trait DesktopApp {
-    /// Stable programmatic identifier (e.g. `"artan.terminal"`, `"artan.explorer"`).
+    /// Stable programmatic identifier (e.g. `"artan.terminal"`, `"artan.filemanager"`).
     fn app_id(&self) -> &'static str;
 
     /// Initial window title displayed before any dynamic `ctx.set_title(...)` override.
@@ -218,7 +233,7 @@ pub trait DesktopApp {
     }
 
     /// Receives asynchronous Ring 3 / background console output if applicable (`TerminalApp`).
-    fn onAsyncOutput(&mut self, _msg: &str, _theme: &VitreTheme) -> bool {
+    fn onAsyncOutput(&mut self, _msg: &str, _theme: &ArtanTheme) -> bool {
         false
     }
 
@@ -228,7 +243,7 @@ pub trait DesktopApp {
     }
 
     /// Launches a Ring 3 ELF command inside this app if supported (`TerminalApp`).
-    fn onRunElf(&mut self, _path: &str, _args: &str, _theme: &VitreTheme) -> bool {
+    fn onRunElf(&mut self, _path: &str, _args: &str, _theme: &ArtanTheme) -> bool {
         false
     }
 
@@ -236,7 +251,7 @@ pub trait DesktopApp {
     fn onRender(
         &self,
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         rect: Rect,
         is_focused: bool,
         tick: u64,

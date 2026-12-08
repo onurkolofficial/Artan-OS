@@ -19,7 +19,7 @@ use crate::ui::compositor::Compositor;
 use crate::ui::effects;
 use crate::ui::lifecycle::{AppContext, DesktopApp};
 use crate::ui::panel;
-use crate::ui::theme::{Rect, VitreTheme};
+use crate::ui::theme::{ArtanTheme, Rect};
 
 /// Live `Sistem Izleyici` desktop application.
 pub struct MonitorApp {
@@ -43,7 +43,7 @@ impl MonitorApp {
     #[allow(clippy::too_many_arguments)]
     fn draw_meter_bar(
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         x: i32,
         y: i32,
         w: i32,
@@ -103,7 +103,7 @@ impl DesktopApp for MonitorApp {
     fn onRender(
         &self,
         comp: &mut Compositor,
-        theme: &VitreTheme,
+        theme: &ArtanTheme,
         rect: Rect,
         _is_focused: bool,
         _tick: u64,

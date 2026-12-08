@@ -15,7 +15,7 @@
 //!    (`/Boot`, `/Artan`, `/Data`, `/System`).
 //! 6. **Multitasking (`task`):** Start the preemptive Round-Robin scheduler
 //!    with per-process `CR3` isolation and launch `/Artan/Apps/hello.elf`.
-//! 7. **Vitre Desktop (`ui`):** Enter the double-buffered Artan Vitre Window Manager.
+//! 7. **Artan UI Desktop (`ui`):** Enter the double-buffered Artan UI Window Manager.
 
 #![no_std]
 #![no_main]
@@ -89,7 +89,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     // 5. Preemptive Scheduler, Ring 0 worker (`PID 1`), and boot Ring 3 ELF64 (`PID 2`).
     task::init();
 
-    // 6. Launch the double-buffered Artan Vitre Graphical Desktop (`PID 0`).
+    // 6. Launch the double-buffered Artan UI Graphical Desktop (`PID 0`).
     ui::run_desktop(info.framebuffer);
 }
 

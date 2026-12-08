@@ -44,11 +44,14 @@ Artan OS Core/
 │       │   ├── mod.rs
 │       │   ├── fat.rs
 │       │   └── ramfs.rs
-│       ├── ui/             # Artan Vitre Masaüstü, Efekt Motoru ve Görsel Çözücü
+│       ├── ui/             # Artan UI Masaüstü, Bileşen Kütüphanesi, Efekt Motoru ve Görsel Çözücü
 │       │   ├── mod.rs
 │       │   ├── compositor.rs
 │       │   ├── effects.rs
+│       │   ├── animation.rs
 │       │   ├── desktop.rs
+│       │   ├── kit/        # Artan UI Sistem Bileşen Kütüphanesi (Button, TextBox, Slider, ListView...)
+│       │   ├── apps/       # Yerleşik Masaüstü Uygulamaları (Terminal, FileManager, Monitor, Settings, UiKit)
 │       │   └── image/      # Sıfırdan PNG (Zlib/DEFLATE) ve JPEG (SOF0/SOF2) çözücüleri
 │       │       ├── mod.rs
 │       │       ├── png.rs
