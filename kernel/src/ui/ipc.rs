@@ -1,0 +1,542 @@
+//! # Ring 3 Window Server IPC & Shared-Memory Bridge (`kernel/src/ui/ipc.rs`)
+//!
+//! Connects isolated Ring 3 GUI applications (`CPL = 3`) to the Artan UI
+//! Window Manager (`PID 0`) via Shared Memory (`SHM`) framebuffers and
+//! non-blocking `WinEvent` queues.
+//!
+//! ## Zero-Leak Lifecycle
+//! - Every `RemoteWindowSlot` holds a kernel reference on its currently active
+//!   `shm_id` (`shm::retain_kernel`).
+//! - When a Ring 3 process resizes and swaps to a new `shm_id`, the old `shm_id`
+//!   kernel reference is released immediately.
+//! - When a Ring 3 process exits or crashes, [`on_pid_exit`] marks all its
+//!   windows closed so [`crate::ui::apps::remote_window::RemoteWindowApp`] tears
+//!   down cleanly on the very next desktop tick and frees all SHM frames.
+
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use artan_shared::{win_event, SharedThemeInfo, WinEvent};
+
+use crate::memory::shm;
+use crate::serial_println;
+use crate::sync::IrqSpinLock;
+use crate::ui::image::ImageBuffer;
+use crate::ui::theme::ArtanTheme;
+
+/// Maximum queued input events per Ring 3 window before dropping stale motion events.
+const MAX_EVENTS_PER_WINDOW: usize = 128;
+
+/// Maximum concurrent Ring 3 GUI windows.
+const MAX_IPC_WINDOWS: usize = 32;
+
+/// Metadata handed off to `ArtanDesktop` when a Ring 3 app opens a new window.
+pub struct PendingRemoteSpawn {
+    pub handle: u64,
+    pub owner_pid: u64,
+    pub title: String,
+    pub app_id: String,
+    pub width: i32,
+    pub height: i32,
+    pub min_width: i32,
+    pub min_height: i32,
+    pub custom_icon: Option<ImageBuffer>,
+}
+
+struct RemoteWindowSlot {
+    handle: u64,
+    owner_pid: u64,
+    title: String,
+    app_id: String,
+    initial_w: u32,
+    initial_h: u32,
+    min_w: u32,
+    min_h: u32,
+    shm_id: u64,
+    buf_w: u32,
+    buf_h: u32,
+    present_seq: u64,
+    title_dirty: bool,
+    pending_spawn: bool,
+    closed_by_client: bool,
+    closed_by_wm: bool,
+    events: VecDeque<WinEvent>,
+    custom_icon: Option<ImageBuffer>,
+}
+
+struct IpcWindowTable {
+    slots: Vec<RemoteWindowSlot>,
+    next_handle: u64,
+}
+
+impl IpcWindowTable {
+    const fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            next_handle: 1,
+        }
+    }
+}
+
+static IPC_WINDOWS: IrqSpinLock<IpcWindowTable> = IrqSpinLock::new(IpcWindowTable::new());
+
+/// Fast lock-free wakeup flag set whenever a Ring 3 window presents a new frame or updates title.
+static HAS_PENDING_PRESENT: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` and clears the flag if any Ring 3 window presented a new frame since the last poll.
+#[inline]
+pub fn take_present_flag() -> bool {
+    HAS_PENDING_PRESENT.swap(false, Ordering::AcqRel)
+}
+
+/// Per-PID optional custom PNG icon registered by the `.artapp` loader (Phase 14D) before spawn.
+static PID_ICONS: IrqSpinLock<Vec<(u64, ImageBuffer)>> = IrqSpinLock::new(Vec::new());
+
+/// Persistent `app_id -> ImageBuffer` map populated by `.artapp` packages for race-free window icon binding.
+static APP_ID_ICONS: IrqSpinLock<Vec<(String, ImageBuffer)>> = IrqSpinLock::new(Vec::new());
+
+/// Cached `SharedThemeInfo` synchronized by `ArtanDesktop` on boot and every Light/Dark theme switch.
+static ACTIVE_SHARED_THEME: IrqSpinLock<SharedThemeInfo> = IrqSpinLock::new(SharedThemeInfo {
+    is_light: 0,
+    bg: 0x0B1020,
+    surface: 0x131B2E,
+    surface_alt: 0x1C263B,
+    border: 0x334155,
+    border_focus: 0x38BDF8,
+    accent: 0x38BDF8,
+    accent_hover: 0x7DD3FC,
+    text_primary: 0xF1F5F9,
+    text_muted: 0x94A3B8,
+    ok_green: 0x22C55E,
+    warn_amber: 0xF59E0B,
+    danger_red: 0xEF4444,
+});
+
+/// Registers a decoded `.artapp` PNG icon for `pid` so its first created window displays it automatically.
+#[allow(dead_code)]
+pub fn register_pid_icon(pid: u64, icon: ImageBuffer) {
+    let mut icons = PID_ICONS.lock();
+    icons.retain(|(p, _)| *p != pid);
+    icons.push((pid, icon));
+}
+
+/// Registers an embedded `.artapp` PNG icon keyed by `app_id` (race-free across Ring 3 scheduling).
+pub fn register_app_id_icon(app_id: &str, icon: ImageBuffer) {
+    let mut tbl = APP_ID_ICONS.lock();
+    if let Some(existing) = tbl.iter_mut().find(|(id, _)| id == app_id) {
+        existing.1 = icon;
+        return;
+    }
+    if tbl.len() >= 64 {
+        tbl.remove(0);
+    }
+    tbl.push((String::from(app_id), icon));
+}
+
+fn lookup_app_id_icon(app_id: &str) -> Option<ImageBuffer> {
+    APP_ID_ICONS
+        .lock()
+        .iter()
+        .find(|(id, _)| id == app_id)
+        .map(|(_, img)| img.clone())
+}
+
+fn take_pid_icon(pid: u64) -> Option<ImageBuffer> {
+    let mut icons = PID_ICONS.lock();
+    if let Some(pos) = icons.iter().position(|(p, _)| *p == pid) {
+        Some(icons.remove(pos).1)
+    } else {
+        None
+    }
+}
+
+/// Publishes the active Artan UI theme into `ACTIVE_SHARED_THEME` and notifies all Ring 3 GUI windows.
+pub fn publish_theme(theme: &ArtanTheme, notify_windows: bool) {
+    let info = SharedThemeInfo {
+        is_light: if theme.is_light() { 1 } else { 0 },
+        bg: theme.canvas.0,
+        surface: theme.surface.0,
+        surface_alt: theme.surface_alt.0,
+        border: theme.border_inactive.0,
+        border_focus: theme.border_active.0,
+        accent: theme.accent.0,
+        accent_hover: theme.dir_cyan.0,
+        text_primary: theme.text_primary.0,
+        text_muted: theme.text_muted.0,
+        ok_green: theme.ok_green.0,
+        warn_amber: theme.warn_amber.0,
+        danger_red: theme.danger_red.0,
+    };
+    *ACTIVE_SHARED_THEME.lock() = info;
+
+    if notify_windows {
+        let mut tbl = IPC_WINDOWS.lock();
+        let ev = WinEvent {
+            kind: win_event::THEME_CHANGED,
+            a: info.is_light as i32,
+            ..WinEvent::default()
+        };
+        for slot in tbl.slots.iter_mut() {
+            if !slot.closed_by_client && !slot.closed_by_wm {
+                if slot.events.len() < MAX_EVENTS_PER_WINDOW {
+                    slot.events.push_back(ev);
+                }
+            }
+        }
+    }
+}
+
+/// Returns the active [`SharedThemeInfo`] snapshot for `SYS_GET_THEME`.
+pub fn current_shared_theme() -> SharedThemeInfo {
+    *ACTIVE_SHARED_THEME.lock()
+}
+
+/// Broadcasts `WIN_EVENT_FONT_CHANGED` to all open Ring 3 windows so they clear glyph caches and redraw.
+pub fn notify_font_changed() {
+    let mut tbl = IPC_WINDOWS.lock();
+    let ev = WinEvent {
+        kind: win_event::FONT_CHANGED,
+        ..WinEvent::default()
+    };
+    for slot in tbl.slots.iter_mut() {
+        if !slot.closed_by_client && !slot.closed_by_wm && slot.events.len() < MAX_EVENTS_PER_WINDOW {
+            slot.events.push_back(ev);
+        }
+    }
+}
+
+/// Creates a new Ring 3 desktop window entry queued for spawning on `PID 0` (`SYS_WIN_CREATE`).
+#[allow(clippy::too_many_arguments)]
+pub fn create_window(
+    owner_pid: u64,
+    title: String,
+    app_id: String,
+    width: u32,
+    height: u32,
+    min_w: u32,
+    min_h: u32,
+    shm_id: u64,
+) -> Result<u64, &'static str> {
+    let w = width.clamp(160, 1240);
+    let h = height.clamp(120, 680);
+    let mw = min_w.clamp(160, w);
+    let mh = min_h.clamp(120, h);
+
+    if shm_id != 0 && !shm::retain_kernel(owner_pid, shm_id) {
+        return Err("IPC: Invalid or unauthorized shm_id");
+    }
+
+    let custom_icon = take_pid_icon(owner_pid).or_else(|| lookup_app_id_icon(&app_id));
+
+    let mut tbl = IPC_WINDOWS.lock();
+    if tbl.slots.len() >= MAX_IPC_WINDOWS {
+        drop(tbl);
+        if shm_id != 0 {
+            shm::release_kernel(shm_id);
+        }
+        return Err("IPC: Window table full");
+    }
+
+    let handle = tbl.next_handle;
+    tbl.next_handle += 1;
+    serial_println!(
+        "[IPC] SYS_WIN_CREATE PID={} handle={} title='{}' {}x{} shm={}",
+        owner_pid,
+        handle,
+        title,
+        w,
+        h,
+        shm_id
+    );
+    tbl.slots.push(RemoteWindowSlot {
+        handle,
+        owner_pid,
+        title,
+        app_id,
+        initial_w: w,
+        initial_h: h,
+        min_w: mw,
+        min_h: mh,
+        shm_id,
+        buf_w: w,
+        buf_h: h,
+        present_seq: if shm_id != 0 { 1 } else { 0 },
+        title_dirty: false,
+        pending_spawn: true,
+        closed_by_client: false,
+        closed_by_wm: false,
+        events: VecDeque::new(),
+        custom_icon,
+    });
+    Ok(handle)
+}
+
+/// Presents updated SHM pixels from a Ring 3 application (`SYS_WIN_PRESENT`).
+pub fn present_window(
+    owner_pid: u64,
+    handle: u64,
+    shm_id: u64,
+    width: u32,
+    height: u32,
+) -> Result<(), &'static str> {
+    let w = width.clamp(1, 1280);
+    let h = height.clamp(1, 720);
+
+    // Check if shm_id changed; retain new SHM before taking IPC lock to avoid lock nesting.
+    let old_shm = {
+        let tbl = IPC_WINDOWS.lock();
+        let slot = tbl
+            .slots
+            .iter()
+            .find(|s| s.handle == handle && s.owner_pid == owner_pid && !s.closed_by_wm)
+            .ok_or("IPC: Window not found")?;
+        slot.shm_id
+    };
+
+    let swapped = shm_id != 0 && shm_id != old_shm;
+    if swapped && !shm::retain_kernel(owner_pid, shm_id) {
+        return Err("IPC: Unauthorized shm_id in present");
+    }
+
+    let mut release_old = 0u64;
+    {
+        let mut tbl = IPC_WINDOWS.lock();
+        let Some(slot) = tbl
+            .slots
+            .iter_mut()
+            .find(|s| s.handle == handle && s.owner_pid == owner_pid && !s.closed_by_wm)
+        else {
+            drop(tbl);
+            if swapped {
+                shm::release_kernel(shm_id);
+            }
+            return Err("IPC: Window closed");
+        };
+
+        if swapped {
+            release_old = slot.shm_id;
+            slot.shm_id = shm_id;
+        }
+        slot.buf_w = w;
+        slot.buf_h = h;
+        slot.present_seq = slot.present_seq.wrapping_add(1);
+    }
+
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+    if release_old != 0 {
+        shm::release_kernel(release_old);
+    }
+    crate::crash::record_heartbeat(owner_pid);
+    Ok(())
+}
+
+/// Polls the next queued [`WinEvent`] for a Ring 3 application (`SYS_WIN_POLL_EVENT`).
+pub fn poll_event(owner_pid: u64, handle: u64) -> Result<Option<WinEvent>, &'static str> {
+    crate::crash::record_heartbeat(owner_pid);
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl
+        .slots
+        .iter_mut()
+        .find(|s| s.handle == handle && s.owner_pid == owner_pid)
+        .ok_or("IPC: Invalid window handle")?;
+
+    if let Some(ev) = slot.events.pop_front() {
+        return Ok(Some(ev));
+    }
+    if slot.closed_by_wm {
+        return Ok(Some(WinEvent {
+            kind: win_event::CLOSE_REQ,
+            ..WinEvent::default()
+        }));
+    }
+    Ok(None)
+}
+
+/// Updates the title-bar caption of a Ring 3 window (`SYS_WIN_SET_TITLE`).
+pub fn set_title(owner_pid: u64, handle: u64, new_title: String) -> Result<(), &'static str> {
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl
+        .slots
+        .iter_mut()
+        .find(|s| s.handle == handle && s.owner_pid == owner_pid)
+        .ok_or("IPC: Invalid window handle")?;
+    slot.title = new_title;
+    slot.title_dirty = true;
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Marks a window closed from the Ring 3 client side (`SYS_WIN_CLOSE`).
+pub fn close_from_client(owner_pid: u64, handle: u64) -> Result<(), &'static str> {
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl
+        .slots
+        .iter_mut()
+        .find(|s| s.handle == handle && s.owner_pid == owner_pid)
+        .ok_or("IPC: Invalid window handle")?;
+    slot.closed_by_client = true;
+    Ok(())
+}
+
+/// Marks all remote windows owned by `pid` as closed when the process exits or crashes.
+pub fn on_pid_exit(pid: u64) {
+    PID_ICONS.lock().retain(|(p, _)| *p != pid);
+    let mut release_shms = Vec::new();
+    {
+        let mut tbl = IPC_WINDOWS.lock();
+        let mut i = 0usize;
+        while i < tbl.slots.len() {
+            if tbl.slots[i].owner_pid == pid {
+                tbl.slots[i].closed_by_client = true;
+                // If never spawned into WindowManager yet, remove immediately!
+                if tbl.slots[i].pending_spawn || tbl.slots[i].closed_by_wm {
+                    let s = tbl.slots.remove(i);
+                    if s.shm_id != 0 {
+                        release_shms.push(s.shm_id);
+                    }
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    for sid in release_shms {
+        shm::release_kernel(sid);
+    }
+}
+
+/// Drains all newly created Ring 3 windows awaiting host creation inside `WindowManager` (`PID 0`).
+pub fn take_pending_spawns() -> Vec<PendingRemoteSpawn> {
+    let mut out = Vec::new();
+    let mut tbl = IPC_WINDOWS.lock();
+    for slot in tbl.slots.iter_mut() {
+        if slot.pending_spawn && !slot.closed_by_client {
+            slot.pending_spawn = false;
+            out.push(PendingRemoteSpawn {
+                handle: slot.handle,
+                owner_pid: slot.owner_pid,
+                title: slot.title.clone(),
+                app_id: slot.app_id.clone(),
+                width: slot.initial_w as i32,
+                height: slot.initial_h as i32,
+                min_width: slot.min_w as i32,
+                min_height: slot.min_h as i32,
+                custom_icon: slot.custom_icon.take(),
+            });
+        }
+    }
+    out
+}
+
+/// Pushes an input or lifecycle [`WinEvent`] from `PID 0` to the Ring 3 window's event queue.
+pub fn push_event(handle: u64, ev: WinEvent) {
+    let mut tbl = IPC_WINDOWS.lock();
+    let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == handle) else {
+        return;
+    };
+    if slot.closed_by_client || slot.closed_by_wm {
+        return;
+    }
+
+    // Coalesce consecutive MOUSE_MOVE or RESIZE events so fast dragging never overflows the queue.
+    if ev.kind == win_event::MOUSE_MOVE || ev.kind == win_event::RESIZE {
+        if let Some(last) = slot.events.back_mut() {
+            if last.kind == ev.kind {
+                *last = ev;
+                return;
+            }
+        }
+    }
+
+    if slot.events.len() >= MAX_EVENTS_PER_WINDOW {
+        // Drop oldest motion event if possible; otherwise drop front.
+        if let Some(pos) = slot.events.iter().position(|e| e.kind == win_event::MOUSE_MOVE) {
+            slot.events.remove(pos);
+        } else {
+            slot.events.pop_front();
+        }
+    }
+    slot.events.push_back(ev);
+}
+
+/// Synchronizes presented SHM pixels, title updates, and close flags for a hosted `RemoteWindowApp`.
+///
+/// Returns `(pixels_updated, updated_title, should_close)`.
+pub fn sync_present(
+    handle: u64,
+    last_seq: &mut u64,
+    dst_w: &mut u32,
+    dst_h: &mut u32,
+    dst_pixels: &mut Vec<u32>,
+) -> (bool, Option<String>, bool) {
+    let (shm_id, bw, bh, seq, title_update, closed) = {
+        let mut tbl = IPC_WINDOWS.lock();
+        let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == handle) else {
+            return (false, None, true);
+        };
+        let title = if slot.title_dirty {
+            slot.title_dirty = false;
+            Some(slot.title.clone())
+        } else {
+            None
+        };
+        (
+            slot.shm_id,
+            slot.buf_w,
+            slot.buf_h,
+            slot.present_seq,
+            title,
+            slot.closed_by_client,
+        )
+    };
+
+    if closed {
+        return (false, title_update, true);
+    }
+
+    let mut updated = false;
+    if seq != *last_seq && shm_id != 0 && bw > 0 && bh > 0 {
+        let need = (bw as usize).saturating_mul(bh as usize);
+        if dst_pixels.len() != need {
+            dst_pixels.resize(need, 0);
+        }
+        if shm::copy_u32_pixels(shm_id, dst_pixels) {
+            *dst_w = bw;
+            *dst_h = bh;
+            *last_seq = seq;
+            updated = true;
+        }
+    }
+
+    (updated, title_update, false)
+}
+
+/// Called when `WindowManager` destroys a `RemoteWindowApp` (user clicked `×` or process exited).
+/// Sends `CLOSE_REQ`, removes the IPC slot, and releases the kernel SHM reference.
+pub fn mark_wm_closed(handle: u64) {
+    let mut release_shm = 0u64;
+    {
+        let mut tbl = IPC_WINDOWS.lock();
+        if let Some(pos) = tbl.slots.iter().position(|s| s.handle == handle) {
+            let slot = &mut tbl.slots[pos];
+            slot.closed_by_wm = true;
+            if slot.closed_by_client {
+                let removed = tbl.slots.remove(pos);
+                release_shm = removed.shm_id;
+            } else {
+                // Keep slot briefly with CLOSE_REQ so client sees it on next poll; release SHM now!
+                release_shm = slot.shm_id;
+                slot.shm_id = 0;
+                slot.events.push_back(WinEvent {
+                    kind: win_event::CLOSE_REQ,
+                    ..WinEvent::default()
+                });
+            }
+        }
+    }
+    if release_shm != 0 {
+        shm::release_kernel(release_shm);
+    }
+}

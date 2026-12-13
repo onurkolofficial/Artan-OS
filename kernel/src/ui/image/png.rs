@@ -381,6 +381,7 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 }
 
 /// Decodes an 8-bit non-interlaced PNG image into a straight-alpha `ImageBuffer` (`0xAARRGGBB`).
+#[inline(never)]
 pub fn decode_png(bytes: &[u8]) -> Result<ImageBuffer, &'static str> {
     if bytes.len() < 33 || bytes[0..8] != PNG_SIG {
         return Err("PNG: Invalid file signature");

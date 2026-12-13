@@ -69,7 +69,7 @@ fn is_ephemeral_temp(rel_path: &str) -> bool {
     has_path_prefix(rel_path, "Data/Temp")
 }
 
-/// Returns `true` if `rel_path` targets a read-only system asset/boot tree.
+/// Returns `true` if `rel_path` targets a read-only system asset/boot tree OR requires Admin privileges.
 fn is_write_protected(rel_path: &str) -> bool {
     const PROTECTED_PREFIXES: &[&str] = &[
         "Boot",
@@ -81,9 +81,18 @@ fn is_write_protected(rel_path: &str) -> bool {
         "System/ui/Images",
         "System/ui/Wallpapers",
     ];
-    PROTECTED_PREFIXES
+    if PROTECTED_PREFIXES
         .iter()
         .any(|prefix| has_path_prefix(rel_path, prefix))
+    {
+        return true;
+    }
+    if (has_path_prefix(rel_path, "Data/System") || has_path_prefix(rel_path, "System/ui/Themes"))
+        && !crate::security::can_write_system()
+    {
+        return true;
+    }
+    false
 }
 
 /// Returns `true` if `rel_path` is one of the core root skeleton directories that must not be deleted.
@@ -100,6 +109,7 @@ fn is_core_skeleton_dir(rel_path: &str) -> bool {
         "System",
         "System/ui",
         "System/ui/Themes",
+        "System/ui/Icons",
         "System/ui/Cursors",
         "System/ui/Images",
         "System/ui/Wallpapers",

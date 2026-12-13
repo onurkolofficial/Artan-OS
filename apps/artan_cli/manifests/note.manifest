@@ -1,0 +1,9 @@
+id=artan.notes
+name=Artan Notes
+version=1.0.0
+category=Utilities
+author=Artan OS Team
+description=Persistent timestamped Ring 3 notes CLI utility
+entry=note
+min_os_version=1.0
+permissions=storage.userdata

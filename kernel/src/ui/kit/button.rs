@@ -4,8 +4,10 @@
 //! variants with Light/Dark glass styling, hover brightness modulation, press
 //! indentation feedback, and release-inside-bounds click activation.
 
+#![allow(dead_code)]
+
 use crate::framebuffer::RgbColor;
-use crate::ui::compositor::{Compositor, UI_CHAR_W};
+use crate::ui::compositor::Compositor;
 use crate::ui::kit::{blend_rgb, offset_rect, UiContext, WidgetEvent, WidgetId};
 use crate::ui::lifecycle::AppMouseEvent;
 use crate::ui::theme::{ArtanTheme, Rect};
@@ -100,19 +102,24 @@ impl<'a> Button<'a> {
             other => other,
         };
 
+        let primary_fg = if theme.is_light() {
+            RgbColor::new(255, 255, 255)
+        } else {
+            RgbColor::new(10, 16, 26)
+        };
         let (mut bg, mut fg, mut border, mut alpha, draw_border) = match effective_variant {
             ButtonVariant::Primary => (
                 theme.accent,
-                RgbColor::new(255, 255, 255),
+                primary_fg,
                 theme.border_active,
-                236u8,
+                240u8,
                 true,
             ),
             ButtonVariant::Secondary => (
                 theme.surface_alt,
                 theme.text_primary,
                 theme.border_inactive,
-                if theme.is_light() { 226 } else { 216 },
+                if theme.is_light() { 226 } else { 206 },
                 true,
             ),
             ButtonVariant::Ghost => (
@@ -138,38 +145,67 @@ impl<'a> Button<'a> {
             border = theme.border_inactive;
             alpha = 150;
         } else if pressed {
-            bg = blend_rgb(bg, RgbColor::new(0, 0, 0), 42);
+            bg = blend_rgb(bg, RgbColor::new(0, 0, 0), 48);
             border = theme.border_active;
         } else if hovered {
-            let tint_target = if theme.is_light() && effective_variant == ButtonVariant::Secondary {
-                theme.accent
-            } else {
-                RgbColor::new(255, 255, 255)
+            bg = match effective_variant {
+                ButtonVariant::Primary => blend_rgb(bg, RgbColor::new(255, 255, 255), 54),
+                ButtonVariant::Danger => blend_rgb(bg, RgbColor::new(255, 255, 255), 50),
+                ButtonVariant::Secondary | ButtonVariant::Ghost => {
+                    let lift = if theme.is_light() {
+                        blend_rgb(bg, theme.accent, 42)
+                    } else {
+                        blend_rgb(bg, theme.accent, 56)
+                    };
+                    lift
+                }
+                ButtonVariant::Toggle { .. } => unreachable!(),
             };
-            bg = blend_rgb(bg, tint_target, 34);
-            border = theme.border_active;
+            alpha = alpha.max(225);
+            border = if effective_variant == ButtonVariant::Danger {
+                RgbColor::new(255, 160, 160)
+            } else {
+                theme.border_active
+            };
+        }
+
+        if hovered && !self.disabled && !pressed {
+            let glow_col = if effective_variant == ButtonVariant::Danger {
+                theme.danger_red
+            } else {
+                theme.accent
+            };
+            comp.stroke_rounded_rect_alpha(r.x - 1, r.y - 1, r.w + 2, r.h + 2, 9, glow_col, 72);
         }
 
         if alpha > 0 {
-            comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 5, bg, alpha);
-            // Subtle 1px top specular highlight when not pressed
-            if !pressed && !self.disabled && r.w > 8 {
-                comp.fill_rect_alpha(
-                    r.x + 3,
+            comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 8, bg, alpha);
+            if hovered && !self.disabled && !pressed && r.h > 8 {
+                comp.fill_rounded_rect_alpha(
+                    r.x + 2,
                     r.y + 1,
-                    r.w - 6,
+                    (r.w - 4).max(0),
+                    2,
                     1,
                     RgbColor::new(255, 255, 255),
-                    if theme.is_light() { 110 } else { 42 },
+                    if theme.is_light() { 70 } else { 42 },
                 );
             }
         }
 
         if draw_border {
-            comp.stroke_rect(r.x, r.y, r.w, r.h, border);
+            comp.stroke_rounded_rect_alpha(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                8,
+                border,
+                if hovered || pressed { 250 } else { 155 },
+            );
         }
 
-        let tw = (self.label.len() as i32) * UI_CHAR_W;
+        let tw = Compositor::measure_text_px(self.label);
         let tx = r.x + ((r.w - tw) / 2).max(6);
         let ty = r.y + ((r.h - 16) / 2).max(2) + if pressed { 1 } else { 0 };
         comp.draw_text_clipped(tx, ty, self.label, fg, (r.w - 10).max(0));

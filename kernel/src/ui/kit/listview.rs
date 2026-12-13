@@ -5,13 +5,15 @@
 //! - Proportional vertical scrollbar with track click & continuous thumb dragging,
 //! - Hover row highlight, selected row accent bar, and `Up` / `Down` / `Enter` keyboard nav.
 
+#![allow(dead_code)]
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::drivers::keyboard::{KEY_DOWN, KEY_END, KEY_HOME, KEY_UP};
 use crate::framebuffer::RgbColor;
 use crate::ui::compositor::{Compositor, UI_CHAR_W};
-use crate::ui::kit::{blend_rgb, offset_rect, UiContext, WidgetEvent, WidgetId};
+use crate::ui::kit::{offset_rect, UiContext, WidgetEvent, WidgetId};
 use crate::ui::lifecycle::AppMouseEvent;
 use crate::ui::theme::{ArtanTheme, Rect};
 
@@ -136,6 +138,19 @@ impl ListView {
 
         if inside {
             ui.note_hover(self.id);
+            if ev.scroll_y != 0 && has_sb {
+                let max_s = self.max_scroll(vis);
+                let next_top = if ev.scroll_y > 0 {
+                    self.scroll_top.saturating_add(ev.scroll_y as usize).min(max_s)
+                } else {
+                    self.scroll_top.saturating_sub((-ev.scroll_y) as usize)
+                };
+                if next_top != self.scroll_top {
+                    self.scroll_top = next_top;
+                    ui.mark_dirty();
+                    return WidgetEvent::Redraw;
+                }
+            }
         }
 
         // Ongoing scrollbar thumb drag
@@ -269,17 +284,19 @@ impl ListView {
         } else {
             theme.canvas
         };
-        comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 5, bg, 232);
-        comp.stroke_rect(
+        comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 9, bg, 224);
+        comp.stroke_rounded_rect_alpha(
             r.x,
             r.y,
             r.w,
             r.h,
+            9,
             if focused {
                 theme.border_active
             } else {
                 theme.border_inactive
             },
+            if focused { 220 } else { 135 },
         );
 
         let vis = Self::visible_rows(rect);
@@ -287,7 +304,7 @@ impl ListView {
         let row_w = (r.w - 8 - if has_sb { SCROLLBAR_W + 4 } else { 0 }).max(16);
 
         if self.items.is_empty() {
-            comp.draw_text_clipped(r.x + 10, r.y + 10, "(Liste bos)", theme.text_muted, row_w);
+            comp.draw_text_clipped(r.x + 10, r.y + 10, "(Empty list)", theme.text_muted, row_w);
             return;
         }
 
@@ -305,10 +322,10 @@ impl ListView {
             let is_hov = self.hovered_row == Some(abs_idx);
 
             if is_sel {
-                comp.fill_rounded_rect_alpha(r.x + 4, ry, row_w, ROW_H - 2, 4, theme.accent, 232);
+                comp.fill_rounded_rect_alpha(r.x + 4, ry, row_w, ROW_H - 2, 6, theme.accent, 236);
             } else if is_hov {
-                let hc = blend_rgb(theme.surface_alt, theme.accent, 28);
-                comp.fill_rounded_rect_alpha(r.x + 4, ry, row_w, ROW_H - 2, 4, hc, 200);
+                comp.fill_rounded_rect_alpha(r.x + 4, ry, row_w, ROW_H - 2, 6, theme.accent, 54);
+                comp.stroke_rounded_rect_alpha(r.x + 4, ry, row_w, ROW_H - 2, 6, theme.accent, 165);
             } else if slot % 2 == 1 {
                 comp.fill_rect_alpha(
                     r.x + 4,
@@ -326,7 +343,11 @@ impl ListView {
                 ((item.badge.len() as i32) * UI_CHAR_W + 10).min(row_w / 2)
             };
             let title_fg = if is_sel {
-                RgbColor::new(255, 255, 255)
+                if theme.is_light() {
+                    RgbColor::new(255, 255, 255)
+                } else {
+                    RgbColor::new(10, 16, 26)
+                }
             } else if item.accent {
                 theme.dir_cyan
             } else {

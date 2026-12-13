@@ -1,7 +1,9 @@
 # Artan OS Build Artifacts and IDE Files
 /target/
+**/target/
 /build/
 **/*.rs.bk
 .DS_Store
 Thumbs.db
 .note.txt
+/assets/Fonts/local/

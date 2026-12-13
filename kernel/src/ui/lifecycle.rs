@@ -18,7 +18,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::ui::compositor::Compositor;
-use crate::ui::panel::PanelMode;
+use crate::ui::icons::{AppIcon, IconId};
+use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
 use crate::ui::theme::{ArtanTheme, Rect, ThemeMode};
 
 /// Monotonically increasing unique identifier assigned to each desktop window.
@@ -32,9 +33,22 @@ pub enum BuiltinAppKind {
     SystemMonitor,
     Appearance,
     UiKitDemo,
+    DeviceManager,
 }
 
 impl BuiltinAppKind {
+    /// Returns the default [`AppIcon`] representing this built-in application.
+    pub const fn icon(&self) -> AppIcon {
+        match self {
+            Self::Terminal => AppIcon::Pack(IconId::Terminal),
+            Self::FileManager => AppIcon::Pack(IconId::FileManager),
+            Self::SystemMonitor => AppIcon::Pack(IconId::SystemMonitor),
+            Self::Appearance => AppIcon::Pack(IconId::Settings),
+            Self::UiKitDemo => AppIcon::Pack(IconId::UiKit),
+            Self::DeviceManager => AppIcon::Pack(IconId::DeviceManager),
+        }
+    }
+
     /// Parses a shell or launcher identifier into a [`BuiltinAppKind`].
     pub fn from_name(name: &str) -> Option<Self> {
         let s = name.trim();
@@ -76,6 +90,14 @@ impl BuiltinAppKind {
             || s.eq_ignore_ascii_case("vitrin")
         {
             Some(Self::UiKitDemo)
+        } else if s.eq_ignore_ascii_case("devices")
+            || s.eq_ignore_ascii_case("donanim")
+            || s.eq_ignore_ascii_case("aygitlar")
+            || s.eq_ignore_ascii_case("hardware")
+            || s.eq_ignore_ascii_case("drivers")
+            || s.eq_ignore_ascii_case("suruculer")
+        {
+            Some(Self::DeviceManager)
         } else {
             None
         }
@@ -109,14 +131,20 @@ impl AppState {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum DesktopAction {
-    /// Spawns a new window hosting the specified built-in application.
+    /// Spawns a system application window via its standalone Ring 3 `.artapp` package.
     SpawnApp(BuiltinAppKind),
-    /// Executes a Ring 3 ELF64 binary inside an open (or newly spawned) Terminal window.
-    RunElfInTerminal { path: String, args: String },
+    /// Launches a native Ring 3 `*.artapp` single-file binary package with embedded icon & manifest.
+    LaunchArtApp { path: String, args: String },
     /// Switches the desktop panel arrangement (`TopOnly`, `BottomOnly`, `TopAndBottom`).
     SetPanelMode(PanelMode),
     /// Toggles floating inset panel mode (rounded corners + edge margins + soft shadow) on or off.
     SetPanelFloating(bool),
+    /// Switches Dockbar window display between `IconAndTitle` and `IconOnly` (Phase 8A).
+    SetDockDisplayMode(DockDisplayMode),
+    /// Switches Dockbar width between `FullWidth` and `ContentWidth` (fit icons).
+    SetDockWidthMode(DockWidthMode),
+    /// Switches Dockbar horizontal alignment (`Left`, `Center`, `Right`).
+    SetDockAlignment(DockAlignment),
     /// Switches the system color theme (`ThemeMode::Dark` vs `ThemeMode::Light`).
     SetThemeMode(ThemeMode),
     /// Applies and persists a desktop wallpaper (`None` = procedural Artan UI backdrop, `Some(path)` = VFS image).
@@ -127,6 +155,10 @@ pub enum DesktopAction {
     PowerReboot,
     /// Requests closing the calling window cleanly through the lifecycle pipeline.
     CloseSelf(WindowId),
+    /// Opens an Artan UI modal dialog (`Message`, `Confirm`, `Input`, or `File`) on `Layer 5` (Phase 9).
+    ShowDialog(crate::ui::dialog::DialogRequest),
+    /// Locks the current user session and presents the Lock/Switch-User overlay (Phase 10).
+    LockSession,
 }
 
 /// Client-relative mouse event delivered to `DesktopApp::onMouse`.
@@ -149,6 +181,8 @@ pub struct AppMouseEvent {
     /// `true` on the exact frame the right mouse button transitions from up to down.
     #[allow(dead_code)]
     pub right_pressed: bool,
+    /// Vertical IntelliMouse scroll-wheel delta (`>0` down, `<0` up, `0` none).
+    pub scroll_y: i8,
 }
 
 /// Execution context passed into every [`DesktopApp`] lifecycle and input callback,
@@ -183,10 +217,15 @@ impl AppContext {
 /// Formal lifecycle and event interface implemented by every Artan UI desktop application.
 pub trait DesktopApp {
     /// Stable programmatic identifier (e.g. `"artan.terminal"`, `"artan.filemanager"`).
-    fn app_id(&self) -> &'static str;
+    fn app_id(&self) -> &str;
 
     /// Initial window title displayed before any dynamic `ctx.set_title(...)` override.
     fn default_title(&self) -> &str;
+
+    /// Application icon rendered on the far left of the window title bar, Dockbar, Start Menu & Alt+Tab (Phase 8).
+    fn app_icon(&self) -> AppIcon {
+        AppIcon::Pack(IconId::ArtanLogo)
+    }
 
     /// Minimum outer window `(width, height)` enforced during interactive edge/corner resizing.
     fn min_size(&self) -> (i32, i32) {
@@ -229,21 +268,6 @@ pub trait DesktopApp {
 
     /// Periodic `100 ms` timer pulse; returns `true` if the window needs redrawing.
     fn onTick(&mut self, _ctx: &mut AppContext, _tick: u64) -> bool {
-        false
-    }
-
-    /// Receives asynchronous Ring 3 / background console output if applicable (`TerminalApp`).
-    fn onAsyncOutput(&mut self, _msg: &str, _theme: &ArtanTheme) -> bool {
-        false
-    }
-
-    /// Returns `true` if this app is currently tracking an active foreground Ring 3 child process.
-    fn hasActiveProcess(&self) -> bool {
-        false
-    }
-
-    /// Launches a Ring 3 ELF command inside this app if supported (`TerminalApp`).
-    fn onRunElf(&mut self, _path: &str, _args: &str, _theme: &ArtanTheme) -> bool {
         false
     }
 

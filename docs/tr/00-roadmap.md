@@ -78,6 +78,66 @@ Bu belge, **Artan OS** projesinin sıfırdan, yavaş ve planlı şekilde nasıl 
 - Pencere açılış yaylanması, kapanış erimesi, görev çubuğu düğmesine süzülerek küçülme/geri dönme, tam ekran/panel kaymaları, odak renk geçişleri ve Başlat Menüsü kayma/belirme animasyonları.
 - Ortonormal JPEG `IDCT` düzeltmesi, JFIF `4:2:0` doğrusal renk ara değerlemesi ve 2-aşamalı ayrılabilir **Catmull-Rom Bikübik** (`load_from_vfs_cover`) duvar kağıdı örnekleyicisi.
 
-### Faz 7E — Artan UI Sistem Bileşen Kütüphanesi (Tamamlandı)
-- Tekrar kullanılabilir yerel **Artan UI** bileşen ağacı (`kernel/src/ui/kit/`), istemci fare yakalama/hover ve klavye gezinme desteği: `Button`, `TextBox`, `CheckBox`, `ToggleSwitch`, `SelectBox`, `Slider`, `ProgressBar`, `TabBar` ve `ListView`.
+### Faz 7E — Artan UI Sistem Bileşen Kütüphanesi, Önizlemeler ve Yüzen Paneller (Tamamlandı)
+- Tekrar kullanılabilir yerel **Artan UI** bileşen kütüphanesi (`kernel/src/ui/kit/`), istemci fare yakalama/hover ve genişletilmiş PS/2 klavye gezinme desteği: `Layout` (`Vertical` / `Horizontal`), `Card`, `Label`, `Divider`, `Button`, `TextBox`, `CheckBox`, `ToggleSwitch`, `SelectBox`, `Slider`, `ProgressBar`, `TabBar` ve `ListView`.
 - 3 sekmeli canlı efekt/animasyon kaydırıcılı **Görünüm ve Duvar Kağıdı** (`SettingsApp`) entegrasyonu ve etkileşimli **Artan UI Bileşen Vitrini** (`open uikit`) uygulaması.
+- `Compositor::capture_thumbnail` engelsiz pencere küçük resmi, `250 ms` beklemeli **Dockbar Önizleme Kartı (`dock_preview.rs`)**, MRU canlı önizlemeli **`Alt+Tab` Pencere Değiştirici (`task_switcher.rs`)** ve açılıp kapatılabilen kenar boşluklu **Yüzen Panel (`panel_floating`)** desteği.
+
+---
+
+### Faz 7F — Artan UI Tema Uyumlu Simge Paketi (Tamamlandı)
+- **Aydınlık** ve **Koyu** `ArtanTheme` paletlerine otomatik uyum sağlayan, 31 sistem simgesini içeren yerel **Artan UI Simge Paketi** (`kernel/src/ui/icons.rs`, `/System/ui/Icons/artan-pack.cfg`).
+- VFS'ten PNG/JPEG dosya önbellekleme (`AppIcon::Image`) veya tema uyumlu vektörel/piksel simge (`AppIcon::Pack`) desteği.
+
+### Faz 8 — Artan Uygulama Simgesi Sistemi (Tamamlandı)
+- Tüm `DesktopApp` uygulamaları için `app_icon() -> AppIcon` sözleşmesi (PNG/JPEG görsel veya Artan UI Simge Paketi).
+- Uygulama penceresi başlık çubuğunun **en solunda (`18x18`)**, Başlat Menüsü'nde, `Alt+Tab` kartlarında, Dockbar düğmelerinde ve önizleme kartlarında uygulama simgesinin gösterilmesi.
+
+### Faz 8A — Dockbar Görünüm Kipleri (Tamamlandı)
+- Panel/dockbar üzerinde seçilebilir ve kalıcı iki görünüm kipi (`DockDisplayMode`): **Sadece Simge** (`IconOnly`) ve **Simge ve Başlık** (`IconAndTitle`).
+- `SettingsApp` ve `panel dock <icon|title>` kabuk komutu ile anlık geçiş ve `/Data/System/desktop.cfg` kalıcılığı.
+
+### Faz 8B — Masaüstü Kısayolları, Marquee Seçim Alanı ve Sağ Tık Menüsü (Tamamlandı)
+- `DesktopSurface` (`86x90` hücre ızgarası) üzerinde sürükle-bırak **masaüstü kısayolları** ve `/Data/Artan/desktop_icons.cfg` kalıcılığı.
+- Boş masaüstünde fare sürükleyerek çoklu **Marquee seçim dikdörtgeni**, çift tık / `Enter` ile açma, `Delete` ile kaldırma ve buzlu cam **sağ tık bağlam menüsü (`context_menu.rs`)**.
+
+### Faz 9 — Artan UI Diyalog Pencereleri (Tamamlandı)
+- Uygulamaların ortak kullanabileceği modal ve tema uyumlu Artan UI diyalog sistemi (`kernel/src/ui/dialog.rs`): `MessageBox` (`Info`/`Warn`/`Error`/`Success`), `ConfirmDialog`, `InputDialog` ve VFS gezintili `FileDialog` (Aç / Farklı Kaydet) + `dialog` kabuk komutu.
+
+### Faz 10 — Artan Kullanıcı Sistemi ve Yönetici Yetki Sistemi (Tamamlandı)
+- Çoklu kullanıcı hesapları (`/Artan/Users/<kullanici>`), tuzlu özyinelemeli parola karması (`/Data/System/users.cfg`), varsayılan `artan` (Yönetici) ve `misafir` (Standart) hesapları (`kernel/src/security.rs`).
+- Grafik **Kilit / Kullanıcı Değiştirme Ekranı (`lock_screen.rs`)**, Başlat Menüsü ve sağ tık kilit entegrasyonu, yönetici yetkisi (`sudo`/`su`/`useradd`/`passwd`) ve `/Data/System` + `/System/ui/Themes` yazma koruması.
+
+### Faz 11 — Yazı Tiplerinin Eklenmesi ve Türkçe UTF-8 Tipografi (Tamamlandı)
+- Eksiksiz **Türkçe UTF-8 (`ç, Ç, ğ, Ğ, ı, İ, ö, Ö, ş, Ş, ü, Ü`)** ve UI sembol (`•, °, ₺, €, —, ×, ✓`) destekli yüksek çözünürlüklü `8x16` + ölçeklenebilir (`2x`–`4x`) yazı tipi motoru (`kernel/src/font.rs`, `/System/Fonts/*.afnt`).
+- Seçilebilir `Artan Sans`, `Artan Mono` ve `Artan Bold` profilleri, tam UTF-8 karakter-sınır güvenli `TextBox` düzenleme ve `font` komutu.
+
+### Faz 12 — Zaman Dilimleri, Tarih Formatları, Klavye Girişleri ve Yerelleştirme (Tamamlandı)
+- Bölgesel zaman dilimi kataloğu (`İstanbul UTC+03`, `UTC`, `Berlin`, `Bakü`, `New York`, `Tokyo`), özelleştirilebilir **tarih (`GG.AA.YYYY`, `YYYY-AA-GG`, `AA/GG/YYYY`)** ve **saat (`24s`/`12s`)** biçimleri (`/Data/System/clock.cfg`).
+- Canlı **Türkçe Q**, **Türkçe F (TS 2117)** ve **US QWERTY** klavye düzenleri (`Alt+Shift` veya `kbd <trq|trf|us>`), `/System/Languages/{tr-TR,en-US}.txt` tabanlı canlı `i18n` motoru ve 4. **`Bölge & Dil`** ayar sekmesi.
+
+### Faz 13 — Sürücüler ve Donanımların Uyumlu Hale Getirilmesi (Tamamlandı)
+- **Faz 13A — Ağ Sürücüsü ve TCP/IP Yığını (`drivers/net/`):** PCI **Intel `e1000`** Bus-Master DMA sürücüsü, Ethernet II, ARP, IPv4, ICMP Echo (`ping`), UDP, **DHCP istemcisi**, TCP SYN tarama ve Wi-Fi profil yönetimi (`net`, `dhcp`, `ping`).
+- **Faz 13B — Ses Sürücüsü (`drivers/audio.rs`):** PCI **Intel HD Audio (HDA)** MMIO / **AC'97** algılama, 8254 PIT Kanal 2 donanım PC Speaker sentezleyici ve kalıcı ana ses/sessiz mikseri (`audio`, `vol`).
+- **Faz 13C — Bluetooth Sürücüsü (`drivers/bluetooth.rs`):** PCI/USB Bluetooth HCI keşfi, güç/görünürlük durum makinesi ve kalıcı eşleşmiş aygıt kaydı (`bt`).
+- **Faz 13D — Batarya ve Güç Yönetimi (`drivers/battery.rs`):** ACPI EC (`0x66`) güç kaynağı algılama ve kalıcı güç profilleri (`Yüksek Performans`, `Dengeli`, `Güç Tasarrufu` — `battery`, `power`).
+- **Faz 13E — Monitör / Ekran Sürücüsü (`drivers/display.rs`):** UEFI GOP panel geometrisi, canlı **ekran parlaklığı (`40..100%`)** ve **Gece Işığı** sıcak renk filtresi (`display`).
+- **Faz 13F — Ekran Kartı (GPU) Sürücüsü (`drivers/gpu.rs`):** PCI ekran denetleyici (`0x03`) keşfi (QEMU/Bochs VGA, VirtIO-GPU, Intel, AMD, NVIDIA) ve BAR0 VRAM/IRQ raporlama (`gpu`).
+- **Faz 13G — Depolama Sürücüleri (`drivers/storage.rs`):** AHCI SATA, PCI **NVMe (`01:08:02`)** BAR0 MMIO sürüm/kuyruk yoklaması ve canlı **MBR/GPT (`EFI PART`)** bölüm tablosu incelemesi (`storage`).
+- **Faz 13H — İşlemci (CPU) Sürücüleri (`drivers/cpu.rs`):** Güvenli `x86_64` `CPUID` üretici/marka/özellik okuma (`SSE2/SSE4.2/AVX/APIC/x2APIC/RDRAND`), `IA32_APIC_BASE` MSR ve canlı **ACPI RSDP -> XSDT/RSDT -> MADT (`"APIC"`)** çok çekirdekli SMP topolojisi (`cpuinfo`).
+- **Faz 13I — Giriş Cihazları Sürücüleri (`drivers/usb_xhci.rs`, `drivers/mouse.rs`):** PCI **USB 3.x xHCI (`0C:03:30`)** MMIO + kök port tarama (`usb`, `lspci`), **PS/2 IntelliMouse 4-bayt kaydırma tekerleği** (`ListView` entegrasyonu) ve ayarlanabilir fare hassasiyeti (`50..200%`).
+- **Donanım ve Aygıt Yöneticisi (`devices.rs`):** Tüm Faz 13A–13I donanımlarını tek 4 sekmeli Artan UI penceresinde yöneten sistem uygulaması (`open devices`).
+
+---
+
+### Faz 14 — Çökme Koruması, Bağımsız Ring 3 Uygulama Mimarisi ve `.artapp` Formatı (Tamamlandı)
+- **Faz 14A — Kod Tabanı ve Arayüzde İngilizce Standardizasyon:** İlerideki çoklu dil (`locales/`) motoru için tüm kaynak kod, çekirdek/kabuk günlükleri ve varsayılan UI metinleri %100 İngilizceye standartlaştırıldı.
+- **Faz 14B — Çökme Koruması, Watchdog ve Geri Bildirim Sistemi:** Çekirdek içi sıfır-tahsisli grafik Kurtarma/Panik Ekranı (`kernel/src/crash.rs`), `SYS_REPORT_CRASH` sistem çağrısı, `/Data/Logs/crashes/*.log` kalıcı çökme kayıtları, çöken Ring 3 uygulamasının pencere/SHM otomatik temizliği, Artan 1.0 grafik Çökme Geri Bildirim Diyaloğu (**Restart** / **Close**), `crashtest.artapp` doğrulama aracı ve ANR bekçisi tamamlandı.
+- **Faz 14C — Ring 3 Pencere Sunucusu, Paylaşımlı Bellek (`SHM`) ve Artan SDK (`sdk/`):** `SYS_BRK`/`SHM_*`/`WIN_*`/`GET_THEME`/`GET_SYSINFO` sistem çağrıları, HHDM doğrudan `ARGB32` buzlu cam pencere birleştirme (`RemoteWindowApp`), `sdk/libartan` (`#[global_allocator]` + `AppSettings`) + `sdk/libartan-ui` (`ArtanApp`, `ArtanWindow`, `Canvas`, widget seti) ve standart modüler klasör yapısında (`apps/artan_calculator/`) ilk bağımsız Ring 3 grafik uygulaması (**Artan Calculator**) tamamlandı.
+- **Faz 14D — `.artapp` Tek Dosyalı Uygulama Formatı ve Dinamik Başlatıcı:** CRC32 doğrulamalı tek dosya ikili konteyner (`shared/src/artapp.rs`: `ArtAppHeader` + `Manifest` + `Elf64` + `IconPng`), `scripts/ArtAppPacker.cs` / `scripts/build-app.ps1` / `tools/artapp-pack` paketleyicileri, çekirdek `.artapp` yükleyicisi (`kernel/src/task/artapp.rs`) ve Başlat Menüsü / Dosya Yöneticisi / Terminal dinamik `.artapp` keşfi tamamlandı.
+- **Faz 14E — Yerleşik Uygulamaların `.artapp` Süreçlerine Taşınması:** Tüm masaüstü uygulamaları (`calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `crashtest`) bağımsız Ring 3 `.artapp` paketlerine dönüştürüldü, gömülü 48×48 PNG uygulama simgeleriyle donatıldı ve geliştirici belgeleri (`docs/dev/`) eklendi.
+
+### Faz 15 — Çekirdek Kurtarma Araçları, Gelişmiş Yerelleştirme ve Kurucu (Planlandı)
+- Çekirdek içi ayrı sistem kurtarma araçları (Recovery Shell, disk/dosya sistemi onarımı ve güvenli önyükleme kipi).
+- `.artapp` paket içi `locales/` kataloglarıyla dinamik çoklu dil (`i18n` v2) motoru.
+- Grafik **Artan OS Kurucu** ve gerçek donanım için önyüklenebilir ISO/USB imajı.

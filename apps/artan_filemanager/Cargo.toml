@@ -1,0 +1,26 @@
+[package]
+name = "artan-filemanager"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Standalone Ring 3 2-Pane File Manager (.artapp) for Artan OS."
+
+[[bin]]
+name = "filemanager"
+path = "src/main.rs"
+
+[dependencies]
+libartan = { path = "../../sdk/libartan" }
+libartan-ui = { path = "../../sdk/libartan-ui" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+strip = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+strip = true

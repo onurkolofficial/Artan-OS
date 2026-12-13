@@ -408,11 +408,7 @@ pub extern "sysv64" fn interrupt_dispatch(frame: *mut InterruptFrame) -> *mut In
             }
             serial_println!("======================================================");
 
-            loop {
-                unsafe {
-                    core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
-                }
-            }
+            crate::crash::show_kernel_exception_screen(exception_name(f.vector), f, cr2);
         }
         // Remapped 8259A PIC hardware interrupts (IRQ 0..15 -> vectors 32..47).
         32..=47 => {

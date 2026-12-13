@@ -1,88 +1,234 @@
-//! # Artan UI Configurable Panel Manager (`kernel/src/ui/panel.rs`)
+//! # Artan UI 1.0 Panel & Dockbar Subsystem (`kernel/src/ui/panel.rs`)
 //!
-//! Manages desktop bars, workspace `WorkArea` calculation, quick-launch buttons,
-//! dynamic open-window taskbar pills, system telemetry, and the live RTC clock across
-//! three user-selectable panel modes:
-//! 1. [`PanelMode::TopOnly`]      — Single `34px` top bar (`Sadece Ust`).
-//! 2. [`PanelMode::BottomOnly`]   — Single `38px` bottom taskbar (`Sadece Alt`).
-//! 3. [`PanelMode::TopAndBottom`] — `30px` top status bar + `38px` bottom dock/taskbar (`Ust ve Alt`).
-//!
-//! Persists the selected mode across reboots in `/Data/System/desktop.cfg`.
+//! Renders and hit-tests the sleek Artan 1.0 frosted-glass floating panels across
+//! all three persistent layout modes (`TopOnly`, `BottomOnly`, `TopAndBottom`):
+//! - **Left:** Minimalist `Artan` brand launcher pill + active app indicator.
+//! - **Center (Top Bar):** Centered `HH:MM:SS · GG.AA.YYYY` clock pill (opens Calendar popup).
+//! - **Right:** Rounded System Tray pill with live Net/BT/Audio/Battery/Keyboard status
+//!   (opens Quick Settings popup) + compact layout toggle badge.
+//! - **Bottom Dock (Dual Mode):** Centered floating app dock with glowing cyan `#38BDF8`
+//!   active indicator dots underneath running windows and selectable `IconOnly` / `IconAndTitle`.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use crate::drivers::rtc;
-use crate::framebuffer::RgbColor;
+use crate::drivers::{audio, battery, bluetooth, keyboard, net, rtc};
 use crate::fs;
-use crate::memory::pmm;
 use crate::serial_println;
-use crate::ui::compositor::{Compositor, UI_CHAR_W};
-use crate::ui::effects::{self, GlassStyle};
+use crate::ui::compositor::Compositor;
+use crate::ui::effects::GlassStyle;
+use crate::ui::icons::{self, AppIcon, IconId};
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::{AppState, BuiltinAppKind, WindowId};
-use crate::ui::theme::{ArtanTheme, Rect, ARTAN_THEME_CFG_PATH};
+use crate::ui::theme::{ArtanTheme, Rect};
 
-/// Persistent desktop layout configuration path on the writable SATA VFS subtree.
+/// Height of the single Top bar when `PanelMode::TopOnly` is active.
+pub const TOP_ONLY_BAR_H: i32 = 40;
+
+/// Height of the compact Top status bar when `PanelMode::TopAndBottom` is active.
+pub const DUAL_TOP_BAR_H: i32 = 36;
+
+/// Height of the sleek Bottom dockbar when `PanelMode::BottomOnly` or `PanelMode::TopAndBottom` is active.
+pub const BOTTOM_BAR_H: i32 = 46;
+
+/// Outer horizontal/vertical margin around floating panels.
+pub const PANEL_FLOAT_MARGIN_X: i32 = 10;
+pub const PANEL_FLOAT_MARGIN_Y: i32 = 7;
+
+/// Persistent desktop layout configuration path on the FAT16 system disk.
 pub const DESKTOP_CFG_PATH: &str = "/Data/System/desktop.cfg";
 
-/// Height of the single top panel in `PanelMode::TopOnly`.
-pub const TOP_ONLY_BAR_H: i32 = 34;
+static ACTIVE_PANEL_MODE: AtomicU8 = AtomicU8::new(2);
+static PANEL_FLOATING: AtomicBool = AtomicBool::new(true);
+static ACTIVE_DOCK_MODE: AtomicU8 = AtomicU8::new(1);
+static ACTIVE_DOCK_WIDTH: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_DOCK_ALIGN: AtomicU8 = AtomicU8::new(1);
 
-/// Height of the top status bar in `PanelMode::TopAndBottom`.
-pub const DUAL_TOP_BAR_H: i32 = 30;
-
-/// Height of the bottom taskbar in `PanelMode::BottomOnly` and `PanelMode::TopAndBottom`.
-pub const BOTTOM_BAR_H: i32 = 38;
-
-/// Horizontal left/right screen margin (in pixels) when floating panel mode is enabled.
-pub const PANEL_FLOAT_MARGIN_X: i32 = 12;
-
-/// Vertical top/bottom screen margin (in pixels) when floating panel mode is enabled.
-pub const PANEL_FLOAT_MARGIN_Y: i32 = 8;
-
-/// Atomic mirror of the currently active [`PanelMode`] (`0 = TopOnly`, `1 = BottomOnly`, `2 = TopAndBottom`)
-/// so shell commands can query the active mode lock-free.
-static ACTIVE_PANEL_MODE: AtomicU8 = AtomicU8::new(0);
-
-/// Atomic mirror of whether floating panel mode (edge margins + rounded glass corners) is enabled.
-static ACTIVE_PANEL_FLOATING: AtomicBool = AtomicBool::new(true);
-
-/// Selectable desktop panel arrangement modes.
+/// Dockbar width behavior (`FullWidth` vs `ContentWidth` hugging icons).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DockWidthMode {
+    FullWidth = 0,
+    ContentWidth = 1,
+}
+
+impl DockWidthMode {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("full")
+            || s.eq_ignore_ascii_case("full_width")
+            || s.eq_ignore_ascii_case("fullwidth")
+            || s.eq_ignore_ascii_case("tam")
+        {
+            Some(Self::FullWidth)
+        } else if s.eq_ignore_ascii_case("content")
+            || s.eq_ignore_ascii_case("content_width")
+            || s.eq_ignore_ascii_case("fit")
+            || s.eq_ignore_ascii_case("compact")
+            || s.eq_ignore_ascii_case("icerik")
+        {
+            Some(Self::ContentWidth)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::FullWidth => "full",
+            Self::ContentWidth => "content",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::FullWidth => "Full Width",
+            Self::ContentWidth => "Fit Content",
+        }
+    }
+}
+
+pub fn current_dock_width() -> DockWidthMode {
+    match ACTIVE_DOCK_WIDTH.load(Ordering::Relaxed) {
+        1 => DockWidthMode::ContentWidth,
+        _ => DockWidthMode::FullWidth,
+    }
+}
+
+/// Dockbar horizontal alignment (`Left`, `Center`, `Right`):
+/// - In `FullWidth` mode: aligns dock items inside the full-width bar.
+/// - In `ContentWidth` mode: positions the compact content-width dockbar itself on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DockAlignment {
+    Left = 0,
+    Center = 1,
+    Right = 2,
+}
+
+impl DockAlignment {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("left") || s.eq_ignore_ascii_case("sol") {
+            Some(Self::Left)
+        } else if s.eq_ignore_ascii_case("center")
+            || s.eq_ignore_ascii_case("middle")
+            || s.eq_ignore_ascii_case("orta")
+        {
+            Some(Self::Center)
+        } else if s.eq_ignore_ascii_case("right") || s.eq_ignore_ascii_case("sag") {
+            Some(Self::Right)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
+        }
+    }
+}
+
+pub fn current_dock_align() -> DockAlignment {
+    match ACTIVE_DOCK_ALIGN.load(Ordering::Relaxed) {
+        0 => DockAlignment::Left,
+        2 => DockAlignment::Right,
+        _ => DockAlignment::Center,
+    }
+}
+
+/// Dockbar window presentation mode (Phase 8A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DockDisplayMode {
+    IconAndTitle = 0,
+    IconOnly = 1,
+}
+
+impl DockDisplayMode {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("icon")
+            || s.eq_ignore_ascii_case("icons")
+            || s.eq_ignore_ascii_case("icon_only")
+            || s.eq_ignore_ascii_case("icononly")
+            || s.eq_ignore_ascii_case("simge")
+        {
+            Some(Self::IconOnly)
+        } else if s.eq_ignore_ascii_case("title")
+            || s.eq_ignore_ascii_case("icon_title")
+            || s.eq_ignore_ascii_case("iconandtitle")
+            || s.eq_ignore_ascii_case("baslik")
+        {
+            Some(Self::IconAndTitle)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::IconAndTitle => "icon_title",
+            Self::IconOnly => "icon_only",
+        }
+    }
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::IconAndTitle => "Icon & Title",
+            Self::IconOnly => "Icon Only",
+        }
+    }
+}
+
+pub fn current_dock_mode() -> DockDisplayMode {
+    match ACTIVE_DOCK_MODE.load(Ordering::Relaxed) {
+        1 => DockDisplayMode::IconOnly,
+        _ => DockDisplayMode::IconAndTitle,
+    }
+}
+
+/// Three selectable panel layout modes for the Artan UI Desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum PanelMode {
-    /// Single top panel containing brand button, quick-launch, window list, and RTC clock.
     TopOnly = 0,
-    /// Single bottom taskbar containing brand button, quick-launch, window list, and RTC clock.
     BottomOnly = 1,
-    /// Dual-bar layout: top status/clock bar + bottom app launcher & open-window taskbar.
     TopAndBottom = 2,
 }
 
 impl PanelMode {
-    /// Parses configuration keys or shell arguments (`top`/`ust`, `bottom`/`alt`, `both`/`ikisi`).
     pub fn from_name(raw: &str) -> Option<Self> {
         let s = raw.trim();
         if s.eq_ignore_ascii_case("top")
             || s.eq_ignore_ascii_case("ust")
             || s.eq_ignore_ascii_case("top_only")
-            || s == "1"
         {
             Some(Self::TopOnly)
         } else if s.eq_ignore_ascii_case("bottom")
             || s.eq_ignore_ascii_case("alt")
             || s.eq_ignore_ascii_case("bottom_only")
-            || s == "2"
         {
             Some(Self::BottomOnly)
         } else if s.eq_ignore_ascii_case("both")
-            || s.eq_ignore_ascii_case("ikisi")
-            || s.eq_ignore_ascii_case("ust+alt")
-            || s.eq_ignore_ascii_case("top+bottom")
+            || s.eq_ignore_ascii_case("ust_alt")
+            || s.eq_ignore_ascii_case("top_and_bottom")
             || s.eq_ignore_ascii_case("dual")
-            || s == "3"
         {
             Some(Self::TopAndBottom)
         } else {
@@ -90,7 +236,6 @@ impl PanelMode {
         }
     }
 
-    /// Canonical value written to `/Data/System/desktop.cfg`.
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
             Self::TopOnly => "top",
@@ -99,210 +244,264 @@ impl PanelMode {
         }
     }
 
-    /// Human-readable Turkish label for UI & shell feedback.
-    pub const fn label_tr(&self) -> &'static str {
+    pub const fn label(&self) -> &'static str {
         match self {
-            Self::TopOnly => "Sadece Ust",
-            Self::BottomOnly => "Sadece Alt",
-            Self::TopAndBottom => "Ust ve Alt",
+            Self::TopOnly => "Top Only",
+            Self::BottomOnly => "Bottom Only",
+            Self::TopAndBottom => "Top & Bottom",
         }
     }
 
-    /// Compact clickable indicator badge shown in the system tray.
     pub const fn short_badge(&self) -> &'static str {
         match self {
-            Self::TopOnly => "P:Ust",
-            Self::BottomOnly => "P:Alt",
-            Self::TopAndBottom => "P:Ust+Alt",
+            Self::TopOnly => "Top",
+            Self::BottomOnly => "Bot",
+            Self::TopAndBottom => "Dual",
         }
     }
 
-    /// Cycles to the next panel layout (`TopOnly -> BottomOnly -> TopAndBottom -> TopOnly`).
-    pub const fn next(&self) -> Self {
+    pub const fn cycle_next(&self) -> Self {
         match self {
             Self::TopOnly => Self::BottomOnly,
             Self::BottomOnly => Self::TopAndBottom,
             Self::TopAndBottom => Self::TopOnly,
         }
     }
-
-    fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::BottomOnly,
-            2 => Self::TopAndBottom,
-            _ => Self::TopOnly,
-        }
-    }
 }
 
-/// Returns the currently active [`PanelMode`].
 pub fn current_mode() -> PanelMode {
-    PanelMode::from_u8(ACTIVE_PANEL_MODE.load(Ordering::Relaxed))
+    match ACTIVE_PANEL_MODE.load(Ordering::Relaxed) {
+        1 => PanelMode::BottomOnly,
+        2 => PanelMode::TopAndBottom,
+        _ => PanelMode::TopOnly,
+    }
 }
 
-/// Returns `true` when floating inset panel mode is currently enabled.
 pub fn is_floating() -> bool {
-    ACTIVE_PANEL_FLOATING.load(Ordering::Relaxed)
+    PANEL_FLOATING.load(Ordering::Relaxed)
 }
 
-/// Persists `mode` into `/Data/System/desktop.cfg` (preserving any other key-value lines).
-pub fn persist_panel_mode(mode: PanelMode) -> bool {
-    let mut kept_lines: Vec<String> = Vec::new();
-    if let Ok(existing) = fs::read_file(DESKTOP_CFG_PATH) {
-        if let Ok(txt) = core::str::from_utf8(&existing) {
-            for line in txt.lines() {
-                let t = line.trim();
-                if !t.is_empty() && !t.starts_with("panel_mode=") {
-                    kept_lines.push(String::from(t));
-                }
-            }
-        }
-    }
-    kept_lines.push(format!("panel_mode={}", mode.as_cfg_str()));
-
-    let mut out = String::new();
-    for l in kept_lines {
-        out.push_str(&l);
-        out.push('\n');
-    }
-    fs::write_file(DESKTOP_CFG_PATH, out.as_bytes()).is_ok()
-}
-
-/// Loads `panel_mode=` from `/Data/System/desktop.cfg` (falling back to `/System/ui/Themes/artan-ui.cfg` or `TopOnly`).
-pub fn load_panel_mode() -> PanelMode {
-    for path in [DESKTOP_CFG_PATH, ARTAN_THEME_CFG_PATH] {
-        if let Ok(bytes) = fs::read_file(path) {
-            if let Ok(txt) = core::str::from_utf8(&bytes) {
-                for line in txt.lines() {
-                    if let Some(val) = line.trim().strip_prefix("panel_mode=") {
-                        if let Some(mode) = PanelMode::from_name(val) {
-                            return mode;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    PanelMode::TopOnly
-}
-
-/// Lightweight window summary supplied by `WindowManager` for taskbar rendering and hit-testing.
 #[derive(Clone)]
 pub struct PanelWindowEntry {
     pub id: WindowId,
+    pub app_id: String,
     pub title: String,
+    pub icon: AppIcon,
     pub is_focused: bool,
     pub is_minimized: bool,
     pub app_state: AppState,
 }
 
-/// Result of clicking on an active desktop panel region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelHit {
-    /// Click did not land on any panel bar.
     Outside,
-    /// Click landed on panel background (consumed so windows underneath are not clicked).
     PanelBackground,
-    /// Clicked the Artan brand button (reserved for Start Menu in Phase 7C; currently cycles focus or spawns Terminal if empty).
     BrandButton,
-    /// Clicked one of the quick-launch app buttons (`+T`, `+D`, `+S`).
     QuickLaunch(BuiltinAppKind),
-    /// Clicked a running/minimized window's taskbar pill.
     WindowPill(WindowId),
-    /// Clicked the `[P:Ust]` / `[P:Alt]` / `[P:Ust+Alt]` layout switcher badge.
-    CycleMode,
+    CyclePanelMode,
+    Clock,
+    QuickTray,
 }
 
-/// Precomputed interactive button rectangles for the current frame/screen size.
+const PINNED_APPS: [(&str, BuiltinAppKind, IconId); 4] = [
+    ("artan.filemanager", BuiltinAppKind::FileManager, IconId::FileManager),
+    ("artan.terminal", BuiltinAppKind::Terminal, IconId::Terminal),
+    ("artan.settings", BuiltinAppKind::Appearance, IconId::Settings),
+    ("artan.devices", BuiltinAppKind::DeviceManager, IconId::DeviceManager),
+];
+
+struct DockSlot {
+    rect: Rect,
+    pinned: Option<(BuiltinAppKind, IconId)>,
+    win_idx: Option<usize>,
+    has_leading_sep: bool,
+}
+
 struct ComputedPanelLayout {
+    surfaces: Vec<(Rect, bool)>,
     top_bar: Option<Rect>,
-    bottom_bar: Option<Rect>,
     brand_rect: Rect,
-    quick_launches: [(Rect, BuiltinAppKind, &'static str); 3],
-    task_pills: Vec<(Rect, usize)>,
+    dock_slots: Vec<DockSlot>,
     mode_btn: Rect,
+    tray_rect: Rect,
     clock_rect: Rect,
     clock_str: String,
-    telemetry_pos: Option<(i32, i32, String)>,
 }
 
-/// Manages panel mode state, floating inset toggle, usable `WorkArea`, hit-testing, and glass rendering.
 pub struct PanelManager {
     mode: PanelMode,
     floating: bool,
+    dock_mode: DockDisplayMode,
+    dock_width: DockWidthMode,
+    dock_align: DockAlignment,
 }
 
 impl PanelManager {
-    /// Initializes `PanelManager` from `/Data/System/desktop.cfg`.
-    pub fn new(initial_floating: bool) -> Self {
-        let mode = load_panel_mode();
+    pub fn new(
+        initial_floating: bool,
+        initial_dock_mode: DockDisplayMode,
+        initial_dock_width: DockWidthMode,
+        initial_dock_align: DockAlignment,
+    ) -> Self {
+        let mut mode = PanelMode::TopAndBottom;
+        let mut floating = initial_floating;
+        let mut dock_mode = initial_dock_mode;
+        let mut dock_width = initial_dock_width;
+        let mut dock_align = initial_dock_align;
+        if let Ok(bytes) = fs::read_file(DESKTOP_CFG_PATH) {
+            if let Ok(txt) = core::str::from_utf8(&bytes) {
+                for line in txt.lines() {
+                    let t = line.trim();
+                    if let Some(val) = t.strip_prefix("panel_mode=") {
+                        if let Some(parsed) = PanelMode::from_name(val) {
+                            mode = parsed;
+                        }
+                    } else if let Some(val) = t.strip_prefix("panel_floating=") {
+                        let f = val.trim();
+                        if f.eq_ignore_ascii_case("true") || f == "1" {
+                            floating = true;
+                        } else if f.eq_ignore_ascii_case("false") || f == "0" {
+                            floating = false;
+                        }
+                    } else if let Some(val) = t.strip_prefix("dock_mode=") {
+                        if let Some(dm) = DockDisplayMode::from_name(val) {
+                            dock_mode = dm;
+                        }
+                    } else if let Some(val) = t.strip_prefix("dock_width=") {
+                        if let Some(dw) = DockWidthMode::from_name(val) {
+                            dock_width = dw;
+                        }
+                    } else if let Some(val) = t.strip_prefix("dock_align=") {
+                        if let Some(da) = DockAlignment::from_name(val) {
+                            dock_align = da;
+                        }
+                    }
+                }
+            }
+        }
         ACTIVE_PANEL_MODE.store(mode as u8, Ordering::Relaxed);
-        ACTIVE_PANEL_FLOATING.store(initial_floating, Ordering::Relaxed);
+        PANEL_FLOATING.store(floating, Ordering::Relaxed);
+        ACTIVE_DOCK_MODE.store(dock_mode as u8, Ordering::Relaxed);
+        ACTIVE_DOCK_WIDTH.store(dock_width as u8, Ordering::Relaxed);
+        ACTIVE_DOCK_ALIGN.store(dock_align as u8, Ordering::Relaxed);
         serial_println!(
-            "[PANEL] Initialized layout mode='{}' ({}, floating={}).",
+            "[PANEL] Initialized layout mode='{}' ({}, floating={}, dock='{}', width='{}', align='{}').",
             mode.as_cfg_str(),
-            mode.label_tr(),
-            initial_floating
+            mode.label(),
+            floating,
+            dock_mode.as_cfg_str(),
+            dock_width.as_cfg_str(),
+            dock_align.as_cfg_str()
         );
         Self {
             mode,
-            floating: initial_floating,
+            floating,
+            dock_mode,
+            dock_width,
+            dock_align,
         }
     }
 
-    /// Returns the active [`PanelMode`].
     #[inline]
-    pub fn mode(&self) -> PanelMode {
+    pub const fn mode(&self) -> PanelMode {
         self.mode
     }
 
-    /// Returns `true` when floating inset panels are active.
     #[inline]
     pub const fn floating(&self) -> bool {
         self.floating
     }
 
-    /// Updates floating inset panel mode live.
-    pub fn set_floating(&mut self, floating: bool) {
-        self.floating = floating;
-        ACTIVE_PANEL_FLOATING.store(floating, Ordering::Relaxed);
-        serial_println!("[PANEL] Floating panel mode -> {}", floating);
+    #[inline]
+    pub const fn dock_mode(&self) -> DockDisplayMode {
+        self.dock_mode
     }
 
-    /// Updates the active [`PanelMode`] and persists it to `/Data/System/desktop.cfg`.
-    pub fn set_mode(&mut self, mode: PanelMode) {
+    #[inline]
+    pub const fn dock_width(&self) -> DockWidthMode {
+        self.dock_width
+    }
+
+    #[inline]
+    pub const fn dock_align(&self) -> DockAlignment {
+        self.dock_align
+    }
+
+    pub fn set_mode(&mut self, mode: PanelMode) -> bool {
+        if self.mode == mode {
+            return false;
+        }
         self.mode = mode;
         ACTIVE_PANEL_MODE.store(mode as u8, Ordering::Relaxed);
-        let saved = persist_panel_mode(mode);
-        serial_println!(
-            "[PANEL] Switched layout -> '{}' ({}, persisted={}).",
-            mode.as_cfg_str(),
-            mode.label_tr(),
-            saved
-        );
+        serial_println!("[PANEL] Layout mode -> '{}'.", mode.as_cfg_str());
+        true
     }
 
-    /// Returns the usable desktop `WorkArea` excluding active top and/or bottom panels (and float margins).
+    pub fn set_floating(&mut self, floating: bool) -> bool {
+        if self.floating == floating {
+            return false;
+        }
+        self.floating = floating;
+        PANEL_FLOATING.store(floating, Ordering::Relaxed);
+        serial_println!("[PANEL] Floating -> {}.", floating);
+        true
+    }
+
+    pub fn set_dock_mode(&mut self, dock_mode: DockDisplayMode) -> bool {
+        if self.dock_mode == dock_mode {
+            return false;
+        }
+        self.dock_mode = dock_mode;
+        ACTIVE_DOCK_MODE.store(dock_mode as u8, Ordering::Relaxed);
+        serial_println!("[PANEL] Dock display mode -> '{}'.", dock_mode.as_cfg_str());
+        true
+    }
+
+    pub fn set_dock_width(&mut self, dock_width: DockWidthMode) -> bool {
+        if self.dock_width == dock_width {
+            return false;
+        }
+        self.dock_width = dock_width;
+        ACTIVE_DOCK_WIDTH.store(dock_width as u8, Ordering::Relaxed);
+        serial_println!("[PANEL] Dock width mode -> '{}'.", dock_width.as_cfg_str());
+        true
+    }
+
+    pub fn set_dock_align(&mut self, dock_align: DockAlignment) -> bool {
+        if self.dock_align == dock_align {
+            return false;
+        }
+        self.dock_align = dock_align;
+        ACTIVE_DOCK_ALIGN.store(dock_align as u8, Ordering::Relaxed);
+        serial_println!("[PANEL] Dock alignment -> '{}'.", dock_align.as_cfg_str());
+        true
+    }
+
+    /// Returns the live screen rectangle of the System Tray / Quick Settings pill for popup centering.
+    pub fn tray_rect(&self, screen_w: i32, screen_h: i32) -> Rect {
+        self.compute_layout(screen_w, screen_h, &[]).tray_rect
+    }
+
     pub fn work_area(&self, screen_w: i32, screen_h: i32) -> Rect {
-        let fy = if self.floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
+        let f_pad = if self.floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
         match self.mode {
             PanelMode::TopOnly => {
-                let top_used = TOP_ONLY_BAR_H + fy;
-                Rect::new(0, top_used, screen_w, (screen_h - top_used).max(160))
+                let top = TOP_ONLY_BAR_H + f_pad;
+                Rect::new(0, top, screen_w, (screen_h - top).max(120))
             }
             PanelMode::BottomOnly => {
-                let bot_used = BOTTOM_BAR_H + fy;
-                Rect::new(0, 0, screen_w, (screen_h - bot_used).max(160))
+                let bot = BOTTOM_BAR_H + f_pad;
+                Rect::new(0, 0, screen_w, (screen_h - bot).max(120))
             }
             PanelMode::TopAndBottom => {
-                let top_used = DUAL_TOP_BAR_H + fy;
-                let bot_used = BOTTOM_BAR_H + fy;
-                Rect::new(0, top_used, screen_w, (screen_h - top_used - bot_used).max(160))
+                let top = DUAL_TOP_BAR_H + f_pad;
+                let bot = BOTTOM_BAR_H + f_pad;
+                Rect::new(0, top, screen_w, (screen_h - top - bot).max(120))
             }
         }
     }
 
-    /// Computes exact geometry for all interactive panel controls so rendering and hit-testing match 1:1.
     fn compute_layout(
         &self,
         screen_w: i32,
@@ -310,211 +509,200 @@ impl PanelManager {
         windows: &[PanelWindowEntry],
     ) -> ComputedPanelLayout {
         let dt = rtc::now_local();
-        let clock_str = format!(
-            "{} {:02}.{:02}.{:04}  {:02}:{:02}:{:02}",
-            rtc::weekday_short_tr(dt.weekday),
-            dt.day,
-            dt.month,
-            dt.year,
-            dt.hour,
-            dt.minute,
-            dt.second
-        );
-        let clock_w = (clock_str.len() as i32) * UI_CHAR_W + 20;
+        let clock_str = format!("{}  ·  {}", rtc::format_time(dt), rtc::format_date(dt));
+        let clock_w = Compositor::measure_text_px(&clock_str) + 24;
 
-        let badge_txt = self.mode.short_badge();
-        let mode_w = (badge_txt.len() as i32) * UI_CHAR_W + 16;
+        let mode_lbl = self.mode.short_badge();
+        let mode_w = Compositor::measure_text_px(mode_lbl) + 18;
 
-        let p = pmm::stats();
-        let free_mib = (p.free_frames * 4096) / (1024 * 1024);
-        let fx = effects::config();
-        let stat_str = format!("Blur:{}px | RAM:{}MiB", fx.blur_radius, free_mib);
-        let stat_w = (stat_str.len() as i32) * UI_CHAR_W;
-
+        let tray_w = 178;
         let bar_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 0 };
         let bar_w = (screen_w - bar_x * 2).max(400);
         let bar_right = bar_x + bar_w;
         let fy = if self.floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
+        let icon_only = self.dock_mode == DockDisplayMode::IconOnly;
 
         match self.mode {
-            PanelMode::TopOnly => {
-                let bar_y = fy;
-                let bar_h = TOP_ONLY_BAR_H;
+            PanelMode::TopAndBottom => {
+                // Sleek Artan 1.0 Top Status Bar (`36px`)
+                let top_h = DUAL_TOP_BAR_H;
+                let top_y = fy;
+                let ctl_h = top_h - 10;
+                let pad_y = top_y + 5;
+
+                let brand_rect = Rect::new(bar_x + 8, top_y + 4, 86, top_h - 8);
+                let clock_rect = Rect::new((screen_w - clock_w) / 2, pad_y, clock_w, ctl_h);
+
+                let mode_x = bar_right - mode_w - 8;
+                let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
+                let tray_x = mode_x - tray_w - 6;
+                let tray_rect = Rect::new(tray_x, pad_y, tray_w, ctl_h);
+
+                // Unified Bottom Dockbar (`46px`) supporting FullWidth & ContentWidth + Left/Center/Right!
+                let bot_h = BOTTOM_BAR_H;
+                let bot_y = screen_h - bot_h - fy;
+                let dock_y = bot_y + 4;
+                let dock_h = bot_h - 12;
+
+                let avail_w = (bar_w - 24).max(120);
+                let (mut dock_slots, total_w) =
+                    build_dock_slots(windows, icon_only, avail_w, dock_y, dock_h, true);
+
+                let (dock_surface, dock_rounded, start_x) = match self.dock_width {
+                    DockWidthMode::FullWidth => {
+                        let sx = match self.dock_align {
+                            DockAlignment::Left => bar_x + 12,
+                            DockAlignment::Center => bar_x + ((bar_w - total_w) / 2).max(12),
+                            DockAlignment::Right => (bar_right - total_w - 12).max(bar_x + 12),
+                        };
+                        (Rect::new(bar_x, bot_y, bar_w, bot_h), self.floating, sx)
+                    }
+                    DockWidthMode::ContentWidth => {
+                        let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 8 };
+                        let dock_w = (total_w + 20).clamp(56, (screen_w - edge_x * 2).max(56));
+                        let dock_x = match self.dock_align {
+                            DockAlignment::Left => edge_x,
+                            DockAlignment::Center => (screen_w - dock_w) / 2,
+                            DockAlignment::Right => (screen_w - dock_w - edge_x).max(edge_x),
+                        };
+                        let sx = dock_x + (dock_w - total_w) / 2;
+                        (Rect::new(dock_x, bot_y, dock_w, bot_h), true, sx)
+                    }
+                };
+                for slot in &mut dock_slots {
+                    slot.rect.x += start_x;
+                }
+
+                let top_rect = Rect::new(bar_x, top_y, bar_w, top_h);
+                let mut surfaces = Vec::with_capacity(2);
+                surfaces.push((top_rect, self.floating));
+                surfaces.push((dock_surface, dock_rounded));
+
+                ComputedPanelLayout {
+                    surfaces,
+                    top_bar: Some(top_rect),
+                    brand_rect,
+                    dock_slots,
+                    mode_btn,
+                    tray_rect,
+                    clock_rect,
+                    clock_str,
+                }
+            }
+            PanelMode::TopOnly | PanelMode::BottomOnly => {
+                let is_top = self.mode == PanelMode::TopOnly;
+                let bar_h = if is_top { TOP_ONLY_BAR_H } else { BOTTOM_BAR_H };
+                let bar_y = if is_top { fy } else { screen_h - bar_h - fy };
                 let pad_y = bar_y + 5;
                 let ctl_h = bar_h - 10;
 
-                let clock_x = (bar_right - clock_w - 8).max(bar_x + 500);
-                let clock_rect = Rect::new(clock_x, pad_y, clock_w, ctl_h);
+                match self.dock_width {
+                    DockWidthMode::FullWidth => {
+                        let brand_rect = Rect::new(bar_x + 8, pad_y, 86, ctl_h);
+                        let clock_x = (bar_right - clock_w - 8).max(bar_x + 520);
+                        let clock_rect = Rect::new(clock_x, pad_y, clock_w, ctl_h);
+                        let mode_x = clock_x - mode_w - 6;
+                        let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
+                        let tray_x = mode_x - tray_w - 6;
+                        let tray_rect = Rect::new(tray_x, pad_y, tray_w, ctl_h);
 
-                let mode_x = clock_x - mode_w - 6;
-                let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
+                        let zone_l = brand_rect.right() + 12;
+                        let zone_r = (tray_x - 12).max(zone_l);
+                        let zone_w = (zone_r - zone_l).max(0);
+                        let (mut dock_slots, total_w) =
+                            build_dock_slots(windows, icon_only, zone_w, pad_y, ctl_h, false);
 
-                let stat_x = mode_x - stat_w - 12;
-                let telemetry_pos = if stat_x >= bar_x + 440 {
-                    Some((stat_x, bar_y + 9, stat_str))
-                } else {
-                    None
-                };
-                let tray_left = if stat_x >= bar_x + 440 {
-                    stat_x - 10
-                } else {
-                    mode_x - 8
-                };
+                        let start_x = match self.dock_align {
+                            DockAlignment::Left => zone_l,
+                            DockAlignment::Center => {
+                                let ideal = (screen_w - total_w) / 2;
+                                ideal.clamp(zone_l, (zone_r - total_w).max(zone_l))
+                            }
+                            DockAlignment::Right => (zone_r - total_w).max(zone_l),
+                        };
+                        for slot in &mut dock_slots {
+                            slot.rect.x += start_x;
+                        }
 
-                let brand_rect = Rect::new(bar_x + 8, bar_y + 4, 150, bar_h - 8);
-                let quick_launches = [
-                    (Rect::new(bar_x + 164, pad_y, 34, ctl_h), BuiltinAppKind::Terminal, "+T"),
-                    (Rect::new(bar_x + 202, pad_y, 34, ctl_h), BuiltinAppKind::FileManager, "+D"),
-                    (Rect::new(bar_x + 240, pad_y, 34, ctl_h), BuiltinAppKind::SystemMonitor, "+S"),
-                ];
+                        let full_bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
+                        let mut surfaces = Vec::with_capacity(1);
+                        surfaces.push((full_bar, self.floating));
 
-                let pills_start_x = bar_x + 282;
-                let task_pills = layout_task_pills(
-                    pills_start_x,
-                    (tray_left - pills_start_x).max(0),
-                    pad_y,
-                    ctl_h,
-                    windows.len(),
-                    156,
-                );
+                        ComputedPanelLayout {
+                            surfaces,
+                            top_bar: if is_top { Some(full_bar) } else { None },
+                            brand_rect,
+                            dock_slots,
+                            mode_btn,
+                            tray_rect,
+                            clock_rect,
+                            clock_str,
+                        }
+                    }
+                    DockWidthMode::ContentWidth => {
+                        // Sleek 3-island segmented floating dock: [Artan]  [Content-Width Dock]  [Tray|Mode|Clock]
+                        let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 8 };
+                        let brand_island = Rect::new(edge_x, bar_y, 86 + 14, bar_h);
+                        let brand_rect = Rect::new(edge_x + 7, pad_y, 86, ctl_h);
 
-                ComputedPanelLayout {
-                    top_bar: Some(Rect::new(bar_x, bar_y, bar_w, bar_h)),
-                    bottom_bar: None,
-                    brand_rect,
-                    quick_launches,
-                    task_pills,
-                    mode_btn,
-                    clock_rect,
-                    clock_str,
-                    telemetry_pos,
-                }
-            }
-            PanelMode::BottomOnly => {
-                let bar_h = BOTTOM_BAR_H;
-                let bar_y = screen_h - bar_h - fy;
-                let pad_y = bar_y + 6;
-                let ctl_h = bar_h - 12;
+                        let status_inner_w = tray_w + 6 + mode_w + 6 + clock_w;
+                        let status_island_w = status_inner_w + 14;
+                        let status_island_x =
+                            (screen_w - edge_x - status_island_w).max(brand_island.right() + 60);
+                        let status_island = Rect::new(status_island_x, bar_y, status_island_w, bar_h);
 
-                let clock_x = (bar_right - clock_w - 8).max(bar_x + 500);
-                let clock_rect = Rect::new(clock_x, pad_y, clock_w, ctl_h);
+                        let tray_rect = Rect::new(status_island_x + 7, pad_y, tray_w, ctl_h);
+                        let mode_btn = Rect::new(tray_rect.right() + 6, pad_y, mode_w, ctl_h);
+                        let clock_rect = Rect::new(mode_btn.right() + 6, pad_y, clock_w, ctl_h);
 
-                let mode_x = clock_x - mode_w - 6;
-                let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
+                        let mid_l = brand_island.right() + 10;
+                        let mid_r = (status_island.x - 10).max(mid_l);
+                        let mid_w = (mid_r - mid_l).max(0);
+                        let (mut dock_slots, total_w) = build_dock_slots(
+                            windows,
+                            icon_only,
+                            (mid_w - 18).max(0),
+                            pad_y,
+                            ctl_h,
+                            false,
+                        );
+                        let dock_w = (total_w + 18).min(mid_w).max(48.min(mid_w));
+                        let dock_x = match self.dock_align {
+                            DockAlignment::Left => mid_l,
+                            DockAlignment::Center => {
+                                ((screen_w - dock_w) / 2).clamp(mid_l, (mid_r - dock_w).max(mid_l))
+                            }
+                            DockAlignment::Right => (mid_r - dock_w).max(mid_l),
+                        };
+                        let dock_island = Rect::new(dock_x, bar_y, dock_w, bar_h);
+                        let start_x = dock_x + (dock_w - total_w) / 2;
+                        for slot in &mut dock_slots {
+                            slot.rect.x += start_x;
+                        }
 
-                let stat_x = mode_x - stat_w - 12;
-                let telemetry_pos = if stat_x >= bar_x + 440 {
-                    Some((stat_x, bar_y + 11, stat_str))
-                } else {
-                    None
-                };
-                let tray_left = if stat_x >= bar_x + 440 {
-                    stat_x - 10
-                } else {
-                    mode_x - 8
-                };
+                        let mut surfaces = Vec::with_capacity(3);
+                        surfaces.push((brand_island, true));
+                        if dock_island.w >= 32 {
+                            surfaces.push((dock_island, true));
+                        }
+                        surfaces.push((status_island, true));
 
-                let brand_rect = Rect::new(bar_x + 8, bar_y + 5, 150, bar_h - 10);
-                let quick_launches = [
-                    (Rect::new(bar_x + 164, pad_y, 34, ctl_h), BuiltinAppKind::Terminal, "+T"),
-                    (Rect::new(bar_x + 202, pad_y, 34, ctl_h), BuiltinAppKind::FileManager, "+D"),
-                    (Rect::new(bar_x + 240, pad_y, 34, ctl_h), BuiltinAppKind::SystemMonitor, "+S"),
-                ];
-
-                let pills_start_x = bar_x + 282;
-                let task_pills = layout_task_pills(
-                    pills_start_x,
-                    (tray_left - pills_start_x).max(0),
-                    pad_y,
-                    ctl_h,
-                    windows.len(),
-                    156,
-                );
-
-                ComputedPanelLayout {
-                    top_bar: None,
-                    bottom_bar: Some(Rect::new(bar_x, bar_y, bar_w, bar_h)),
-                    brand_rect,
-                    quick_launches,
-                    task_pills,
-                    mode_btn,
-                    clock_rect,
-                    clock_str,
-                    telemetry_pos,
-                }
-            }
-            PanelMode::TopAndBottom => {
-                // Top status bar (`30px`) holds Brand, Active App Title, Telemetry, Mode Switcher, and Clock.
-                let top_h = DUAL_TOP_BAR_H;
-                let top_y = fy;
-                let top_pad_y = top_y + 4;
-                let top_ctl_h = top_h - 8;
-
-                let clock_x = (bar_right - clock_w - 8).max(bar_x + 500);
-                let clock_rect = Rect::new(clock_x, top_pad_y, clock_w, top_ctl_h);
-
-                let mode_x = clock_x - mode_w - 6;
-                let mode_btn = Rect::new(mode_x, top_pad_y, mode_w, top_ctl_h);
-
-                let stat_x = mode_x - stat_w - 12;
-                let telemetry_pos = if stat_x >= bar_x + 410 {
-                    Some((stat_x, top_y + 7, stat_str))
-                } else {
-                    None
-                };
-
-                let brand_rect = Rect::new(bar_x + 8, top_y + 3, 150, top_h - 6);
-
-                // Bottom taskbar (`38px`) holds full-label Quick-Launch buttons + spacious Open Window pills!
-                let bot_h = BOTTOM_BAR_H;
-                let bot_y = screen_h - bot_h - fy;
-                let bot_pad_y = bot_y + 6;
-                let bot_ctl_h = bot_h - 12;
-
-                let quick_launches = [
-                    (
-                        Rect::new(bar_x + 10, bot_pad_y, 96, bot_ctl_h),
-                        BuiltinAppKind::Terminal,
-                        "+Terminal",
-                    ),
-                    (
-                        Rect::new(bar_x + 112, bot_pad_y, 96, bot_ctl_h),
-                        BuiltinAppKind::FileManager,
-                        "+Dosyalar",
-                    ),
-                    (
-                        Rect::new(bar_x + 214, bot_pad_y, 88, bot_ctl_h),
-                        BuiltinAppKind::SystemMonitor,
-                        "+Sistem",
-                    ),
-                ];
-
-                let pills_start_x = bar_x + 318;
-                let task_pills = layout_task_pills(
-                    pills_start_x,
-                    (bar_right - 10 - pills_start_x).max(0),
-                    bot_pad_y,
-                    bot_ctl_h,
-                    windows.len(),
-                    160,
-                );
-
-                ComputedPanelLayout {
-                    top_bar: Some(Rect::new(bar_x, top_y, bar_w, top_h)),
-                    bottom_bar: Some(Rect::new(bar_x, bot_y, bar_w, bot_h)),
-                    brand_rect,
-                    quick_launches,
-                    task_pills,
-                    mode_btn,
-                    clock_rect,
-                    clock_str,
-                    telemetry_pos,
+                        ComputedPanelLayout {
+                            surfaces,
+                            top_bar: None,
+                            brand_rect,
+                            dock_slots,
+                            mode_btn,
+                            tray_rect,
+                            clock_rect,
+                            clock_str,
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// Hit-tests `(mx, my)` against all active panel bars and controls.
     pub fn hit_test(
         &self,
         mx: i32,
@@ -524,36 +712,36 @@ impl PanelManager {
         windows: &[PanelWindowEntry],
     ) -> PanelHit {
         let layout = self.compute_layout(screen_w, screen_h, windows);
-
-        let in_top = layout.top_bar.is_some_and(|r| r.contains(mx, my));
-        let in_bot = layout.bottom_bar.is_some_and(|r| r.contains(mx, my));
-        if !in_top && !in_bot {
+        let in_surface = layout.surfaces.iter().any(|&(r, _)| r.contains(mx, my));
+        if !in_surface {
             return PanelHit::Outside;
         }
-
         if layout.brand_rect.contains(mx, my) {
             return PanelHit::BrandButton;
         }
+        if layout.clock_rect.contains(mx, my) {
+            return PanelHit::Clock;
+        }
+        if layout.tray_rect.contains(mx, my) {
+            return PanelHit::QuickTray;
+        }
         if layout.mode_btn.contains(mx, my) {
-            return PanelHit::CycleMode;
+            return PanelHit::CyclePanelMode;
         }
-        for &(rect, kind, _) in &layout.quick_launches {
-            if rect.contains(mx, my) {
-                return PanelHit::QuickLaunch(kind);
-            }
-        }
-        for &(rect, idx) in &layout.task_pills {
-            if rect.contains(mx, my) {
-                if let Some(entry) = windows.get(idx) {
-                    return PanelHit::WindowPill(entry.id);
+        for slot in &layout.dock_slots {
+            if slot.rect.contains(mx, my) {
+                if let Some(idx) = slot.win_idx {
+                    if let Some(w) = windows.get(idx) {
+                        return PanelHit::WindowPill(w.id);
+                    }
+                } else if let Some((kind, _)) = slot.pinned {
+                    return PanelHit::QuickLaunch(kind);
                 }
             }
         }
-
         PanelHit::PanelBackground
     }
 
-    /// Returns `(WindowId, Rect)` for every visible taskbar pill (used by minimize/unminimize animations).
     pub fn all_pill_rects(
         &self,
         screen_w: i32,
@@ -561,16 +749,17 @@ impl PanelManager {
         windows: &[PanelWindowEntry],
     ) -> Vec<(WindowId, Rect)> {
         let layout = self.compute_layout(screen_w, screen_h, windows);
-        let mut out = Vec::with_capacity(layout.task_pills.len());
-        for &(rect, idx) in &layout.task_pills {
-            if let Some(w) = windows.get(idx) {
-                out.push((w.id, rect));
+        let mut out = Vec::new();
+        for slot in &layout.dock_slots {
+            if let Some(idx) = slot.win_idx {
+                if let Some(w) = windows.get(idx) {
+                    out.push((w.id, slot.rect));
+                }
             }
         }
         out
     }
 
-    /// Returns `(WindowId, Rect)` if `(mx, my)` currently hovers a taskbar/dockbar window pill.
     pub fn pill_at(
         &self,
         mx: i32,
@@ -580,17 +769,20 @@ impl PanelManager {
         windows: &[PanelWindowEntry],
     ) -> Option<(WindowId, Rect)> {
         let layout = self.compute_layout(screen_w, screen_h, windows);
-        for &(rect, idx) in &layout.task_pills {
-            if rect.contains(mx, my) {
-                if let Some(w) = windows.get(idx) {
-                    return Some((w.id, rect));
+        for slot in &layout.dock_slots {
+            if slot.rect.contains(mx, my) {
+                if let Some(idx) = slot.win_idx {
+                    if let Some(w) = windows.get(idx) {
+                        return Some((w.id, slot.rect));
+                    }
                 }
             }
         }
         None
     }
 
-    /// Renders active top and/or bottom frosted-glass panels onto `comp`.
+    /// Renders active top and/or bottom Artan 1.0 frosted-glass floating panels.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         comp: &mut Compositor,
@@ -598,247 +790,491 @@ impl PanelManager {
         brand_icon: Option<&ImageBuffer>,
         windows: &[PanelWindowEntry],
         start_menu_open: bool,
+        calendar_open: bool,
+        quick_open: bool,
         hovered_pill: Option<WindowId>,
+        hovered_hit: PanelHit,
     ) {
         let sw = comp.width();
         let sh = comp.height();
         let layout = self.compute_layout(sw, sh, windows);
-        let bar_glass = GlassStyle::panel_bar(
-            theme.panel_tint,
-            if self.floating {
-                theme.border_active
-            } else {
-                theme.border_inactive
-            },
-            theme.is_light(),
-            self.floating,
-        );
 
-        // 1. Draw translucent frosted-glass panel bar background(s) with soft shadow when floating.
-        if let Some(top) = layout.top_bar {
-            if self.floating {
+        // 1. Frosted glass panel bar(s) / segmented islands
+        for &(surf, rounded) in &layout.surfaces {
+            let glass = GlassStyle::panel_bar(
+                theme.panel_tint,
+                theme.border_inactive,
+                theme.is_light(),
+                rounded,
+            );
+            if rounded {
                 comp.draw_soft_shadow(
-                    top.x,
-                    top.y,
-                    top.w,
-                    top.h,
-                    bar_glass.corner_radius,
-                    6,
+                    surf.x,
+                    surf.y,
+                    surf.w,
+                    surf.h,
+                    glass.corner_radius,
+                    8,
                     theme.shadow_unfocused,
                 );
             }
-            comp.draw_glass_surface(top.x, top.y, top.w, top.h, bar_glass);
-        }
-        if let Some(bot) = layout.bottom_bar {
-            if self.floating {
-                comp.draw_soft_shadow(
-                    bot.x,
-                    bot.y,
-                    bot.w,
-                    bot.h,
-                    bar_glass.corner_radius,
-                    6,
-                    theme.shadow_unfocused,
-                );
-            }
-            comp.draw_glass_surface(bot.x, bot.y, bot.w, bot.h, bar_glass);
+            comp.draw_glass_surface(surf.x, surf.y, surf.w, surf.h, glass);
         }
 
-        // 2. Render Artan OS Start button (`artan-icon.png` + label).
+        // 2. Minimalist `Artan` brand launcher pill with hover/open cyan glow
         let br = layout.brand_rect;
-        comp.fill_rounded_rect_alpha(
-            br.x,
-            br.y,
-            br.w,
-            br.h,
-            6,
-            theme.accent,
-            if start_menu_open { 250 } else { 228 },
-        );
+        let brand_hov = hovered_hit == PanelHit::BrandButton;
         if start_menu_open {
-            comp.stroke_rect(br.x, br.y, br.w, br.h, RgbColor::new(255, 255, 255));
+            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.accent, 52);
+            comp.stroke_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.accent, 235);
+        } else if brand_hov {
+            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.accent, 38);
+            comp.stroke_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.border_active, 205);
         }
         let brand_txt_x = if let Some(icon) = brand_icon {
             let iy = br.y + (br.h - icon.height as i32) / 2;
             comp.blit_image(icon, br.x + 6, iy, 255);
-            br.x + 34
+            br.x + 30
         } else {
-            br.x + 12
+            br.x + 10
         };
-        let brand_txt_y = br.y + (br.h - 16) / 2;
         comp.draw_text_clipped(
             brand_txt_x,
-            brand_txt_y,
-            "ARTAN OS",
-            RgbColor::new(255, 255, 255),
-            br.right() - brand_txt_x - 6,
+            br.y + (br.h - 16) / 2,
+            "Artan",
+            theme.text_primary,
+            br.right() - brand_txt_x - 4,
         );
 
-        // 3. In `TopAndBottom` mode, display active foreground window title & lifecycle state on Top Bar,
-        //    plus a subtle separator line on Bottom Bar between launchers and running windows.
+        // 3. In `TopAndBottom` mode, show subtle active app pill on Top Bar left of centered clock
         if self.mode == PanelMode::TopAndBottom {
-            let active_summary = if let Some(focused) = windows.iter().find(|w| w.is_focused) {
-                format!("{}  [{}]", focused.title, focused.app_state.as_str())
-            } else if windows.is_empty() {
-                String::from("Masaustu  [Odakli - Pencere yok]")
-            } else if windows.iter().all(|w| w.is_minimized) {
-                String::from("Masaustu  [Odakli - Simge durumunda]")
-            } else {
-                String::from("Masaustu  [Odakli]")
-            };
-            let max_title_w = layout
-                .telemetry_pos
-                .as_ref()
-                .map_or(layout.mode_btn.x, |(sx, _, _)| *sx)
-                - (br.right() + 20);
-            if max_title_w > 48 {
-                let title_y = layout.top_bar.map_or(7, |t| t.y + 7);
-                comp.draw_text_clipped(
-                    br.right() + 12,
-                    title_y,
-                    &active_summary,
-                    theme.text_primary,
-                    max_title_w,
-                );
-            }
-            if let Some(bot) = layout.bottom_bar {
-                comp.fill_rect_alpha(bot.x + 309, bot.y + 7, 1, bot.h - 14, theme.border_inactive, 190);
+            if let Some(top) = layout.top_bar {
+                let badge_x = br.right() + 10;
+                let max_w = (layout.clock_rect.x - badge_x - 16).max(0);
+                if max_w > 60 {
+                    let active_txt = windows
+                        .iter()
+                        .find(|w| w.is_focused)
+                        .map(|w| w.title.as_str())
+                        .unwrap_or("Desktop");
+                    let pill_w = (Compositor::measure_text_px(active_txt) + 20).min(max_w);
+                    comp.fill_rounded_rect_alpha(
+                        badge_x,
+                        top.y + 6,
+                        pill_w,
+                        top.h - 12,
+                        10,
+                        theme.surface_alt,
+                        if theme.is_light() { 180 } else { 150 },
+                    );
+                    comp.draw_text_clipped(
+                        badge_x + 10,
+                        top.y + (top.h - 16) / 2,
+                        active_txt,
+                        theme.text_primary,
+                        pill_w - 16,
+                    );
+                }
             }
         }
 
-        // 4. Render Quick-Launch buttons (`+T`, `+D`, `+S` or `+Terminal`, `+Dosyalar`, `+Sistem`).
-        for &(qrect, _, label) in &layout.quick_launches {
-            comp.fill_rounded_rect_alpha(
-                qrect.x,
-                qrect.y,
-                qrect.w,
-                qrect.h,
-                5,
-                theme.surface_alt,
-                216,
-            );
-            comp.stroke_rect(qrect.x, qrect.y, qrect.w, qrect.h, theme.border_inactive);
-            let tw = (label.len() as i32) * UI_CHAR_W;
-            let tx = qrect.x + ((qrect.w - tw) / 2).max(4);
-            let ty = qrect.y + (qrect.h - 16) / 2;
-            comp.draw_text_clipped(tx, ty, label, theme.dir_cyan, qrect.w - 6);
-        }
-
-        // 5. Render dynamic open-window taskbar pills.
-        for &(prect, idx) in &layout.task_pills {
-            let Some(win) = windows.get(idx) else {
-                continue;
-            };
-            let is_hovered = hovered_pill == Some(win.id);
-            let (bg, alpha, fg) = if win.is_focused {
-                (theme.accent, if is_hovered { 246 } else { 232 }, RgbColor::new(255, 255, 255))
-            } else if win.is_minimized {
-                (
-                    if is_hovered { theme.surface_alt } else { theme.surface_recessed },
-                    if is_hovered { 216 } else { 175 },
-                    if is_hovered { theme.text_primary } else { theme.text_muted },
-                )
-            } else {
-                (
-                    theme.surface_alt,
-                    if is_hovered { 236 } else { 208 },
-                    theme.text_primary,
-                )
-            };
-
-            comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 5, bg, alpha);
-            if is_hovered {
-                comp.stroke_rect(prect.x, prect.y, prect.w, prect.h, theme.border_active);
-            } else if !win.is_focused {
-                comp.stroke_rect(prect.x, prect.y, prect.w, prect.h, theme.border_inactive);
-            }
-
-            if win.is_focused {
-                comp.fill_rect(
-                    prect.x + 8,
-                    prect.bottom() - 2,
-                    (prect.w - 16).max(8),
-                    2,
-                    RgbColor::new(255, 255, 255),
-                );
-            } else if win.is_minimized {
-                comp.fill_rect(
-                    prect.x + prect.w / 2 - 8,
-                    prect.bottom() - 2,
-                    16,
-                    2,
-                    theme.warn_amber,
+        // 4. Unified Pinned + Running Dockbar slots (pinned apps highlight in-place without duplication!)
+        for slot in &layout.dock_slots {
+            if slot.has_leading_sep {
+                let sep_x = slot.rect.x - 6;
+                comp.fill_rect_alpha(
+                    sep_x,
+                    slot.rect.y + 6,
+                    1,
+                    (slot.rect.h - 12).max(8),
+                    theme.border_inactive,
+                    150,
                 );
             }
 
-            let label = if win.is_minimized {
-                format!("- {}", win.title)
-            } else {
-                win.title.clone()
-            };
-            let ty = prect.y + (prect.h - 16) / 2;
-            comp.draw_text_clipped(prect.x + 8, ty, &label, fg, prect.w - 14);
+            let prect = slot.rect;
+            if let Some(idx) = slot.win_idx {
+                let Some(win) = windows.get(idx) else {
+                    continue;
+                };
+                let is_hovered =
+                    hovered_pill == Some(win.id) || hovered_hit == PanelHit::WindowPill(win.id);
+                if win.is_focused || is_hovered {
+                    comp.fill_rounded_rect_alpha(
+                        prect.x,
+                        prect.y,
+                        prect.w,
+                        prect.h,
+                        9,
+                        if is_hovered && !win.is_focused {
+                            theme.accent
+                        } else {
+                            theme.surface_alt
+                        },
+                        if win.is_focused {
+                            if is_hovered { 235 } else { 210 }
+                        } else {
+                            52
+                        },
+                    );
+                    comp.stroke_rounded_rect_alpha(
+                        prect.x,
+                        prect.y,
+                        prect.w,
+                        prect.h,
+                        9,
+                        if win.is_focused || is_hovered {
+                            theme.border_active
+                        } else {
+                            theme.border_inactive
+                        },
+                        if win.is_focused || is_hovered { 230 } else { 150 },
+                    );
+                } else if self.dock_mode == DockDisplayMode::IconAndTitle {
+                    comp.fill_rounded_rect_alpha(
+                        prect.x,
+                        prect.y,
+                        prect.w,
+                        prect.h,
+                        9,
+                        theme.surface_recessed,
+                        160,
+                    );
+                } else {
+                    comp.fill_rounded_rect_alpha(
+                        prect.x,
+                        prect.y,
+                        prect.w,
+                        prect.h,
+                        9,
+                        theme.surface_recessed,
+                        110,
+                    );
+                }
+
+                // Glowing active pill / subtle dot neatly underneath running app slot
+                let dot_col = if win.is_focused {
+                    theme.accent
+                } else if win.is_minimized {
+                    theme.warn_amber
+                } else {
+                    theme.text_muted
+                };
+                let dot_w = if win.is_focused { 16 } else { 6 };
+                let dot_y = if self.mode == PanelMode::TopAndBottom {
+                    prect.bottom() + 2
+                } else {
+                    prect.bottom() - 3
+                };
+                comp.fill_rounded_rect_alpha(
+                    prect.x + (prect.w - dot_w) / 2,
+                    dot_y,
+                    dot_w,
+                    3,
+                    1,
+                    dot_col,
+                    250,
+                );
+
+                if self.dock_mode == DockDisplayMode::IconOnly {
+                    let isz = (prect.h - 10).clamp(18, 22);
+                    let ix = prect.x + (prect.w - isz) / 2;
+                    let iy = prect.y + (prect.h - isz) / 2;
+                    icons::draw_app_icon(
+                        comp,
+                        theme,
+                        win.icon,
+                        ix,
+                        iy,
+                        isz,
+                        if win.is_minimized { 185 } else { 255 },
+                    );
+                } else {
+                    let isz = 16;
+                    let ix = prect.x + 8;
+                    let iy = prect.y + (prect.h - isz) / 2;
+                    icons::draw_app_icon(
+                        comp,
+                        theme,
+                        win.icon,
+                        ix,
+                        iy,
+                        isz,
+                        if win.is_minimized { 185 } else { 255 },
+                    );
+                    let fg = if win.is_minimized {
+                        theme.text_muted
+                    } else {
+                        theme.text_primary
+                    };
+                    comp.draw_text_clipped(
+                        prect.x + 30,
+                        prect.y + (prect.h - 16) / 2,
+                        &win.title,
+                        fg,
+                        (prect.w - 36).max(0),
+                    );
+                }
+            } else if let Some((kind, ic)) = slot.pinned {
+                // Idle pinned icon (not currently running)
+                if hovered_hit == PanelHit::QuickLaunch(kind) {
+                    comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 9, theme.accent, 48);
+                    comp.stroke_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 9, theme.border_active, 215);
+                }
+                let isz = (prect.h - 10).clamp(18, 24);
+                let ix = prect.x + (prect.w - isz) / 2;
+                let iy = prect.y + (prect.h - isz) / 2;
+                icons::draw_icon(comp, theme, ic, ix, iy, isz, 255);
+            }
         }
 
-        // 6. Render telemetry text, Panel Mode toggle pill, and RTC Date/Clock badge.
-        if let Some((sx, sy, ref stxt)) = layout.telemetry_pos {
-            comp.draw_text_clipped(
-                sx,
-                sy,
-                stxt,
-                theme.text_muted,
-                (stxt.len() as i32) * UI_CHAR_W + 6,
-            );
-        }
-
-        let mr = layout.mode_btn;
-        comp.fill_rounded_rect_alpha(mr.x, mr.y, mr.w, mr.h, 5, theme.surface_alt, 218);
-        comp.stroke_rect(mr.x, mr.y, mr.w, mr.h, theme.border_inactive);
-        comp.draw_text_clipped(
-            mr.x + 8,
-            mr.y + (mr.h - 16) / 2,
-            self.mode.short_badge(),
-            theme.ok_green,
-            mr.w - 10,
-        );
-
+        // 6. Centered/Right Clock Pill (glows cyan when hovered or CalendarPopup is open!)
         let cr = layout.clock_rect;
-        comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 5, theme.surface_alt, 222);
-        comp.stroke_rect(cr.x, cr.y, cr.w, cr.h, theme.border_inactive);
+        let clock_hov = hovered_hit == PanelHit::Clock;
+        if calendar_open {
+            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.accent, 48);
+            comp.stroke_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.accent, 235);
+        } else if clock_hov {
+            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.accent, 34);
+            comp.stroke_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.border_active, 200);
+        }
+        let clock_fg = if calendar_open || clock_hov {
+            theme.accent
+        } else {
+            theme.text_primary
+        };
+        let cw = Compositor::measure_text_px(&layout.clock_str);
         comp.draw_text_clipped(
-            cr.x + 10,
+            cr.x + (cr.w - cw) / 2,
             cr.y + (cr.h - 16) / 2,
             &layout.clock_str,
+            clock_fg,
+            cr.w - 8,
+        );
+
+        // 7. Sleek System Tray Status Pill (`Net | BT | Audio | Battery %100 | KBD`)
+        let tr = layout.tray_rect;
+        let tray_hov = hovered_hit == PanelHit::QuickTray;
+        comp.fill_rounded_rect_alpha(
+            tr.x,
+            tr.y,
+            tr.w,
+            tr.h,
+            12,
+            if quick_open || tray_hov { theme.accent } else { theme.surface_alt },
+            if quick_open {
+                52
+            } else if tray_hov {
+                40
+            } else if theme.is_light() {
+                205
+            } else {
+                175
+            },
+        );
+        comp.stroke_rounded_rect_alpha(
+            tr.x,
+            tr.y,
+            tr.w,
+            tr.h,
+            12,
+            if quick_open || tray_hov { theme.border_active } else { theme.border_inactive },
+            if quick_open || tray_hov { 235 } else { 145 },
+        );
+        let iy = tr.y + (tr.h - 15) / 2;
+        let ns = net::snapshot();
+        icons::draw_icon(
+            comp,
+            theme,
+            if ns.wifi_enabled {
+                IconId::Wifi
+            } else if ns.link_up {
+                IconId::Network
+            } else {
+                IconId::WifiOff
+            },
+            tr.x + 8,
+            iy,
+            15,
+            if ns.link_up || ns.wifi_enabled { 245 } else { 150 },
+        );
+        let bts = bluetooth::snapshot();
+        icons::draw_icon(
+            comp,
+            theme,
+            if bts.powered {
+                IconId::Bluetooth
+            } else {
+                IconId::BluetoothOff
+            },
+            tr.x + 27,
+            iy,
+            15,
+            if bts.powered { 245 } else { 150 },
+        );
+        icons::draw_icon(
+            comp,
+            theme,
+            if audio::is_muted() { IconId::AudioMuted } else { IconId::Audio },
+            tr.x + 46,
+            iy,
+            15,
+            245,
+        );
+        let bs = battery::snapshot();
+        icons::draw_icon(
+            comp,
+            theme,
+            if bs.charging {
+                IconId::BatteryCharging
+            } else {
+                IconId::Battery
+            },
+            tr.x + 65,
+            iy,
+            15,
+            245,
+        );
+        let tray_txt = format!("%{}  {}", bs.percent, keyboard::layout().short_badge());
+        comp.draw_text_clipped(
+            tr.x + 85,
+            tr.y + (tr.h - 16) / 2,
+            &tray_txt,
             theme.text_primary,
-            cr.w - 14,
+            tr.w - 92,
+        );
+
+        // 8. Compact Panel Mode switcher pill
+        let mr = layout.mode_btn;
+        let mode_hov = hovered_hit == PanelHit::CyclePanelMode;
+        comp.fill_rounded_rect_alpha(
+            mr.x,
+            mr.y,
+            mr.w,
+            mr.h,
+            10,
+            if mode_hov { theme.accent } else { theme.surface_alt },
+            if mode_hov { 48 } else { 175 },
+        );
+        comp.stroke_rounded_rect_alpha(
+            mr.x,
+            mr.y,
+            mr.w,
+            mr.h,
+            10,
+            if mode_hov { theme.border_active } else { theme.border_inactive },
+            if mode_hov { 235 } else { 130 },
+        );
+        let ml = self.mode.short_badge();
+        let mlw = Compositor::measure_text_px(ml);
+        comp.draw_text_clipped(
+            mr.x + (mr.w - mlw) / 2,
+            mr.y + (mr.h - 16) / 2,
+            ml,
+            theme.accent,
+            mr.w - 6,
         );
     }
 }
 
-/// Distributes `count` window pills evenly across `[start_x, start_x + avail_w)`.
-fn layout_task_pills(
-    start_x: i32,
+/// Builds unified pinned + running Dockbar slots anchored at relative `x = 0`, returning `(slots, total_width)`.
+fn build_dock_slots(
+    windows: &[PanelWindowEntry],
+    icon_only: bool,
     avail_w: i32,
     y: i32,
     h: i32,
-    count: usize,
-    max_pill_w: i32,
-) -> Vec<(Rect, usize)> {
-    let mut out = Vec::new();
-    if count == 0 || avail_w < 54 {
-        return out;
+    is_dual_bottom: bool,
+) -> (Vec<DockSlot>, i32) {
+    let mut claimed = alloc::vec![false; windows.len()];
+    let mut raw: Vec<(Option<(BuiltinAppKind, IconId)>, Option<usize>, bool)> = Vec::new();
+
+    // 1. Pinned apps: bind the focused (or first) matching running window right onto its pinned slot!
+    for &(pin_id, kind, ic) in &PINNED_APPS {
+        let matched = windows
+            .iter()
+            .enumerate()
+            .find(|&(i, w)| !claimed[i] && w.is_focused && w.app_id.eq_ignore_ascii_case(pin_id))
+            .or_else(|| {
+                windows
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, w)| !claimed[i] && w.app_id.eq_ignore_ascii_case(pin_id))
+            })
+            .map(|(i, _)| i);
+
+        if let Some(idx) = matched {
+            claimed[idx] = true;
+            raw.push((Some((kind, ic)), Some(idx), false));
+        } else {
+            raw.push((Some((kind, ic)), None, false));
+        }
+    }
+
+    // 2. Unpinned running windows (or additional instances of pinned apps) follow cleanly after a hairline divider.
+    let mut added_unpinned = false;
+    for (idx, _) in windows.iter().enumerate() {
+        if !claimed[idx] {
+            raw.push((None, Some(idx), !added_unpinned));
+            added_unpinned = true;
+        }
     }
 
     let gap = 6;
-    let max_fit = ((avail_w + gap) / (54 + gap)).max(1) as usize;
-    let vis_count = count.min(max_fit);
-    let raw_w = (avail_w - ((vis_count as i32 - 1) * gap)) / (vis_count as i32);
-    let pill_w = raw_w.clamp(54, max_pill_w);
+    let sep_extra = 8;
+    let idle_w = if is_dual_bottom { 36 } else { 34 };
+    let active_max_w = if icon_only {
+        if is_dual_bottom { 38 } else { 36 }
+    } else {
+        152
+    };
+    let active_min_w = if icon_only { 32 } else { 68 };
 
-    let mut cx = start_x;
-    for idx in 0..vis_count {
-        out.push((Rect::new(cx, y, pill_w, h), idx));
-        cx += pill_w + gap;
+    let mut fixed_w = 0i32;
+    let mut active_count = 0i32;
+    for (i, &(_, win_idx, has_sep)) in raw.iter().enumerate() {
+        if i > 0 {
+            fixed_w += gap;
+        }
+        if has_sep {
+            fixed_w += sep_extra;
+        }
+        if win_idx.is_some() {
+            active_count += 1;
+        } else {
+            fixed_w += idle_w;
+        }
     }
-    out
+
+    let active_w = if active_count > 0 {
+        let rem = (avail_w - fixed_w).max(active_min_w);
+        (rem / active_count).clamp(active_min_w, active_max_w)
+    } else {
+        active_max_w
+    };
+
+    let mut out = Vec::with_capacity(raw.len());
+    let mut cx = 0i32;
+    for (i, (pinned, win_idx, has_sep)) in raw.into_iter().enumerate() {
+        if i > 0 {
+            cx += gap;
+        }
+        if has_sep {
+            cx += sep_extra;
+        }
+        let w = if win_idx.is_some() { active_w } else { idle_w };
+        if cx + w > avail_w && !out.is_empty() {
+            break;
+        }
+        out.push(DockSlot {
+            rect: Rect::new(cx, y, w, h),
+            pinned,
+            win_idx,
+            has_leading_sep: has_sep,
+        });
+        cx += w;
+    }
+
+    let total_w = out.last().map(|s| s.rect.right()).unwrap_or(0);
+    (out, total_w)
 }

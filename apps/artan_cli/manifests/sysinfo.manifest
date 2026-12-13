@@ -1,0 +1,9 @@
+id=artan.cli.sysinfo
+name=System Info CLI
+version=1.0.0
+category=CLI
+author=Artan OS Team
+description=Ring 3 uptime, RTC clock, and active theme inspector
+entry=sysinfo
+min_os_version=1.0
+permissions=storage.read,storage.temp

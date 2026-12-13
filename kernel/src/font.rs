@@ -1,22 +1,588 @@
-//! # Built-In 8x8 Bitmap Font (`kernel/src/font.rs`)
+//! # Artan OS Font Subsystem & Full Turkish UTF-8 Typography (`kernel/src/font.rs`)
 //!
-//! Self-contained 8x8 monochrome bitmap glyphs for printable ASCII characters
-//! (`0x20..=0x7E`), requiring zero external crates or filesystem assets.
-//! Each glyph is 8 rows of 8 bits where bit 7 (`0x80`) is the leftmost pixel.
+//! Self-contained `#![no_std]` font engine featuring:
+//! - Complete ASCII (`0x20..=0x7E`) + full Turkish UTF-8 glyphs
+//!   (`ç, Ç, ğ, Ğ, ı, İ, ö, Ö, ş, Ş, ü, Ü`) + common UI/currency symbols
+//!   (`•, °, ₺, €, —, –, ×, ✓, «, », ±, ·`),
+//! - Crisp native `8x16` diacritic rendering for the Artan UI [`Compositor`]
+//!   (clean vertical separation on cedillas, breves, dots, and umlauts),
+//! - Selectable font weight/style profiles (`ArtanSans`, `ArtanMono`, `ArtanBold`)
+//!   loaded from `/System/Fonts/*.afnt` and persisted in `/Data/System/font.cfg`.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+use crate::sync::IrqSpinLock;
+use crate::ttf::{RasterGlyph, TrueTypeFont};
+use crate::{fs, serial_println};
 
 /// Width of each base glyph in pixels.
 pub const GLYPH_WIDTH: usize = 8;
 
-/// Height of each base glyph in pixels.
+/// Height of each `8x8` base glyph in pixels.
 pub const GLYPH_HEIGHT: usize = 8;
 
-/// Returns the 8-byte bitmap for an ASCII character, falling back to `?` if unmapped.
+/// Height of each native UI `8x16` glyph in pixels.
+pub const GLYPH_HEIGHT_16: usize = 16;
+
+/// Persistent active font preference file.
+pub const FONT_CONFIG_PATH: &str = "/Data/System/font.cfg";
+
+/// System directory containing `.afnt` font profile descriptors.
+pub const SYSTEM_FONTS_DIR: &str = "/System/Fonts";
+
+/// Available built-in / VFS-configured Artan UI font rendering profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FontProfile {
+    /// Clean modern sans-serif smoothing on `8x16` strokes (default).
+    ArtanSans = 0,
+    /// Classic crisp `1:2` monospace bitmap font for terminals & diagnostics.
+    ArtanMono = 1,
+    /// High-legibility semi-bold weight for headings and accessibility.
+    ArtanBold = 2,
+}
+
+impl FontProfile {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ArtanSans => "sans",
+            Self::ArtanMono => "mono",
+            Self::ArtanBold => "bold",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::ArtanSans => "Artan Sans",
+            Self::ArtanMono => "Artan Mono",
+            Self::ArtanBold => "Artan Bold",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim() {
+            "sans" | "artan-sans" | "Artan Sans" | "0" => Some(Self::ArtanSans),
+            "mono" | "artan-mono" | "Artan Mono" | "1" => Some(Self::ArtanMono),
+            "bold" | "artan-bold" | "Artan Bold" | "2" => Some(Self::ArtanBold),
+            _ => None,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ArtanMono,
+            2 => Self::ArtanBold,
+            _ => Self::ArtanSans,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[allow(dead_code)]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::ArtanMono,
+            2 => Self::ArtanBold,
+            _ => Self::ArtanSans,
+        }
+    }
+}
+
+/// Metadata describing an installed font (either built-in bitmap profile or `/System/Fonts/*.ttf`).
+#[derive(Debug, Clone)]
+pub struct FontDescriptor {
+    pub id: String,
+    pub display_name: String,
+    pub is_ttf: bool,
+    pub vfs_path: Option<String>,
+}
+
+struct FontManagerState {
+    catalog: Vec<FontDescriptor>,
+    active_idx: usize,
+    active_ttf: Option<TrueTypeFont>,
+}
+
+impl FontManagerState {
+    const fn new() -> Self {
+        Self {
+            catalog: Vec::new(),
+            active_idx: 0,
+            active_ttf: None,
+        }
+    }
+}
+
+static ACTIVE_PROFILE: AtomicU8 = AtomicU8::new(FontProfile::ArtanSans as u8);
+static TTF_ACTIVE: AtomicBool = AtomicBool::new(false);
+static FONT_MGR: IrqSpinLock<FontManagerState> = IrqSpinLock::new(FontManagerState::new());
+
+fn friendly_ttf_name(filename: &str) -> String {
+    let stem = filename
+        .strip_suffix(".ttf")
+        .or_else(|| filename.strip_suffix(".TTF"))
+        .unwrap_or(filename);
+    if stem.eq_ignore_ascii_case("LiberationSans") {
+        String::from("Liberation Sans (Arial)")
+    } else if stem.eq_ignore_ascii_case("LiberationSansBold") {
+        String::from("Liberation Sans Bold")
+    } else if stem.eq_ignore_ascii_case("LiberationSerif") {
+        String::from("Liberation Serif (Times)")
+    } else if stem.eq_ignore_ascii_case("LiberationMono") {
+        String::from("Liberation Mono (Courier)")
+    } else if stem.eq_ignore_ascii_case("Carlito") {
+        String::from("Carlito (Tahoma / UI)")
+    } else {
+        format!("{} (TTF)", stem)
+    }
+}
+
+fn build_catalog() -> Vec<FontDescriptor> {
+    let mut cat = Vec::new();
+    // 1. Discover all TrueType `.ttf` files staged under `/System/Fonts`.
+    if let Ok(mut entries) = fs::list_dir(SYSTEM_FONTS_DIR) {
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        for e in entries {
+            if e.kind != fs::VfsNodeKind::File {
+                continue;
+            }
+            let is_ttf = e.name.len() > 4 && e.name[e.name.len() - 4..].eq_ignore_ascii_case(".ttf");
+            if !is_ttf {
+                continue;
+            }
+            let stem = &e.name[..e.name.len() - 4];
+            cat.push(FontDescriptor {
+                id: String::from(stem),
+                display_name: friendly_ttf_name(&e.name),
+                is_ttf: true,
+                vfs_path: Some(format!("{}/{}", SYSTEM_FONTS_DIR, e.name)),
+            });
+        }
+    }
+    // 2. Always include built-in bitmap fallback profiles (`Artan Sans / Mono / Bold`).
+    for p in [
+        FontProfile::ArtanSans,
+        FontProfile::ArtanMono,
+        FontProfile::ArtanBold,
+    ] {
+        cat.push(FontDescriptor {
+            id: String::from(p.slug()),
+            display_name: format!("{} (Dahili)", p.display_name()),
+            is_ttf: false,
+            vfs_path: None,
+        });
+    }
+    cat
+}
+
+fn activate_index_locked(mgr: &mut FontManagerState, idx: usize) -> Result<String, &'static str> {
+    let Some(desc) = mgr.catalog.get(idx).cloned() else {
+        return Err("Font index out of bounds");
+    };
+    if let Some(path) = &desc.vfs_path {
+        let bytes = fs::read_file(path).map_err(|_| "Could not read .ttf from VFS")?;
+        let parsed = TrueTypeFont::parse(bytes)?;
+        mgr.active_ttf = Some(parsed);
+        mgr.active_idx = idx;
+        TTF_ACTIVE.store(true, Ordering::Release);
+        Ok(desc.display_name)
+    } else {
+        let prof = FontProfile::from_str(&desc.id).unwrap_or(FontProfile::ArtanSans);
+        ACTIVE_PROFILE.store(prof as u8, Ordering::Relaxed);
+        mgr.active_ttf = None;
+        mgr.active_idx = idx;
+        TTF_ACTIVE.store(false, Ordering::Release);
+        Ok(desc.display_name)
+    }
+}
+
+/// Initializes the font subsystem, discovers all `/System/Fonts/*.ttf` faces, and loads `/Data/System/font.cfg`.
+pub fn init() {
+    let mut saved_font: Option<String> = None;
+    if let Ok(bytes) = fs::read_file(FONT_CONFIG_PATH) {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    let key = k.trim();
+                    if key == "font" || key == "profile" {
+                        saved_font = Some(String::from(v.trim()));
+                    }
+                }
+            }
+        }
+    }
+
+    let catalog = build_catalog();
+    let ttf_count = catalog.iter().filter(|d| d.is_ttf).count();
+    let mut mgr = FONT_MGR.lock();
+    mgr.catalog = catalog;
+
+    // Pick saved font, or default to `LiberationSans` (Arial equivalent), else first available font.
+    let target_idx = saved_font
+        .as_deref()
+        .and_then(|q| find_matching_idx(&mgr.catalog, q))
+        .or_else(|| find_matching_idx(&mgr.catalog, "LiberationSans"))
+        .unwrap_or(0);
+
+    let active_name = match activate_index_locked(&mut mgr, target_idx) {
+        Ok(n) => n,
+        Err(err) => {
+            serial_println!("[FONT] Warning loading TTF: {}; falling back to built-in.", err);
+            let fallback = mgr
+                .catalog
+                .iter()
+                .position(|d| !d.is_ttf)
+                .unwrap_or(0);
+            activate_index_locked(&mut mgr, fallback).unwrap_or_else(|_| String::from("Artan Sans"))
+        }
+    };
+    let is_ttf = TTF_ACTIVE.load(Ordering::Acquire);
+    drop(mgr);
+
+    serial_println!(
+        "[FONT] Active='{}' (ttf={}) | {} TrueType (.ttf) + 3 built-in font(s) in {}. Turkish UTF-8 enabled.",
+        active_name,
+        is_ttf,
+        ttf_count,
+        SYSTEM_FONTS_DIR
+    );
+}
+
+fn find_matching_idx(catalog: &[FontDescriptor], query: &str) -> Option<usize> {
+    let q = query.trim();
+    if q.is_empty() {
+        return None;
+    }
+    // 1. Exact ID match (case-insensitive)
+    if let Some(i) = catalog.iter().position(|d| d.id.eq_ignore_ascii_case(q)) {
+        return Some(i);
+    }
+    // 2. Classic family aliases (`arial` -> LiberationSans, `times` -> LiberationSerif, `tahoma` -> Carlito, `courier` -> LiberationMono)
+    let alias_target = if q.eq_ignore_ascii_case("arial") {
+        Some("LiberationSans")
+    } else if q.eq_ignore_ascii_case("arialbold") || q.eq_ignore_ascii_case("arial-bold") {
+        Some("LiberationSansBold")
+    } else if q.eq_ignore_ascii_case("times")
+        || q.eq_ignore_ascii_case("timesnewroman")
+        || q.eq_ignore_ascii_case("serif")
+    {
+        Some("LiberationSerif")
+    } else if q.eq_ignore_ascii_case("tahoma")
+        || q.eq_ignore_ascii_case("calibri")
+        || q.eq_ignore_ascii_case("verdana")
+        || q.eq_ignore_ascii_case("ui")
+    {
+        Some("Carlito")
+    } else if q.eq_ignore_ascii_case("courier") || q.eq_ignore_ascii_case("consolas") {
+        Some("LiberationMono")
+    } else {
+        None
+    };
+    if let Some(target) = alias_target {
+        if let Some(i) = catalog.iter().position(|d| d.id.eq_ignore_ascii_case(target)) {
+            return Some(i);
+        }
+    }
+    // 3. Substring match on ID or display name
+    let q_low = q.to_ascii_lowercase();
+    catalog.iter().position(|d| {
+        d.id.to_ascii_lowercase().contains(&q_low)
+            || d.display_name.to_ascii_lowercase().contains(&q_low)
+    })
+}
+
+/// Returns `true` when an anti-aliased TrueType (`.ttf`) font is currently active.
+#[inline]
+pub fn is_ttf_active() -> bool {
+    TTF_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Returns the active built-in [`FontProfile`] (used when a built-in bitmap font is selected).
+#[inline]
+pub fn active_profile() -> FontProfile {
+    FontProfile::from_u8(ACTIVE_PROFILE.load(Ordering::Relaxed))
+}
+
+/// Switches to a built-in [`FontProfile`] and persists it to `/Data/System/font.cfg`.
+#[allow(dead_code)]
+pub fn set_profile(profile: FontProfile) {
+    let _ = set_font_by_name(profile.slug());
+}
+
+/// Returns a snapshot of all discovered `.ttf` and built-in fonts.
+pub fn list_font_catalog() -> Vec<FontDescriptor> {
+    FONT_MGR.lock().catalog.clone()
+}
+
+/// Returns the display name of the currently active font.
+pub fn active_font_name() -> String {
+    let mgr = FONT_MGR.lock();
+    mgr.catalog
+        .get(mgr.active_idx)
+        .map(|d| d.display_name.clone())
+        .unwrap_or_else(|| String::from("Artan Sans"))
+}
+
+/// Returns the slug/id of the currently active font.
+pub fn active_font_id() -> String {
+    let mgr = FONT_MGR.lock();
+    mgr.catalog
+        .get(mgr.active_idx)
+        .map(|d| d.id.clone())
+        .unwrap_or_else(|| String::from("sans"))
+}
+
+/// Activates a font by name or alias (`arial`, `times`, `tahoma`, `courier`, `sans`, `mono`, `bold`, or `.ttf` stem).
+pub fn set_font_by_name(query: &str) -> Result<String, &'static str> {
+    let mut mgr = FONT_MGR.lock();
+    let idx = find_matching_idx(&mgr.catalog, query).ok_or("Font not found")?;
+    let id = mgr.catalog[idx].id.clone();
+    let name = activate_index_locked(&mut mgr, idx)?;
+    drop(mgr);
+    let body = format!("# Artan OS Font Configuration (Phase 11 TTF)\nfont={}\n", id);
+    let _ = fs::write_file(FONT_CONFIG_PATH, body.as_bytes());
+    crate::ui::ipc::notify_font_changed();
+    serial_println!("[FONT] Switched font -> '{}' (id='{}').", name, id);
+    Ok(name)
+}
+
+/// Cycles to the next (`+1`) or previous (`-1`) installed font in `/System/Fonts`.
+pub fn cycle_font(delta: isize) -> String {
+    let mut mgr = FONT_MGR.lock();
+    let len = mgr.catalog.len();
+    if len == 0 {
+        return String::from("Artan Sans");
+    }
+    let next = ((mgr.active_idx as isize + delta).rem_euclid(len as isize)) as usize;
+    let id = mgr.catalog[next].id.clone();
+    let name = activate_index_locked(&mut mgr, next).unwrap_or_else(|_| String::from("Artan Sans"));
+    drop(mgr);
+    let body = format!("# Artan OS Font Configuration (Phase 11 TTF)\nfont={}\n", id);
+    let _ = fs::write_file(FONT_CONFIG_PATH, body.as_bytes());
+    crate::ui::ipc::notify_font_changed();
+    serial_println!("[FONT] Cycled font -> '{}' (id='{}').", name, id);
+    name
+}
+
+/// Invokes `f` with a reference to the cached anti-aliased TrueType glyph `(ch, px_height)`.
+pub fn with_ttf_glyph<R>(ch: char, px_height: i32, f: impl FnOnce(&RasterGlyph) -> R) -> Option<R> {
+    if !is_ttf_active() {
+        return None;
+    }
+    let mut mgr = FONT_MGR.lock();
+    let ttf = mgr.active_ttf.as_mut()?;
+    let glyph = ttf.get_or_rasterize(ch, px_height);
+    Some(f(glyph))
+}
+
+/// Measures the pixel width of a single Unicode character at `px_height` (`16` = standard UI size).
+pub fn measure_char_px(ch: char, px_height: i32) -> i32 {
+    if is_ttf_active() {
+        let mut mgr = FONT_MGR.lock();
+        if let Some(ttf) = mgr.active_ttf.as_mut() {
+            return ttf.measure_char(ch, px_height);
+        }
+    }
+    let scale = (px_height / 16).max(1);
+    9 * scale
+}
+
+/// Measures the exact pixel width of a UTF-8 string using the active font (`.ttf` or built-in).
+pub fn measure_text_px(text: &str) -> i32 {
+    measure_text_at_px(text, 16)
+}
+
+/// Measures the exact pixel width of a UTF-8 string at `px_height` pixels.
+pub fn measure_text_at_px(text: &str, px_height: i32) -> i32 {
+    if is_ttf_active() {
+        let mut mgr = FONT_MGR.lock();
+        if let Some(ttf) = mgr.active_ttf.as_mut() {
+            let mut total = 0i32;
+            for ch in text.chars() {
+                total += ttf.measure_char(ch, px_height);
+            }
+            return total;
+        }
+    }
+    let scale = (px_height / 16).max(1);
+    (text.chars().count() as i32) * 9 * scale
+}
+
+/// Lists installed font filenames discovered inside `/System/Fonts`.
+#[allow(dead_code)]
+pub fn list_installed_fonts() -> Vec<String> {
+    list_font_catalog()
+        .into_iter()
+        .map(|d| d.display_name)
+        .collect()
+}
+
+/// Returns `true` if `ch` is printable in Artan UI text inputs (`TextBox`, `Terminal`, dialogs).
+#[inline]
+pub fn is_printable_ui_char(ch: char) -> bool {
+    if (' '..='~').contains(&ch) {
+        return true;
+    }
+    matches!(
+        ch,
+        'ç' | 'Ç'
+            | 'ğ'
+            | 'Ğ'
+            | 'ı'
+            | 'İ'
+            | 'ö'
+            | 'Ö'
+            | 'ş'
+            | 'Ş'
+            | 'ü'
+            | 'Ü'
+            | '•'
+            | '°'
+            | '₺'
+            | '€'
+            | '—'
+            | '–'
+            | '×'
+            | '✓'
+            | '«'
+            | '»'
+            | '±'
+            | '·'
+            | '£'
+            | '§'
+    )
+}
+
+/// Returns the 8-byte monochrome bitmap for any ASCII, Turkish UTF-8, or supported UI symbol.
 pub fn glyph_for(ch: char) -> [u8; 8] {
     let code = ch as u32;
     if (0x20..=0x7E).contains(&code) {
-        FONT_8X8[(code - 0x20) as usize]
-    } else {
-        FONT_8X8[(b'?' - 0x20) as usize]
+        return FONT_8X8[(code - 0x20) as usize];
+    }
+    match ch {
+        // Turkish uppercase & lowercase 8x8 fallback glyphs (console + scaled mode)
+        'Ç' => [0x3C, 0x66, 0xC0, 0xC0, 0x66, 0x3C, 0x18, 0x30],
+        'ç' => [0x00, 0x7C, 0xC6, 0xC0, 0xC6, 0x7C, 0x18, 0x30],
+        'Ğ' => [0x6C, 0x38, 0x3C, 0xC0, 0xCE, 0x66, 0x3E, 0x00],
+        'ğ' => [0x38, 0x00, 0x76, 0xCC, 0xCC, 0x7C, 0x0C, 0xF8],
+        'İ' => [0x18, 0x00, 0x3C, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        'ı' => [0x00, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        'Ö' => [0x66, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0x7C, 0x00],
+        'ö' => [0x66, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0x7C, 0x00],
+        'Ş' => [0x7C, 0xC0, 0x7C, 0x06, 0xC6, 0x7C, 0x18, 0x30],
+        'ş' => [0x00, 0x7E, 0xC0, 0x7C, 0x06, 0xFC, 0x18, 0x30],
+        'Ü' => [0x66, 0x00, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x00],
+        'ü' => [0x00, 0x66, 0x00, 0xCC, 0xCC, 0xCC, 0x76, 0x00],
+        // Common UI & currency symbols
+        '•' => [0x00, 0x00, 0x3C, 0x7E, 0x7E, 0x3C, 0x00, 0x00],
+        '·' => [0x00, 0x00, 0x00, 0x18, 0x18, 0x00, 0x00, 0x00],
+        '°' => [0x38, 0x6C, 0x6C, 0x38, 0x00, 0x00, 0x00, 0x00],
+        '₺' => [0x30, 0x30, 0xFC, 0x30, 0xFC, 0x36, 0x3C, 0x00],
+        '€' => [0x3C, 0x66, 0xFC, 0xC0, 0xFC, 0x66, 0x3C, 0x00],
+        '£' => [0x38, 0x6C, 0x60, 0xF8, 0x60, 0x60, 0xFE, 0x00],
+        '—' | '–' => [0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00],
+        '×' => [0x00, 0xC6, 0x6C, 0x38, 0x6C, 0xC6, 0x00, 0x00],
+        '✓' => [0x00, 0x02, 0x06, 0x0C, 0xD8, 0x70, 0x20, 0x00],
+        '«' => [0x00, 0x18, 0x36, 0x6C, 0x36, 0x18, 0x00, 0x00],
+        '»' => [0x00, 0x30, 0xD8, 0x6C, 0xD8, 0x30, 0x00, 0x00],
+        '±' => [0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x7E, 0x00],
+        '§' => [0x3C, 0x66, 0x30, 0x6C, 0x36, 0x0C, 0x66, 0x3C],
+        _ => FONT_8X8[(b'?' - 0x20) as usize],
+    }
+}
+
+/// Returns a crisp `8x16` monochrome bitmap tailored to the active [`FontProfile`],
+/// with dedicated high-definition 16-row diacritics for all Turkish letters!
+pub fn glyph_16_for(ch: char) -> [u8; 16] {
+    let base = match ch {
+        'Ç' => [
+            0x00, 0x3C, 0x66, 0xC6, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC6, 0x66, 0x3C, 0x18, 0x18,
+            0x30, 0x00,
+        ],
+        'ç' => [
+            0x00, 0x00, 0x00, 0x00, 0x7C, 0xC6, 0xC0, 0xC0, 0xC0, 0xC6, 0x7C, 0x18, 0x18, 0x30,
+            0x00, 0x00,
+        ],
+        'Ğ' => [
+            0x66, 0x3C, 0x00, 0x3C, 0x66, 0xC0, 0xC0, 0xC0, 0xCE, 0xCE, 0xC6, 0x66, 0x3E, 0x00,
+            0x00, 0x00,
+        ],
+        'ğ' => [
+            0x00, 0x66, 0x3C, 0x00, 0x76, 0xCC, 0xCC, 0xCC, 0xCC, 0x7C, 0x0C, 0x0C, 0xCC, 0x78,
+            0x00, 0x00,
+        ],
+        'İ' => [
+            0x18, 0x18, 0x00, 0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x3C, 0x00,
+            0x00, 0x00,
+        ],
+        'ı' => [
+            0x00, 0x00, 0x00, 0x00, 0x38, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x3C, 0x00,
+            0x00, 0x00,
+        ],
+        'Ö' => [
+            0x66, 0x66, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x7C, 0x00,
+            0x00, 0x00,
+        ],
+        'ö' => [
+            0x00, 0x66, 0x66, 0x00, 0x00, 0x7C, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x7C, 0x00,
+            0x00, 0x00,
+        ],
+        'Ş' => [
+            0x00, 0x7C, 0xC6, 0xC0, 0xC0, 0x7C, 0x1E, 0x06, 0x06, 0xC6, 0x7C, 0x18, 0x18, 0x30,
+            0x00, 0x00,
+        ],
+        'ş' => [
+            0x00, 0x00, 0x00, 0x00, 0x7E, 0xC0, 0xC0, 0x7C, 0x06, 0xC6, 0xFC, 0x18, 0x18, 0x30,
+            0x00, 0x00,
+        ],
+        'Ü' => [
+            0x66, 0x66, 0x00, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0xC6, 0x7C, 0x7C, 0x00,
+            0x00, 0x00,
+        ],
+        'ü' => [
+            0x00, 0x66, 0x66, 0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0x76, 0x76, 0x00,
+            0x00, 0x00,
+        ],
+        _ => {
+            let g8 = glyph_for(ch);
+            let mut g16 = [0u8; 16];
+            for r in 0..8 {
+                g16[r * 2] = g8[r];
+                g16[r * 2 + 1] = g8[r];
+            }
+            g16
+        }
+    };
+
+    match active_profile() {
+        FontProfile::ArtanMono => base,
+        FontProfile::ArtanSans => {
+            // Subtle sans-serif vertical refinement: soften blocky double-row transitions on curves
+            let mut out = base;
+            for r in 1..15 {
+                let prev = base[r - 1];
+                let cur = base[r];
+                let next = base[r + 1];
+                // Preserve crisp diagonals while removing stray single-row overhang artifacts
+                if cur != prev && cur == next && r % 2 == 0 {
+                    out[r] = cur | (prev & next);
+                }
+            }
+            out
+        }
+        FontProfile::ArtanBold => {
+            let mut out = [0u8; 16];
+            for r in 0..16 {
+                out[r] = base[r] | (base[r] >> 1);
+            }
+            out
+        }
     }
 }
 

@@ -1,10 +1,11 @@
-//! # 8042 PS/2 Auxiliary Mouse Driver (`kernel/src/drivers/mouse.rs`)
+//! # 8042 PS/2 Auxiliary Mouse & IntelliMouse Scroll Wheel Driver (`kernel/src/drivers/mouse.rs`)
 //!
-//! Initializes the second 8042 PS/2 port (`IRQ12`, CPU vector `44`), enables
-//! automatic 3-byte packet streaming, maintains packet byte synchronization,
-//! and tracks bounded screen cursor coordinates and mouse button states.
+//! Initializes the second 8042 PS/2 port (`IRQ12`, CPU vector `44`), probes the
+//! Microsoft **IntelliMouse** magic sequence (`200 -> 100 -> 80`, `Get ID == 0x03`)
+//! to unlock 4-byte vertical scroll-wheel packets when supported (falling back
+//! seamlessly to 3-byte packets otherwise), and applies configurable sensitivity (`50..=200%`).
 
-use core::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::io::{inb, outb};
 
@@ -26,26 +27,34 @@ static MOUSE_Y: AtomicI32 = AtomicI32::new(360);
 /// Live button bitmask (`bit 0` = Left, `bit 1` = Right, `bit 2` = Middle).
 static MOUSE_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
+/// True when the mouse accepted IntelliMouse 4-byte scroll-wheel mode (`Device ID == 0x03`).
+static HAS_WHEEL: AtomicBool = AtomicBool::new(false);
+
+/// Pointer sensitivity in percent (`50..=200`, default `100`).
+static SENSITIVITY_PCT: AtomicU16 = AtomicU16::new(100);
+
 /// Packet assembly state updated inside `IRQ12`.
 static PACKET_STEP: AtomicU8 = AtomicU8::new(0);
 static PACKET_B0: AtomicU8 = AtomicU8::new(0);
 static PACKET_B1: AtomicU8 = AtomicU8::new(0);
+static PACKET_B2: AtomicU8 = AtomicU8::new(0);
 
-/// Lock-free SPSC ring buffer preserving exact chronological button & motion transitions.
+/// Lock-free SPSC ring buffer preserving exact chronological button, motion, & wheel transitions.
 static mut MOUSE_QUEUE: [MouseState; MOUSE_QUEUE_CAP] = [MouseState {
     x: 640,
     y: 360,
     left: false,
     right: false,
     middle: false,
+    scroll_y: 0,
 }; MOUSE_QUEUE_CAP];
 static MOUSE_WRITE_IDX: AtomicUsize = AtomicUsize::new(0);
 static MOUSE_READ_IDX: AtomicUsize = AtomicUsize::new(0);
 
-/// Total decoded 3-byte mouse packets since boot.
+/// Total decoded mouse packets since boot.
 static MOUSE_PACKETS: AtomicU64 = AtomicU64::new(0);
 
-/// Snapshot of mouse cursor position and button states.
+/// Snapshot of mouse cursor position, button states, and scroll-wheel delta (`+1` down / `-1` up).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MouseState {
     pub x: i32,
@@ -53,6 +62,7 @@ pub struct MouseState {
     pub left: bool,
     pub right: bool,
     pub middle: bool,
+    pub scroll_y: i8,
 }
 
 unsafe fn wait_input_ready() -> bool {
@@ -99,10 +109,26 @@ pub fn set_bounds(width: u32, height: u32) {
     MOUSE_Y.store(h / 2, Ordering::Relaxed);
 }
 
-/// Initializes the 8042 auxiliary mouse port, enables `IRQ12`, and starts packet streaming.
+#[inline]
+#[allow(dead_code)]
+pub fn has_scroll_wheel() -> bool {
+    HAS_WHEEL.load(Ordering::Relaxed)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub fn sensitivity_percent() -> u16 {
+    SENSITIVITY_PCT.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn set_sensitivity_percent(pct: u16) {
+    SENSITIVITY_PCT.store(pct.clamp(50, 200), Ordering::Relaxed);
+}
+
+/// Initializes the 8042 auxiliary mouse port, probes IntelliMouse wheel mode, and starts streaming.
 pub fn init() {
     unsafe {
-        // 1. Enable auxiliary mouse port on the 8042 controller (`0xA8`) and flush stale data.
         if wait_input_ready() {
             outb(PS2_STATUS_CMD_PORT, 0xA8);
         }
@@ -113,7 +139,6 @@ pub fn init() {
             let _ = inb(PS2_DATA_PORT);
         }
 
-        // 2. Read Controller Configuration Byte (`0x20`) and enable `IRQ1` + `IRQ12` + Mouse Clock.
         let mut cfg_before = 0u8;
         let mut cfg_after = 0u8;
         if wait_input_ready() {
@@ -130,18 +155,37 @@ pub fn init() {
             }
         }
 
-        // 3. Reset mouse defaults (`0xF6`) and enable packet data reporting (`0xF4`).
+        // Reset defaults (`0xF6`)
         let ack_f6 = write_mouse_cmd(0xF6);
+
+        // Probe Microsoft IntelliMouse 4-byte scroll-wheel mode: Set Sample Rate 200, 100, 80 -> Get ID (`0xF2`)
+        let _ = write_mouse_cmd(0xF3);
+        let _ = write_mouse_cmd(200);
+        let _ = write_mouse_cmd(0xF3);
+        let _ = write_mouse_cmd(100);
+        let _ = write_mouse_cmd(0xF3);
+        let _ = write_mouse_cmd(80);
+        let _ = write_mouse_cmd(0xF2);
+        let dev_id = if wait_output_ready() {
+            inb(PS2_DATA_PORT)
+        } else {
+            0
+        };
+        let wheel = dev_id == 0x03 || dev_id == 0x04;
+        HAS_WHEEL.store(wheel, Ordering::Relaxed);
+
+        // Enable packet data reporting (`0xF4`).
         let ack_f4 = write_mouse_cmd(0xF4);
         crate::serial_println!(
-            "[MOUSE] 8042 cfg 0x{:02x}->0x{:02x}, ack(F6)=0x{:02x}, ack(F4)=0x{:02x}",
+            "[MOUSE] 8042 cfg 0x{:02x}->0x{:02x}, ack(F6)=0x{:02x}, ack(F4)=0x{:02x}, id=0x{:02x}, wheel={}",
             cfg_before,
             cfg_after,
             ack_f6,
-            ack_f4
+            ack_f4,
+            dev_id,
+            wheel
         );
 
-        // 4. Drain any residual bytes sitting in the 8042 output buffer prior to `STI`.
         for _ in 0..32 {
             if (inb(PS2_STATUS_CMD_PORT) & 0x01) == 0 {
                 break;
@@ -167,12 +211,85 @@ pub fn on_irq12() {
     }
 }
 
-/// Assembles 3-byte standard PS/2 mouse packets and updates clamped cursor coordinates.
+fn commit_packet(b0: u8, b1: u8, b2: u8, b3_wheel: Option<u8>) {
+    let raw_dx: i32 = if (b0 & 0x10) != 0 {
+        (b1 as i32) - 256
+    } else {
+        b1 as i32
+    };
+    let raw_dy: i32 = if (b0 & 0x20) != 0 {
+        (b2 as i32) - 256
+    } else {
+        b2 as i32
+    };
+
+    let sens = SENSITIVITY_PCT.load(Ordering::Relaxed) as i32;
+    let scale = |d: i32| -> i32 {
+        if d == 0 || sens == 100 {
+            d
+        } else {
+            let scaled = (d * sens) / 100;
+            if scaled == 0 {
+                if d > 0 { 1 } else { -1 }
+            } else {
+                scaled
+            }
+        }
+    };
+
+    let dx = scale(raw_dx);
+    let dy = scale(-raw_dy);
+
+    let scroll_y: i8 = match b3_wheel {
+        Some(w) => {
+            // Standard IntelliMouse uses low 4-bit signed value (`-8..=+7`)
+            let nibble = (w & 0x0F) as i8;
+            let signed = if (nibble & 0x08) != 0 {
+                nibble - 16
+            } else {
+                nibble
+            };
+            signed.clamp(-3, 3)
+        }
+        None => 0,
+    };
+
+    let max_x = SCREEN_W.load(Ordering::Relaxed) - 1;
+    let max_y = SCREEN_H.load(Ordering::Relaxed) - 1;
+
+    let new_x = (MOUSE_X.load(Ordering::Relaxed) + dx).clamp(0, max_x);
+    let new_y = (MOUSE_Y.load(Ordering::Relaxed) + dy).clamp(0, max_y);
+
+    let btns = b0 & 0x07;
+    MOUSE_X.store(new_x, Ordering::Relaxed);
+    MOUSE_Y.store(new_y, Ordering::Relaxed);
+    MOUSE_BUTTONS.store(btns, Ordering::Relaxed);
+    MOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
+
+    let ev = MouseState {
+        x: new_x,
+        y: new_y,
+        left: (btns & 0x01) != 0,
+        right: (btns & 0x02) != 0,
+        middle: (btns & 0x04) != 0,
+        scroll_y,
+    };
+    let write = MOUSE_WRITE_IDX.load(Ordering::Relaxed);
+    let next = (write + 1) & (MOUSE_QUEUE_CAP - 1);
+    if next != MOUSE_READ_IDX.load(Ordering::Acquire) {
+        unsafe {
+            MOUSE_QUEUE[write] = ev;
+        }
+        MOUSE_WRITE_IDX.store(next, Ordering::Release);
+    }
+}
+
+/// Assembles 3-byte (standard) or 4-byte (IntelliMouse wheel) PS/2 packets.
 pub fn process_packet_byte(byte: u8) {
     let step = PACKET_STEP.load(Ordering::Relaxed);
+    let has_wheel = HAS_WHEEL.load(Ordering::Relaxed);
     match step {
         0 => {
-            // Byte 0 bit 3 (`0x08`) must always be 1; ignore misaligned or overflowed headers.
             if (byte & 0x08) != 0 && (byte & 0xC0) == 0 {
                 PACKET_B0.store(byte, Ordering::Relaxed);
                 PACKET_STEP.store(1, Ordering::Relaxed);
@@ -182,52 +299,28 @@ pub fn process_packet_byte(byte: u8) {
             PACKET_B1.store(byte, Ordering::Relaxed);
             PACKET_STEP.store(2, Ordering::Relaxed);
         }
+        2 => {
+            if has_wheel {
+                PACKET_B2.store(byte, Ordering::Relaxed);
+                PACKET_STEP.store(3, Ordering::Relaxed);
+            } else {
+                PACKET_STEP.store(0, Ordering::Relaxed);
+                commit_packet(
+                    PACKET_B0.load(Ordering::Relaxed),
+                    PACKET_B1.load(Ordering::Relaxed),
+                    byte,
+                    None,
+                );
+            }
+        }
         _ => {
             PACKET_STEP.store(0, Ordering::Relaxed);
-            let b0 = PACKET_B0.load(Ordering::Relaxed);
-            let b1 = PACKET_B1.load(Ordering::Relaxed);
-            let b2 = byte;
-
-            let dx: i32 = if (b0 & 0x10) != 0 {
-                (b1 as i32) - 256
-            } else {
-                b1 as i32
-            };
-            let raw_dy: i32 = if (b0 & 0x20) != 0 {
-                (b2 as i32) - 256
-            } else {
-                b2 as i32
-            };
-            // PS/2 +Y points upward; invert for top-down screen coordinates.
-            let dy = -raw_dy;
-
-            let max_x = SCREEN_W.load(Ordering::Relaxed) - 1;
-            let max_y = SCREEN_H.load(Ordering::Relaxed) - 1;
-
-            let new_x = (MOUSE_X.load(Ordering::Relaxed) + dx).clamp(0, max_x);
-            let new_y = (MOUSE_Y.load(Ordering::Relaxed) + dy).clamp(0, max_y);
-
-            let btns = b0 & 0x07;
-            MOUSE_X.store(new_x, Ordering::Relaxed);
-            MOUSE_Y.store(new_y, Ordering::Relaxed);
-            MOUSE_BUTTONS.store(btns, Ordering::Relaxed);
-            MOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
-
-            let ev = MouseState {
-                x: new_x,
-                y: new_y,
-                left: (btns & 0x01) != 0,
-                right: (btns & 0x02) != 0,
-                middle: (btns & 0x04) != 0,
-            };
-            let write = MOUSE_WRITE_IDX.load(Ordering::Relaxed);
-            let next = (write + 1) & (MOUSE_QUEUE_CAP - 1);
-            if next != MOUSE_READ_IDX.load(Ordering::Acquire) {
-                unsafe {
-                    MOUSE_QUEUE[write] = ev;
-                }
-                MOUSE_WRITE_IDX.store(next, Ordering::Release);
-            }
+            commit_packet(
+                PACKET_B0.load(Ordering::Relaxed),
+                PACKET_B1.load(Ordering::Relaxed),
+                PACKET_B2.load(Ordering::Relaxed),
+                Some(byte),
+            );
         }
     }
 }
@@ -254,10 +347,11 @@ pub fn state() -> MouseState {
         left: (btns & 0x01) != 0,
         right: (btns & 0x02) != 0,
         middle: (btns & 0x04) != 0,
+        scroll_y: 0,
     }
 }
 
-/// Returns the total number of decoded 3-byte mouse packets since boot.
+/// Returns the total number of decoded mouse packets since boot.
 #[inline]
 pub fn packet_count() -> u64 {
     MOUSE_PACKETS.load(Ordering::Relaxed)

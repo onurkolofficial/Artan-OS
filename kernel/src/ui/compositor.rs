@@ -16,7 +16,7 @@ use core::ptr;
 
 use artan_shared::{FramebufferInfo, PixelFormat};
 
-use crate::font::{glyph_for, GLYPH_HEIGHT, GLYPH_WIDTH};
+use crate::font::{self, glyph_16_for, GLYPH_HEIGHT_16, GLYPH_WIDTH};
 use crate::framebuffer::RgbColor;
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::image::{ImageBuffer, ImageFormat};
@@ -26,6 +26,7 @@ use crate::ui::theme::{Rect, ThemeMode};
 pub const UI_CHAR_W: i32 = 9;
 
 /// Vertical line advance in pixels for `8x16` UI/Terminal text.
+#[allow(dead_code)]
 pub const UI_LINE_H: i32 = 18;
 
 /// Maximum cursor sprite bounding box (`16x18`) used by the fast `O(1)` cursor restorer.
@@ -473,6 +474,29 @@ impl Compositor {
         );
     }
 
+    /// Blits a decoded RGBA `ImageBuffer` multiplicatively tinted by `tint` (for theme-aware vector icons).
+    pub fn blit_image_tinted(
+        &mut self,
+        img: &ImageBuffer,
+        x: i32,
+        y: i32,
+        tint: RgbColor,
+        opacity: u8,
+    ) {
+        effects::blit_image_tinted(
+            &mut self.backbuffer,
+            self.width as usize,
+            self.width,
+            self.height,
+            self.info.pixel_format,
+            img,
+            x,
+            y,
+            tint,
+            opacity,
+        );
+    }
+
     /// Captures and aspect-preserving box-downsamples `region` from the current offscreen backbuffer
     /// into a crisp RGBA `ImageBuffer` thumbnail (used for live dockbar hover previews).
     pub fn capture_thumbnail(&self, region: Rect, max_w: u32, max_h: u32) -> Option<ImageBuffer> {
@@ -594,32 +618,123 @@ impl Compositor {
         self.fill_rect(x + w - 1, y, 1, h, color);
     }
 
-    /// Draws a single `8x16` (`1x` horizontal, `2x` vertical) ASCII glyph with transparent background.
+    /// Draws a smooth 1-pixel translucent rounded outline matching `fill_rounded_rect_alpha`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_rounded_rect_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: RgbColor,
+        alpha: u8,
+    ) {
+        effects::stroke_rounded_glass_border(
+            &mut self.backbuffer,
+            self.width as usize,
+            self.width,
+            self.height,
+            self.info.pixel_format,
+            x,
+            y,
+            w,
+            h,
+            radius,
+            color,
+            alpha,
+            0,
+        );
+    }
+
+    /// Draws the signature Artan 1.0 glowing cyan/cobalt focus ring (`2px` core + soft `1px` outer halo).
+    pub fn draw_focus_glow_border(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        color: RgbColor,
+    ) {
+        self.stroke_rounded_rect_alpha(x - 1, y - 1, w + 2, h + 2, radius + 1, color, 82);
+        self.stroke_rounded_rect_alpha(x, y, w, h, radius, color, 250);
+        if w > 4 && h > 4 {
+            self.stroke_rounded_rect_alpha(
+                x + 1,
+                y + 1,
+                w - 2,
+                h - 2,
+                (radius - 1).max(0),
+                color,
+                168,
+            );
+        }
+    }
+
+    /// Draws a single native `8x16` UTF-8 glyph (including Turkish diacritics) with transparent background.
     pub fn draw_glyph_8x16(&mut self, x: i32, y: i32, ch: char, fg: RgbColor) {
         if x + (GLYPH_WIDTH as i32) <= 0
             || x >= self.width
-            || y + (GLYPH_HEIGHT as i32 * 2) <= 0
+            || y + (GLYPH_HEIGHT_16 as i32) <= 0
             || y >= self.height
         {
             return;
         }
 
-        let glyph = glyph_for(ch);
+        let glyph = glyph_16_for(ch);
         let encoded = fg.encode(self.info.pixel_format);
         let stride = self.width as usize;
 
         for (row, &bits) in glyph.iter().enumerate() {
-            for dy in 0..2 {
-                let py = y + (row as i32) * 2 + dy;
+            if bits == 0 {
+                continue;
+            }
+            let py = y + (row as i32);
+            if py < 0 || py >= self.height {
+                continue;
+            }
+            let row_base = (py as usize) * stride;
+            for col in 0..GLYPH_WIDTH {
+                if ((bits >> (7 - col)) & 1) != 0 {
+                    let px = x + (col as i32);
+                    if px >= 0 && px < self.width {
+                        self.backbuffer[row_base + (px as usize)] = encoded;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws an integer-scaled `8x16` glyph (`scale >= 1`, e.g. `2` = `16x32` display title text).
+    pub fn draw_glyph_scaled(&mut self, x: i32, y: i32, ch: char, fg: RgbColor, scale: i32) {
+        let s = scale.clamp(1, 4);
+        if s == 1 {
+            self.draw_glyph_8x16(x, y, ch, fg);
+            return;
+        }
+        let glyph = glyph_16_for(ch);
+        let encoded = fg.encode(self.info.pixel_format);
+        let stride = self.width as usize;
+
+        for (row, &bits) in glyph.iter().enumerate() {
+            if bits == 0 {
+                continue;
+            }
+            for sy in 0..s {
+                let py = y + (row as i32) * s + sy;
                 if py < 0 || py >= self.height {
                     continue;
                 }
                 let row_base = (py as usize) * stride;
                 for col in 0..GLYPH_WIDTH {
                     if ((bits >> (7 - col)) & 1) != 0 {
-                        let px = x + (col as i32);
-                        if px >= 0 && px < self.width {
-                            self.backbuffer[row_base + (px as usize)] = encoded;
+                        let px0 = x + (col as i32) * s;
+                        for sx in 0..s {
+                            let px = px0 + sx;
+                            if px >= 0 && px < self.width {
+                                self.backbuffer[row_base + (px as usize)] = encoded;
+                            }
                         }
                     }
                 }
@@ -627,9 +742,145 @@ impl Compositor {
         }
     }
 
-    /// Draws a single-line `8x16` text string clipped horizontally to `max_width` pixels.
-    pub fn draw_text_clipped(&mut self, mut x: i32, y: i32, text: &str, fg: RgbColor, max_width: i32) {
+    /// Blends an anti-aliased `RasterGlyph` alpha bitmap onto `backbuffer` at `(x, y)` in `fg`.
+    fn blit_ttf_glyph(
+        &mut self,
+        x: i32,
+        y: i32,
+        g: &crate::ttf::RasterGlyph,
+        fg: RgbColor,
+        clip_right: i32,
+    ) {
+        if g.width <= 0 || g.height <= 0 || g.alpha.is_empty() {
+            return;
+        }
+        let fg_r = ((fg.0 >> 16) & 0xFF) as u32;
+        let fg_g = ((fg.0 >> 8) & 0xFF) as u32;
+        let fg_b = (fg.0 & 0xFF) as u32;
+        let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr);
+        let stride = self.width as usize;
+        let gx0 = x + g.x_off;
+        let gy0 = y + g.y_off;
+        let max_x = self.width.min(clip_right);
+
+        for ry in 0..g.height {
+            let py = gy0 + ry;
+            if py < 0 || py >= self.height {
+                continue;
+            }
+            let row_base = (py as usize) * stride;
+            let src_row = (ry as usize) * (g.width as usize);
+            for rx in 0..g.width {
+                let a = g.alpha[src_row + (rx as usize)] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let px = gx0 + rx;
+                if px < 0 || px >= max_x {
+                    continue;
+                }
+                let dst_idx = row_base + (px as usize);
+                if a >= 252 {
+                    self.backbuffer[dst_idx] = if is_bgr {
+                        (fg_r << 16) | (fg_g << 8) | fg_b
+                    } else {
+                        (fg_b << 16) | (fg_g << 8) | fg_r
+                    };
+                } else {
+                    let bg = self.backbuffer[dst_idx];
+                    let (bg_r, bg_g, bg_b) = if is_bgr {
+                        ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF)
+                    } else {
+                        (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF)
+                    };
+                    let inv = 255 - a;
+                    let nr = (fg_r * a + bg_r * inv + 127) / 255;
+                    let ng = (fg_g * a + bg_g * inv + 127) / 255;
+                    let nb = (fg_b * a + bg_b * inv + 127) / 255;
+                    self.backbuffer[dst_idx] = if is_bgr {
+                        (nr << 16) | (ng << 8) | nb
+                    } else {
+                        (nb << 16) | (ng << 8) | nr
+                    };
+                }
+            }
+        }
+    }
+
+    /// Draws a single-line scaled UTF-8 string (native TrueType raster when `.ttf` active).
+    pub fn draw_text_scaled(
+        &mut self,
+        mut x: i32,
+        y: i32,
+        text: &str,
+        fg: RgbColor,
+        scale: i32,
+        max_width: i32,
+    ) {
+        let s = scale.clamp(1, 4);
         let limit_x = x + max_width;
+        if font::is_ttf_active() {
+            let px_h = (16 * s).clamp(16, 48);
+            for ch in text.chars() {
+                let adv = font::with_ttf_glyph(ch, px_h, |g| {
+                    if x + g.advance <= limit_x || x < limit_x {
+                        self.blit_ttf_glyph(x, y, g, fg, limit_x);
+                    }
+                    g.advance
+                })
+                .unwrap_or(UI_CHAR_W * s);
+                x += adv;
+                if x >= limit_x {
+                    break;
+                }
+            }
+            return;
+        }
+        let adv = UI_CHAR_W * s;
+        for ch in text.chars() {
+            if x + adv > limit_x {
+                break;
+            }
+            if ch != ' ' {
+                self.draw_glyph_scaled(x, y, ch, fg, s);
+            }
+            x += adv;
+        }
+    }
+
+    /// Measures exact pixel width of a UTF-8 string using the active font (TrueType or built-in).
+    #[inline]
+    pub fn measure_text_px(text: &str) -> i32 {
+        font::measure_text_px(text)
+    }
+
+    /// Measures exact pixel width of a scaled UTF-8 string using the active font.
+    #[inline]
+    pub fn measure_text_scaled_px(text: &str, scale: i32) -> i32 {
+        let s = scale.clamp(1, 4);
+        font::measure_text_at_px(text, (16 * s).clamp(16, 48))
+    }
+
+    /// Draws a single-line UI text string clipped horizontally to `max_width` pixels.
+    pub fn draw_text_clipped(&mut self, mut x: i32, y: i32, text: &str, fg: RgbColor, max_width: i32) {
+        if max_width <= 0 {
+            return;
+        }
+        let limit_x = x + max_width;
+        if font::is_ttf_active() {
+            for ch in text.chars() {
+                let adv = font::with_ttf_glyph(ch, 16, |g| {
+                    self.blit_ttf_glyph(x, y, g, fg, limit_x);
+                    g.advance
+                })
+                .unwrap_or(UI_CHAR_W);
+                x += adv;
+                if x >= limit_x {
+                    break;
+                }
+            }
+            return;
+        }
         for ch in text.chars() {
             if x + UI_CHAR_W > limit_x {
                 break;
@@ -672,6 +923,83 @@ impl Compositor {
                 if px >= 0 && px < self.width {
                     self.backbuffer[row_base + (px as usize)] =
                         if px_kind == 1 { outline } else { fill };
+                }
+            }
+        }
+    }
+
+    /// Blits a Ring 3 SHM `0xAARRGGBB` pixel buffer into the clipped client area `(dst_x, dst_y, clip_w, clip_h)`.
+    ///
+    /// Supports full per-pixel alpha blending over Artan 1.0's frosted-glass window surface
+    /// (`alpha == 255` takes the opaque fast path; `alpha == 0` preserves the blurred glass behind).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_argb_buffer(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        clip_w: i32,
+        clip_h: i32,
+        src_w: i32,
+        src_h: i32,
+        pixels: &[u32],
+    ) {
+        if clip_w <= 0 || clip_h <= 0 || src_w <= 0 || src_h <= 0 {
+            return;
+        }
+        let draw_w = clip_w.min(src_w);
+        let draw_h = clip_h.min(src_h);
+        let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr | PixelFormat::Unknown);
+        let dst_stride = self.width as usize;
+        let src_stride = src_w as usize;
+
+        for ry in 0..draw_h {
+            let py = dst_y + ry;
+            if py < 0 || py >= self.height {
+                continue;
+            }
+            let src_row = (ry as usize) * src_stride;
+            if src_row + (draw_w as usize) > pixels.len() {
+                break;
+            }
+            let dst_row = (py as usize) * dst_stride;
+
+            for rx in 0..draw_w {
+                let px = dst_x + rx;
+                if px < 0 || px >= self.width {
+                    continue;
+                }
+                let argb = pixels[src_row + (rx as usize)];
+                let a = (argb >> 24) & 0xFF;
+                if a == 0 {
+                    continue;
+                }
+                let sr = (argb >> 16) & 0xFF;
+                let sg = (argb >> 8) & 0xFF;
+                let sb = argb & 0xFF;
+                let dst_idx = dst_row + (px as usize);
+
+                if a == 255 {
+                    self.backbuffer[dst_idx] = if is_bgr {
+                        (sr << 16) | (sg << 8) | sb
+                    } else {
+                        (sb << 16) | (sg << 8) | sr
+                    };
+                } else {
+                    let bg = self.backbuffer[dst_idx];
+                    let (br, bg_g, bb) = if is_bgr {
+                        ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF)
+                    } else {
+                        (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF)
+                    };
+                    let inv = 255 - a;
+                    let nr = (sr * a + br * inv + 127) / 255;
+                    let ng = (sg * a + bg_g * inv + 127) / 255;
+                    let nb = (sb * a + bb * inv + 127) / 255;
+                    self.backbuffer[dst_idx] = if is_bgr {
+                        (nr << 16) | (ng << 8) | nb
+                    } else {
+                        (nb << 16) | (ng << 8) | nr
+                    };
                 }
             }
         }

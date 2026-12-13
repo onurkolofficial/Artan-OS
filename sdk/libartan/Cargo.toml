@@ -1,0 +1,14 @@
+[package]
+name = "libartan"
+version = "0.1.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Core Ring 3 user-space SDK, syscall wrappers, dynamic heap allocator, and settings API for Artan OS."
+
+[lib]
+name = "libartan"
+path = "src/lib.rs"
+
+[dependencies]
+artan-shared = { path = "../../shared" }

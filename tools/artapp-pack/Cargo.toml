@@ -1,0 +1,10 @@
+[package]
+name = "artapp-pack"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Host packager and inspector CLI for Artan OS *.artapp binary application containers."
+
+[dependencies]
+artan-shared = { path = "../../shared" }

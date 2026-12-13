@@ -23,16 +23,20 @@
 extern crate alloc;
 
 mod arch;
+mod crash;
 mod drivers;
 mod font;
 mod framebuffer;
 mod fs;
+mod i18n;
 mod io;
 mod memory;
+mod security;
 mod serial;
 mod shell;
 mod sync;
 mod task;
+mod ttf;
 mod ui;
 
 use core::panic::PanicInfo;
@@ -62,17 +66,30 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         halt_forever();
     }
 
+    // Register GOP framebuffer immediately for Tier 1 zero-alloc Kernel Recovery Screen.
+    crash::register_framebuffer(info.framebuffer);
+
     // 1. CPU Descriptor Tables & System Call MSRs.
     let _bp_count = arch::init();
 
     // 2. Memory Subsystem: PMM + 4-level VMM + Coalescing Kernel Heap (`alloc`).
     let mem_report = memory::init(info);
 
-    // 3. Hardware Peripherals: PIT, PS/2 Keyboard, PS/2 Mouse, 8259A PIC, PCI AHCI SATA.
-    drivers::init();
+    // 3. Hardware Peripherals: PIT, PS/2 Keyboard/Mouse, PIC, PCI, AHCI, Net, Audio, CPU/ACPI, GPU, USB.
+    drivers::init(info);
 
     // 4. Unified Artan OS Root VFS (`/Boot`, `/Artan`, `/Data`, `/System`).
     let fs_report = fs::init();
+    security::init();
+    font::init();
+    i18n::init();
+    drivers::rtc::load_config();
+    drivers::keyboard::load_config();
+    drivers::net::load_config();
+    drivers::audio::load_config();
+    drivers::bluetooth::load_config();
+    drivers::battery::load_config();
+    drivers::display::load_config();
     serial_println!(
         "[BOOTCHK] Mem(free={}, heap={}KiB, low_clr={}, ok={}) | VFS(mounted={}, rw={}, type={}, label='{}', ok={})",
         mem_report.pmm.free_frames,
@@ -107,5 +124,5 @@ fn halt_forever() -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     serial_println!("[KERNEL] PANIC: {}", info);
-    halt_forever();
+    crash::show_kernel_panic_screen(info);
 }

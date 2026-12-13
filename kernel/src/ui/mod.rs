@@ -9,14 +9,21 @@
 
 pub mod animation;
 pub mod apps;
+pub mod calendar_popup;
 pub mod compositor;
+pub mod context_menu;
 pub mod desktop;
+pub mod dialog;
 pub mod dock_preview;
 pub mod effects;
+pub mod icons;
 pub mod image;
+pub mod ipc;
 pub mod kit;
 pub mod lifecycle;
+pub mod lock_screen;
 pub mod panel;
+pub mod quick_settings;
 pub mod start_menu;
 pub mod surface;
 pub mod task_switcher;
@@ -38,7 +45,7 @@ use crate::task;
 use crate::ui::compositor::Compositor;
 use crate::ui::desktop::ArtanDesktop;
 use crate::ui::lifecycle::BuiltinAppKind;
-use crate::ui::panel::PanelMode;
+use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
 use crate::ui::surface::FocusTarget;
 use crate::ui::theme::ThemeMode;
 use crate::ui::window::WindowDiagnostic;
@@ -52,17 +59,42 @@ static PENDING_PANEL_MODE: IrqSpinLock<Option<PanelMode>> = IrqSpinLock::new(Non
 /// Pending floating panel toggle requested from shell (`panel float [on|off]`).
 static PENDING_PANEL_FLOATING: IrqSpinLock<Option<bool>> = IrqSpinLock::new(None);
 
+/// Pending Dockbar display mode switch requested from shell (`panel dock [icon|title]`).
+static PENDING_DOCK_MODE: IrqSpinLock<Option<DockDisplayMode>> = IrqSpinLock::new(None);
+
+/// Pending Dockbar width mode switch requested from shell (`panel dockwidth [full|content]`).
+static PENDING_DOCK_WIDTH: IrqSpinLock<Option<DockWidthMode>> = IrqSpinLock::new(None);
+
+/// Pending Dockbar alignment switch requested from shell (`panel dockalign [left|center|right]`).
+static PENDING_DOCK_ALIGN: IrqSpinLock<Option<DockAlignment>> = IrqSpinLock::new(None);
+
 /// Pending Light/Dark theme switch requested from shell (`theme light|dark|toggle`).
 static PENDING_THEME_MODE: IrqSpinLock<Option<ThemeMode>> = IrqSpinLock::new(None);
 
 /// Pending Start Menu toggle requested from shell (`start`).
 static PENDING_START_TOGGLE: AtomicBool = AtomicBool::new(false);
 
+/// Pending Calendar popup toggle requested from shell (`calendar` / `takvim`).
+static PENDING_CALENDAR_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Pending Quick Settings popup toggle requested from shell (`quick` / `hizli`).
+static PENDING_QUICK_TOGGLE: AtomicBool = AtomicBool::new(false);
+
 /// Pending built-in app window spawn requests from shell (`open terminal|filemanager|monitor|settings`).
 static PENDING_APP_SPAWNS: IrqSpinLock<Vec<BuiltinAppKind>> = IrqSpinLock::new(Vec::new());
 
 /// Flag set by shell `sync` to run `onSaveState` on all open desktop windows.
 static PENDING_SAVE_STATES: AtomicBool = AtomicBool::new(false);
+
+/// Pending Phase 9 modal dialog requested from shell (`dialog ...`).
+static PENDING_DIALOG: IrqSpinLock<Option<dialog::DialogRequest>> = IrqSpinLock::new(None);
+
+/// Pending Phase 10 Lock Screen request from shell (`lock`).
+static PENDING_LOCK_SESSION: AtomicBool = AtomicBool::new(false);
+
+/// Pending `.artapp` desktop shortcuts created by the Artan App Installer (`SYS_INSTALL_APP`).
+static PENDING_SHORTCUTS: IrqSpinLock<Vec<(String, String, icons::AppIcon, String)>> =
+    IrqSpinLock::new(Vec::new());
 
 /// Latest formatted window-manager diagnostic lines for shell `wm` / `windows` inspection.
 static WINDOW_SNAPSHOT: IrqSpinLock<Vec<String>> = IrqSpinLock::new(Vec::new());
@@ -89,6 +121,21 @@ pub fn request_panel_floating(floating: bool) {
     *PENDING_PANEL_FLOATING.lock() = Some(floating);
 }
 
+/// Schedules switching Dockbar display mode (`IconAndTitle` vs `IconOnly`).
+pub fn request_dock_mode(mode: DockDisplayMode) {
+    *PENDING_DOCK_MODE.lock() = Some(mode);
+}
+
+/// Schedules switching Dockbar width mode (`FullWidth` vs `ContentWidth`).
+pub fn request_dock_width(mode: DockWidthMode) {
+    *PENDING_DOCK_WIDTH.lock() = Some(mode);
+}
+
+/// Schedules switching Dockbar alignment (`Left`, `Center`, `Right`).
+pub fn request_dock_align(align: DockAlignment) {
+    *PENDING_DOCK_ALIGN.lock() = Some(align);
+}
+
 /// Schedules a live & persistent system theme switch (`ThemeMode::Dark` vs `ThemeMode::Light`).
 pub fn request_theme_mode(mode: ThemeMode) {
     *PENDING_THEME_MODE.lock() = Some(mode);
@@ -99,6 +146,16 @@ pub fn request_toggle_start_menu() {
     PENDING_START_TOGGLE.store(true, Ordering::Relaxed);
 }
 
+/// Schedules toggling the Artan 1.0 frosted Calendar popup.
+pub fn request_toggle_calendar() {
+    PENDING_CALENDAR_TOGGLE.store(true, Ordering::Relaxed);
+}
+
+/// Schedules toggling the Artan 1.0 frosted Quick Settings Control Center popup.
+pub fn request_toggle_quick_settings() {
+    PENDING_QUICK_TOGGLE.store(true, Ordering::Relaxed);
+}
+
 /// Schedules spawning a new window hosting `kind` (`open <app>`).
 pub fn request_spawn_app(kind: BuiltinAppKind) {
     PENDING_APP_SPAWNS.lock().push(kind);
@@ -107,6 +164,21 @@ pub fn request_spawn_app(kind: BuiltinAppKind) {
 /// Requests invoking `onSaveState` across all open windows on the next UI tick.
 pub fn request_save_all_states() {
     PENDING_SAVE_STATES.store(true, Ordering::Relaxed);
+}
+
+/// Schedules opening an Artan UI modal dialog on `Layer 5` (Phase 9).
+pub fn request_dialog(req: dialog::DialogRequest) {
+    *PENDING_DIALOG.lock() = Some(req);
+}
+
+/// Schedules adding a desktop shortcut for a newly installed `.artapp` package.
+pub fn request_add_artapp_shortcut(id: String, label: String, icon: icons::AppIcon, path: String) {
+    PENDING_SHORTCUTS.lock().push((id, label, icon, path));
+}
+
+/// Schedules locking the desktop session (Phase 10).
+pub fn request_lock_session() {
+    PENDING_LOCK_SESSION.store(true, Ordering::Relaxed);
 }
 
 /// Returns a formatted snapshot of all currently open windows for the `wm` / `windows` shell command.
@@ -173,8 +245,33 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
+    if let Some(dmode) = PENDING_DOCK_MODE.lock().take() {
+        desktop.set_dock_display_mode(dmode);
+        dirty = true;
+    }
+
+    if let Some(dw) = PENDING_DOCK_WIDTH.lock().take() {
+        desktop.set_dock_width_mode(dw);
+        dirty = true;
+    }
+
+    if let Some(da) = PENDING_DOCK_ALIGN.lock().take() {
+        desktop.set_dock_alignment(da);
+        dirty = true;
+    }
+
     if PENDING_START_TOGGLE.swap(false, Ordering::Relaxed) {
         desktop.toggle_start_menu();
+        dirty = true;
+    }
+
+    if PENDING_CALENDAR_TOGGLE.swap(false, Ordering::Relaxed) {
+        desktop.toggle_calendar_popup();
+        dirty = true;
+    }
+
+    if PENDING_QUICK_TOGGLE.swap(false, Ordering::Relaxed) {
+        desktop.toggle_quick_settings();
         dirty = true;
     }
 
@@ -193,6 +290,29 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
 
     if PENDING_SAVE_STATES.swap(false, Ordering::Relaxed) {
         desktop.save_all_states();
+    }
+
+    if let Some(req) = PENDING_DIALOG.lock().take() {
+        desktop.show_dialog(req);
+        dirty = true;
+    }
+
+    if PENDING_LOCK_SESSION.swap(false, Ordering::Relaxed) {
+        desktop.lock_session();
+        dirty = true;
+    }
+
+    let shortcuts = {
+        let mut q = PENDING_SHORTCUTS.lock();
+        if q.is_empty() {
+            Vec::new()
+        } else {
+            core::mem::take(&mut *q)
+        }
+    };
+    for (id, label, icon, path) in shortcuts {
+        desktop.add_artapp_shortcut(id, label, icon, path);
+        dirty = true;
     }
 
     if desktop.sync_compositor(comp) {
@@ -244,11 +364,27 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             scene_dirty = true;
         }
 
-        // 2. Drain asynchronous output from Ring 3 ELF64 apps and Ring 0 workers.
-        if let Some(msg) = task::take_console_output() {
-            desktop.push_async_output(&msg);
+        // 1b. Poll Ring 3 application crash reports, persist logs to `/Data/Logs/crashes/`, and show UI dialog.
+        if let Some(report) = crate::crash::poll_pending_crash() {
+            desktop.on_app_crash(report);
             scene_dirty = true;
         }
+
+        // 1c. Spawn any newly created Ring 3 GUI windows (`SYS_WIN_CREATE`).
+        for pending in ipc::take_pending_spawns() {
+            desktop.spawn_remote_window(pending);
+            publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
+            scene_dirty = true;
+        }
+
+        // 1d. Fast-path frame sync whenever a Ring 3 GUI app calls `SYS_WIN_PRESENT`.
+        if ipc::take_present_flag() {
+            if desktop.handle_tick(now_ticks) {
+                scene_dirty = true;
+            }
+        }
+
+        // 2. Ring 3 `terminal.artapp` drains `task::take_console_output()` via `SYS_POLL_CONSOLE`.
 
         // 3. Process all queued PS/2 keyboard events.
         while let Some(ch) = keyboard::pop_char() {

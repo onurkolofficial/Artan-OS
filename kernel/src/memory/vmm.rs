@@ -439,3 +439,47 @@ pub fn map_user_page_in(
     }
     Ok(())
 }
+
+/// Unmaps a lower-half 4 KiB `virt_addr` inside `user_pml4_phys` and returns its former physical frame.
+pub fn unmap_user_page_in(user_pml4_phys: u64, virt_addr: u64) -> Option<u64> {
+    const USER_LIMIT: u64 = 0x0000_8000_0000_0000;
+    if virt_addr >= USER_LIMIT || (virt_addr & (PAGE_SIZE - 1)) != 0 {
+        return None;
+    }
+
+    let _guard = VMM_LOCK.lock();
+    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+
+    let phys_frame = unsafe {
+        let pml4 = &*phys_to_table(user_pml4_phys);
+        let e4 = pml4.entries[pml4_idx];
+        if (e4 & PAGE_PRESENT) == 0 {
+            return None;
+        }
+        let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
+        let e3 = pdpt.entries[pdpt_idx];
+        if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
+            return None;
+        }
+        let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
+        let e2 = pd.entries[pd_idx];
+        if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
+            return None;
+        }
+        let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
+        let e1 = pt.entries[pt_idx];
+        if (e1 & PAGE_PRESENT) == 0 {
+            return None;
+        }
+        pt.entries[pt_idx] = 0;
+        e1 & PTE_ADDR_MASK
+    };
+
+    if active_pml4_phys() == user_pml4_phys {
+        flush_tlb_page(virt_addr);
+    }
+    Some(phys_frame)
+}

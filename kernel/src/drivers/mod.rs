@@ -4,20 +4,30 @@
 //! keyboard, and dual 8259A PICs) and dispatches hardware IRQs (`0..=15`).
 
 pub mod ahci;
+pub mod audio;
+pub mod battery;
+pub mod bluetooth;
+pub mod cpu;
+pub mod display;
+pub mod gpu;
 pub mod keyboard;
 pub mod mouse;
+pub mod net;
 pub mod pci;
 pub mod pic;
 pub mod rtc;
+pub mod storage;
 pub mod timer;
+pub mod usb_xhci;
 
+use artan_shared::BootInfo;
 use crate::serial_println;
 
-/// Configures PIT, PS/2 keyboard, dual 8259A PICs, and probes PCI AHCI storage.
+/// Configures PIT, PS/2 keyboard/mouse, dual 8259A PICs, and probes all Phase 13 hardware.
 ///
 /// Must be called after the IDT and memory subsystem (`PMM`/`VMM`/`Heap`) are ready,
 /// and before enabling CPU interrupts (`sti`).
-pub fn init() {
+pub fn init(boot_info: &BootInfo) {
     timer::init();
     serial_println!(
         "[DRV] 8254 PIT initialized at {} Hz (10 ms tick).",
@@ -68,6 +78,17 @@ pub fn init() {
             serial_println!("[DRV] AHCI warning: {}", err);
         }
     }
+
+    // Phase 13A-13I: Network, Audio, Bluetooth, Battery, Display, GPU, Storage/NVMe, CPU/MADT, USB xHCI
+    net::init();
+    audio::init();
+    bluetooth::init();
+    battery::init();
+    display::init(boot_info.framebuffer);
+    gpu::init();
+    storage::init();
+    cpu::init(boot_info.rsdp_addr);
+    usb_xhci::init();
 }
 
 /// Dispatches a remapped 8259A hardware interrupt (`irq` in `0..=15`).

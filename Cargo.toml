@@ -1,9 +1,9 @@
 # Root Cargo workspace for Artan OS.
 # Each component has a distinct role:
-#   - shared: ABI types and syscall constants shared across boot, kernel, and user.
+#   - shared: ABI types and syscall constants shared across boot, kernel, sdk, and apps.
 #   - boot:   Custom UEFI bootloader (built for x86_64-unknown-uefi).
 #   - kernel: 64-bit Artan OS kernel (built for x86_64-unknown-none, higher-half).
-#   - user:   Standalone Ring 3 user-space SDK & ELF64 apps (lower-half, own linker config).
+#   - sdk/* & apps/*: Standalone Ring 3 SDK & modular `.artapp` applications (lower-half).
 
 [workspace]
 resolver = "2"
@@ -13,7 +13,18 @@ members = [
     "kernel",
 ]
 exclude = [
-    "user",
+    "sdk/libartan",
+    "sdk/libartan-ui",
+    "apps/artan_calculator",
+    "apps/artan_uikit",
+    "apps/artan_monitor",
+    "apps/artan_devices",
+    "apps/artan_filemanager",
+    "apps/artan_settings",
+    "apps/artan_terminal",
+    "apps/artan_installer",
+    "apps/artan_cli",
+    "tools/artapp-pack",
 ]
 
 [workspace.package]

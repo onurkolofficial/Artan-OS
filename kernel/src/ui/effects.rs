@@ -21,11 +21,11 @@ use crate::framebuffer::RgbColor;
 use crate::ui::image::ImageBuffer;
 
 /// Live runtime-tunable parameters of the Artan UI Effects Engine (`fx` command).
-static FX_BLUR_RADIUS: AtomicU8 = AtomicU8::new(6);
-static FX_WINDOW_ALPHA: AtomicU8 = AtomicU8::new(204);
-static FX_PANEL_ALPHA: AtomicU8 = AtomicU8::new(184);
-static FX_SHADOW_SPREAD: AtomicU8 = AtomicU8::new(8);
-static FX_CORNER_RADIUS: AtomicU8 = AtomicU8::new(8);
+static FX_BLUR_RADIUS: AtomicU8 = AtomicU8::new(8);
+static FX_WINDOW_ALPHA: AtomicU8 = AtomicU8::new(216);
+static FX_PANEL_ALPHA: AtomicU8 = AtomicU8::new(198);
+static FX_SHADOW_SPREAD: AtomicU8 = AtomicU8::new(10);
+static FX_CORNER_RADIUS: AtomicU8 = AtomicU8::new(12);
 
 /// Snapshot of active global Artan UI visual effect settings.
 #[derive(Debug, Clone, Copy)]
@@ -109,7 +109,7 @@ impl GlassStyle {
             } else {
                 42
             },
-            corner_radius: if floating { 10 } else { 0 },
+            corner_radius: if floating { 12 } else { 0 },
         }
     }
 
@@ -153,6 +153,7 @@ impl GlassStyle {
     }
 
     /// Lightly tinted frosted card overlay (used for image preview & Appearance cards).
+    #[allow(dead_code)]
     pub fn frosted_card(tint: RgbColor, border: RgbColor, is_light: bool) -> Self {
         let cfg = config();
         Self {
@@ -554,7 +555,9 @@ pub fn stroke_rounded_glass_border(
     }
 }
 
-/// Renders a multi-ring feathered ambient drop shadow around `(x, y, w, h)` without blurring inside the body.
+/// Renders a silky, pinhole-free, gap-free ambient drop shadow around `(x, y, w, h)`
+/// using an exact `Q4` fixed-point signed distance field to the rounded caster rectangle,
+/// while skipping the window's interior so translucent frosted glass is never darkened.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_soft_shadow(
     buf: &mut [u32],
@@ -574,60 +577,84 @@ pub fn draw_soft_shadow(
         return;
     }
 
-    // Offset shadow slightly downward (`dy = 4`) for natural top-down studio lighting.
-    let base_y = y + 4;
     let rings = spread.clamp(1, 16);
+    let dy_off = 2; // Subtle natural top-down studio light offset with zero gap under bottom border
+    let r = radius.clamp(0, (w / 2).min(h / 2));
 
-    for ring in (1..=rings).rev() {
-        let sx = x - ring;
-        let sy = base_y - ring;
-        let sw = w + ring * 2;
-        let sh = h + ring * 2;
-        let srad = radius + ring;
+    // Inner core rectangle of the rounded shadow caster `(x, y + dy_off, w, h, r)`.
+    let core_x0 = x + r;
+    let core_x1 = x + w - 1 - r;
+    let core_y0 = y + dy_off + r;
+    let core_y1 = y + dy_off + h - 1 - r;
 
-        // Quadratic falloff from inner ring to outer edge (`ring == 1` darkest, `ring == rings` softest).
-        let t = (rings - ring + 1) as u32;
-        let ring_alpha = ((max_alpha as u32) * t * t) / ((rings as u32) * (rings as u32) * 3).max(1);
-        if ring_alpha == 0 {
-            continue;
+    let min_x = (x - rings).max(0);
+    let max_x = (x + w + rings).min(screen_w);
+    let min_y = (y + dy_off - rings).min(y - rings).max(0);
+    let max_y = (y + dy_off + h + rings).min(screen_h);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+
+    let r_q4 = r * 16;
+    let max_dist_q4 = rings * 16;
+    let denom = (max_dist_q4 as u32) * (max_dist_q4 as u32);
+    // Calibrate peak edge darkness so the continuous SDF shadow matches studio-soft ambient falloff.
+    let peak_alpha = ((max_alpha as u32) * 3) / 4;
+
+    let mut plot_shadow_span = |py: i32, span_x0: i32, span_x1: i32| {
+        if span_x0 >= span_x1 {
+            return;
         }
+        let dy_c = if py < core_y0 {
+            core_y0 - py
+        } else if py > core_y1 {
+            py - core_y1
+        } else {
+            0
+        };
+        let dy2 = dy_c * dy_c;
+        let row_base = (py as usize) * stride;
 
-        let y0 = sy.max(0);
-        let y1 = (sy + sh).min(screen_h);
-        for py in y0..y1 {
-            let inset = rounded_row_inset(py - sy, sh, srad);
-            let rx0 = (sx + inset).max(0);
-            let rx1 = (sx + sw - inset).min(screen_w);
-            if rx0 >= rx1 {
+        for px in span_x0..span_x1 {
+            let dx = if px < core_x0 {
+                core_x0 - px
+            } else if px > core_x1 {
+                px - core_x1
+            } else {
+                0
+            };
+
+            let dist_q4 = if dx == 0 {
+                dy_c * 16 - r_q4
+            } else if dy_c == 0 {
+                dx * 16 - r_q4
+            } else {
+                isqrt_i32((dx * dx + dy2) * 256) - r_q4
+            };
+
+            if dist_q4 >= max_dist_q4 {
                 continue;
             }
-
-            // Skip inner window interior (`[x+win_inset .. x+w-win_inset]`) when opaque/covered,
-            // Actually drawing concentric translucent rings only on the 1px shell perimeter avoids
-            // over-darkening the translucent glass interior!
-            if py == sy || py == sy + sh - 1 {
-                for px in rx0..rx1 {
-                    let idx = (py as usize) * stride + (px as usize);
-                    buf[idx] = blend_pixel(buf[idx], 0, 0, 0, ring_alpha * 3, fmt);
-                }
-            } else {
-                let prev_in = rounded_row_inset(py - sy - 1, sh, srad);
-                let next_in = rounded_row_inset(py - sy + 1, sh, srad);
-                let span = (prev_in - inset).abs().max((next_in - inset).abs()).max(1);
-                let a = (ring_alpha * 3).min(150);
-                for k in 0..span {
-                    let pl = sx + inset + k;
-                    if pl >= 0 && pl < screen_w {
-                        let idx = (py as usize) * stride + (pl as usize);
-                        buf[idx] = blend_pixel(buf[idx], 0, 0, 0, a, fmt);
-                    }
-                    let pr = sx + sw - 1 - inset - k;
-                    if pr > pl && pr >= 0 && pr < screen_w {
-                        let idx = (py as usize) * stride + (pr as usize);
-                        buf[idx] = blend_pixel(buf[idx], 0, 0, 0, a, fmt);
-                    }
-                }
+            let d = dist_q4.max(0);
+            let t = (max_dist_q4 - d) as u32;
+            let a = (peak_alpha * t * t) / denom;
+            if a > 0 {
+                let idx = row_base + (px as usize);
+                buf[idx] = blend_pixel(buf[idx], 0, 0, 0, a.min(200), fmt);
             }
+        }
+    };
+
+    for py in min_y..max_y {
+        if py >= y && py < y + h {
+            // Skip strictly inside the window's rounded silhouette so glass interior stays crystal clear.
+            let win_in = rounded_row_inset(py - y, h, radius);
+            let left_end = (x + win_in).min(max_x);
+            let right_start = (x + w - win_in).max(min_x);
+            plot_shadow_span(py, min_x, left_end);
+            plot_shadow_span(py, right_start, max_x);
+        } else {
+            plot_shadow_span(py, min_x, max_x);
         }
     }
 }
@@ -674,6 +701,61 @@ pub fn blit_image_alpha(
             let sr = (argb >> 16) & 0xFF;
             let sg = (argb >> 8) & 0xFF;
             let sb = argb & 0xFF;
+            let dst_idx = dst_row_base + (px as usize);
+            buf[dst_idx] = blend_pixel(buf[dst_idx], sr, sg, sb, sa, fmt);
+        }
+    }
+}
+
+/// Blits a decoded straight-alpha `ImageBuffer` (`0xAARRGGBB`) multiplicatively tinted by `tint`
+/// (`sr * tr / 255`, preserving internal shading/opacity) with global `opacity` (`0..=255`).
+#[allow(clippy::too_many_arguments)]
+pub fn blit_image_tinted(
+    buf: &mut [u32],
+    stride: usize,
+    screen_w: i32,
+    screen_h: i32,
+    fmt: PixelFormat,
+    img: &ImageBuffer,
+    dst_x: i32,
+    dst_y: i32,
+    tint: RgbColor,
+    opacity: u8,
+) {
+    if opacity == 0 || img.width == 0 || img.height == 0 {
+        return;
+    }
+
+    let iw = img.width as i32;
+    let ih = img.height as i32;
+    let x0 = dst_x.max(0);
+    let y0 = dst_y.max(0);
+    let x1 = (dst_x + iw).min(screen_w);
+    let y1 = (dst_y + ih).min(screen_h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let op = opacity as u32;
+    let tr = ((tint.0 >> 16) & 0xFF) as u32;
+    let tg = ((tint.0 >> 8) & 0xFF) as u32;
+    let tb = (tint.0 & 0xFF) as u32;
+
+    for py in y0..y1 {
+        let sy = (py - dst_y) as usize;
+        let src_row = &img.pixels[sy * (img.width as usize)..(sy + 1) * (img.width as usize)];
+        let dst_row_base = (py as usize) * stride;
+
+        for px in x0..x1 {
+            let sx = (px - dst_x) as usize;
+            let argb = src_row[sx];
+            let sa = (((argb >> 24) & 0xFF) * op + 127) / 255;
+            if sa == 0 {
+                continue;
+            }
+            let sr = (((argb >> 16) & 0xFF) * tr + 127) / 255;
+            let sg = (((argb >> 8) & 0xFF) * tg + 127) / 255;
+            let sb = ((argb & 0xFF) * tb + 127) / 255;
             let dst_idx = dst_row_base + (px as usize);
             buf[dst_idx] = blend_pixel(buf[dst_idx], sr, sg, sb, sa, fmt);
         }

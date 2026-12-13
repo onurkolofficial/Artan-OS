@@ -8,6 +8,7 @@
 
 pub mod heap;
 pub mod pmm;
+pub mod shm;
 pub mod vmm;
 
 use alloc::boxed::Box;

@@ -249,6 +249,7 @@ fn be_u16(b: &[u8], off: usize) -> u16 {
 }
 
 /// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG, scaling output inside `(max_w, max_h)` if non-zero.
+#[inline(never)]
 pub fn decode_jpeg_fit(bytes: &[u8], max_w: u32, max_h: u32) -> Result<ImageBuffer, &'static str> {
     if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return Err("JPEG: Missing SOI (0xFFD8) marker");

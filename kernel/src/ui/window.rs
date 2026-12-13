@@ -23,6 +23,7 @@ use crate::ui::animation::{
 };
 use crate::ui::compositor::{Compositor, CursorShape};
 use crate::ui::effects::{self, GlassStyle};
+use crate::ui::icons;
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::{
     AppContext, AppMouseEvent, AppState, DesktopAction, DesktopApp, WindowId,
@@ -30,8 +31,8 @@ use crate::ui::lifecycle::{
 use crate::ui::panel::PanelWindowEntry;
 use crate::ui::theme::{scale_color, ArtanTheme, Rect};
 
-/// Height of each window's draggable title bar in pixels.
-pub const TITLE_BAR_H: i32 = 28;
+/// Height of each window's draggable frosted header bar in pixels (Artan 1.0 chrome).
+pub const TITLE_BAR_H: i32 = 34;
 
 /// Client-area horizontal padding inside window frame borders.
 const CLIENT_PAD_X: i32 = 8;
@@ -189,17 +190,17 @@ impl Window {
 
     #[inline]
     fn close_btn_for(outer: Rect) -> Rect {
-        Rect::new(outer.right() - 25, outer.y + 5, 18, 18)
+        Rect::new(outer.right() - 32, outer.y + 6, 22, 22)
     }
 
     #[inline]
     fn max_btn_for(outer: Rect) -> Rect {
-        Rect::new(outer.right() - 47, outer.y + 5, 18, 18)
+        Rect::new(outer.right() - 60, outer.y + 6, 22, 22)
     }
 
     #[inline]
     fn min_btn_for(outer: Rect) -> Rect {
-        Rect::new(outer.right() - 69, outer.y + 5, 18, 18)
+        Rect::new(outer.right() - 88, outer.y + 6, 22, 22)
     }
 
     #[inline]
@@ -314,6 +315,8 @@ pub struct WindowManager {
     drag_op: Option<DragOperation>,
     client_capture: Option<WindowId>,
     last_title_click: Option<(WindowId, u64)>,
+    hovered_title_btn: Option<(WindowId, TitleButton)>,
+    hovered_client_win: Option<WindowId>,
 }
 
 impl WindowManager {
@@ -329,7 +332,38 @@ impl WindowManager {
             drag_op: None,
             client_capture: None,
             last_title_click: None,
+            hovered_title_btn: None,
+            hovered_client_win: None,
         }
+    }
+
+    /// Clears all titlebar and client-area hover states (e.g. when pointer moves onto a panel or popup).
+    pub fn clear_hover(&mut self) -> bool {
+        let mut dirty = self.hovered_title_btn.take().is_some();
+        if let Some(prev_wid) = self.hovered_client_win.take() {
+            if let Some(idx) = self.idx_of(prev_wid) {
+                let win = &mut self.windows[idx];
+                if !win.win_state.is_minimized() {
+                    let client = win.client_rect();
+                    let ev = AppMouseEvent {
+                        x: -10_000,
+                        y: -10_000,
+                        client_w: client.w,
+                        client_h: client.h,
+                        left_pressed: false,
+                        left_held: false,
+                        left_released: false,
+                        right_pressed: false,
+                        scroll_y: 0,
+                    };
+                    let mut ctx = AppContext::new(prev_wid);
+                    if win.app.onMouse(&mut ctx, ev) {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        dirty
     }
 
     /// Updates cached taskbar pill rectangles so minimize/restore animations target exact pill bounds.
@@ -379,7 +413,8 @@ impl WindowManager {
         self.windows.len()
     }
 
-    /// Finds an existing open window matching `app_id` (used for single-instance Settings focus).
+    /// Finds an existing open window matching `app_id`.
+    #[allow(dead_code)]
     pub fn find_by_app_id(&self, app_id: &str) -> Option<WindowId> {
         self.windows
             .iter()
@@ -417,7 +452,9 @@ impl WindowManager {
 
         let make_entry = |w: &Window| PanelWindowEntry {
             id: w.id,
+            app_id: String::from(w.app.app_id()),
             title: w.title.clone(),
+            icon: w.app.app_icon(),
             is_focused: focused == Some(w.id),
             is_minimized: w.win_state.is_minimized(),
             app_state: w.app_state,
@@ -909,7 +946,9 @@ impl WindowManager {
             .iter()
             .map(|w| PanelWindowEntry {
                 id: w.id,
+                app_id: String::from(w.app.app_id()),
                 title: w.title.clone(),
+                icon: w.app.app_icon(),
                 is_focused: focused == Some(w.id) && !w.win_state.is_minimized(),
                 is_minimized: w.win_state.is_minimized(),
                 app_state: w.app_state,
@@ -989,70 +1028,6 @@ impl WindowManager {
             win.apply_ctx_updates(&mut ctx, &mut actions);
         }
         (any_dirty || !actions.is_empty(), actions)
-    }
-
-    /// Routes asynchronous Ring 3 / background console output to an active `TerminalApp`
-    /// and notifies other windows (`FileManagerApp`) to refresh if files changed.
-    pub fn push_async_output(&mut self, msg: &str, theme: &ArtanTheme) -> bool {
-        let mut delivered = false;
-
-        // 1. Prefer the Terminal window actively waiting on a foreground Ring 3 PID.
-        for win in &mut self.windows {
-            if win.app.hasActiveProcess() && win.app.onAsyncOutput(msg, theme) {
-                delivered = true;
-                break;
-            }
-        }
-
-        // 2. Otherwise deliver to the topmost Terminal window.
-        if !delivered {
-            for &wid in self.z_order.iter().rev() {
-                if let Some(idx) = self.idx_of(wid) {
-                    if self.windows[idx].app.onAsyncOutput(msg, theme) {
-                        delivered = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // 3. Notify non-terminal windows (e.g. File Manager) via empty refresh cue if needed.
-        for win in &mut self.windows {
-            if win.app.app_id() == "artan.filemanager" {
-                let _ = win.app.onAsyncOutput("", theme);
-            }
-        }
-
-        delivered
-    }
-
-    /// Runs `path` (`args`) inside the topmost open Terminal window, returning `true` if handled.
-    pub fn run_elf_in_existing_terminal(
-        &mut self,
-        path: &str,
-        args: &str,
-        theme: &ArtanTheme,
-        work_area: Rect,
-    ) -> (bool, Vec<DesktopAction>) {
-        let mut target_id = None;
-        for &wid in self.z_order.iter().rev() {
-            if let Some(idx) = self.idx_of(wid) {
-                if self.windows[idx].app.app_id() == "artan.terminal" {
-                    target_id = Some(wid);
-                    break;
-                }
-            }
-        }
-
-        let Some(tid) = target_id else {
-            return (false, Vec::new());
-        };
-
-        let actions = self.focus_window(tid, work_area);
-        if let Some(idx) = self.idx_of(tid) {
-            let _ = self.windows[idx].app.onRunElf(path, args, theme);
-        }
-        (true, actions)
     }
 
     /// Processes mouse movement, button edges, moving, 8-way resizing, and client-area clicks.
@@ -1213,6 +1188,7 @@ impl WindowManager {
                         left_held: mouse.left,
                         left_released: released,
                         right_pressed: just_right_pressed,
+                        scroll_y: mouse.scroll_y,
                     };
                     let mut ctx = AppContext::new(cid);
                     let dirty = win.app.onMouse(&mut ctx, ev);
@@ -1223,51 +1199,99 @@ impl WindowManager {
             return (false, true, actions);
         }
 
-        // 1c. Hover dispatch to the focused window (zero redraw cost when hover state is unchanged).
+        // 1c. Hover dispatch for titlebar buttons (`—`, `□`, `×`) and topmost visible window client area.
+        // Zero redraw cost when neither titlebar hover nor client widget hover changes.
         if !just_pressed && !just_right_pressed {
-            if let Some(fid) = self.active_focus {
-                let mut topmost_hit: Option<WindowId> = None;
-                for &wid in self.z_order.iter().rev() {
-                    let Some(idx) = self.idx_of(wid) else {
-                        continue;
-                    };
-                    let win = &self.windows[idx];
-                    if win.win_state.is_minimized() {
-                        continue;
-                    }
-                    if win.rect.contains(mouse.x, mouse.y) {
-                        topmost_hit = Some(wid);
-                        break;
-                    }
+            let mut dirty = false;
+            let mut topmost_hit: Option<WindowId> = None;
+            for &wid in self.z_order.iter().rev() {
+                let Some(idx) = self.idx_of(wid) else {
+                    continue;
+                };
+                let win = &self.windows[idx];
+                if win.win_state.is_minimized() {
+                    continue;
                 }
-                if let Some(idx) = self.idx_of(fid) {
-                    let win = &mut self.windows[idx];
-                    if !win.win_state.is_minimized() {
-                        let client = win.client_rect();
-                        let (lx, ly) = if topmost_hit == Some(fid) && client.contains(mouse.x, mouse.y)
-                        {
-                            (mouse.x - client.x, mouse.y - client.y)
-                        } else {
-                            (-10_000, -10_000)
-                        };
-                        let ev = AppMouseEvent {
-                            x: lx,
-                            y: ly,
-                            client_w: client.w,
-                            client_h: client.h,
-                            left_pressed: false,
-                            left_held: false,
-                            left_released: false,
-                            right_pressed: false,
-                        };
-                        let mut ctx = AppContext::new(fid);
-                        let dirty = win.app.onMouse(&mut ctx, ev);
-                        win.apply_ctx_updates(&mut ctx, &mut actions);
-                        return (dirty || !actions.is_empty(), topmost_hit.is_some(), actions);
+                if win.rect.contains(mouse.x, mouse.y) {
+                    topmost_hit = Some(wid);
+                    break;
+                }
+            }
+
+            let new_title_hover = topmost_hit.and_then(|wid| {
+                let idx = self.idx_of(wid)?;
+                self.windows[idx]
+                    .hit_title_button(mouse.x, mouse.y)
+                    .map(|btn| (wid, btn))
+            });
+            if new_title_hover != self.hovered_title_btn {
+                self.hovered_title_btn = new_title_hover;
+                dirty = true;
+            }
+
+            let new_client_win = topmost_hit.and_then(|wid| {
+                let idx = self.idx_of(wid)?;
+                let client = self.windows[idx].client_rect();
+                if client.contains(mouse.x, mouse.y) {
+                    Some(wid)
+                } else {
+                    None
+                }
+            });
+
+            // Send hover-leave to previously hovered window when pointer leaves its client area.
+            if let Some(prev_wid) = self.hovered_client_win {
+                if Some(prev_wid) != new_client_win {
+                    if let Some(pidx) = self.idx_of(prev_wid) {
+                        let pwin = &mut self.windows[pidx];
+                        if !pwin.win_state.is_minimized() {
+                            let client = pwin.client_rect();
+                            let ev = AppMouseEvent {
+                                x: -10_000,
+                                y: -10_000,
+                                client_w: client.w,
+                                client_h: client.h,
+                                left_pressed: false,
+                                left_held: false,
+                                left_released: false,
+                                right_pressed: false,
+                                scroll_y: 0,
+                            };
+                            let mut ctx = AppContext::new(prev_wid);
+                            if pwin.app.onMouse(&mut ctx, ev) {
+                                dirty = true;
+                            }
+                            pwin.apply_ctx_updates(&mut ctx, &mut actions);
+                        }
                     }
                 }
             }
-            return (false, false, actions);
+            self.hovered_client_win = new_client_win;
+
+            if let Some(wid) = new_client_win {
+                if let Some(idx) = self.idx_of(wid) {
+                    let win = &mut self.windows[idx];
+                    let client = win.client_rect();
+                    let ev = AppMouseEvent {
+                        x: mouse.x - client.x,
+                        y: mouse.y - client.y,
+                        client_w: client.w,
+                        client_h: client.h,
+                        left_pressed: false,
+                        left_held: false,
+                        left_released: false,
+                        right_pressed: false,
+                        scroll_y: mouse.scroll_y,
+                    };
+                    let mut ctx = AppContext::new(wid);
+                    if win.app.onMouse(&mut ctx, ev) {
+                        dirty = true;
+                    }
+                    win.apply_ctx_updates(&mut ctx, &mut actions);
+                }
+            }
+
+            return (dirty || !actions.is_empty(), topmost_hit.is_some(), actions);
         }
 
         // 2. Hit-test visible windows from front to back (including the 2px outer resize halo).
@@ -1381,6 +1405,7 @@ impl WindowManager {
                 left_held: mouse.left,
                 left_released: false,
                 right_pressed: just_right_pressed,
+                scroll_y: mouse.scroll_y,
             };
             let mut ctx = AppContext::new(wid);
             let _ = win.app.onMouse(&mut ctx, ev);
@@ -1549,19 +1574,23 @@ impl WindowManager {
         // 2. Frosted backdrop blur + translucent glass surface + specular border.
         comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
 
-        // 3. Smoothly cross-faded top-rounded gradient title bar (`SmoothStep` focus transition!).
-        let title_top = blend_rgb(theme.title_inactive, theme.accent, f_blend);
-        let title_bot = blend_rgb(
+        // 3. Seamless Artan 1.0 unified frosted header (`34px`) with subtle hairline bottom divider.
+        let header_top = blend_rgb(
+            theme.title_inactive,
+            if theme.is_light() {
+                RgbColor::new(248, 250, 254)
+            } else {
+                RgbColor::new(26, 33, 52)
+            },
+            f_blend,
+        );
+        let header_bot = blend_rgb(
             scale_color(theme.title_inactive, 19, 20),
-            scale_color(theme.accent, 3, 4),
+            theme.surface,
             f_blend,
         );
-        let title_alpha = modulate_alpha((206 + ((26 * f_blend) >> 8)) as u8, op);
-        let caption_fg = blend_rgb(
-            theme.title_inactive_text,
-            RgbColor::new(255, 255, 255),
-            f_blend,
-        );
+        let title_alpha = modulate_alpha((165 + ((38 * f_blend) >> 8)) as u8, op);
+        let caption_fg = blend_rgb(theme.title_inactive_text, theme.text_primary, f_blend);
 
         let bar_h = TITLE_BAR_H.min((r.h - 2).max(4));
         comp.fill_top_rounded_gradient(
@@ -1570,80 +1599,114 @@ impl WindowManager {
             (r.w - 2).max(2),
             bar_h,
             (glass.corner_radius - 1).max(0),
-            title_top,
-            title_bot,
+            header_top,
+            header_bot,
             title_alpha,
         );
+        if op >= 90 && r.h > TITLE_BAR_H + 4 {
+            comp.fill_rect_alpha(
+                r.x + 10,
+                r.y + bar_h,
+                (r.w - 20).max(0),
+                1,
+                theme.border_inactive,
+                modulate_alpha(if theme.is_light() { 130 } else { 95 }, op),
+            );
+        }
 
         if op >= 80 && r.h >= TITLE_BAR_H + 16 && r.w >= 120 {
-            // 4. Window title caption.
-            comp.draw_text_clipped(
+            // 4. Far-left Application Icon (Phase 8) + Crisp Window Title Caption.
+            icons::draw_app_icon(
+                comp,
+                theme,
+                win.app.app_icon(),
                 r.x + 12,
-                r.y + 6,
+                r.y + 8,
+                18,
+                op,
+            );
+            comp.draw_text_clipped(
+                r.x + 38,
+                r.y + 9,
                 &win.title,
                 caption_fg,
-                (r.w - 92).max(24),
+                (r.w - 134).max(24),
             );
 
-            // 5. Render the 3 Window Control Buttons anchored to animated `r`.
-            let ctl_bg = blend_rgb(theme.control_btn_bg, scale_color(theme.accent, 3, 5), f_blend);
-            let ctl_fg = blend_rgb(theme.control_btn_fg, RgbColor::new(245, 249, 255), f_blend);
+            // 5. Minimalist Artan 1.0 borderless vector window controls (`—`, `□`, `×`) with crisp hover glow.
+            let ctl_fg = blend_rgb(theme.text_muted, theme.text_primary, f_blend);
+            let pill_alpha = modulate_alpha(if theme.is_light() { 48 } else { 36 }, op);
+            let hovered_btn = self
+                .hovered_title_btn
+                .and_then(|(wid, btn)| if wid == win.id { Some(btn) } else { None });
 
             let min_r = Window::min_btn_for(r);
-            comp.fill_rounded_rect_alpha(
-                min_r.x,
-                min_r.y,
-                min_r.w,
-                min_r.h,
-                4,
-                ctl_bg,
-                modulate_alpha(224, op),
-            );
-            comp.fill_rect(min_r.x + 5, min_r.y + 11, 8, 2, ctl_fg);
-
-            let max_r = Window::max_btn_for(r);
-            let max_bg = if win.win_state.is_maximized() {
-                RgbColor::new(34, 118, 178)
+            let min_hov = hovered_btn == Some(TitleButton::Minimize);
+            if min_hov {
+                comp.fill_rounded_rect_alpha(min_r.x, min_r.y, min_r.w, min_r.h, 7, theme.accent, modulate_alpha(78, op));
+                comp.stroke_rounded_rect_alpha(min_r.x, min_r.y, min_r.w, min_r.h, 7, theme.accent, modulate_alpha(220, op));
             } else {
-                ctl_bg
-            };
-            let max_fg = if win.win_state.is_maximized() {
-                RgbColor::new(245, 249, 255)
+                comp.fill_rounded_rect_alpha(min_r.x, min_r.y, min_r.w, min_r.h, 7, theme.surface_alt, pill_alpha);
+            }
+            let min_fg = if min_hov {
+                if theme.is_light() { theme.accent } else { RgbColor::new(255, 255, 255) }
             } else {
                 ctl_fg
             };
-            comp.fill_rounded_rect_alpha(
-                max_r.x,
-                max_r.y,
-                max_r.w,
-                max_r.h,
-                4,
-                max_bg,
-                modulate_alpha(224, op),
-            );
-            if win.win_state.is_maximized() {
-                comp.stroke_rect(max_r.x + 6, max_r.y + 4, 7, 7, max_fg);
-                comp.fill_rect(max_r.x + 4, max_r.y + 6, 7, 7, max_bg);
-                comp.stroke_rect(max_r.x + 4, max_r.y + 6, 7, 7, max_fg);
+            comp.fill_rect(min_r.x + 6, min_r.y + 11, 10, if min_hov { 2 } else { 1 }, min_fg);
+
+            let max_r = Window::max_btn_for(r);
+            let max_hov = hovered_btn == Some(TitleButton::MaximizeRestore);
+            if max_hov {
+                comp.fill_rounded_rect_alpha(max_r.x, max_r.y, max_r.w, max_r.h, 7, theme.accent, modulate_alpha(78, op));
+                comp.stroke_rounded_rect_alpha(max_r.x, max_r.y, max_r.w, max_r.h, 7, theme.accent, modulate_alpha(220, op));
             } else {
-                comp.stroke_rect(max_r.x + 5, max_r.y + 5, 8, 8, max_fg);
-                comp.fill_rect(max_r.x + 5, max_r.y + 5, 8, 2, max_fg);
+                comp.fill_rounded_rect_alpha(max_r.x, max_r.y, max_r.w, max_r.h, 7, theme.surface_alt, pill_alpha);
+            }
+            let max_fg = if max_hov {
+                if theme.is_light() { theme.accent } else { RgbColor::new(255, 255, 255) }
+            } else {
+                ctl_fg
+            };
+            if win.win_state.is_maximized() {
+                comp.stroke_rect(max_r.x + 7, max_r.y + 5, 8, 8, theme.accent);
+                comp.stroke_rect(max_r.x + 5, max_r.y + 7, 8, 8, max_fg);
+            } else {
+                comp.stroke_rect(max_r.x + 6, max_r.y + 6, 9, 9, max_fg);
             }
 
             let cls_r = Window::close_btn_for(r);
-            comp.fill_rounded_rect_alpha(
-                cls_r.x,
-                cls_r.y,
-                cls_r.w,
-                cls_r.h,
-                4,
-                theme.danger_red,
-                modulate_alpha(236, op),
-            );
-            let close_fg = RgbColor::new(255, 255, 255);
-            for i in 0..7 {
-                comp.fill_rect(cls_r.x + 5 + i, cls_r.y + 5 + i, 2, 2, close_fg);
-                comp.fill_rect(cls_r.x + 11 - i, cls_r.y + 5 + i, 2, 2, close_fg);
+            let cls_hov = hovered_btn == Some(TitleButton::Close);
+            if cls_hov {
+                comp.fill_rounded_rect_alpha(
+                    cls_r.x,
+                    cls_r.y,
+                    cls_r.w,
+                    cls_r.h,
+                    7,
+                    theme.danger_red,
+                    modulate_alpha(236, op),
+                );
+                comp.stroke_rounded_rect_alpha(
+                    cls_r.x,
+                    cls_r.y,
+                    cls_r.w,
+                    cls_r.h,
+                    7,
+                    RgbColor::new(255, 168, 168),
+                    modulate_alpha(220, op),
+                );
+            } else {
+                comp.fill_rounded_rect_alpha(cls_r.x, cls_r.y, cls_r.w, cls_r.h, 7, theme.surface_alt, pill_alpha);
+            }
+            let close_fg = if cls_hov {
+                RgbColor::new(255, 255, 255)
+            } else {
+                blend_rgb(ctl_fg, RgbColor::new(248, 113, 113), f_blend / 3)
+            };
+            for i in 0..8 {
+                comp.fill_rect(cls_r.x + 7 + i, cls_r.y + 7 + i, 1, 2, close_fg);
+                comp.fill_rect(cls_r.x + 14 - i, cls_r.y + 7 + i, 1, 2, close_fg);
             }
         }
 
@@ -1653,19 +1716,14 @@ impl WindowManager {
             win.app.onRender(comp, theme, client, is_focused, tick);
         }
 
-        // 7. Subtle bottom-right diagonal resize grip on floating (`Normal`) windows.
-        if op >= 160 && win.win_state == WindowState::Normal {
-            let grip_col = blend_rgb(theme.text_muted, theme.border_active, f_blend);
-            let gx = r.right() - 5;
-            let gy = r.bottom() - 5;
-            for step in 0..3 {
-                let d = step * 3;
-                comp.fill_rect(gx - d, gy, 2, 2, grip_col);
-                if step > 0 {
-                    comp.fill_rect(gx, gy - d, 2, 2, grip_col);
-                }
+        // 7. Signature Artan 1.0 glowing `#38BDF8` / `#2563EB` rounded focus border around focused window!
+        if f_blend > 24 && op >= 96 && (!win.win_state.is_maximized() || win.rect_tween.is_active(tick)) {
+            if f_blend >= 220 {
+                comp.draw_focus_glow_border(r.x, r.y, r.w, r.h, glass.corner_radius, theme.border_active);
+            } else {
+                let a = modulate_alpha(((f_blend * 240) >> 8).min(255) as u8, op);
+                comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, glass.corner_radius, theme.border_active, a);
             }
-            comp.fill_rect(gx - 3, gy - 3, 2, 2, grip_col);
         }
     }
 }

@@ -9,6 +9,8 @@
 
 #![no_std]
 
+pub mod artapp;
+
 /// Magic value placed in `BootInfo::magic` to verify a valid bootloader handoff.
 /// ASCII representation of "ARTN" in little-endian (`0x4E54_5241`).
 pub const BOOT_INFO_MAGIC: u32 = 0x4E54_5241;
@@ -191,8 +193,149 @@ pub mod syscall {
     pub const SYS_SYNC: u64 = 11;
     /// Read local wall-clock `RtcDateTime` (`rdi=out_ptr`) -> `0` on success.
     pub const SYS_GET_DATETIME: u64 = 12;
+    /// Report a Ring 3 application crash or panic message (`rdi=msg_ptr`, `rsi=msg_len`) -> `0`.
+    pub const SYS_REPORT_CRASH: u64 = 14;
+    /// Expand or query Ring 3 process heap break (`rdi=new_brk` or `0` to query) -> current/new brk.
+    pub const SYS_BRK: u64 = 15;
+    /// Allocate a shared-memory buffer (`rdi=size_bytes`) -> `shm_id`.
+    pub const SYS_SHM_CREATE: u64 = 16;
+    /// Map shared-memory buffer `rdi=shm_id` into caller's address space -> user virtual address.
+    pub const SYS_SHM_MAP: u64 = 17;
+    /// Unmap and release caller's reference to `rdi=shm_id` -> `0`.
+    pub const SYS_SHM_UNMAP: u64 = 18;
+    /// Create a Ring 3 desktop window (`rdi=*const WinCreateDesc`) -> `win_handle`.
+    pub const SYS_WIN_CREATE: u64 = 20;
+    /// Present updated SHM pixels for a window (`rdi=win_handle`, `rsi=shm_id`, `rdx=width`, `r10=height`) -> `0`.
+    pub const SYS_WIN_PRESENT: u64 = 21;
+    /// Poll next window input/lifecycle event (`rdi=win_handle`, `rsi=*mut WinEvent`) -> `1` if event, `0` if empty.
+    pub const SYS_WIN_POLL_EVENT: u64 = 22;
+    /// Update window title (`rdi=win_handle`, `rsi=title_ptr`, `rdx=title_len`) -> `0`.
+    pub const SYS_WIN_SET_TITLE: u64 = 23;
+    /// Close a Ring 3 desktop window (`rdi=win_handle`) -> `0`.
+    pub const SYS_WIN_CLOSE: u64 = 24;
+    /// Read active Artan UI theme colors (`rdi=*mut SharedThemeInfo`) -> `0`.
+    pub const SYS_GET_THEME: u64 = 25;
+    /// Read system hardware & memory telemetry (`rdi=*mut SystemInfoSnapshot`) -> `0`.
+    pub const SYS_GET_SYSINFO: u64 = 26;
+    /// List active scheduler tasks as lines `PID|RING|TICKS|STATE|NAME\n` (`rdi=buf`, `rsi=cap`) -> bytes written.
+    pub const SYS_LIST_TASKS: u64 = 27;
+    /// Terminate a Ring 3 process by PID (`rdi=pid`) -> `0` on success.
+    pub const SYS_KILL_TASK: u64 = 28;
+    /// Query hardware telemetry text by category (`rdi=cat`, `rsi=buf`, `rdx=cap`) -> bytes written.
+    pub const SYS_QUERY_HW: u64 = 29;
+    /// Spawn a Ring 3 `.artapp` or `.elf` application (`rdi=path_ptr`, `rsi=path_len`, `rdx=args_ptr`, `r10=args_len`) -> `pid`.
+    pub const SYS_SPAWN_APP: u64 = 30;
+    /// Query active desktop/system configuration `key=value` snapshot (`rdi=buf`, `rsi=cap`) -> bytes written.
+    pub const SYS_SYS_CONFIG: u64 = 31;
+    /// Execute a shell command and return captured output (`rdi=cmd_ptr`, `rsi=cmd_len`, `rdx=out_buf`, `r10=out_cap`) -> bytes written.
+    pub const SYS_EXEC_SHELL: u64 = 32;
+    /// Drain asynchronous Ring 3 console output (`rdi=out_buf`, `rsi=out_cap`) -> bytes written.
+    pub const SYS_POLL_CONSOLE: u64 = 33;
+    /// Rasterize a single glyph from the active system font (`rdi=ch`, `rsi=px_h`, `rdx=*mut SharedGlyphMetrics`, `r10=alpha_buf`) -> `0`.
+    pub const SYS_GET_GLYPH: u64 = 34;
+    /// Install a `.artapp` or installer `.artapp` package into `/Artan/Apps/` (`rdi=path_ptr`, `rsi=path_len`, `rdx=flags`) -> `0`.
+    pub const SYS_INSTALL_APP: u64 = 35;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
     pub const SYSCALL_ERR: u64 = u64::MAX;
+}
+
+/// Window event type constants delivered through `SYS_WIN_POLL_EVENT`.
+pub mod win_event {
+    pub const NONE: u32 = 0;
+    pub const MOUSE_MOVE: u32 = 1;
+    pub const MOUSE_DOWN: u32 = 2;
+    pub const MOUSE_UP: u32 = 3;
+    pub const MOUSE_SCROLL: u32 = 4;
+    pub const KEY_CHAR: u32 = 5;
+    pub const RESIZE: u32 = 6;
+    pub const FOCUS: u32 = 7;
+    pub const BLUR: u32 = 8;
+    pub const CLOSE_REQ: u32 = 9;
+    pub const THEME_CHANGED: u32 = 10;
+    pub const FONT_CHANGED: u32 = 11;
+}
+
+/// Descriptor passed to `SYS_WIN_CREATE` when a Ring 3 app opens a managed Artan UI window.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WinCreateDesc {
+    pub title_ptr: u64,
+    pub title_len: u64,
+    pub app_id_ptr: u64,
+    pub app_id_len: u64,
+    pub width: u32,
+    pub height: u32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub shm_id: u64,
+    pub flags: u32,
+    pub _pad: u32,
+}
+
+/// Fixed-size input/lifecycle event delivered from the Artan UI Window Server to Ring 3 apps.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WinEvent {
+    /// Event kind from `artan_shared::win_event::*`.
+    pub kind: u32,
+    /// Primary payload: mouse X, Unicode char (`u32 as i32`), or new client width.
+    pub a: i32,
+    /// Secondary payload: mouse Y, scroll delta Y, or new client height.
+    pub b: i32,
+    /// Tertiary payload: mouse button bitmask (`bit0=left`, `bit1=right`) or modifier flags.
+    pub c: i32,
+    /// Reserved payload.
+    pub d: i32,
+    pub _pad: u32,
+}
+
+/// Active Artan UI Light/Dark theme palette shared with Ring 3 apps (`0x00RRGGBB` colors).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SharedThemeInfo {
+    pub is_light: u32,
+    pub bg: u32,
+    pub surface: u32,
+    pub surface_alt: u32,
+    pub border: u32,
+    pub border_focus: u32,
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub text_primary: u32,
+    pub text_muted: u32,
+    pub ok_green: u32,
+    pub warn_amber: u32,
+    pub danger_red: u32,
+}
+
+/// Read-only system telemetry snapshot exposed via `SYS_GET_SYSINFO`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemInfoSnapshot {
+    pub total_ram_kib: u64,
+    pub used_ram_kib: u64,
+    pub heap_total_kib: u64,
+    pub heap_used_kib: u64,
+    pub heap_allocs: u64,
+    pub uptime_ms: u64,
+    pub context_switches: u64,
+    pub syscall_count: u64,
+    pub active_tasks: u32,
+    pub cpu_cores: u32,
+    pub disk_writes: u64,
+    pub app_crashes: u64,
+}
+
+/// Metrics returned by `SYS_GET_GLYPH` alongside an anti-aliased `width * height` alpha bitmap (`0..=255`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SharedGlyphMetrics {
+    pub width: i32,
+    pub height: i32,
+    pub x_off: i32,
+    pub y_off: i32,
+    pub advance: i32,
+    pub is_ttf: u32,
 }

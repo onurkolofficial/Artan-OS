@@ -1,0 +1,239 @@
+//! # Shared Memory Subsystem (`kernel/src/memory/shm.rs`)
+//!
+//! Manages kernel-allocated physical frame pools shared between Ring 3 GUI
+//! applications and the Ring 0 Artan UI Window Server (`Compositor`).
+//!
+//! ## Safety & Zero-Leak Guarantees
+//! - Each `ShmRegion` owns its backing 4 KiB physical frames exclusively inside
+//!   `SHM_TABLE` (never duplicated into `Task::owned_frames`), preventing double-free.
+//! - Kernel reads pixels directly through the HHDM (`HHDM_OFFSET + frame_phys`)
+//!   with zero `CR3` switch overhead.
+//! - When a Ring 3 process exits or crashes, [`cleanup_for_pid`] marks all its
+//!   regions as owner-dead and frees frames immediately once any active window
+//!   releases its kernel-side reference (zero leaks, zero use-after-free!).
+
+use alloc::vec::Vec;
+
+use artan_shared::HHDM_OFFSET;
+
+use crate::memory::{pmm, vmm::PAGE_SIZE};
+use crate::serial_println;
+use crate::sync::IrqSpinLock;
+
+/// Maximum size of a single Ring 3 SHM allocation (`8 MiB`, plenty for 1280x720x4 ARGB).
+pub const MAX_SHM_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum concurrent active SHM regions across the system.
+const MAX_SHM_REGIONS: usize = 64;
+
+struct ShmRegion {
+    id: u64,
+    owner_pid: u64,
+    size_bytes: usize,
+    frames: Vec<u64>,
+    mapped_vaddr: Option<u64>,
+    owner_alive: bool,
+    kernel_refs: u32,
+}
+
+struct ShmTable {
+    regions: Vec<ShmRegion>,
+    next_id: u64,
+}
+
+impl ShmTable {
+    const fn new() -> Self {
+        Self {
+            regions: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    fn reclaim_unreferenced(&mut self, to_free: &mut Vec<u64>) {
+        let mut i = 0usize;
+        while i < self.regions.len() {
+            let dead = !self.regions[i].owner_alive && self.regions[i].kernel_refs == 0;
+            if dead {
+                let mut reg = self.regions.remove(i);
+                to_free.append(&mut reg.frames);
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+static SHM_TABLE: IrqSpinLock<ShmTable> = IrqSpinLock::new(ShmTable::new());
+
+fn free_frames(frames: Vec<u64>) {
+    for phys in frames {
+        let _ = pmm::free_frame(phys);
+    }
+}
+
+/// Allocates a zeroed shared-memory region of `size_bytes` owned by `owner_pid`.
+pub fn create(owner_pid: u64, size_bytes: usize) -> Result<u64, &'static str> {
+    if size_bytes == 0 || size_bytes > MAX_SHM_BYTES {
+        return Err("SHM: Invalid region size");
+    }
+
+    let page_count = (size_bytes + (PAGE_SIZE as usize) - 1) / (PAGE_SIZE as usize);
+    let mut frames = Vec::with_capacity(page_count);
+    for _ in 0..page_count {
+        match pmm::alloc_frame_zeroed() {
+            Some(phys) => frames.push(phys),
+            None => {
+                free_frames(frames);
+                return Err("SHM: Out of physical frames");
+            }
+        }
+    }
+
+    let mut tbl = SHM_TABLE.lock();
+    if tbl.regions.len() >= MAX_SHM_REGIONS {
+        drop(tbl);
+        free_frames(frames);
+        return Err("SHM: Region table full");
+    }
+
+    let id = tbl.next_id;
+    tbl.next_id += 1;
+    tbl.regions.push(ShmRegion {
+        id,
+        owner_pid,
+        size_bytes,
+        frames,
+        mapped_vaddr: None,
+        owner_alive: true,
+        kernel_refs: 0,
+    });
+    Ok(id)
+}
+
+/// Looks up the backing physical frames of `shm_id` for mapping into `caller_pid`.
+/// Returns `(frames_copy, existing_mapped_vaddr)` if authorized.
+pub fn begin_map(caller_pid: u64, shm_id: u64) -> Result<(Vec<u64>, Option<u64>), &'static str> {
+    let tbl = SHM_TABLE.lock();
+    let reg = tbl
+        .regions
+        .iter()
+        .find(|r| r.id == shm_id && r.owner_pid == caller_pid && r.owner_alive)
+        .ok_or("SHM: Region not found or unauthorized")?;
+    Ok((reg.frames.clone(), reg.mapped_vaddr))
+}
+
+/// Records the user virtual base address where `shm_id` was mapped inside `caller_pid`.
+pub fn finish_map(caller_pid: u64, shm_id: u64, user_vaddr: u64) {
+    let mut tbl = SHM_TABLE.lock();
+    if let Some(reg) = tbl
+        .regions
+        .iter_mut()
+        .find(|r| r.id == shm_id && r.owner_pid == caller_pid)
+    {
+        reg.mapped_vaddr = Some(user_vaddr);
+    }
+}
+
+/// Releases the owner's handle on `shm_id` and returns `(mapped_vaddr, page_count)` for unmapping.
+pub fn release_by_owner(caller_pid: u64, shm_id: u64) -> Result<(Option<u64>, usize), &'static str> {
+    let mut to_free = Vec::new();
+    let result = {
+        let mut tbl = SHM_TABLE.lock();
+        let reg = tbl
+            .regions
+            .iter_mut()
+            .find(|r| r.id == shm_id && r.owner_pid == caller_pid && r.owner_alive)
+            .ok_or("SHM: Region not found")?;
+        let mapped = reg.mapped_vaddr.take();
+        let pages = reg.frames.len();
+        reg.owner_alive = false;
+        tbl.reclaim_unreferenced(&mut to_free);
+        (mapped, pages)
+    };
+    free_frames(to_free);
+    Ok(result)
+}
+
+/// Acquires a kernel-side reference on `shm_id` (held by a `RemoteWindowApp` while attached).
+pub fn retain_kernel(owner_pid: u64, shm_id: u64) -> bool {
+    let mut tbl = SHM_TABLE.lock();
+    if let Some(reg) = tbl
+        .regions
+        .iter_mut()
+        .find(|r| r.id == shm_id && r.owner_pid == owner_pid && r.owner_alive)
+    {
+        reg.kernel_refs = reg.kernel_refs.saturating_add(1);
+        true
+    } else {
+        false
+    }
+}
+
+/// Releases a kernel-side reference on `shm_id` and frees backing frames if owner also exited.
+pub fn release_kernel(shm_id: u64) {
+    let mut to_free = Vec::new();
+    {
+        let mut tbl = SHM_TABLE.lock();
+        if let Some(reg) = tbl.regions.iter_mut().find(|r| r.id == shm_id) {
+            reg.kernel_refs = reg.kernel_refs.saturating_sub(1);
+        }
+        tbl.reclaim_unreferenced(&mut to_free);
+    }
+    free_frames(to_free);
+}
+
+/// Marks all SHM regions owned by `pid` as owner-dead and frees any unreferenced ones immediately.
+pub fn cleanup_for_pid(pid: u64) {
+    let mut to_free = Vec::new();
+    let mut marked = 0usize;
+    {
+        let mut tbl = SHM_TABLE.lock();
+        for reg in tbl.regions.iter_mut() {
+            if reg.owner_pid == pid && reg.owner_alive {
+                reg.owner_alive = false;
+                reg.mapped_vaddr = None;
+                marked += 1;
+            }
+        }
+        tbl.reclaim_unreferenced(&mut to_free);
+    }
+    if !to_free.is_empty() || marked > 0 {
+        serial_println!(
+            "[SHM] Cleanup PID={}: released {} region(s), freed {} frame(s).",
+            pid,
+            marked,
+            to_free.len()
+        );
+    }
+    free_frames(to_free);
+}
+
+/// Copies `pixel_count` `u32` ARGB pixels from `shm_id` into `dst` directly via HHDM.
+///
+/// Returns `true` on success.
+pub fn copy_u32_pixels(shm_id: u64, dst: &mut [u32]) -> bool {
+    let byte_len = dst.len().saturating_mul(4);
+    if byte_len == 0 {
+        return true;
+    }
+
+    let tbl = SHM_TABLE.lock();
+    let Some(reg) = tbl.regions.iter().find(|r| r.id == shm_id) else {
+        return false;
+    };
+    let copy_bytes = byte_len.min(reg.size_bytes);
+    let dst_bytes = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, copy_bytes) };
+
+    let mut copied = 0usize;
+    let mut page_idx = 0usize;
+    while copied < copy_bytes && page_idx < reg.frames.len() {
+        let chunk = (copy_bytes - copied).min(PAGE_SIZE as usize);
+        let src_ptr = (HHDM_OFFSET + reg.frames[page_idx]) as *const u8;
+        unsafe {
+            core::ptr::copy_nonoverlapping(src_ptr, dst_bytes.as_mut_ptr().add(copied), chunk);
+        }
+        copied += chunk;
+        page_idx += 1;
+    }
+    true
+}

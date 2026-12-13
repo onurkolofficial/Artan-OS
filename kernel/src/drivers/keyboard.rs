@@ -1,12 +1,19 @@
-//! # 8042 PS/2 Keyboard Driver (`kernel/src/drivers/keyboard.rs`)
+//! # 8042 PS/2 Keyboard Driver & Multi-Layout Decoder (`kernel/src/drivers/keyboard.rs`)
 //!
 //! Initializes the first PS/2 port, decodes IBM PC Scancode Set 1 make/break
-//! events (with Shift and Caps Lock state), and pushes translated ASCII bytes
-//! into a lock-free ring buffer consumed by the kernel console.
+//! events with `Shift`, `Alt`, `AltGr`, and `CapsLock`, and supports live-switchable
+//! Phase 12 keyboard input layouts:
+//! - **US QWERTY** (`Us`)
+//! - **Türkçe Q** (`TrQ`) — emitting full UTF-8 Turkish glyphs (`ç, ğ, ı, İ, ö, ş, ü`)
+//! - **Türkçe F** (`TrF`) — official TS 2117 ergonomic Turkish F layout!
+//!
+//! Press `Alt+Shift` at any time (or use Settings / `kbd <trq|trf|us>`) to switch live.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use alloc::format;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::io::{inb, outb};
+use crate::{fs, serial_println};
 
 /// 8042 PS/2 data port (read/write).
 const PS2_DATA_PORT: u16 = 0x60;
@@ -14,7 +21,14 @@ const PS2_DATA_PORT: u16 = 0x60;
 /// 8042 PS/2 status (read) and command (write) port.
 const PS2_STATUS_CMD_PORT: u16 = 0x64;
 
-/// Extended non-ASCII navigation key codes emitted by `0xE0` PS/2 scancodes for Artan UI widgets.
+/// Persistent keyboard layout configuration path.
+pub const INPUT_CFG_PATH: &str = "/Data/System/input.cfg";
+
+/// Extended non-ASCII navigation & shortcut key codes emitted by PS/2 scancodes for Artan UI widgets.
+pub const KEY_CTRL_A: char = '\x01';
+pub const KEY_CTRL_C: char = '\x03';
+pub const KEY_CTRL_X: char = '\x04';
+pub const KEY_CTRL_V: char = '\x05';
 pub const KEY_UP: char = '\x11';
 pub const KEY_DOWN: char = '\x12';
 pub const KEY_LEFT: char = '\x13';
@@ -26,22 +40,132 @@ pub const KEY_ALT_SHIFT_TAB: char = '\x19';
 pub const KEY_ALT_RELEASE: char = '\x1A';
 pub const KEY_DELETE: char = '\x7F';
 
+/// Supported Phase 12 keyboard layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KeyboardLayout {
+    Us = 0,
+    TrQ = 1,
+    TrF = 2,
+}
+
+impl KeyboardLayout {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Us => "us",
+            Self::TrQ => "trq",
+            Self::TrF => "trf",
+        }
+    }
+
+    pub const fn short_badge(self) -> &'static str {
+        match self {
+            Self::Us => "US",
+            Self::TrQ => "TR-Q",
+            Self::TrF => "TR-F",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Us => "US QWERTY",
+            Self::TrQ => "Türkçe Q",
+            Self::TrF => "Türkçe F",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim() {
+            "us" | "US" | "en" | "qwerty" | "0" => Some(Self::Us),
+            "trq" | "tr-q" | "TR-Q" | "tr" | "1" => Some(Self::TrQ),
+            "trf" | "tr-f" | "TR-F" | "f" | "2" => Some(Self::TrF),
+            _ => None,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TrQ,
+            2 => Self::TrF,
+            _ => Self::Us,
+        }
+    }
+
+    pub const fn cycle_next(self) -> Self {
+        match self {
+            Self::Us => Self::TrQ,
+            Self::TrQ => Self::TrF,
+            Self::TrF => Self::Us,
+        }
+    }
+}
+
 /// Capacity of the lock-free keyboard input ring buffer (must be a power of two).
 const KEY_BUFFER_SIZE: usize = 256;
 
-/// Lock-free SPSC ring buffer holding decoded ASCII characters from `IRQ1`.
-static mut KEY_BUFFER: [u8; KEY_BUFFER_SIZE] = [0; KEY_BUFFER_SIZE];
+/// Lock-free SPSC ring buffer holding full Unicode scalar (`char as u32`) events from `IRQ1`.
+static mut KEY_BUFFER: [u32; KEY_BUFFER_SIZE] = [0; KEY_BUFFER_SIZE];
 static WRITE_IDX: AtomicUsize = AtomicUsize::new(0);
 static READ_IDX: AtomicUsize = AtomicUsize::new(0);
 
+/// Active keyboard layout (`Us` default for seamless ASCII boot commands; switchable live).
+static ACTIVE_LAYOUT: AtomicU8 = AtomicU8::new(KeyboardLayout::Us as u8);
+
 /// Modifier key states updated exclusively inside the `IRQ1` handler.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
+static CTRL_HELD: AtomicBool = AtomicBool::new(false);
 static ALT_HELD: AtomicBool = AtomicBool::new(false);
+static ALTGR_HELD: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_PREFIX: AtomicBool = AtomicBool::new(false);
 
+/// Returns `true` if either Shift key is currently held down.
+#[inline]
+pub fn is_shift_held() -> bool {
+    SHIFT_HELD.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if either Ctrl key is currently held down.
+#[allow(dead_code)]
+#[inline]
+pub fn is_ctrl_held() -> bool {
+    CTRL_HELD.load(Ordering::Relaxed)
+}
+
 /// Total number of raw scancode interrupts processed since boot.
 static KEY_IRQS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the active [`KeyboardLayout`] (lock-free).
+#[inline]
+pub fn layout() -> KeyboardLayout {
+    KeyboardLayout::from_u8(ACTIVE_LAYOUT.load(Ordering::Relaxed))
+}
+
+/// Sets the active keyboard layout and persists it to `/Data/System/input.cfg`.
+pub fn set_layout(l: KeyboardLayout) {
+    ACTIVE_LAYOUT.store(l as u8, Ordering::Relaxed);
+    let body = format!("# Artan OS Keyboard Layout (Phase 12)\nlayout={}\n", l.slug());
+    let _ = fs::write_file(INPUT_CFG_PATH, body.as_bytes());
+    serial_println!("[KBD] Layout switched -> {} ({}).", l.display_name(), l.slug());
+}
+
+/// Loads persisted keyboard layout from `/Data/System/input.cfg`.
+pub fn load_config() {
+    if let Ok(bytes) = fs::read_file(INPUT_CFG_PATH) {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.trim() == "layout" {
+                        if let Some(parsed) = KeyboardLayout::from_str(v) {
+                            ACTIVE_LAYOUT.store(parsed as u8, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    serial_println!("[KBD] Active layout: {}", layout().display_name());
+}
 
 /// Waits (up to a bounded spin count) until the 8042 input buffer is clear to write.
 unsafe fn wait_input_ready() -> bool {
@@ -68,7 +192,6 @@ unsafe fn wait_output_ready() -> bool {
 /// Flushes stale bytes from the 8042 controller and enables Port 1 IRQ + Set 1 translation.
 pub fn init() {
     unsafe {
-        // 1. Drain any pending bytes left over by UEFI firmware.
         for _ in 0..64 {
             if (inb(PS2_STATUS_CMD_PORT) & 0x01) == 0 {
                 break;
@@ -76,12 +199,10 @@ pub fn init() {
             let _ = inb(PS2_DATA_PORT);
         }
 
-        // 2. Read 8042 Controller Configuration Byte (command 0x20).
         if wait_input_ready() {
             outb(PS2_STATUS_CMD_PORT, 0x20);
             if wait_output_ready() {
                 let mut config = inb(PS2_DATA_PORT);
-                // Bit 0: Enable IRQ1, Bit 4: Enable Port 1 clock (0), Bit 6: Set 1 translation.
                 config |= (1 << 0) | (1 << 6);
                 config &= !(1 << 4);
 
@@ -94,7 +215,6 @@ pub fn init() {
             }
         }
 
-        // 3. Enable the first PS/2 port explicitly (command 0xAE) and drain any remaining byte.
         if wait_input_ready() {
             outb(PS2_STATUS_CMD_PORT, 0xAE);
         }
@@ -107,7 +227,7 @@ pub fn init() {
     }
 }
 
-/// Invoked by the `IRQ1` handler to drain ready 8042 bytes and enqueue ASCII characters.
+/// Invoked by the `IRQ1` handler to drain ready 8042 bytes and enqueue Unicode characters.
 pub fn on_irq1() {
     for _ in 0..8 {
         let status = unsafe { inb(PS2_STATUS_CMD_PORT) };
@@ -115,7 +235,6 @@ pub fn on_irq1() {
             break;
         }
         let byte = unsafe { inb(PS2_DATA_PORT) };
-        // If 8042 `AUXB` (bit 5) indicates an auxiliary mouse byte, forward it cleanly.
         if (status & 0x20) != 0 {
             crate::drivers::mouse::process_packet_byte(byte);
         } else {
@@ -128,36 +247,39 @@ pub fn on_irq1() {
 pub fn process_scancode_byte(scancode: u8) {
     KEY_IRQS.fetch_add(1, Ordering::Relaxed);
 
-    // Handle 0xE0 multi-byte extended scancode prefix.
     if scancode == 0xE0 {
         EXTENDED_PREFIX.store(true, Ordering::Relaxed);
         return;
     }
     if EXTENDED_PREFIX.swap(false, Ordering::Relaxed) {
         match scancode {
+            // Right Ctrl pressed (`0xE0 0x1D`) / released (`0xE0 0x9D`)
+            0x1D => {
+                CTRL_HELD.store(true, Ordering::Relaxed);
+            }
+            0x9D => {
+                CTRL_HELD.store(false, Ordering::Relaxed);
+            }
             // Right Alt (AltGr) pressed (`0xE0 0x38`) / released (`0xE0 0xB8`)
             0x38 => {
-                ALT_HELD.store(true, Ordering::Relaxed);
+                ALTGR_HELD.store(true, Ordering::Relaxed);
             }
             0xB8 => {
-                if ALT_HELD.swap(false, Ordering::Relaxed) {
-                    push_byte(KEY_ALT_RELEASE as u8);
-                }
+                ALTGR_HELD.store(false, Ordering::Relaxed);
             }
-            // Standard navigation make codes (`bit 7 == 0`) for Artan UI widgets.
             code if (code & 0x80) == 0 => {
-                let nav_byte = match code {
-                    0x48 => Some(KEY_UP as u8),
-                    0x50 => Some(KEY_DOWN as u8),
-                    0x4B => Some(KEY_LEFT as u8),
-                    0x4D => Some(KEY_RIGHT as u8),
-                    0x47 => Some(KEY_HOME as u8),
-                    0x4F => Some(KEY_END as u8),
-                    0x53 => Some(KEY_DELETE as u8),
+                let nav = match code {
+                    0x48 => Some(KEY_UP),
+                    0x50 => Some(KEY_DOWN),
+                    0x4B => Some(KEY_LEFT),
+                    0x4D => Some(KEY_RIGHT),
+                    0x47 => Some(KEY_HOME),
+                    0x4F => Some(KEY_END),
+                    0x53 => Some(KEY_DELETE),
                     _ => None,
                 };
-                if let Some(b) = nav_byte {
-                    push_byte(b);
+                if let Some(ch) = nav {
+                    push_char(ch);
                 }
             }
             _ => {}
@@ -166,9 +288,20 @@ pub fn process_scancode_byte(scancode: u8) {
     }
 
     match scancode {
+        // Left Ctrl (0x1D) pressed / (0x9D) released
+        0x1D => {
+            CTRL_HELD.store(true, Ordering::Relaxed);
+        }
+        0x9D => {
+            CTRL_HELD.store(false, Ordering::Relaxed);
+        }
         // Left Shift (0x2A) or Right Shift (0x36) pressed
         0x2A | 0x36 => {
             SHIFT_HELD.store(true, Ordering::Relaxed);
+            if ALT_HELD.load(Ordering::Relaxed) {
+                let next = layout().cycle_next();
+                ACTIVE_LAYOUT.store(next as u8, Ordering::Relaxed);
+            }
         }
         // Left Shift (0xAA) or Right Shift (0xB6) released
         0xAA | 0xB6 => {
@@ -180,7 +313,7 @@ pub fn process_scancode_byte(scancode: u8) {
         }
         0xB8 => {
             if ALT_HELD.swap(false, Ordering::Relaxed) {
-                push_byte(KEY_ALT_RELEASE as u8);
+                push_char(KEY_ALT_RELEASE);
             }
         }
         // Caps Lock (0x3A) pressed -> toggle state
@@ -193,43 +326,59 @@ pub fn process_scancode_byte(scancode: u8) {
         // Tab (0x0F) while Alt is held -> emit `Alt+Tab` / `Alt+Shift+Tab` switcher control codes
         0x0F if ALT_HELD.load(Ordering::Relaxed) => {
             if SHIFT_HELD.load(Ordering::Relaxed) {
-                push_byte(KEY_ALT_SHIFT_TAB as u8);
+                push_char(KEY_ALT_SHIFT_TAB);
             } else {
-                push_byte(KEY_ALT_TAB as u8);
+                push_char(KEY_ALT_TAB);
             }
         }
-        // Translate key-press (make) code into ASCII
+        // Translate key-press (make) code according to the active keyboard layout
         make_code => {
             let shift = SHIFT_HELD.load(Ordering::Relaxed);
             let caps = CAPS_LOCK.load(Ordering::Relaxed);
-            if let Some(ascii) = decode_set1_us(make_code, shift, caps) {
-                push_byte(ascii);
+            let altgr = ALTGR_HELD.load(Ordering::Relaxed);
+            let decoded = match layout() {
+                KeyboardLayout::Us => decode_set1_us(make_code, shift, caps),
+                KeyboardLayout::TrQ => decode_set1_tr_q(make_code, shift, caps, altgr),
+                KeyboardLayout::TrF => decode_set1_tr_f(make_code, shift, caps, altgr),
+            };
+            if let Some(ch) = decoded {
+                if CTRL_HELD.load(Ordering::Relaxed) {
+                    match ch {
+                        'a' | 'A' => push_char(KEY_CTRL_A),
+                        'c' | 'C' => push_char(KEY_CTRL_C),
+                        'x' | 'X' => push_char(KEY_CTRL_X),
+                        'v' | 'V' => push_char(KEY_CTRL_V),
+                        _ => {}
+                    }
+                } else {
+                    push_char(ch);
+                }
             }
         }
     }
 }
 
-/// Pushes one ASCII byte into the ring buffer if space is available.
-fn push_byte(byte: u8) {
+/// Pushes one Unicode `char` into the ring buffer if space is available.
+fn push_char(ch: char) {
     let write = WRITE_IDX.load(Ordering::Relaxed);
     let next = (write + 1) & (KEY_BUFFER_SIZE - 1);
     if next != READ_IDX.load(Ordering::Acquire) {
         unsafe {
-            KEY_BUFFER[write] = byte;
+            KEY_BUFFER[write] = ch as u32;
         }
         WRITE_IDX.store(next, Ordering::Release);
     }
 }
 
-/// Pops the next decoded ASCII character from the keyboard buffer, if any.
+/// Pops the next decoded Unicode character from the keyboard buffer, if any.
 pub fn pop_char() -> Option<char> {
     let read = READ_IDX.load(Ordering::Relaxed);
     if read == WRITE_IDX.load(Ordering::Acquire) {
         return None;
     }
-    let byte = unsafe { KEY_BUFFER[read] };
+    let raw = unsafe { KEY_BUFFER[read] };
     READ_IDX.store((read + 1) & (KEY_BUFFER_SIZE - 1), Ordering::Release);
-    Some(byte as char)
+    char::from_u32(raw)
 }
 
 /// Returns the total count of `IRQ1` keyboard interrupts processed since boot.
@@ -238,62 +387,231 @@ pub fn irq_count() -> u64 {
     KEY_IRQS.load(Ordering::Relaxed)
 }
 
-/// Translates an IBM PC Set 1 make code (`0x01..0x39`) using US QWERTY layout rules.
-fn decode_set1_us(code: u8, shift: bool, caps: bool) -> Option<u8> {
-    let upper_alpha = shift ^ caps;
+/// Translates an IBM PC Set 1 make code using US QWERTY layout rules.
+fn decode_set1_us(code: u8, shift: bool, caps: bool) -> Option<char> {
+    let upper = shift ^ caps;
     let ch = match code {
-        0x01 => 0x1B, // Escape
-        0x02 => if shift { b'!' } else { b'1' },
-        0x03 => if shift { b'@' } else { b'2' },
-        0x04 => if shift { b'#' } else { b'3' },
-        0x05 => if shift { b'$' } else { b'4' },
-        0x06 => if shift { b'%' } else { b'5' },
-        0x07 => if shift { b'^' } else { b'6' },
-        0x08 => if shift { b'&' } else { b'7' },
-        0x09 => if shift { b'*' } else { b'8' },
-        0x0A => if shift { b'(' } else { b'9' },
-        0x0B => if shift { b')' } else { b'0' },
-        0x0C => if shift { b'_' } else { b'-' },
-        0x0D => if shift { b'+' } else { b'=' },
-        0x0E => 0x08, // Backspace
-        0x0F => b'\t',
-        0x10 => if upper_alpha { b'Q' } else { b'q' },
-        0x11 => if upper_alpha { b'W' } else { b'w' },
-        0x12 => if upper_alpha { b'E' } else { b'e' },
-        0x13 => if upper_alpha { b'R' } else { b'r' },
-        0x14 => if upper_alpha { b'T' } else { b't' },
-        0x15 => if upper_alpha { b'Y' } else { b'y' },
-        0x16 => if upper_alpha { b'U' } else { b'u' },
-        0x17 => if upper_alpha { b'I' } else { b'i' },
-        0x18 => if upper_alpha { b'O' } else { b'o' },
-        0x19 => if upper_alpha { b'P' } else { b'p' },
-        0x1A => if shift { b'{' } else { b'[' },
-        0x1B => if shift { b'}' } else { b']' },
-        0x1C => b'\n', // Enter
-        0x1E => if upper_alpha { b'A' } else { b'a' },
-        0x1F => if upper_alpha { b'S' } else { b's' },
-        0x20 => if upper_alpha { b'D' } else { b'd' },
-        0x21 => if upper_alpha { b'F' } else { b'f' },
-        0x22 => if upper_alpha { b'G' } else { b'g' },
-        0x23 => if upper_alpha { b'H' } else { b'h' },
-        0x24 => if upper_alpha { b'J' } else { b'j' },
-        0x25 => if upper_alpha { b'K' } else { b'k' },
-        0x26 => if upper_alpha { b'L' } else { b'l' },
-        0x27 => if shift { b':' } else { b';' },
-        0x28 => if shift { b'"' } else { b'\'' },
-        0x29 => if shift { b'~' } else { b'`' },
-        0x2B => if shift { b'|' } else { b'\\' },
-        0x2C => if upper_alpha { b'Z' } else { b'z' },
-        0x2D => if upper_alpha { b'X' } else { b'x' },
-        0x2E => if upper_alpha { b'C' } else { b'c' },
-        0x2F => if upper_alpha { b'V' } else { b'v' },
-        0x30 => if upper_alpha { b'B' } else { b'b' },
-        0x31 => if upper_alpha { b'N' } else { b'n' },
-        0x32 => if upper_alpha { b'M' } else { b'm' },
-        0x33 => if shift { b'<' } else { b',' },
-        0x34 => if shift { b'>' } else { b'.' },
-        0x35 => if shift { b'?' } else { b'/' },
-        0x39 => b' ',
+        0x01 => '\x1B',
+        0x02 => if shift { '!' } else { '1' },
+        0x03 => if shift { '@' } else { '2' },
+        0x04 => if shift { '#' } else { '3' },
+        0x05 => if shift { '$' } else { '4' },
+        0x06 => if shift { '%' } else { '5' },
+        0x07 => if shift { '^' } else { '6' },
+        0x08 => if shift { '&' } else { '7' },
+        0x09 => if shift { '*' } else { '8' },
+        0x0A => if shift { '(' } else { '9' },
+        0x0B => if shift { ')' } else { '0' },
+        0x0C => if shift { '_' } else { '-' },
+        0x0D => if shift { '+' } else { '=' },
+        0x0E => '\x08',
+        0x0F => '\t',
+        0x10 => if upper { 'Q' } else { 'q' },
+        0x11 => if upper { 'W' } else { 'w' },
+        0x12 => if upper { 'E' } else { 'e' },
+        0x13 => if upper { 'R' } else { 'r' },
+        0x14 => if upper { 'T' } else { 't' },
+        0x15 => if upper { 'Y' } else { 'y' },
+        0x16 => if upper { 'U' } else { 'u' },
+        0x17 => if upper { 'I' } else { 'i' },
+        0x18 => if upper { 'O' } else { 'o' },
+        0x19 => if upper { 'P' } else { 'p' },
+        0x1A => if shift { '{' } else { '[' },
+        0x1B => if shift { '}' } else { ']' },
+        0x1C => '\n',
+        0x1E => if upper { 'A' } else { 'a' },
+        0x1F => if upper { 'S' } else { 's' },
+        0x20 => if upper { 'D' } else { 'd' },
+        0x21 => if upper { 'F' } else { 'f' },
+        0x22 => if upper { 'G' } else { 'g' },
+        0x23 => if upper { 'H' } else { 'h' },
+        0x24 => if upper { 'J' } else { 'j' },
+        0x25 => if upper { 'K' } else { 'k' },
+        0x26 => if upper { 'L' } else { 'l' },
+        0x27 => if shift { ':' } else { ';' },
+        0x28 => if shift { '"' } else { '\'' },
+        0x29 => if shift { '~' } else { '`' },
+        0x2B => if shift { '|' } else { '\\' },
+        0x2C => if upper { 'Z' } else { 'z' },
+        0x2D => if upper { 'X' } else { 'x' },
+        0x2E => if upper { 'C' } else { 'c' },
+        0x2F => if upper { 'V' } else { 'v' },
+        0x30 => if upper { 'B' } else { 'b' },
+        0x31 => if upper { 'N' } else { 'n' },
+        0x32 => if upper { 'M' } else { 'm' },
+        0x33 => if shift { '<' } else { ',' },
+        0x34 => if shift { '>' } else { '.' },
+        0x35 => if shift { '?' } else { '/' },
+        0x39 => ' ',
+        _ => return None,
+    };
+    Some(ch)
+}
+
+/// Translates an IBM PC Set 1 make code using standard **Türkçe Q** layout rules (with AltGr).
+fn decode_set1_tr_q(code: u8, shift: bool, caps: bool, altgr: bool) -> Option<char> {
+    if altgr {
+        let ag = match code {
+            0x02 => Some('>'),
+            0x03 => Some('£'),
+            0x04 => Some('#'),
+            0x05 => Some('$'),
+            0x08 => Some('{'),
+            0x09 => Some('['),
+            0x0A => Some(']'),
+            0x0B => Some('}'),
+            0x0C => Some('\\'),
+            0x0D => Some('|'),
+            0x10 => Some('@'),
+            0x12 => Some('€'),
+            0x14 => Some('₺'),
+            0x1B => Some('~'),
+            0x56 => Some('|'),
+            _ => None,
+        };
+        if ag.is_some() {
+            return ag;
+        }
+    }
+    let upper = shift ^ caps;
+    let ch = match code {
+        0x01 => '\x1B',
+        0x02 => if shift { '!' } else { '1' },
+        0x03 => if shift { '\'' } else { '2' },
+        0x04 => if shift { '^' } else { '3' },
+        0x05 => if shift { '+' } else { '4' },
+        0x06 => if shift { '%' } else { '5' },
+        0x07 => if shift { '&' } else { '6' },
+        0x08 => if shift { '/' } else { '7' },
+        0x09 => if shift { '(' } else { '8' },
+        0x0A => if shift { ')' } else { '9' },
+        0x0B => if shift { '=' } else { '0' },
+        0x0C => if shift { '?' } else { '*' },
+        0x0D => if shift { '_' } else { '-' },
+        0x0E => '\x08',
+        0x0F => '\t',
+        0x10 => if upper { 'Q' } else { 'q' },
+        0x11 => if upper { 'W' } else { 'w' },
+        0x12 => if upper { 'E' } else { 'e' },
+        0x13 => if upper { 'R' } else { 'r' },
+        0x14 => if upper { 'T' } else { 't' },
+        0x15 => if upper { 'Y' } else { 'y' },
+        0x16 => if upper { 'U' } else { 'u' },
+        0x17 => if upper { 'I' } else { 'ı' },
+        0x18 => if upper { 'O' } else { 'o' },
+        0x19 => if upper { 'P' } else { 'p' },
+        0x1A => if upper { 'Ğ' } else { 'ğ' },
+        0x1B => if upper { 'Ü' } else { 'ü' },
+        0x1C => '\n',
+        0x1E => if upper { 'A' } else { 'a' },
+        0x1F => if upper { 'S' } else { 's' },
+        0x20 => if upper { 'D' } else { 'd' },
+        0x21 => if upper { 'F' } else { 'f' },
+        0x22 => if upper { 'G' } else { 'g' },
+        0x23 => if upper { 'H' } else { 'h' },
+        0x24 => if upper { 'J' } else { 'j' },
+        0x25 => if upper { 'K' } else { 'k' },
+        0x26 => if upper { 'L' } else { 'l' },
+        0x27 => if upper { 'Ş' } else { 'ş' },
+        0x28 => if upper { 'İ' } else { 'i' },
+        0x29 => if shift { 'é' } else { '"' },
+        0x2B => if shift { ';' } else { ',' },
+        0x2C => if upper { 'Z' } else { 'z' },
+        0x2D => if upper { 'X' } else { 'x' },
+        0x2E => if upper { 'C' } else { 'c' },
+        0x2F => if upper { 'V' } else { 'v' },
+        0x30 => if upper { 'B' } else { 'b' },
+        0x31 => if upper { 'N' } else { 'n' },
+        0x32 => if upper { 'M' } else { 'm' },
+        0x33 => if upper { 'Ö' } else { 'ö' },
+        0x34 => if upper { 'Ç' } else { 'ç' },
+        0x35 => if shift { ':' } else { '.' },
+        0x56 => if shift { '>' } else { '<' },
+        0x39 => ' ',
+        _ => return None,
+    };
+    Some(ch)
+}
+
+/// Translates an IBM PC Set 1 make code using official TS 2117 **Türkçe F** layout rules.
+fn decode_set1_tr_f(code: u8, shift: bool, caps: bool, altgr: bool) -> Option<char> {
+    if altgr {
+        let ag = match code {
+            0x04 => Some('#'),
+            0x05 => Some('$'),
+            0x08 => Some('{'),
+            0x09 => Some('['),
+            0x0A => Some(']'),
+            0x0B => Some('}'),
+            0x0C => Some('\\'),
+            0x0D => Some('|'),
+            0x10 => Some('@'),
+            0x12 => Some('€'),
+            0x14 => Some('₺'),
+            _ => None,
+        };
+        if ag.is_some() {
+            return ag;
+        }
+    }
+    let upper = shift ^ caps;
+    let ch = match code {
+        0x01 => '\x1B',
+        0x02 => if shift { '!' } else { '1' },
+        0x03 => if shift { '"' } else { '2' },
+        0x04 => if shift { '^' } else { '3' },
+        0x05 => if shift { '$' } else { '4' },
+        0x06 => if shift { '%' } else { '5' },
+        0x07 => if shift { '&' } else { '6' },
+        0x08 => if shift { '\'' } else { '7' },
+        0x09 => if shift { '(' } else { '8' },
+        0x0A => if shift { ')' } else { '9' },
+        0x0B => if shift { '=' } else { '0' },
+        0x0C => if shift { '?' } else { '/' },
+        0x0D => if shift { '_' } else { '-' },
+        0x0E => '\x08',
+        0x0F => '\t',
+        // Top alpha row: F G Ğ I O D R N H P Q W
+        0x10 => if upper { 'F' } else { 'f' },
+        0x11 => if upper { 'G' } else { 'g' },
+        0x12 => if upper { 'Ğ' } else { 'ğ' },
+        0x13 => if upper { 'I' } else { 'ı' },
+        0x14 => if upper { 'O' } else { 'o' },
+        0x15 => if upper { 'D' } else { 'd' },
+        0x16 => if upper { 'R' } else { 'r' },
+        0x17 => if upper { 'N' } else { 'n' },
+        0x18 => if upper { 'H' } else { 'h' },
+        0x19 => if upper { 'P' } else { 'p' },
+        0x1A => if upper { 'Q' } else { 'q' },
+        0x1B => if upper { 'W' } else { 'w' },
+        0x1C => '\n',
+        // Home row: U İ E A Ü T K M L Y Ş
+        0x1E => if upper { 'U' } else { 'u' },
+        0x1F => if upper { 'İ' } else { 'i' },
+        0x20 => if upper { 'E' } else { 'e' },
+        0x21 => if upper { 'A' } else { 'a' },
+        0x22 => if upper { 'Ü' } else { 'ü' },
+        0x23 => if upper { 'T' } else { 't' },
+        0x24 => if upper { 'K' } else { 'k' },
+        0x25 => if upper { 'M' } else { 'm' },
+        0x26 => if upper { 'L' } else { 'l' },
+        0x27 => if upper { 'Y' } else { 'y' },
+        0x28 => if upper { 'Ş' } else { 'ş' },
+        0x29 => if shift { '*' } else { '+' },
+        0x2B => if upper { 'X' } else { 'x' },
+        // Bottom row: J Ö V C Ç Z S B . ,
+        0x2C => if upper { 'J' } else { 'j' },
+        0x2D => if upper { 'Ö' } else { 'ö' },
+        0x2E => if upper { 'V' } else { 'v' },
+        0x2F => if upper { 'C' } else { 'c' },
+        0x30 => if upper { 'Ç' } else { 'ç' },
+        0x31 => if upper { 'Z' } else { 'z' },
+        0x32 => if upper { 'S' } else { 's' },
+        0x33 => if upper { 'B' } else { 'b' },
+        0x34 => if shift { ':' } else { '.' },
+        0x35 => if shift { ';' } else { ',' },
+        0x56 => if shift { '>' } else { '<' },
+        0x39 => ' ',
         _ => return None,
     };
     Some(ch)

@@ -8,7 +8,9 @@
 //! - [`Label`]: Semantic single-line text label with alignment and tone.
 //! - [`Divider`]: Crisp horizontal or vertical hairline separator.
 
-use crate::ui::compositor::{Compositor, UI_CHAR_W};
+#![allow(dead_code)]
+
+use crate::ui::compositor::Compositor;
 use crate::ui::effects::GlassStyle;
 use crate::ui::kit::{offset_rect, TextAlign, TextTone};
 use crate::ui::theme::{ArtanTheme, Rect};
@@ -199,11 +201,11 @@ impl Card {
                 r.y,
                 r.w,
                 r.h,
-                6,
+                10,
                 theme.surface_recessed,
-                if theme.is_light() { 210 } else { 196 },
+                if theme.is_light() { 210 } else { 188 },
             );
-            comp.stroke_rect(r.x, r.y, r.w, r.h, border);
+            comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 10, border, 135);
         }
     }
 }
@@ -250,7 +252,7 @@ impl<'a> Label<'a> {
         if r.w <= 0 || r.h <= 0 {
             return;
         }
-        let tw = (self.text.len() as i32) * UI_CHAR_W;
+        let tw = Compositor::measure_text_px(self.text);
         let tx = match self.align {
             TextAlign::Left => r.x,
             TextAlign::Center => r.x + ((r.w - tw) / 2).max(0),

@@ -27,6 +27,7 @@ const CANONICAL_ARTAN_DIRS: &[&str] = &[
     "System",
     "System/ui",
     "System/ui/Themes",
+    "System/ui/Icons",
     "System/ui/Cursors",
     "System/ui/Images",
     "System/ui/Wallpapers",

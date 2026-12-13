@@ -15,12 +15,15 @@
 //!   between civil dates and Unix epoch seconds (`i64`), supporting arbitrary
 //!   minute-granularity timezone offsets (default `+180` mins = `UTC+03:00`).
 
-use core::sync::atomic::{AtomicI16, AtomicI64, AtomicU64, Ordering};
+use alloc::format;
+use alloc::string::String;
+use core::sync::atomic::{AtomicI16, AtomicI64, AtomicU64, AtomicU8, Ordering};
 
 pub use artan_shared::RtcDateTime;
 
 use crate::drivers::timer::{self, TIMER_HZ};
 use crate::io::{inb, outb};
+use crate::{fs, i18n, serial_println};
 
 /// CMOS RAM index register (`bit 7` = NMI disable, `bits 0..6` = register address).
 const CMOS_ADDR_PORT: u16 = 0x70;
@@ -41,11 +44,136 @@ const RTC_REG_CENTURY: u8 = 0x32;
 /// Default timezone offset in minutes (`+180` = `UTC+03:00` Türkiye Time).
 pub const DEFAULT_TZ_OFFSET_MINS: i16 = 180;
 
+/// Persistent clock / regional formatting config file.
+pub const CLOCK_CFG_PATH: &str = "/Data/System/clock.cfg";
+
+/// Selectable calendar date formatting styles (Phase 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DateFormat {
+    /// `GG.AA.YYYY` (e.g. `13.12.2026`, standard Turkish/European).
+    DdMmYyyyDot = 0,
+    /// `YYYY-AA-GG` (ISO-8601, e.g. `2026-12-13`).
+    YyyyMmDdDash = 1,
+    /// `AA/GG/YYYY` (US format, e.g. `12/13/2026`).
+    MmDdYyyySlash = 2,
+}
+
+impl DateFormat {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::DdMmYyyyDot => "dmy",
+            Self::YyyyMmDdDash => "ymd",
+            Self::MmDdYyyySlash => "mdy",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DdMmYyyyDot => "GG.AA.YYYY",
+            Self::YyyyMmDdDash => "YYYY-AA-GG",
+            Self::MmDdYyyySlash => "AA/GG/YYYY",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim() {
+            "dmy" | "dot" | "0" => Some(Self::DdMmYyyyDot),
+            "ymd" | "iso" | "1" => Some(Self::YyyyMmDdDash),
+            "mdy" | "us" | "2" => Some(Self::MmDdYyyySlash),
+            _ => None,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::YyyyMmDdDash,
+            2 => Self::MmDdYyyySlash,
+            _ => Self::DdMmYyyyDot,
+        }
+    }
+}
+
+/// Selectable wall-clock hour format (`24h` vs `12h AM/PM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TimeFormat {
+    Hour24 = 0,
+    Hour12 = 1,
+}
+
+impl TimeFormat {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Hour24 => "24h",
+            Self::Hour12 => "12h",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim() {
+            "24h" | "24" | "0" => Some(Self::Hour24),
+            "12h" | "12" | "1" => Some(Self::Hour12),
+            _ => None,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Hour12,
+            _ => Self::Hour24,
+        }
+    }
+}
+
+/// Regional timezone preset displayed in Settings and CLI.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub struct TimezonePreset {
+    pub label: &'static str,
+    pub offset_mins: i16,
+}
+
+#[allow(dead_code)]
+pub const TIMEZONE_PRESETS: [TimezonePreset; 7] = [
+    TimezonePreset {
+        label: "İstanbul (UTC+03:00)",
+        offset_mins: 180,
+    },
+    TimezonePreset {
+        label: "UTC (UTC+00:00)",
+        offset_mins: 0,
+    },
+    TimezonePreset {
+        label: "Berlin / Avrupa (UTC+01:00)",
+        offset_mins: 60,
+    },
+    TimezonePreset {
+        label: "Bakü / Kafkasya (UTC+04:00)",
+        offset_mins: 240,
+    },
+    TimezonePreset {
+        label: "New York (UTC-05:00)",
+        offset_mins: -300,
+    },
+    TimezonePreset {
+        label: "Los Angeles (UTC-08:00)",
+        offset_mins: -480,
+    },
+    TimezonePreset {
+        label: "Tokyo (UTC+09:00)",
+        offset_mins: 540,
+    },
+];
+
 /// Anchored UTC Unix timestamp (seconds since `1970-01-01 00:00:00 UTC`) read at `SYNC_TICKS`.
 static BASE_UTC_EPOCH_SECS: AtomicI64 = AtomicI64::new(1_767_225_600); // 2026-01-01 fallback
 static SYNC_PIT_TICKS: AtomicU64 = AtomicU64::new(0);
 /// Active timezone offset east of UTC in minutes (`-720 ..= +840`).
 static TZ_OFFSET_MINS: AtomicI16 = AtomicI16::new(DEFAULT_TZ_OFFSET_MINS);
+static DATE_FORMAT: AtomicU8 = AtomicU8::new(DateFormat::DdMmYyyyDot as u8);
+static TIME_FORMAT: AtomicU8 = AtomicU8::new(TimeFormat::Hour24 as u8);
 
 /// Raw register snapshot captured in a single pass from CMOS RAM.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,6 +304,123 @@ pub fn set_timezone_offset_mins(mins: i16) {
     TZ_OFFSET_MINS.store(mins.clamp(-720, 840), Ordering::Relaxed);
 }
 
+#[inline]
+pub fn date_format() -> DateFormat {
+    DateFormat::from_u8(DATE_FORMAT.load(Ordering::Relaxed))
+}
+
+pub fn set_date_format(fmt: DateFormat) {
+    DATE_FORMAT.store(fmt as u8, Ordering::Relaxed);
+    save_config();
+}
+
+#[inline]
+pub fn time_format() -> TimeFormat {
+    TimeFormat::from_u8(TIME_FORMAT.load(Ordering::Relaxed))
+}
+
+pub fn set_time_format(fmt: TimeFormat) {
+    TIME_FORMAT.store(fmt as u8, Ordering::Relaxed);
+    save_config();
+}
+
+/// Loads persisted timezone, date format, and 12h/24h preferences from `/Data/System/clock.cfg`.
+pub fn load_config() {
+    if let Ok(bytes) = fs::read_file(CLOCK_CFG_PATH) {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    match k.trim() {
+                        "tz_offset_mins" => {
+                            if let Ok(mins) = v.trim().parse::<i16>() {
+                                set_timezone_offset_mins(mins);
+                            }
+                        }
+                        "date_format" => {
+                            if let Some(df) = DateFormat::from_str(v) {
+                                DATE_FORMAT.store(df as u8, Ordering::Relaxed);
+                            }
+                        }
+                        "time_format" => {
+                            if let Some(tf) = TimeFormat::from_str(v) {
+                                TIME_FORMAT.store(tf as u8, Ordering::Relaxed);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    serial_println!(
+        "[RTC] Config loaded: tz={}m fmt={} time={}",
+        timezone_offset_mins(),
+        date_format().slug(),
+        time_format().slug()
+    );
+}
+
+/// Saves current timezone, date format, and time format to `/Data/System/clock.cfg`.
+pub fn save_config() {
+    let body = format!(
+        "tz_offset_mins={}\ndate_format={}\ntime_format={}\n",
+        timezone_offset_mins(),
+        date_format().slug(),
+        time_format().slug()
+    );
+    let _ = fs::write_file(CLOCK_CFG_PATH, body.as_bytes());
+}
+
+/// Finds the preset index matching the active timezone offset (defaulting to 0 = Istanbul).
+#[allow(dead_code)]
+pub fn active_timezone_preset_idx() -> usize {
+    let cur = timezone_offset_mins();
+    TIMEZONE_PRESETS
+        .iter()
+        .position(|p| p.offset_mins == cur)
+        .unwrap_or(0)
+}
+
+/// Formats the calendar date according to the active [`DateFormat`].
+pub fn format_date(dt: RtcDateTime) -> String {
+    match date_format() {
+        DateFormat::DdMmYyyyDot => format!("{:02}.{:02}.{:04}", dt.day, dt.month, dt.year),
+        DateFormat::YyyyMmDdDash => format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day),
+        DateFormat::MmDdYyyySlash => format!("{:02}/{:02}/{:04}", dt.month, dt.day, dt.year),
+    }
+}
+
+/// Formats the wall-clock time according to the active [`TimeFormat`].
+pub fn format_time(dt: RtcDateTime) -> String {
+    match time_format() {
+        TimeFormat::Hour24 => format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second),
+        TimeFormat::Hour12 => {
+            let pm = dt.hour >= 12;
+            let h12 = match dt.hour % 12 {
+                0 => 12,
+                h => h,
+            };
+            format!(
+                "{:02}:{:02}:{:02} {}",
+                h12,
+                dt.minute,
+                dt.second,
+                if pm { "PM" } else { "AM" }
+            )
+        }
+    }
+}
+
+/// Formats the live Panel / Status Bar clock string respecting locale, date format, and 12h/24h mode.
+pub fn format_panel_clock(dt: RtcDateTime) -> String {
+    let wd = if i18n::is_english() {
+        weekday_short_en(dt.weekday)
+    } else {
+        weekday_short_tr(dt.weekday)
+    };
+    format!("{} {}  {}", wd, format_date(dt), format_time(dt))
+}
+
 /// Returns the current UTC Unix timestamp in seconds (zero I/O port accesses).
 #[inline]
 pub fn now_utc_epoch_secs() -> i64 {
@@ -194,12 +439,13 @@ pub fn now_local() -> RtcDateTime {
 }
 
 /// Returns the Turkish day-of-week name (`1=Pazartesi .. 7=Pazar`).
+#[allow(dead_code)]
 pub fn weekday_name_tr(weekday: u8) -> &'static str {
     match weekday {
         1 => "Pazartesi",
-        2 => "Sali",
-        3 => "Carsamba",
-        4 => "Persembe",
+        2 => "Salı",
+        3 => "Çarşamba",
+        4 => "Perşembe",
         5 => "Cuma",
         6 => "Cumartesi",
         7 => "Pazar",
@@ -207,16 +453,30 @@ pub fn weekday_name_tr(weekday: u8) -> &'static str {
     }
 }
 
-/// Returns the short 3-letter Turkish weekday (`Pzt`, `Sal`, `Car`, `Per`, `Cum`, `Cmt`, `Paz`).
+/// Returns the short 3-letter Turkish weekday (`Pzt`, `Sal`, `Çar`, `Per`, `Cum`, `Cmt`, `Paz`).
 pub fn weekday_short_tr(weekday: u8) -> &'static str {
     match weekday {
         1 => "Pzt",
         2 => "Sal",
-        3 => "Car",
+        3 => "Çar",
         4 => "Per",
         5 => "Cum",
         6 => "Cmt",
         7 => "Paz",
+        _ => "---",
+    }
+}
+
+/// Returns the short 3-letter English weekday (`Mon`..`Sun`).
+pub fn weekday_short_en(weekday: u8) -> &'static str {
+    match weekday {
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        6 => "Sat",
+        7 => "Sun",
         _ => "---",
     }
 }

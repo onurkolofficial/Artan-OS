@@ -14,7 +14,9 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::framebuffer::RgbColor;
 use crate::fs;
-use crate::ui::panel::{PanelMode, DESKTOP_CFG_PATH};
+use crate::ui::panel::{
+    DockAlignment, DockDisplayMode, DockWidthMode, PanelMode, DESKTOP_CFG_PATH,
+};
 
 /// Path to the active Artan UI theme descriptor under `/System/ui/Themes`.
 pub const ARTAN_THEME_CFG_PATH: &str = "/System/ui/Themes/artan-ui.cfg";
@@ -110,11 +112,11 @@ impl ThemeMode {
         }
     }
 
-    /// Human-readable Turkish label.
-    pub const fn label_tr(&self) -> &'static str {
+    /// Human-readable theme name.
+    pub const fn label(&self) -> &'static str {
         match self {
-            Self::Dark => "Koyu Tema",
-            Self::Light => "Aydinlik Tema",
+            Self::Dark => "Dark Theme",
+            Self::Light => "Light Theme",
         }
     }
 
@@ -141,6 +143,9 @@ pub fn current_theme_mode() -> ThemeMode {
 pub struct DesktopConfig {
     pub panel_mode: PanelMode,
     pub panel_floating: bool,
+    pub dock_mode: DockDisplayMode,
+    pub dock_width: DockWidthMode,
+    pub dock_align: DockAlignment,
     pub theme_mode: ThemeMode,
     /// `None` = procedural Artan UI backdrop, `Some(path)` = VFS wallpaper image path.
     pub wallpaper_path: Option<String>,
@@ -150,8 +155,11 @@ impl DesktopConfig {
     /// Loads persistent desktop settings from `/Data/System/desktop.cfg` (falling back to `artan-ui.cfg`).
     pub fn load() -> Self {
         let mut cfg = Self {
-            panel_mode: PanelMode::TopOnly,
+            panel_mode: PanelMode::TopAndBottom,
             panel_floating: true,
+            dock_mode: DockDisplayMode::IconOnly,
+            dock_width: DockWidthMode::FullWidth,
+            dock_align: DockAlignment::Center,
             theme_mode: ThemeMode::Dark,
             wallpaper_path: None,
         };
@@ -177,6 +185,18 @@ impl DesktopConfig {
                                 || f.eq_ignore_ascii_case("off")
                             {
                                 cfg.panel_floating = false;
+                            }
+                        } else if let Some(v) = t.strip_prefix("dock_mode=") {
+                            if let Some(dm) = DockDisplayMode::from_name(v) {
+                                cfg.dock_mode = dm;
+                            }
+                        } else if let Some(v) = t.strip_prefix("dock_width=") {
+                            if let Some(dw) = DockWidthMode::from_name(v) {
+                                cfg.dock_width = dw;
+                            }
+                        } else if let Some(v) = t.strip_prefix("dock_align=") {
+                            if let Some(da) = DockAlignment::from_name(v) {
+                                cfg.dock_align = da;
                             }
                         } else if let Some(v) = t.strip_prefix("theme_mode=") {
                             if let Some(tm) = ThemeMode::from_name(v) {
@@ -210,9 +230,12 @@ impl DesktopConfig {
         let wp_val = self.wallpaper_path.as_deref().unwrap_or("procedural");
 
         let desktop_payload = format!(
-            "panel_mode={}\npanel_floating={}\ntheme_mode={}\nwallpaper={}\n",
+            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ntheme_mode={}\nwallpaper={}\n",
             self.panel_mode.as_cfg_str(),
             self.panel_floating,
+            self.dock_mode.as_cfg_str(),
+            self.dock_width.as_cfg_str(),
+            self.dock_align.as_cfg_str(),
             self.theme_mode.as_cfg_str(),
             wp_val
         );
@@ -220,15 +243,21 @@ impl DesktopConfig {
 
         let theme_payload = match self.theme_mode {
             ThemeMode::Dark => format!(
-                "theme=Artan UI Dark\ntheme_mode=dark\naccent=#1F6FEB\nsurface=#141A26\ncanvas=#0A0E16\npanel_mode={}\npanel_floating={}\nwallpaper={}\n",
+                "theme=Artan UI Dark\ntheme_mode=dark\naccent=#1F6FEB\nsurface=#141A26\ncanvas=#0A0E16\npanel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\nwallpaper={}\n",
                 self.panel_mode.as_cfg_str(),
                 self.panel_floating,
+                self.dock_mode.as_cfg_str(),
+                self.dock_width.as_cfg_str(),
+                self.dock_align.as_cfg_str(),
                 wp_val
             ),
             ThemeMode::Light => format!(
-                "theme=Artan UI Light\ntheme_mode=light\naccent=#0969DA\nsurface=#F0F4FA\ncanvas=#FAFCFF\npanel_mode={}\npanel_floating={}\nwallpaper={}\n",
+                "theme=Artan UI Light\ntheme_mode=light\naccent=#0969DA\nsurface=#F0F4FA\ncanvas=#FAFCFF\npanel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\nwallpaper={}\n",
                 self.panel_mode.as_cfg_str(),
                 self.panel_floating,
+                self.dock_mode.as_cfg_str(),
+                self.dock_width.as_cfg_str(),
+                self.dock_align.as_cfg_str(),
                 wp_val
             ),
         };
@@ -252,7 +281,9 @@ pub struct ArtanTheme {
     pub border_inactive: RgbColor,
     pub title_inactive: RgbColor,
     pub title_inactive_text: RgbColor,
+    #[allow(dead_code)]
     pub control_btn_bg: RgbColor,
+    #[allow(dead_code)]
     pub control_btn_fg: RgbColor,
     pub text_primary: RgbColor,
     pub text_muted: RgbColor,
@@ -265,57 +296,57 @@ pub struct ArtanTheme {
 }
 
 impl ArtanTheme {
-    /// Constructs the signature **Artan UI Dark** smoked-glass palette.
+    /// Constructs the signature **Artan UI Dark** obsidian-indigo frosted-glass palette (`#38BDF8` accent).
     pub const fn dark_preset() -> Self {
         Self {
             mode: ThemeMode::Dark,
-            accent: RgbColor::new(31, 111, 235),
-            panel_tint: RgbColor::new(13, 18, 28),
-            surface: RgbColor::new(20, 26, 38),
-            surface_alt: RgbColor::new(36, 48, 68),
-            surface_recessed: RgbColor::new(16, 22, 32),
-            canvas: RgbColor::new(10, 14, 22),
-            border_active: RgbColor::new(88, 156, 255),
-            border_inactive: RgbColor::new(56, 68, 88),
-            title_inactive: RgbColor::new(28, 36, 50),
-            title_inactive_text: RgbColor::new(212, 222, 236),
-            control_btn_bg: RgbColor::new(48, 62, 84),
-            control_btn_fg: RgbColor::new(240, 246, 255),
-            text_primary: RgbColor::new(234, 240, 248),
-            text_muted: RgbColor::new(148, 162, 180),
-            ok_green: RgbColor::new(72, 204, 102),
-            dir_cyan: RgbColor::new(88, 178, 255),
-            warn_amber: RgbColor::new(238, 172, 56),
-            danger_red: RgbColor::new(198, 56, 70),
-            shadow_focused: 150,
-            shadow_unfocused: 95,
+            accent: RgbColor::new(56, 189, 248),
+            panel_tint: RgbColor::new(16, 20, 32),
+            surface: RgbColor::new(22, 27, 42),
+            surface_alt: RgbColor::new(34, 42, 62),
+            surface_recessed: RgbColor::new(15, 19, 30),
+            canvas: RgbColor::new(11, 14, 24),
+            border_active: RgbColor::new(56, 189, 248),
+            border_inactive: RgbColor::new(66, 78, 104),
+            title_inactive: RgbColor::new(18, 22, 35),
+            title_inactive_text: RgbColor::new(186, 198, 218),
+            control_btn_bg: RgbColor::new(40, 48, 70),
+            control_btn_fg: RgbColor::new(226, 234, 248),
+            text_primary: RgbColor::new(241, 245, 252),
+            text_muted: RgbColor::new(148, 163, 184),
+            ok_green: RgbColor::new(52, 211, 153),
+            dir_cyan: RgbColor::new(56, 189, 248),
+            warn_amber: RgbColor::new(251, 191, 36),
+            danger_red: RgbColor::new(239, 68, 68),
+            shadow_focused: 168,
+            shadow_unfocused: 108,
         }
     }
 
-    /// Constructs the **Artan UI Light** frosted milk-glass palette.
+    /// Constructs the **Artan UI Light** frosted silver-glass palette (`#2563EB` accent).
     pub const fn light_preset() -> Self {
         Self {
             mode: ThemeMode::Light,
-            accent: RgbColor::new(9, 105, 218),
-            panel_tint: RgbColor::new(234, 240, 249),
-            surface: RgbColor::new(240, 244, 250),
-            surface_alt: RgbColor::new(214, 224, 238),
-            surface_recessed: RgbColor::new(224, 232, 243),
+            accent: RgbColor::new(37, 99, 235),
+            panel_tint: RgbColor::new(224, 230, 240),
+            surface: RgbColor::new(241, 245, 251),
+            surface_alt: RgbColor::new(222, 229, 240),
+            surface_recessed: RgbColor::new(230, 236, 246),
             canvas: RgbColor::new(250, 252, 255),
-            border_active: RgbColor::new(28, 118, 232),
-            border_inactive: RgbColor::new(164, 178, 198),
-            title_inactive: RgbColor::new(210, 220, 234),
-            title_inactive_text: RgbColor::new(34, 46, 64),
-            control_btn_bg: RgbColor::new(190, 204, 222),
-            control_btn_fg: RgbColor::new(28, 38, 54),
-            text_primary: RgbColor::new(20, 28, 42),
-            text_muted: RgbColor::new(86, 100, 120),
-            ok_green: RgbColor::new(18, 130, 58),
-            dir_cyan: RgbColor::new(9, 105, 218),
-            warn_amber: RgbColor::new(176, 98, 6),
-            danger_red: RgbColor::new(204, 46, 62),
-            shadow_focused: 92,
-            shadow_unfocused: 56,
+            border_active: RgbColor::new(37, 99, 235),
+            border_inactive: RgbColor::new(178, 190, 208),
+            title_inactive: RgbColor::new(226, 232, 242),
+            title_inactive_text: RgbColor::new(51, 65, 85),
+            control_btn_bg: RgbColor::new(206, 216, 230),
+            control_btn_fg: RgbColor::new(30, 41, 59),
+            text_primary: RgbColor::new(15, 23, 42),
+            text_muted: RgbColor::new(100, 116, 139),
+            ok_green: RgbColor::new(16, 148, 92),
+            dir_cyan: RgbColor::new(37, 99, 235),
+            warn_amber: RgbColor::new(217, 119, 6),
+            danger_red: RgbColor::new(220, 38, 38),
+            shadow_focused: 96,
+            shadow_unfocused: 60,
         }
     }
 

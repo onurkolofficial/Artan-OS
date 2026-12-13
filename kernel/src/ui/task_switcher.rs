@@ -17,6 +17,7 @@ use crate::serial_println;
 use crate::ui::animation::{modulate_alpha, Easing, ScalarTween};
 use crate::ui::compositor::{Compositor, UI_CHAR_W};
 use crate::ui::effects::{self, GlassStyle};
+use crate::ui::icons;
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::WindowId;
 use crate::ui::panel::PanelWindowEntry;
@@ -342,7 +343,7 @@ impl TaskSwitcher {
                 .entries
                 .get(self.selected_idx)
                 .map(|e| e.title.as_str())
-                .unwrap_or("Pencere");
+                .unwrap_or("Window");
             let hdr = format!("Alt+Tab  //  {}", active_title);
             comp.draw_text_clipped(
                 panel.x + PANEL_PAD_X,
@@ -352,8 +353,8 @@ impl TaskSwitcher {
                 (panel.w - 250).max(120),
             );
 
-            let hint = "Alt birak: Sec | Esc: Iptal";
-            let hw = (hint.len() as i32) * UI_CHAR_W;
+            let hint = "Release Alt: Switch | Esc: Cancel";
+            let hw = Compositor::measure_text_px(hint);
             if panel.w >= 460 {
                 comp.draw_text_clipped(
                     panel.right() - hw - PANEL_PAD_X,
@@ -386,23 +387,22 @@ impl TaskSwitcher {
             );
 
             if is_sel && op >= 100 {
-                // Crisp 2px cobalt selection glow ring + top accent bar
-                comp.stroke_rect(c.x, c.y, c.w, c.h, theme.accent);
-                comp.stroke_rect(c.x + 1, c.y + 1, c.w - 2, c.h - 2, theme.border_active);
-                comp.fill_rounded_rect_alpha(
-                    c.x + 18,
-                    c.y + 2,
-                    c.w - 36,
-                    3,
-                    1,
-                    theme.accent,
-                    modulate_alpha(250, op),
+                // Crisp Artan 1.0 rounded cyan selection glow ring
+                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.accent, modulate_alpha(248, op));
+                comp.stroke_rounded_rect_alpha(
+                    c.x + 1,
+                    c.y + 1,
+                    c.w - 2,
+                    c.h - 2,
+                    9,
+                    theme.border_active,
+                    modulate_alpha(180, op),
                 );
             } else if op >= 110 {
-                comp.stroke_rect(c.x, c.y, c.w, c.h, theme.border_inactive);
+                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.border_inactive, modulate_alpha(150, op));
             }
 
-            // Card header: Status dot + Window Title
+            // Card header: AppIcon + Window Title
             let dot_col = if entry.is_focused {
                 theme.accent
             } else if entry.is_minimized {
@@ -410,18 +410,10 @@ impl TaskSwitcher {
             } else {
                 theme.ok_green
             };
-            comp.fill_rounded_rect_alpha(
-                c.x + 8,
-                c.y + 11,
-                7,
-                7,
-                3,
-                dot_col,
-                modulate_alpha(245, op),
-            );
+            icons::draw_app_icon(comp, theme, entry.icon, c.x + 8, c.y + 7, 16, op);
             if op >= 96 {
                 comp.draw_text_clipped(
-                    c.x + 20,
+                    c.x + 28,
                     c.y + 7,
                     &entry.title,
                     if is_sel {
@@ -429,7 +421,7 @@ impl TaskSwitcher {
                     } else {
                         theme.text_muted
                     },
-                    c.w - 28,
+                    c.w - 36,
                 );
             }
 
@@ -450,7 +442,7 @@ impl TaskSwitcher {
                 let ty = tbox.y + ((tbox.h - img.height as i32) / 2).max(1);
                 comp.blit_image(img, tx, ty, op);
             } else if op >= 96 {
-                let msg = "Onizleme yok";
+                let msg = "No preview";
                 let mw = (msg.len() as i32) * UI_CHAR_W;
                 comp.draw_text_clipped(
                     tbox.x + ((tbox.w - mw) / 2).max(6),
@@ -477,11 +469,11 @@ impl TaskSwitcher {
             // Card footer: State + lifecycle badge
             if op >= 96 {
                 let st = if entry.is_focused {
-                    "Odakli"
+                    "Focused"
                 } else if entry.is_minimized {
-                    "Simge"
+                    "Minimized"
                 } else {
-                    "Acik"
+                    "Open"
                 };
                 comp.draw_text_clipped(c.x + 10, tbox.bottom() + 4, st, theme.text_muted, 96);
                 let badge = entry.app_state.as_str();
@@ -493,7 +485,7 @@ impl TaskSwitcher {
         // 5. Switcher Footer Counter
         if op >= 96 {
             let counter = format!(
-                "{} / {} Pencere  |  Tab / Yon Tuslari ile Gezinin",
+                "{} / {} Windows  |  Use Tab / Arrow Keys to Navigate",
                 self.selected_idx + 1,
                 self.entries.len()
             );

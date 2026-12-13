@@ -1,43 +1,40 @@
-//! # Artan UI System Component Toolkit (`kernel/src/ui/kit/mod.rs`)
+//! # Artan UI Kernel Shell Component Toolkit (`kernel/src/ui/kit/mod.rs`)
 //!
-//! Provides reusable, theme-aware (`ArtanTheme` Dark & Light), zero-dependency
-//! graphical widgets and layout components for all Artan OS desktop applications:
-//!
-//! - **Layout & Surfaces ([`layout`]):** [`Layout`] (`LayoutDirection::Vertical` | `Horizontal`),
-//!   [`Card`], [`Label`], [`Divider`]
-//! - **Interactive Controls:**
-//!   - [`button::Button`] (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`)
-//!   - [`textbox::TextBox`] (editable single-line text field with caret, scroll & keyboard nav)
-//!   - [`checkbox::CheckBox`] & [`checkbox::ToggleSwitch`]
-//!   - [`selectbox::SelectBox`] (frosted-glass dropdown combo box with overlay z-layer)
-//!   - [`slider::Slider`] (continuous drag & keyboard range slider)
-//!   - [`progress::ProgressBar`] (determinate & animated indeterminate progress indicators)
-//!   - [`tabs::TabBar`] (segmented glass tab switcher)
-//!   - [`listview::ListView`] (scrollable multi-row list with interactive scrollbar)
+//! Reusable theme-aware (`ArtanTheme` Dark & Light) graphical controls backing
+//! the kernel's system overlays (`DialogManager`, `LockScreen`, `StartMenu`):
+//! - **Layout ([`layout`]):** [`Layout`], [`Label`]
+//! - **Interactive Controls:** [`button::Button`], [`textbox::TextBox`], [`listview::ListView`]
 
 pub mod button;
-pub mod checkbox;
 pub mod layout;
 pub mod listview;
-pub mod progress;
-pub mod selectbox;
-pub mod slider;
-pub mod tabs;
 pub mod textbox;
 
 pub use button::{Button, ButtonVariant};
-pub use checkbox::{CheckBox, ToggleSwitch};
-pub use layout::{Card, Divider, Label, Layout, LayoutDirection};
+pub use layout::{Label, Layout, LayoutDirection};
 pub use listview::{ListItem, ListView};
-pub use progress::{ProgressBar, ProgressTone};
-pub use selectbox::SelectBox;
-pub use slider::Slider;
-pub use tabs::TabBar;
 pub use textbox::TextBox;
 
+use alloc::string::String;
+
 use crate::framebuffer::RgbColor;
-use crate::ui::compositor::Compositor;
+use crate::sync::IrqSpinLock;
 use crate::ui::theme::{ArtanTheme, Rect};
+
+/// System-wide Artan UI UTF-8 text clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V`).
+static UI_CLIPBOARD: IrqSpinLock<String> = IrqSpinLock::new(String::new());
+
+/// Copies a UTF-8 text slice into the Artan UI system clipboard.
+pub fn clipboard_copy(text: &str) {
+    let mut cb = UI_CLIPBOARD.lock();
+    cb.clear();
+    cb.push_str(text);
+}
+
+/// Returns a copy of the current Artan UI system clipboard text.
+pub fn clipboard_paste() -> String {
+    UI_CLIPBOARD.lock().clone()
+}
 
 /// Stable per-window identifier for an Artan UI widget instance.
 pub type WidgetId = u16;
@@ -82,6 +79,7 @@ pub enum TextAlign {
 
 /// Standardized event emitted by Artan UI widgets back to their host [`crate::ui::lifecycle::DesktopApp`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum WidgetEvent {
     None,
     /// Visual state (hover/press/focus/scroll) changed without changing semantic value.
@@ -224,32 +222,4 @@ pub fn blend_rgb(a: RgbColor, b: RgbColor, t: u8) -> RgbColor {
         ((ag * inv + bg * tf + 127) / 255) as u8,
         ((ab * inv + bb * tf + 127) / 255) as u8,
     )
-}
-
-/// Draws a crisp pixel-stroked checkmark inside a `12x10` origin `(x, y)` (for `CheckBox`).
-pub fn draw_checkmark(comp: &mut Compositor, x: i32, y: i32, color: RgbColor) {
-    let pts: [(i32, i32); 10] = [
-        (1, 5),
-        (2, 6),
-        (3, 7),
-        (4, 8),
-        (5, 7),
-        (6, 6),
-        (7, 5),
-        (8, 4),
-        (9, 3),
-        (10, 2),
-    ];
-    for &(dx, dy) in &pts {
-        comp.fill_rect(x + dx, y + dy, 2, 2, color);
-    }
-}
-
-/// Draws a small upward or downward chevron (`v` / `^`) centered at `(cx, cy)` (for `SelectBox`).
-pub fn draw_chevron(comp: &mut Compositor, cx: i32, cy: i32, up: bool, color: RgbColor) {
-    for step in 0..4 {
-        let dy = if up { 2 - step } else { step - 1 };
-        comp.fill_rect(cx - 3 + step, cy + dy, 2, 1, color);
-        comp.fill_rect(cx + 3 - step, cy + dy, 2, 1, color);
-    }
 }

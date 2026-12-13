@@ -1,0 +1,10 @@
+id=artan.uikit
+name=Artan UI Showcase
+version=1.0.0
+category=Developer
+author=Artan OS Team
+description=Interactive Artan 1.0 Ring 3 UI component studio
+entry=uikit
+min_os_version=1.0
+icon=assets/icon.png
+permissions=none

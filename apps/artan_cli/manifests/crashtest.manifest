@@ -1,0 +1,9 @@
+id=artan.crashtest
+name=Crash Isolation Test
+version=1.0.0
+category=Diagnostic
+author=Artan OS Team
+description=Intentional Ring 3 fault generator (pf, div0, ud, panic)
+entry=crashtest
+min_os_version=1.0
+permissions=diagnostic

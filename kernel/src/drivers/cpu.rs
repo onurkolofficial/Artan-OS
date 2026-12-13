@@ -1,0 +1,266 @@
+//! # Processor (CPU), CPUID & ACPI MADT SMP Topology Driver (`kernel/src/drivers/cpu.rs`)
+//!
+//! Phase 13H CPU subsystem providing:
+//! - Safe `x86_64` `CPUID` vendor, 48-byte brand string, and feature bit inspection
+//!   (SSE, SSE2, SSE4.2, AVX, APIC, x2APIC, NX, RDRAND, Hypervisor),
+//! - `IA32_APIC_BASE` MSR (`0x1B`) physical Local APIC base reporting,
+//! - Live **ACPI RSDP -> RSDT/XSDT -> MADT (`"APIC"`)** parsing using `BootInfo::rsdp_addr`
+//!   to enumerate every physical/virtual SMP CPU core and its Local APIC ID!
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::arch::asm;
+use core::ptr;
+
+use artan_shared::HHDM_OFFSET;
+
+use crate::memory::vmm;
+use crate::serial_println;
+use crate::sync::IrqSpinLock;
+
+#[derive(Debug, Clone)]
+pub struct CpuInfo {
+    pub vendor: String,
+    pub brand: String,
+    pub logical_cores: usize,
+    pub apic_ids: Vec<u8>,
+    pub lapic_base_phys: u64,
+    pub has_sse2: bool,
+    pub has_sse42: bool,
+    pub has_avx: bool,
+    pub has_apic: bool,
+    pub has_x2apic: bool,
+    pub has_rdrand: bool,
+    pub has_hypervisor: bool,
+}
+
+static CPU_INFO: IrqSpinLock<Option<CpuInfo>> = IrqSpinLock::new(None);
+
+/// Executes `CPUID` with `(leaf, subleaf)` while preserving LLVM-reserved `rbx`.
+#[inline]
+fn cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
+    let eax: u32;
+    let ebx: u32;
+    let ecx: u32;
+    let edx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "mov {ebx_out:e}, ebx",
+            "pop rbx",
+            inout("eax") leaf => eax,
+            ebx_out = out(reg) ebx,
+            inout("ecx") subleaf => ecx,
+            out("edx") edx,
+            options(nomem, preserves_flags)
+        );
+    }
+    (eax, ebx, ecx, edx)
+}
+
+#[inline]
+fn read_msr(msr: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+fn read_vendor() -> String {
+    let (_, b, c, d) = cpuid(0, 0);
+    let mut bytes = [0u8; 12];
+    bytes[0..4].copy_from_slice(&b.to_le_bytes());
+    bytes[4..8].copy_from_slice(&d.to_le_bytes());
+    bytes[8..12].copy_from_slice(&c.to_le_bytes());
+    String::from(core::str::from_utf8(&bytes).unwrap_or("UnknownCPU").trim())
+}
+
+fn read_brand() -> String {
+    let (max_ext, _, _, _) = cpuid(0x8000_0000, 0);
+    if max_ext < 0x8000_0004 {
+        return String::from("x86_64 Processor");
+    }
+    let mut bytes = [0u8; 48];
+    for (i, leaf) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004].iter().enumerate() {
+        let (a, b, c, d) = cpuid(*leaf, 0);
+        let off = i * 16;
+        bytes[off..off + 4].copy_from_slice(&a.to_le_bytes());
+        bytes[off + 4..off + 8].copy_from_slice(&b.to_le_bytes());
+        bytes[off + 8..off + 12].copy_from_slice(&c.to_le_bytes());
+        bytes[off + 12..off + 16].copy_from_slice(&d.to_le_bytes());
+    }
+    let nul = bytes.iter().position(|&b| b == 0).unwrap_or(48);
+    String::from(core::str::from_utf8(&bytes[..nul]).unwrap_or("x86_64 CPU").trim())
+}
+
+/// Parses ACPI `RSDP -> XSDT/RSDT -> MADT ("APIC")` to enumerate active SMP Local APIC IDs.
+fn discover_acpi_madt_cores(rsdp_phys: u64) -> (Vec<u8>, Option<u64>) {
+    let mut apic_ids = Vec::new();
+    if rsdp_phys == 0 || vmm::ensure_mmio_mapped(rsdp_phys, 4096).is_err() {
+        return (apic_ids, None);
+    }
+
+    let rsdp = (HHDM_OFFSET + rsdp_phys) as *const u8;
+    let sig = unsafe { core::slice::from_raw_parts(rsdp, 8) };
+    if sig != b"RSD PTR " {
+        return (apic_ids, None);
+    }
+
+    let rev = unsafe { ptr::read_unaligned(rsdp.add(15)) };
+    let (is_xsdt, sdt_phys) = if rev >= 2 {
+        let xsdt = unsafe { ptr::read_unaligned(rsdp.add(24) as *const u64) };
+        if xsdt != 0 {
+            (true, xsdt)
+        } else {
+            (false, unsafe { ptr::read_unaligned(rsdp.add(16) as *const u32) as u64 })
+        }
+    } else {
+        (false, unsafe { ptr::read_unaligned(rsdp.add(16) as *const u32) as u64 })
+    };
+
+    if sdt_phys == 0 || vmm::ensure_mmio_mapped(sdt_phys, 8192).is_err() {
+        return (apic_ids, None);
+    }
+
+    let sdt = (HHDM_OFFSET + sdt_phys) as *const u8;
+    let sdt_len = unsafe { ptr::read_unaligned(sdt.add(4) as *const u32) as usize };
+    if sdt_len < 36 || sdt_len > 65536 {
+        return (apic_ids, None);
+    }
+    let entry_size = if is_xsdt { 8usize } else { 4usize };
+    let count = (sdt_len - 36) / entry_size;
+
+    let mut madt_phys: u64 = 0;
+    for i in 0..count {
+        let ptr_addr = if is_xsdt {
+            unsafe { ptr::read_unaligned(sdt.add(36 + i * 8) as *const u64) }
+        } else {
+            unsafe { ptr::read_unaligned(sdt.add(36 + i * 4) as *const u32) as u64 }
+        };
+        if ptr_addr == 0 || vmm::ensure_mmio_mapped(ptr_addr, 4096).is_err() {
+            continue;
+        }
+        let tbl = (HHDM_OFFSET + ptr_addr) as *const u8;
+        let tsig = unsafe { core::slice::from_raw_parts(tbl, 4) };
+        if tsig == b"APIC" {
+            madt_phys = ptr_addr;
+            break;
+        }
+    }
+
+    if madt_phys == 0 || vmm::ensure_mmio_mapped(madt_phys, 8192).is_err() {
+        return (apic_ids, None);
+    }
+
+    let madt = (HHDM_OFFSET + madt_phys) as *const u8;
+    let madt_len = unsafe { ptr::read_unaligned(madt.add(4) as *const u32) as usize };
+    if madt_len < 44 || madt_len > 16384 {
+        return (apic_ids, None);
+    }
+    let lapic32 = unsafe { ptr::read_unaligned(madt.add(36) as *const u32) as u64 };
+    let madt_lapic_base = Some(lapic32);
+
+    let mut off = 44usize;
+    while off + 2 <= madt_len {
+        let entry_type = unsafe { ptr::read_unaligned(madt.add(off)) };
+        let rec_len = unsafe { ptr::read_unaligned(madt.add(off + 1)) as usize };
+        if rec_len < 2 || off + rec_len > madt_len {
+            break;
+        }
+        // Entry Type 0: Processor Local APIC (size 8 bytes)
+        if entry_type == 0 && rec_len >= 8 {
+            let apic_id = unsafe { ptr::read_unaligned(madt.add(off + 3)) };
+            let flags = unsafe { ptr::read_unaligned(madt.add(off + 4) as *const u32) };
+            // Bit 0: Processor Enabled, Bit 1: Online Capable
+            if (flags & 0x03) != 0 {
+                apic_ids.push(apic_id);
+            }
+        }
+        off += rec_len;
+    }
+
+    (apic_ids, madt_lapic_base)
+}
+
+/// Initializes CPU identification, feature flags, APIC MSR, and ACPI MADT SMP core discovery.
+pub fn init(rsdp_addr: u64) {
+    let vendor = read_vendor();
+    let brand = read_brand();
+    let (_, _, ecx1, edx1) = cpuid(1, 0);
+
+    let has_sse2 = (edx1 & (1 << 26)) != 0;
+    let has_apic = (edx1 & (1 << 9)) != 0;
+    let has_sse42 = (ecx1 & (1 << 20)) != 0;
+    let has_x2apic = (ecx1 & (1 << 21)) != 0;
+    let has_avx = (ecx1 & (1 << 28)) != 0;
+    let has_rdrand = (ecx1 & (1 << 30)) != 0;
+    let has_hypervisor = (ecx1 & (1 << 31)) != 0;
+
+    let msr_lapic = if has_apic {
+        read_msr(0x1B) & 0xFFFF_F000
+    } else {
+        0xFEE0_0000
+    };
+
+    let (mut apic_ids, madt_base) = discover_acpi_madt_cores(rsdp_addr);
+    if apic_ids.is_empty() {
+        apic_ids.push(0);
+    }
+    let lapic_base_phys = madt_base.unwrap_or(msr_lapic);
+    let logical_cores = apic_ids.len();
+
+    serial_println!(
+        "[CPU] '{}' ({}) | cores={} (APIC IDs={:?}) | LAPIC=0x{:x} | SSE2={} SSE4.2={} AVX={} x2APIC={}",
+        brand,
+        vendor,
+        logical_cores,
+        apic_ids,
+        lapic_base_phys,
+        has_sse2,
+        has_sse42,
+        has_avx,
+        has_x2apic
+    );
+
+    *CPU_INFO.lock() = Some(CpuInfo {
+        vendor,
+        brand,
+        logical_cores,
+        apic_ids,
+        lapic_base_phys,
+        has_sse2,
+        has_sse42,
+        has_avx,
+        has_apic,
+        has_x2apic,
+        has_rdrand,
+        has_hypervisor,
+    });
+}
+
+/// Returns the cached CPU topology & feature snapshot.
+pub fn info() -> CpuInfo {
+    CPU_INFO.lock().clone().unwrap_or(CpuInfo {
+        vendor: String::from("Unknown"),
+        brand: String::from("x86_64 Processor"),
+        logical_cores: 1,
+        apic_ids: alloc::vec![0],
+        lapic_base_phys: 0xFEE0_0000,
+        has_sse2: true,
+        has_sse42: false,
+        has_avx: false,
+        has_apic: true,
+        has_x2apic: false,
+        has_rdrand: false,
+        has_hypervisor: false,
+    })
+}

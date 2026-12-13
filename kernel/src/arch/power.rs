@@ -13,7 +13,11 @@ pub fn shutdown() -> ! {
     serial_println!("[POWER] Flushing VFS cache before system shutdown...");
     let _ = fs::sync();
     serial_println!("[POWER] Initiating hardware ACPI power-off.");
+    shutdown_immediate();
+}
 
+/// Immediately powers off the machine without touching VFS/locks (safe for Kernel Recovery Screen).
+pub fn shutdown_immediate() -> ! {
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
 
@@ -43,7 +47,11 @@ pub fn reboot() -> ! {
     serial_println!("[POWER] Flushing VFS cache before system reboot...");
     let _ = fs::sync();
     serial_println!("[POWER] Initiating hardware system reset...");
+    reboot_immediate();
+}
 
+/// Immediately resets the CPU / chipset without acquiring VFS locks (safe for Kernel Recovery Screen).
+pub fn reboot_immediate() -> ! {
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
 

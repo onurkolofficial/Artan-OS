@@ -5,8 +5,9 @@
 //! scheduling (`40 ms` quantum), sleep timers, foreground `PID` wait helpers,
 //! and zero-leak zombie process reclamation.
 
+pub mod artapp;
+pub mod autostart;
 pub mod elf_loader;
-pub mod user;
 
 use alloc::format;
 use alloc::string::String;
@@ -25,14 +26,23 @@ use crate::memory::{pmm, vmm};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
-/// Stack size allocated on the kernel heap for each spawned task (`16 KiB`).
-const TASK_KERNEL_STACK_SIZE: usize = 16 * 1024;
+/// Stack size allocated on the kernel heap for each spawned task (`64 KiB` — ample for deep VFS/PNG/TTF syscalls).
+const TASK_KERNEL_STACK_SIZE: usize = 64 * 1024;
 
 /// Preemptive Round-Robin time slice in PIT ticks (`4` ticks = `40 ms` at `100 Hz`).
 const TIME_SLICE_TICKS: u64 = 4;
 
 /// Default `RFLAGS` for newly spawned tasks (`IF = 1` bit 9, reserved bit 1 = `1`).
 const INITIAL_RFLAGS: u64 = 0x0202;
+
+/// Virtual base address of each Ring 3 process's dynamic heap (`SYS_BRK`, 512 MiB mark).
+const USER_HEAP_BASE: u64 = 0x0000_0000_2000_0000;
+/// Maximum virtual end of a single Ring 3 process's dynamic heap (`64 MiB` cap).
+const USER_HEAP_LIMIT: u64 = USER_HEAP_BASE + 64 * 1024 * 1024;
+/// Virtual base address for Ring 3 shared-memory mappings (`SYS_SHM_MAP`, 1 GiB mark).
+const USER_SHM_BASE: u64 = 0x0000_0000_4000_0000;
+/// Maximum virtual limit for Ring 3 shared-memory mappings.
+const USER_SHM_LIMIT: u64 = 0x0000_0000_8000_0000;
 
 /// Lifecycle state of a scheduled kernel thread or Ring 3 user process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,12 +76,18 @@ pub struct SchedulerStats {
 struct Task {
     pid: u64,
     name: String,
+    exec_path: String,
+    cmdline_args: String,
     ring: u8,
     state: TaskState,
     saved_rsp: u64,
     kernel_stack_top: u64,
     /// Physical `PML4` root (`CR3`) for this task's virtual address space.
     cr3: u64,
+    /// Current dynamic heap break (`SYS_BRK`) for Ring 3 processes.
+    heap_brk: u64,
+    /// Next free virtual address for Ring 3 shared-memory mappings (`SYS_SHM_MAP`).
+    next_shm_virt: u64,
     /// Owned heap buffer backing this task's kernel stack (`None` for boot PID 0).
     _kernel_stack: Option<Vec<u8>>,
     /// All physical frames exclusively owned by this process (user code/data/stack + user page tables).
@@ -151,7 +167,7 @@ static CURRENT_PID: AtomicU64 = AtomicU64::new(0);
 static BG_HEARTBEATS: AtomicU64 = AtomicU64::new(0);
 
 /// Initializes the scheduler with `PID 0` (`kernel-shell`), `PID 1` (`bg-heartbeat`),
-/// and boots `/Artan/Apps/hello.elf` from VFS if present (falling back to embedded Ring 3 demo).
+/// scans installed `.artapp` packages, and boots `/Artan/Apps/hello.artapp` from VFS.
 pub fn init() {
     let kern_cr3 = vmm::kernel_pml4_phys();
     {
@@ -159,11 +175,15 @@ pub fn init() {
         sched.tasks.push(Task {
             pid: 0,
             name: String::from("kernel-shell"),
+            exec_path: String::new(),
+            cmdline_args: String::new(),
             ring: 0,
             state: TaskState::Running,
             saved_rsp: 0,
             kernel_stack_top: 0,
             cr3: kern_cr3,
+            heap_brk: 0,
+            next_shm_virt: 0,
             _kernel_stack: None,
             owned_frames: Vec::new(),
             cpu_ticks: 0,
@@ -176,19 +196,24 @@ pub fn init() {
     let bg_pid = spawn_kernel_thread("bg-heartbeat", background_heartbeat_worker);
     serial_println!("[TASK] Spawned Ring 0 worker 'bg-heartbeat' (PID={}).", bg_pid);
 
-    // Boot-time Ring 3 ELF64 verification: launch `/Artan/Apps/hello.elf` directly from SATA disk!
-    match elf_loader::spawn_elf_from_vfs("/Artan/Apps/hello.elf", "ArtanOS") {
+    // Discover installed `.artapp` application packages across `/Artan/Apps` and `/System/Apps`.
+    let artapp_count = artapp::scan_installed_apps();
+    serial_println!("[TASK] Indexed {} installed .artapp package(s).", artapp_count);
+
+    // Boot-time Ring 3 `.artapp` verification: launch `/Artan/Apps/hello.artapp` directly from SATA disk!
+    match artapp::spawn_artapp_from_vfs("/Artan/Apps/hello.artapp", "ArtanOS") {
         Ok((pid, entry)) => {
             serial_println!(
-                "[TASK] Loaded Ring 3 ELF64 '/Artan/Apps/hello.elf' (PID={}, entry=0x{:x}).",
+                "[TASK] Loaded Ring 3 package '/Artan/Apps/hello.artapp' (PID={}, entry=0x{:x}).",
                 pid,
                 entry
             );
         }
-        Err(_) => {
-            if let Ok(pid) = user::spawn_demo_user_process("user-boot-check") {
-                serial_println!("[TASK] Spawned fallback Ring 3 check (PID={}).", pid);
-            }
+        Err(err) => {
+            serial_println!(
+                "[TASK] Note: boot verification package '/Artan/Apps/hello.artapp' not launched ({}).",
+                err
+            );
         }
     }
 }
@@ -253,11 +278,15 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
     sched.tasks.push(Task {
         pid,
         name: String::from(name),
+        exec_path: String::new(),
+        cmdline_args: String::new(),
         ring: 0,
         state: TaskState::Ready,
         saved_rsp: frame_addr,
         kernel_stack_top: aligned_top,
         cr3: vmm::kernel_pml4_phys(),
+        heap_brk: 0,
+        next_shm_virt: 0,
         _kernel_stack: Some(stack),
         owned_frames: Vec::new(),
         cpu_ticks: 0,
@@ -266,8 +295,35 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
 }
 
 /// Registers a Ring 3 user process with its private `user_cr3`, `(arg_ptr, arg_len)` in `(rdi, rsi)`, and `owned_frames`.
+#[allow(dead_code)]
 pub fn register_user_process(
     name: &str,
+    user_entry: u64,
+    user_rsp: u64,
+    arg_ptr: u64,
+    arg_len: u64,
+    user_cr3: u64,
+    owned_frames: Vec<u64>,
+) -> u64 {
+    register_user_process_with_exec(
+        name,
+        "",
+        "",
+        user_entry,
+        user_rsp,
+        arg_ptr,
+        arg_len,
+        user_cr3,
+        owned_frames,
+    )
+}
+
+/// Registers a Ring 3 user process with explicit `exec_path` and `cmdline_args` metadata for crash recovery/restart.
+#[allow(clippy::too_many_arguments)]
+pub fn register_user_process_with_exec(
+    name: &str,
+    exec_path: &str,
+    cmdline_args: &str,
     user_entry: u64,
     user_rsp: u64,
     arg_ptr: u64,
@@ -309,11 +365,15 @@ pub fn register_user_process(
     sched.tasks.push(Task {
         pid,
         name: String::from(name),
+        exec_path: String::from(exec_path),
+        cmdline_args: String::from(cmdline_args),
         ring: 3,
         state: TaskState::Ready,
         saved_rsp: frame_addr,
         kernel_stack_top,
         cr3: user_cr3,
+        heap_brk: USER_HEAP_BASE,
+        next_shm_virt: USER_SHM_BASE,
         _kernel_stack: Some(kernel_stack),
         owned_frames,
         cpu_ticks: 0,
@@ -432,20 +492,165 @@ pub fn exit_current_task_from_frame(
     frame: *mut InterruptFrame,
     exit_code: i32,
 ) -> *mut InterruptFrame {
-    let mut sched = SCHEDULER.lock();
-    if sched.initialized && sched.current_idx != 0 {
-        let cur = sched.current_idx;
-        let pid = sched.tasks[cur].pid;
-        let ring = sched.tasks[cur].ring;
-        sched.tasks[cur].state = TaskState::Exited(exit_code);
-        serial_println!(
-            "[TASK] Task PID={} (Ring {}) exited with status {}.",
-            pid,
-            ring,
-            exit_code
-        );
+    let mut exited_pid = 0u64;
+    let next_frame = {
+        let mut sched = SCHEDULER.lock();
+        if sched.initialized && sched.current_idx != 0 {
+            let cur = sched.current_idx;
+            let pid = sched.tasks[cur].pid;
+            let ring = sched.tasks[cur].ring;
+            exited_pid = pid;
+            sched.tasks[cur].state = TaskState::Exited(exit_code);
+            serial_println!(
+                "[TASK] Task PID={} (Ring {}) exited with status {}.",
+                pid,
+                ring,
+                exit_code
+            );
+        }
+        sched.switch_next(frame)
+    };
+    if exited_pid != 0 {
+        crate::crash::unregister_pid(exited_pid);
+        crate::ui::ipc::on_pid_exit(exited_pid);
+        crate::memory::shm::cleanup_for_pid(exited_pid);
     }
-    sched.switch_next(frame)
+    next_frame
+}
+
+/// Adjusts or queries the calling Ring 3 process's dynamic heap break (`SYS_BRK`).
+pub fn current_task_brk(requested: u64) -> Result<u64, &'static str> {
+    let mut sched = SCHEDULER.lock();
+    let cur_idx = sched.current_idx;
+    let task = sched
+        .tasks
+        .get_mut(cur_idx)
+        .ok_or("BRK: No current task")?;
+    if task.ring != 3 {
+        return Err("BRK: Kernel task cannot invoke SYS_BRK");
+    }
+
+    if requested == 0 || requested <= task.heap_brk {
+        return Ok(task.heap_brk);
+    }
+    if requested > USER_HEAP_LIMIT {
+        return Err("BRK: Exceeds per-process heap limit");
+    }
+
+    let page_sz = vmm::PAGE_SIZE;
+    let old_mapped_end = (task.heap_brk + page_sz - 1) & !(page_sz - 1);
+    let new_mapped_end = (requested + page_sz - 1) & !(page_sz - 1);
+    let flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
+
+    let mut vpage = old_mapped_end;
+    while vpage < new_mapped_end {
+        let phys = pmm::alloc_frame_zeroed().ok_or("BRK: Out of physical frames")?;
+        task.owned_frames.push(phys);
+        vmm::map_user_page_in(task.cr3, vpage, phys, flags, &mut task.owned_frames)?;
+        vpage += page_sz;
+    }
+
+    task.heap_brk = requested;
+    Ok(task.heap_brk)
+}
+
+/// Maps shared-memory region `shm_id` into the calling Ring 3 process's virtual address space (`SYS_SHM_MAP`).
+pub fn current_task_map_shm(shm_id: u64) -> Result<u64, &'static str> {
+    let pid = current_pid();
+    let (frames, existing) = crate::memory::shm::begin_map(pid, shm_id)?;
+    if let Some(vaddr) = existing {
+        return Ok(vaddr);
+    }
+
+    let page_sz = vmm::PAGE_SIZE;
+    let span_bytes = (frames.len() as u64) * page_sz;
+    let base_vaddr = {
+        let mut sched = SCHEDULER.lock();
+        let cur_idx = sched.current_idx;
+        let task = sched
+            .tasks
+            .get_mut(cur_idx)
+            .ok_or("SHM: No active task")?;
+        if task.ring != 3 {
+            return Err("SHM: Only Ring 3 tasks may map SHM");
+        }
+        let base = task.next_shm_virt;
+        let next = base.saturating_add(span_bytes).saturating_add(page_sz); // 1-page guard gap
+        if next > USER_SHM_LIMIT {
+            return Err("SHM: User SHM virtual address space exhausted");
+        }
+        let flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
+        for (idx, &phys) in frames.iter().enumerate() {
+            let vpage = base + (idx as u64) * page_sz;
+            // Note: `owned_frames` records ONLY new page-table frames, NOT `phys` (owned by `SHM_TABLE`).
+            vmm::map_user_page_in(task.cr3, vpage, phys, flags, &mut task.owned_frames)?;
+        }
+        task.next_shm_virt = next;
+        base
+    };
+
+    crate::memory::shm::finish_map(pid, shm_id, base_vaddr);
+    Ok(base_vaddr)
+}
+
+/// Unmaps and releases the calling Ring 3 process's handle on `shm_id` (`SYS_SHM_UNMAP`).
+pub fn current_task_unmap_shm(shm_id: u64) -> Result<(), &'static str> {
+    let pid = current_pid();
+    let (mapped_vaddr, pages) = crate::memory::shm::release_by_owner(pid, shm_id)?;
+    if let Some(base) = mapped_vaddr {
+        let cr3 = {
+            let sched = SCHEDULER.lock();
+            sched.tasks.get(sched.current_idx).map(|t| t.cr3).unwrap_or(0)
+        };
+        if cr3 != 0 {
+            let page_sz = vmm::PAGE_SIZE;
+            for idx in 0..pages {
+                let _ = vmm::unmap_user_page_in(cr3, base + (idx as u64) * page_sz);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns `(pid, name, exec_path, cmdline_args)` for the currently executing task.
+pub fn current_task_meta() -> (u64, String, String, String) {
+    let sched = SCHEDULER.lock();
+    if let Some(t) = sched.tasks.get(sched.current_idx) {
+        (
+            t.pid,
+            t.name.clone(),
+            t.exec_path.clone(),
+            t.cmdline_args.clone(),
+        )
+    } else {
+        (0, String::from("unknown"), String::new(), String::new())
+    }
+}
+
+/// Force-terminates a non-kernel Ring 3 task by `pid` (used by ANR Watchdog / Task Manager / `kill`).
+#[allow(dead_code)]
+pub fn kill_pid(pid: u64) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let mut killed = false;
+    {
+        let mut sched = SCHEDULER.lock();
+        for task in sched.tasks.iter_mut() {
+            if task.pid == pid && task.ring == 3 && !matches!(task.state, TaskState::Exited(_)) {
+                task.state = TaskState::Exited(-9);
+                killed = true;
+                break;
+            }
+        }
+    }
+    if killed {
+        crate::crash::unregister_pid(pid);
+        crate::ui::ipc::on_pid_exit(pid);
+        crate::memory::shm::cleanup_for_pid(pid);
+        serial_println!("[TASK] Force-terminated Ring 3 PID={}.", pid);
+    }
+    killed
 }
 
 pub fn kill_faulting_user_task(
@@ -454,9 +659,10 @@ pub fn kill_faulting_user_task(
     cr2: u64,
 ) -> *mut InterruptFrame {
     let f = unsafe { &*frame };
-    let pid = current_pid();
+    let (pid, app_name, exec_path, cmdline_args) = current_task_meta();
     serial_println!(
-        "[SECURITY] Ring 3 fault in PID={}: {} (err=0x{:x}, RIP=0x{:x}, CR2=0x{:x}) -> task terminated, kernel safe.",
+        "[SECURITY] Ring 3 fault in '{}' (PID={}): {} (err=0x{:x}, RIP=0x{:x}, CR2=0x{:x}) -> task terminated, kernel safe.",
+        app_name,
         pid,
         exc_name,
         f.error_code,
@@ -464,9 +670,18 @@ pub fn kill_faulting_user_task(
         cr2
     );
     enqueue_console_output(&format!(
-        "[SECURITY] Killed Ring 3 PID={} ({} @ 0x{:X}) - OS safe!\n",
-        pid, exc_name, f.rip
+        "[SECURITY] Killed '{}' (PID={}, {} @ 0x{:X}) - OS safe!\n",
+        app_name, pid, exc_name, f.rip
     ));
+    crate::crash::record_user_exception(
+        pid,
+        app_name,
+        exec_path,
+        cmdline_args,
+        exc_name,
+        f,
+        cr2,
+    );
     exit_current_task_from_frame(frame, -1)
 }
 

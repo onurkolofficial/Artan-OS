@@ -14,8 +14,9 @@
 use crate::framebuffer::RgbColor;
 use crate::serial_println;
 use crate::ui::animation::{modulate_alpha, Easing, ScalarTween};
-use crate::ui::compositor::{Compositor, UI_CHAR_W};
+use crate::ui::compositor::Compositor;
 use crate::ui::effects::{self, GlassStyle};
+use crate::ui::icons;
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::WindowId;
 use crate::ui::panel::{PanelMode, PanelWindowEntry};
@@ -404,7 +405,7 @@ impl DockPreview {
         let bar_x = (pill_center - 18).clamp(card.x + 12, card.right() - 48);
         comp.fill_rounded_rect_alpha(bar_x, bar_y, 36, 2, 1, theme.accent, modulate_alpha(240, op));
 
-        // Header: Status indicator dot + Window title + Close (`x`) button
+        // Header: AppIcon + Window title + Close (`x`) button
         let dot_col = if entry.is_focused {
             theme.accent
         } else if entry.is_minimized {
@@ -412,15 +413,7 @@ impl DockPreview {
         } else {
             theme.ok_green
         };
-        comp.fill_rounded_rect_alpha(
-            card.x + 10,
-            card.y + 12,
-            8,
-            8,
-            4,
-            dot_col,
-            modulate_alpha(245, op),
-        );
+        icons::draw_app_icon(comp, theme, entry.icon, card.x + 8, card.y + 7, 16, op);
 
         let cbtn = Self::close_btn_rect(card);
         let cbtn_bg = if self.hover_close {
@@ -440,11 +433,11 @@ impl DockPreview {
 
         if op >= 96 {
             comp.draw_text_clipped(
-                card.x + 24,
+                card.x + 28,
                 card.y + 8,
                 &entry.title,
                 theme.text_primary,
-                (cbtn.x - (card.x + 28)).max(24),
+                (cbtn.x - (card.x + 32)).max(24),
             );
             comp.draw_glyph_8x16(
                 cbtn.x + 6,
@@ -475,8 +468,8 @@ impl DockPreview {
             let ty = tbox.y + ((tbox.h - img.height as i32) / 2).max(2);
             comp.blit_image(img, tx, ty, op);
         } else if op >= 96 {
-            let msg = "Onizleme hazirlaniyor...";
-            let mw = (msg.len() as i32) * UI_CHAR_W;
+            let msg = "Preparing preview...";
+            let mw = Compositor::measure_text_px(msg);
             comp.draw_text_clipped(
                 tbox.x + ((tbox.w - mw) / 2).max(6),
                 tbox.y + (tbox.h - 16) / 2,
@@ -486,27 +479,29 @@ impl DockPreview {
             );
         }
         if op >= 110 {
-            comp.stroke_rect(
+            comp.stroke_rounded_rect_alpha(
                 tbox.x,
                 tbox.y,
                 tbox.w,
                 tbox.h,
+                6,
                 if self.hover_thumb {
                     theme.border_active
                 } else {
                     theme.border_inactive
                 },
+                modulate_alpha(210, op),
             );
         }
 
         // Footer state strip
         if op >= 96 {
             let state_txt = if entry.is_focused {
-                "Odakli Pencere"
+                "Focused Window"
             } else if entry.is_minimized {
-                "Simge Durumunda"
+                "Minimized"
             } else {
-                "Acik (Arka Plan)"
+                "Open (Background)"
             };
             comp.draw_text_clipped(
                 card.x + 10,
@@ -517,7 +512,7 @@ impl DockPreview {
             );
 
             let badge = entry.app_state.as_str();
-            let bw = (badge.len() as i32) * UI_CHAR_W;
+            let bw = Compositor::measure_text_px(badge);
             comp.draw_text_clipped(
                 card.right() - bw - 10,
                 tbox.bottom() + 4,

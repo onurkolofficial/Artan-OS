@@ -16,7 +16,7 @@ use crate::memory::{
     pmm,
     vmm::{self, PAGE_NO_EXECUTE, PAGE_PRESENT, PAGE_SIZE, PAGE_USER, PAGE_WRITABLE},
 };
-use crate::task::register_user_process;
+use crate::task::register_user_process_with_exec;
 
 /// Expected ELF64 magic header (`\x7fELF`).
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
@@ -38,8 +38,8 @@ const MAX_USER_SEG_VIRT: u64 = 0x0000_7FFF_0000_0000;
 /// Top virtual address of each Ring 3 process's dedicated user stack.
 const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_0000;
 
-/// Number of 4 KiB pages allocated for each Ring 3 ELF process stack (`32 KiB`).
-const USER_STACK_PAGES: u64 = 8;
+/// Number of 4 KiB pages allocated for each Ring 3 ELF process stack (`64 KiB`).
+const USER_STACK_PAGES: u64 = 16;
 
 /// Maximum command-line argument string bytes copied onto the new process stack.
 const MAX_CMDLINE_LEN: usize = 256;
@@ -99,6 +99,22 @@ pub fn spawn_elf_from_vfs(
 /// Parses an ELF64 image buffer, builds an isolated Ring 3 address space, and registers the process.
 pub fn spawn_elf_from_bytes(
     proc_name: &str,
+    elf_bytes: &[u8],
+    cmdline_args: &str,
+) -> Result<(u64, u64), &'static str> {
+    let short_name = proc_name.rsplit('/').next().unwrap_or(proc_name);
+    let exec_path = if proc_name.starts_with('/') {
+        proc_name
+    } else {
+        ""
+    };
+    spawn_elf_from_bytes_with_exec(short_name, exec_path, elf_bytes, cmdline_args)
+}
+
+/// Parses an ELF64 image buffer with explicit `short_name` and `exec_path` (used by `.artapp` loader).
+pub fn spawn_elf_from_bytes_with_exec(
+    short_name: &str,
+    exec_path: &str,
     elf_bytes: &[u8],
     cmdline_args: &str,
 ) -> Result<(u64, u64), &'static str> {
@@ -274,9 +290,10 @@ pub fn spawn_elf_from_bytes(
     // Align initial user RSP below the argument area (`rsp % 16 == 8` per SysV64 entry).
     let initial_user_rsp = ((arg_virt - 16) & !0xFu64) - 8;
 
-    let short_name = proc_name.rsplit('/').next().unwrap_or(proc_name);
-    let pid = register_user_process(
+    let pid = register_user_process_with_exec(
         short_name,
+        exec_path,
+        cmdline_args,
         ehdr.e_entry,
         initial_user_rsp,
         arg_virt,

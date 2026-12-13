@@ -54,7 +54,23 @@ Tüm duvar kağıtları [Unsplash](https://unsplash.com) üzerinden alınmış f
 
 ---
 
-## 3. Source Code / Kaynak Kod
+## 3. System TrueType Fonts / Sistem Yazı Tipleri (`assets/Fonts/`)
+
+All bundled `.ttf` fonts under `assets/Fonts/` are licensed under the **SIL Open Font License 1.1 (OFL-1.1)** and provide open-source metric-compatible alternatives to classic desktop fonts with full Turkish UTF-8 coverage (`ç, ğ, ı, İ, ö, ş, ü`):
+
+| File / Dosya | Staged Path / Disk Yolu | Metric Equivalent / Muadil | License / Lisans |
+| :--- | :--- | :--- | :--- |
+| `LiberationSans.ttf` | `/System/Fonts/LiberationSans.ttf` | Arial | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
+| `LiberationSansBold.ttf` | `/System/Fonts/LiberationSansBold.ttf` | Arial Bold | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
+| `LiberationSerif.ttf` | `/System/Fonts/LiberationSerif.ttf` | Times New Roman | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
+| `LiberationMono.ttf` | `/System/Fonts/LiberationMono.ttf` | Courier New | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
+| `Carlito.ttf` | `/System/Fonts/Carlito.ttf` | Calibri / Tahoma (UI Sans) | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Google Crosextra) |
+
+> **Local Custom Fonts / Yerel Özel Yazı Tipleri:** Any `.ttf` file placed in `assets/Fonts/local/` (gitignored) is automatically copied to `/System/Fonts/` during build without being committed to source control.
+
+---
+
+## 4. Source Code / Kaynak Kod
 
 **EN:** The Artan OS source code (`boot/`, `kernel/`, `shared/`, `user/`, `scripts/`) is declared as `MIT` in the workspace `Cargo.toml`. This license applies to source code only — not to the branding images listed in Section 1.
 
