@@ -96,20 +96,20 @@ impl GlassStyle {
             },
             border,
             border_alpha: if floating {
-                if is_light { 225 } else { 215 }
+                if is_light { 86 } else { 70 }
             } else if is_light {
-                205
+                64
             } else {
-                190
+                44
             },
             highlight_alpha: if floating {
-                if is_light { 175 } else { 68 }
+                if is_light { 110 } else { 32 }
             } else if is_light {
-                150
+                90
             } else {
-                42
+                22
             },
-            corner_radius: if floating { 12 } else { 0 },
+            corner_radius: if floating { 14 } else { 0 },
         }
     }
 
@@ -131,8 +131,8 @@ impl GlassStyle {
                 base_alpha.saturating_sub(14).max(110)
             },
             border,
-            border_alpha: if is_focused { 235 } else { 175 },
-            highlight_alpha: if is_light { 165 } else if is_focused { 70 } else { 36 },
+            border_alpha: if is_focused { 132 } else { 58 },
+            highlight_alpha: if is_light { 105 } else if is_focused { 36 } else { 18 },
             corner_radius: cfg.corner_radius as i32,
         }
     }
@@ -146,9 +146,9 @@ impl GlassStyle {
             tint: surface,
             tint_alpha: if is_light { 226 } else { 214 },
             border,
-            border_alpha: 230,
-            highlight_alpha: if is_light { 180 } else { 80 },
-            corner_radius: (cfg.corner_radius as i32).max(10),
+            border_alpha: if is_light { 84 } else { 68 },
+            highlight_alpha: if is_light { 112 } else { 34 },
+            corner_radius: (cfg.corner_radius as i32).max(12),
         }
     }
 
@@ -162,10 +162,27 @@ impl GlassStyle {
             tint,
             tint_alpha: if is_light { 186 } else { 148 },
             border,
-            border_alpha: 185,
-            highlight_alpha: if is_light { 140 } else { 64 },
-            corner_radius: 6,
+            border_alpha: 0,
+            highlight_alpha: 0,
+            corner_radius: 10,
         }
+    }
+}
+
+/// Fast integer square root for `u64` (converges in <= 5 Newton iterations via `leading_zeros`).
+#[inline]
+fn isqrt_u64(n: u64) -> u64 {
+    if n <= 1 {
+        return n;
+    }
+    let shift = (64 - n.leading_zeros() + 1) >> 1;
+    let mut x = 1u64 << shift;
+    loop {
+        let y = (x + n / x) >> 1;
+        if y >= x {
+            return x;
+        }
+        x = y;
     }
 }
 
@@ -175,17 +192,67 @@ fn isqrt_i32(n: i32) -> i32 {
     if n <= 0 {
         return 0;
     }
-    let mut x = n;
-    let mut y = (x + 1) >> 1;
-    while y < x {
-        x = y;
-        y = (x + n / x) >> 1;
+    isqrt_u64(n as u64) as i32
+}
+
+/// Computes exact `Q4` (`16 units = 1 px`) signed distance from the corner arc for a pixel
+/// inside one of the four `r x r` corner quadrants (`dx2 >= 1`, `dy2 >= 1` in 2x pixel coords).
+#[inline]
+fn corner_sd_q4(dx2: i32, dy2: i32, r: i32) -> i32 {
+    let dist_q4 = isqrt_u64(((dx2 as u64) * (dx2 as u64) + (dy2 as u64) * (dy2 as u64)) * 64) as i32;
+    dist_q4 - r * 16
+}
+
+/// Converts a `Q4` signed distance to smooth 0..=255 anti-aliased fill coverage.
+#[inline]
+fn sd_to_fill_cov(sd_q4: i32) -> u32 {
+    if sd_q4 <= -8 {
+        255
+    } else if sd_q4 >= 8 {
+        0
+    } else {
+        (((8 - sd_q4) as u32) * 255 + 8) / 16
     }
-    x
+}
+
+/// Converts a `Q4` signed distance to smooth 0..=255 anti-aliased 1px hairline stroke coverage.
+#[inline]
+fn sd_to_stroke_cov(sd_q4: i32) -> u32 {
+    let d = (sd_q4 + 8).abs();
+    if d >= 16 {
+        0
+    } else {
+        (((16 - d) as u32) * 255 + 8) / 16
+    }
+}
+
+/// Computes smooth anti-aliased fill coverage (`0..=255`) at local pixel `(lx, ly)` inside `(w, h, r)`.
+#[inline]
+pub fn rounded_fill_coverage(lx: i32, ly: i32, w: i32, h: i32, radius: i32) -> u32 {
+    let r = radius.clamp(0, (w / 2).min(h / 2));
+    if r <= 0 {
+        return 255;
+    }
+    let dx2 = if lx < r {
+        2 * r - (2 * lx + 1)
+    } else if lx >= w - r {
+        (2 * lx + 1) - 2 * (w - r)
+    } else {
+        return 255;
+    };
+    let dy2 = if ly < r {
+        2 * r - (2 * ly + 1)
+    } else if ly >= h - r {
+        (2 * ly + 1) - 2 * (h - r)
+    } else {
+        return 255;
+    };
+    sd_to_fill_cov(corner_sd_q4(dx2, dy2, r))
 }
 
 /// Computes the horizontal pixel inset on `row_in_rect` (`0..h`) for rounded corners of `radius`.
 #[inline]
+#[allow(dead_code)]
 pub fn rounded_row_inset(row_in_rect: i32, rect_h: i32, radius: i32) -> i32 {
     let r = radius.min(rect_h / 2);
     if r <= 1 {
@@ -199,7 +266,6 @@ pub fn rounded_row_inset(row_in_rect: i32, rect_h: i32, radius: i32) -> i32 {
         return 0;
     };
 
-    // Evaluate circle equation at half-pixel vertical offset `(2*r - 2*d - 1)` (`scale = 2`).
     let two_r = 2 * r;
     let v = two_r - 2 * dist_from_edge - 1;
     let u2 = isqrt_i32(two_r * two_r - v * v);
@@ -287,8 +353,8 @@ pub fn blur_rounded_rect(
     let inv = ((1u32 << 16) + (diam >> 1)) / diam;
     let total_passes = passes.min(3);
 
-    for pass in 0..total_passes {
-        let clip_corners = pass + 1 == total_passes && corner_radius > 1;
+    for _pass in 0..total_passes {
+        let clip_corners = corner_radius > 0;
 
         // 1. Horizontal sliding-window pass (`buf` -> `scratch`).
         for ry in 0..rh {
@@ -343,14 +409,16 @@ pub fn blur_rounded_rect(
                 let ag = (sum_g * inv + 32768) >> 16;
                 let ab = (sum_b * inv + 32768) >> 16;
 
-                let write_ok = if clip_corners {
-                    let rel_y = (y0 + ry as i32) - y;
-                    let inset = rounded_row_inset(rel_y, h, corner_radius);
-                    abs_x >= x + inset && abs_x < x + w - inset
+                if clip_corners {
+                    let cov = rounded_fill_coverage(abs_x - x, (y0 + ry as i32) - y, w, h, corner_radius);
+                    if cov == 255 {
+                        buf[(y0 as usize + ry) * stride + (x0 as usize + rx)] =
+                            pack_rgb(ar, ag, ab, fmt);
+                    } else if cov > 0 {
+                        let idx = (y0 as usize + ry) * stride + (x0 as usize + rx);
+                        buf[idx] = blend_pixel(buf[idx], ar, ag, ab, cov, fmt);
+                    }
                 } else {
-                    true
-                };
-                if write_ok {
                     buf[(y0 as usize + ry) * stride + (x0 as usize + rx)] =
                         pack_rgb(ar, ag, ab, fmt);
                 }
@@ -367,7 +435,7 @@ pub fn blur_rounded_rect(
     }
 }
 
-/// Fills an alpha-blended rounded rectangle `(x, y, w, h)` with corner `radius`.
+/// Fills an anti-aliased alpha-blended rounded rectangle `(x, y, w, h)` with corner `radius`.
 #[allow(clippy::too_many_arguments)]
 pub fn fill_rounded_rect_alpha(
     buf: &mut [u32],
@@ -383,16 +451,48 @@ pub fn fill_rounded_rect_alpha(
     color: RgbColor,
     alpha: u8,
 ) {
-    if w <= 0 || h <= 0 || alpha == 0 {
+    fill_rounded_rect_alpha_clipped(
+        buf,
+        stride,
+        (0, 0, screen_w, screen_h),
+        fmt,
+        x,
+        y,
+        w,
+        h,
+        radius,
+        color,
+        alpha,
+    );
+}
+
+/// Fills an anti-aliased alpha-blended rounded rectangle `(x, y, w, h)` clipped to `clip` `(cx0, cy0, cx1, cy1)`.
+#[allow(clippy::too_many_arguments)]
+pub fn fill_rounded_rect_alpha_clipped(
+    buf: &mut [u32],
+    stride: usize,
+    clip: (i32, i32, i32, i32),
+    fmt: PixelFormat,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+    color: RgbColor,
+    alpha: u8,
+) {
+    let (cx0, cy0, cx1, cy1) = clip;
+    if w <= 0 || h <= 0 || alpha == 0 || cx0 >= cx1 || cy0 >= cy1 {
         return;
     }
 
-    let y0 = y.max(0);
-    let y1 = (y + h).min(screen_h);
+    let y0 = y.max(cy0);
+    let y1 = (y + h).min(cy1);
     if y0 >= y1 {
         return;
     }
 
+    let r = radius.clamp(0, (w / 2).min(h / 2));
     let sr = (color.0 >> 16) & 0xFF;
     let sg = (color.0 >> 8) & 0xFF;
     let sb = color.0 & 0xFF;
@@ -400,24 +500,72 @@ pub fn fill_rounded_rect_alpha(
     let solid = pack_rgb(sr, sg, sb, fmt);
 
     for py in y0..y1 {
-        let inset = rounded_row_inset(py - y, h, radius);
-        let rx0 = (x + inset).max(0);
-        let rx1 = (x + w - inset).min(screen_w);
-        if rx0 >= rx1 {
+        let ly = py - y;
+        let row_base = (py as usize) * stride;
+        let in_corner_y = r > 0 && (ly < r || ly >= h - r);
+
+        if !in_corner_y {
+            let rx0 = x.max(cx0);
+            let rx1 = (x + w).min(cx1);
+            if rx0 >= rx1 {
+                continue;
+            }
+            let row = &mut buf[row_base + (rx0 as usize)..row_base + (rx1 as usize)];
+            if alpha == 255 {
+                row.fill(solid);
+            } else {
+                for dst in row.iter_mut() {
+                    *dst = blend_pixel(*dst, sr, sg, sb, a, fmt);
+                }
+            }
             continue;
         }
-        let row = &mut buf[(py as usize) * stride + (rx0 as usize)..(py as usize) * stride + (rx1 as usize)];
-        if alpha == 255 {
-            row.fill(solid);
+
+        // Anti-aliased symmetric left & right corner quadrants (`0..r` and `w-r..w`)
+        let dy2 = if ly < r {
+            2 * r - (2 * ly + 1)
         } else {
-            for dst in row.iter_mut() {
-                *dst = blend_pixel(*dst, sr, sg, sb, a, fmt);
+            (2 * ly + 1) - 2 * (h - r)
+        };
+        for k in 0..r {
+            let dx2 = 2 * r - (2 * k + 1);
+            let cov = sd_to_fill_cov(corner_sd_q4(dx2, dy2, r));
+            if cov == 0 {
+                continue;
+            }
+            let eff_a = (a * cov + 127) / 255;
+            if eff_a == 0 {
+                continue;
+            }
+            let px_l = x + k;
+            if px_l >= cx0 && px_l < cx1 {
+                let idx = row_base + (px_l as usize);
+                buf[idx] = blend_pixel(buf[idx], sr, sg, sb, eff_a, fmt);
+            }
+            let px_r = x + w - 1 - k;
+            if px_r > px_l && px_r >= cx0 && px_r < cx1 {
+                let idx = row_base + (px_r as usize);
+                buf[idx] = blend_pixel(buf[idx], sr, sg, sb, eff_a, fmt);
+            }
+        }
+
+        // Fast full-coverage flat middle span (`x + r .. x + w - r`)
+        let mid_x0 = (x + r).max(cx0);
+        let mid_x1 = (x + w - r).min(cx1);
+        if mid_x0 < mid_x1 {
+            let row = &mut buf[row_base + (mid_x0 as usize)..row_base + (mid_x1 as usize)];
+            if alpha == 255 {
+                row.fill(solid);
+            } else {
+                for dst in row.iter_mut() {
+                    *dst = blend_pixel(*dst, sr, sg, sb, a, fmt);
+                }
             }
         }
     }
 }
 
-/// Fills a top-rounded vertical linear gradient (ideal for Artan UI window title bars).
+/// Fills an anti-aliased top-rounded vertical linear gradient (ideal for Artan UI window title bars).
 #[allow(clippy::too_many_arguments)]
 pub fn fill_top_rounded_gradient(
     buf: &mut [u32],
@@ -443,6 +591,7 @@ pub fn fill_top_rounded_gradient(
         return;
     }
 
+    let r = top_radius.clamp(0, (w / 2).min(h));
     let tr = (top_color.0 >> 16) & 0xFF;
     let tg = (top_color.0 >> 8) & 0xFF;
     let tb = top_color.0 & 0xFF;
@@ -454,35 +603,66 @@ pub fn fill_top_rounded_gradient(
 
     for py in y0..y1 {
         let rel_y = py - y;
-        let inset = if rel_y < top_radius {
-            rounded_row_inset(rel_y, top_radius * 2, top_radius)
-        } else {
-            0
-        };
-        let rx0 = (x + inset).max(0);
-        let rx1 = (x + w - inset).min(screen_w);
-        if rx0 >= rx1 {
-            continue;
-        }
-
         let t = (rel_y as u32).min(denom);
         let inv_t = denom - t;
         let sr = (tr * inv_t + br * t) / denom;
         let sg = (tg * inv_t + bg * t) / denom;
         let sb = (tb * inv_t + bb * t) / denom;
+        let row_base = (py as usize) * stride;
 
-        let row = &mut buf[(py as usize) * stride + (rx0 as usize)..(py as usize) * stride + (rx1 as usize)];
-        if alpha == 255 {
-            row.fill(pack_rgb(sr, sg, sb, fmt));
+        if r > 0 && rel_y < r {
+            let dy2 = 2 * r - (2 * rel_y + 1);
+            for k in 0..r {
+                let dx2 = 2 * r - (2 * k + 1);
+                let cov = sd_to_fill_cov(corner_sd_q4(dx2, dy2, r));
+                if cov == 0 {
+                    continue;
+                }
+                let eff_a = (a * cov + 127) / 255;
+                if eff_a == 0 {
+                    continue;
+                }
+                let px_l = x + k;
+                if px_l >= 0 && px_l < screen_w {
+                    let idx = row_base + (px_l as usize);
+                    buf[idx] = blend_pixel(buf[idx], sr, sg, sb, eff_a, fmt);
+                }
+                let px_r = x + w - 1 - k;
+                if px_r > px_l && px_r >= 0 && px_r < screen_w {
+                    let idx = row_base + (px_r as usize);
+                    buf[idx] = blend_pixel(buf[idx], sr, sg, sb, eff_a, fmt);
+                }
+            }
+            let mid_x0 = (x + r).max(0);
+            let mid_x1 = (x + w - r).min(screen_w);
+            if mid_x0 < mid_x1 {
+                let row = &mut buf[row_base + (mid_x0 as usize)..row_base + (mid_x1 as usize)];
+                if alpha == 255 {
+                    row.fill(pack_rgb(sr, sg, sb, fmt));
+                } else {
+                    for dst in row.iter_mut() {
+                        *dst = blend_pixel(*dst, sr, sg, sb, a, fmt);
+                    }
+                }
+            }
         } else {
-            for dst in row.iter_mut() {
-                *dst = blend_pixel(*dst, sr, sg, sb, a, fmt);
+            let rx0 = x.max(0);
+            let rx1 = (x + w).min(screen_w);
+            if rx0 < rx1 {
+                let row = &mut buf[row_base + (rx0 as usize)..row_base + (rx1 as usize)];
+                if alpha == 255 {
+                    row.fill(pack_rgb(sr, sg, sb, fmt));
+                } else {
+                    for dst in row.iter_mut() {
+                        *dst = blend_pixel(*dst, sr, sg, sb, a, fmt);
+                    }
+                }
             }
         }
     }
 }
 
-/// Strokes a 1px translucent rounded border plus an optional 1px inner top glass highlight.
+/// Strokes a smooth anti-aliased 1px translucent rounded border plus an optional subtle top glass sheen.
 #[allow(clippy::too_many_arguments)]
 pub fn stroke_rounded_glass_border(
     buf: &mut [u32],
@@ -499,56 +679,115 @@ pub fn stroke_rounded_glass_border(
     alpha: u8,
     highlight_alpha: u8,
 ) {
-    if w <= 1 || h <= 1 || alpha == 0 {
+    if w <= 1 || h <= 1 || (alpha == 0 && highlight_alpha == 0) {
         return;
     }
 
+    let r = radius.clamp(0, (w / 2).min(h / 2));
     let sr = (color.0 >> 16) & 0xFF;
     let sg = (color.0 >> 8) & 0xFF;
     let sb = color.0 & 0xFF;
     let a = alpha as u32;
 
-    for rel_y in 0..h {
-        let py = y + rel_y;
-        if py < 0 || py >= screen_h {
-            continue;
+    if a > 0 {
+        // 1. Flat top & bottom edges (`x + r .. x + w - r`)
+        let flat_x0 = (x + r).max(0);
+        let flat_x1 = (x + w - r).min(screen_w);
+        if flat_x0 < flat_x1 {
+            if y >= 0 && y < screen_h {
+                let row_base = (y as usize) * stride;
+                for px in flat_x0..flat_x1 {
+                    let idx = row_base + (px as usize);
+                    buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
+                }
+            }
+            let by = y + h - 1;
+            if by > y && by >= 0 && by < screen_h {
+                let row_base = (by as usize) * stride;
+                for px in flat_x0..flat_x1 {
+                    let idx = row_base + (px as usize);
+                    buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
+                }
+            }
         }
-        let inset = rounded_row_inset(rel_y, h, radius);
-        let lx = x + inset;
-        let rx = x + w - 1 - inset;
 
-        if rel_y == 0 || rel_y == h - 1 {
-            let cx0 = lx.max(0);
-            let cx1 = (rx + 1).min(screen_w);
-            for px in cx0..cx1 {
-                let idx = (py as usize) * stride + (px as usize);
-                buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
-            }
-        } else {
-            let prev_inset = rounded_row_inset(rel_y - 1, h, radius);
-            let next_inset = rounded_row_inset(rel_y + 1, h, radius);
-            let span = (prev_inset - inset).abs().max((next_inset - inset).abs()).max(1);
-
-            for k in 0..span {
-                let px_l = lx + k;
-                if px_l >= 0 && px_l < screen_w {
-                    let idx = (py as usize) * stride + (px_l as usize);
+        // 2. Flat left & right edges (`y + r .. y + h - r`)
+        let flat_y0 = (y + r).max(0);
+        let flat_y1 = (y + h - r).min(screen_h);
+        if flat_y0 < flat_y1 {
+            let lx = x;
+            let rx = x + w - 1;
+            for py in flat_y0..flat_y1 {
+                let row_base = (py as usize) * stride;
+                if lx >= 0 && lx < screen_w {
+                    let idx = row_base + (lx as usize);
                     buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
                 }
-                let px_r = rx - k;
-                if px_r > px_l && px_r >= 0 && px_r < screen_w {
-                    let idx = (py as usize) * stride + (px_r as usize);
+                if rx > lx && rx >= 0 && rx < screen_w {
+                    let idx = row_base + (rx as usize);
                     buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
                 }
             }
+        }
 
-            // Inner top specular sheen along `rel_y == 1`.
-            if rel_y == 1 && highlight_alpha > 0 {
-                let hx0 = (lx + 1).max(0);
-                let hx1 = rx.min(screen_w);
+        // 3. Four symmetric anti-aliased corner arcs (`r x r` quadrants, exact `Q4` SDF stroke)
+        if r > 0 {
+            for ky in 0..r {
+                let dy2 = 2 * r - (2 * ky + 1);
+                let top_py = y + ky;
+                let bot_py = y + h - 1 - ky;
+                let top_ok = top_py >= 0 && top_py < screen_h;
+                let bot_ok = bot_py > top_py && bot_py >= 0 && bot_py < screen_h;
+                if !top_ok && !bot_ok {
+                    continue;
+                }
+                for kx in 0..r {
+                    let dx2 = 2 * r - (2 * kx + 1);
+                    let cov = sd_to_stroke_cov(corner_sd_q4(dx2, dy2, r));
+                    if cov == 0 {
+                        continue;
+                    }
+                    let eff_a = (a * cov + 127) / 255;
+                    if eff_a == 0 {
+                        continue;
+                    }
+                    let lx = x + kx;
+                    let rx = x + w - 1 - kx;
+                    if top_ok {
+                        let rb = (top_py as usize) * stride;
+                        if lx >= 0 && lx < screen_w {
+                            buf[rb + lx as usize] = blend_pixel(buf[rb + lx as usize], sr, sg, sb, eff_a, fmt);
+                        }
+                        if rx > lx && rx >= 0 && rx < screen_w {
+                            buf[rb + rx as usize] = blend_pixel(buf[rb + rx as usize], sr, sg, sb, eff_a, fmt);
+                        }
+                    }
+                    if bot_ok {
+                        let rb = (bot_py as usize) * stride;
+                        if lx >= 0 && lx < screen_w {
+                            buf[rb + lx as usize] = blend_pixel(buf[rb + lx as usize], sr, sg, sb, eff_a, fmt);
+                        }
+                        if rx > lx && rx >= 0 && rx < screen_w {
+                            buf[rb + rx as usize] = blend_pixel(buf[rb + rx as usize], sr, sg, sb, eff_a, fmt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Subtle inner top specular sheen along `y + 1` spanning flat top strip
+    if highlight_alpha > 0 && h > 2 {
+        let hy = y + 1;
+        if hy >= 0 && hy < screen_h {
+            let hx0 = (x + r.max(1)).max(0);
+            let hx1 = (x + w - r.max(1)).min(screen_w);
+            if hx0 < hx1 {
+                let rb = (hy as usize) * stride;
+                let ha = highlight_alpha as u32;
                 for px in hx0..hx1 {
-                    let idx = (py as usize) * stride + (px as usize);
-                    buf[idx] = blend_pixel(buf[idx], 255, 255, 255, highlight_alpha as u32, fmt);
+                    let idx = rb + (px as usize);
+                    buf[idx] = blend_pixel(buf[idx], 255, 255, 255, ha, fmt);
                 }
             }
         }
@@ -601,7 +840,7 @@ pub fn draw_soft_shadow(
     // Calibrate peak edge darkness so the continuous SDF shadow matches studio-soft ambient falloff.
     let peak_alpha = ((max_alpha as u32) * 3) / 4;
 
-    let mut plot_shadow_span = |py: i32, span_x0: i32, span_x1: i32| {
+    let plot_shadow_span = |buf: &mut [u32], py: i32, span_x0: i32, span_x1: i32| {
         if span_x0 >= span_x1 {
             return;
         }
@@ -647,40 +886,96 @@ pub fn draw_soft_shadow(
 
     for py in min_y..max_y {
         if py >= y && py < y + h {
-            // Skip strictly inside the window's rounded silhouette so glass interior stays crystal clear.
-            let win_in = rounded_row_inset(py - y, h, radius);
-            let left_end = (x + win_in).min(max_x);
-            let right_start = (x + w - win_in).max(min_x);
-            plot_shadow_span(py, min_x, left_end);
-            plot_shadow_span(py, right_start, max_x);
+            let ly = py - y;
+            if r > 0 && (ly < r || ly >= h - r) {
+                // Outside left/right of bounding box + smoothly attenuated corner pixels
+                let left_out = x.min(max_x);
+                let right_out = (x + w).max(min_x);
+                plot_shadow_span(buf, py, min_x, left_out);
+                plot_shadow_span(buf, py, right_out, max_x);
+
+                // Anti-aliased corner triangles outside the rounded silhouette
+                let dy_c = if py < core_y0 {
+                    core_y0 - py
+                } else if py > core_y1 {
+                    py - core_y1
+                } else {
+                    0
+                };
+                let dy2 = dy_c * dy_c;
+                let row_base = (py as usize) * stride;
+                for k in 0..r {
+                    for px in [x + k, x + w - 1 - k] {
+                        if px < min_x || px >= max_x {
+                            continue;
+                        }
+                        let fill_cov = rounded_fill_coverage(px - x, ly, w, h, r);
+                        if fill_cov >= 255 {
+                            continue;
+                        }
+                        let dx = if px < core_x0 {
+                            core_x0 - px
+                        } else if px > core_x1 {
+                            px - core_x1
+                        } else {
+                            0
+                        };
+                        let dist_q4 = if dx == 0 {
+                            dy_c * 16 - r_q4
+                        } else if dy_c == 0 {
+                            dx * 16 - r_q4
+                        } else {
+                            isqrt_i32((dx * dx + dy2) * 256) - r_q4
+                        };
+                        if dist_q4 >= max_dist_q4 {
+                            continue;
+                        }
+                        let d = dist_q4.max(0);
+                        let t = (max_dist_q4 - d) as u32;
+                        let base_a = (peak_alpha * t * t) / denom;
+                        let a = (base_a * (255 - fill_cov) + 127) / 255;
+                        if a > 0 {
+                            let idx = row_base + (px as usize);
+                            buf[idx] = blend_pixel(buf[idx], 0, 0, 0, a.min(200), fmt);
+                        }
+                    }
+                }
+            } else {
+                // Skip strictly inside flat window interior
+                let left_end = x.min(max_x);
+                let right_start = (x + w).max(min_x);
+                plot_shadow_span(buf, py, min_x, left_end);
+                plot_shadow_span(buf, py, right_start, max_x);
+            }
         } else {
-            plot_shadow_span(py, min_x, max_x);
+            plot_shadow_span(buf, py, min_x, max_x);
         }
     }
 }
 
-/// Blits a decoded straight-alpha `ImageBuffer` (`0xAARRGGBB`) at `(dst_x, dst_y)` with global `opacity` (`0..=255`).
-pub fn blit_image_alpha(
+/// Blits a decoded straight-alpha `ImageBuffer` (`0xAARRGGBB`) at `(dst_x, dst_y)` clipped to `clip`.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_image_alpha_clipped(
     buf: &mut [u32],
     stride: usize,
-    screen_w: i32,
-    screen_h: i32,
+    clip: (i32, i32, i32, i32),
     fmt: PixelFormat,
     img: &ImageBuffer,
     dst_x: i32,
     dst_y: i32,
     opacity: u8,
 ) {
-    if opacity == 0 || img.width == 0 || img.height == 0 {
+    let (cx0, cy0, cx1, cy1) = clip;
+    if opacity == 0 || img.width == 0 || img.height == 0 || cx0 >= cx1 || cy0 >= cy1 {
         return;
     }
 
     let iw = img.width as i32;
     let ih = img.height as i32;
-    let x0 = dst_x.max(0);
-    let y0 = dst_y.max(0);
-    let x1 = (dst_x + iw).min(screen_w);
-    let y1 = (dst_y + ih).min(screen_h);
+    let x0 = dst_x.max(cx0);
+    let y0 = dst_y.max(cy0);
+    let x1 = (dst_x + iw).min(cx1);
+    let y1 = (dst_y + ih).min(cy1);
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -708,13 +1003,12 @@ pub fn blit_image_alpha(
 }
 
 /// Blits a decoded straight-alpha `ImageBuffer` (`0xAARRGGBB`) multiplicatively tinted by `tint`
-/// (`sr * tr / 255`, preserving internal shading/opacity) with global `opacity` (`0..=255`).
+/// (`sr * tr / 255`, preserving internal shading/opacity) clipped to `clip`.
 #[allow(clippy::too_many_arguments)]
-pub fn blit_image_tinted(
+pub fn blit_image_tinted_clipped(
     buf: &mut [u32],
     stride: usize,
-    screen_w: i32,
-    screen_h: i32,
+    clip: (i32, i32, i32, i32),
     fmt: PixelFormat,
     img: &ImageBuffer,
     dst_x: i32,
@@ -722,16 +1016,17 @@ pub fn blit_image_tinted(
     tint: RgbColor,
     opacity: u8,
 ) {
-    if opacity == 0 || img.width == 0 || img.height == 0 {
+    let (cx0, cy0, cx1, cy1) = clip;
+    if opacity == 0 || img.width == 0 || img.height == 0 || cx0 >= cx1 || cy0 >= cy1 {
         return;
     }
 
     let iw = img.width as i32;
     let ih = img.height as i32;
-    let x0 = dst_x.max(0);
-    let y0 = dst_y.max(0);
-    let x1 = (dst_x + iw).min(screen_w);
-    let y1 = (dst_y + ih).min(screen_h);
+    let x0 = dst_x.max(cx0);
+    let y0 = dst_y.max(cy0);
+    let x1 = (dst_x + iw).min(cx1);
+    let y1 = (dst_y + ih).min(cy1);
     if x0 >= x1 || y0 >= y1 {
         return;
     }

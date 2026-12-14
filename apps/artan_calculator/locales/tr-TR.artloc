@@ -1,0 +1,12 @@
+# Artan Hesap Makinesi Uygulama Yerelleştirmesi (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[calc]
+title=Hesap Makinesi
+description=Kalıcı geçmiş destekli masaüstü hesap makinesi
+mode.standard=Standart
+history=Geçmiş
+history.empty=Henüz işlem yok

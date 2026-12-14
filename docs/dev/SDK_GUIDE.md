@@ -11,10 +11,12 @@ Build standalone Ring 3 Artan OS GUI applications in pure `#![no_std]` + `alloc`
   - Coalescing `#[global_allocator]` backed by `SYS_BRK` (`Vec`, `String`, `Box`, `format!`),
   - Automatic `#[panic_handler]` reporting panics via `SYS_REPORT_CRASH` before exiting cleanly.
 - **Settings Persistence:** `libartan::settings::AppSettings::load("com.example.myapp")` saves `key=value` pairs to `/Data/Artan/apps/<app_id>.cfg`.
+- **Localization (`.artloc` v1):** `libartan::locale` gives apps seamless access to Artan OS system keys (`/System/Languages/*.artloc`), bundled per-app `locales/*.artloc` files inside `.artapp`, external `.artloc` overrides, and inline custom keys (`LocaleCatalog::for_current_app`, `tr_sys`, `tr_sys_fmt`, `set_for`, `load_artloc_file`).
 - **Syscalls:**
-  - Process & Console: `getpid`, `uptime_ms`, `sleep_ms`, `yield_now`, `print!`, `println!`, `report_crash`, `exit`
+  - Process & Console: `getpid`, `uptime_ms`, `sleep_ms`, `yield_now`, `print!`, `println!`, `report_crash`, `exit`, `exec_path`
   - Storage & Time: `read_file`, `read_file_vec`, `write_file`, `list_dir`, `create_dir`, `remove`, `sync`, `datetime`
   - Memory & SHM: `brk`, `shm_create`, `shm_map`, `shm_unmap`
+  - Localization: `get_locale`, `translate_system`, `list_locales_raw`
   - Window IPC, Fonts & Packaging: `win_create`, `win_present`, `win_poll_event`, `win_set_title`, `win_close`, `get_theme`, `get_glyph`, `install_app`, `get_sysinfo`, `list_tasks`, `kill_task`, `query_hw`, `spawn_app`, `sys_config`, `exec_shell`, `poll_console`
 
 ---
@@ -81,11 +83,63 @@ fn run(_args: &str) -> i32 {
 
 ### Lifecycle & Event Callbacks (`AppHandler`)
 
-`onCreate`, `onStart`, `onResume`, `onPause`, `onResize`, `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`, `onThemeChanged`, `onFontChanged`, `onTick`, `onRender`, `onSaveState`, `onClose`.
+`onCreate`, `onStart`, `onResume`, `onPause`, `onResize`, `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`, `onThemeChanged`, `onFontChanged`, `onLanguageChanged`, `onTick`, `onRender`, `onSaveState`, `onClose`.
 
 ---
 
-## 3. Building & Packaging (Runnable & Optional Setup Installer)
+## 3. Localization with `.artloc` (`libartan::locale`)
+
+Artan OS stores all system and application translations in UTF-8 **`.artloc` v1** catalogs (`shared/src/artloc.rs`).
+
+### Using Shared System Keys Directly
+```rust
+use libartan::locale::{tr_sys, tr_sys_fmt};
+
+let ok = tr_sys("common.ok", "OK");
+let cancel = tr_sys("common.cancel", "Cancel");
+let path_lbl = tr_sys_fmt("dialog.path", "Path: {path}", &[("path", "/Artan/Users")]);
+```
+
+### Custom App `.artloc` Files + Custom Code Keys + Live Switching
+Place `locales/en-US.artloc` and `locales/tr-TR.artloc` inside your app folder (`build-app.ps1` and `artapp-pack --locales locales` automatically embed them into `section_kind::LOCALES`):
+
+```ini
+# apps/my_app/locales/tr-TR.artloc
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[myapp]
+title=Benim Uygulamam
+greeting=Merhaba {user}!
+```
+
+```rust
+use libartan::locale::LocaleCatalog;
+
+let mut loc = LocaleCatalog::for_current_app("com.example.myapp");
+// Optional custom keys declared directly in Rust code:
+loc.set_for("en-US", "myapp.hint", "Press Enter");
+loc.set_for("tr-TR", "myapp.hint", "Enter tuşuna basın");
+
+// Automatically searches: app custom keys -> app `.artloc` -> system `/System/Languages/*.artloc` -> fallback!
+let title = loc.tr("myapp.title", "My App");
+let ok    = loc.tr("common.ok", "OK"); // Reuses Artan OS system translation!
+let hi    = loc.tr_fmt("myapp.greeting", "Hello {user}!", &[("user", "Onur")]);
+```
+
+Implement `onLanguageChanged` in `AppHandler` so your window re-translates live when the user changes OS language in Settings or `lang set <code>`:
+```rust
+fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+    self.loc.reload();
+    win.setTitle(&self.loc.tr("myapp.title", "My App"));
+}
+```
+
+---
+
+## 4. Building & Packaging (Runnable & Optional Setup Installer)
 
 ```powershell
 # Standard runnable .artapp package

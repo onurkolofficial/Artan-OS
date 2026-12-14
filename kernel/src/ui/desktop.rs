@@ -28,13 +28,16 @@ use crate::ui::compositor::{Compositor, CursorShape};
 use crate::ui::context_menu::{ContextMenu, ContextMenuClick, ContextMenuCommand, ContextMenuItem};
 use crate::ui::dialog::{DialogManager, DialogRequest, DialogResult, DialogTone};
 use crate::ui::dock_preview::{DockPreview, DockPreviewClick};
+use crate::ui::effects;
 use crate::ui::icons::{AppIcon, IconId};
 use crate::ui::image::ImageBuffer;
 use crate::ui::lifecycle::{BuiltinAppKind, DesktopAction};
-use crate::ui::lock_screen::LockScreen;
-use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelHit, PanelManager, PanelMode};
+use crate::ui::lock_screen::{LockScreen, LockScreenEvent};
+use crate::ui::panel::{
+    DockAlignment, DockDisplayMode, DockDragUpdate, DockWidthMode, PanelHit, PanelManager, PanelMode,
+};
 use crate::ui::quick_settings::{QuickSettingsClick, QuickSettingsPopup};
-use crate::ui::start_menu::{StartMenu, StartMenuClick};
+use crate::ui::start_menu::{LauncherConfig, StartMenu, StartMenuClick};
 use crate::ui::surface::{DesktopSurface, FocusTarget};
 use crate::ui::task_switcher::{SwitcherClick, TaskSwitcher};
 use crate::ui::theme::{ArtanTheme, DesktopConfig, Rect, ThemeMode};
@@ -71,11 +74,19 @@ pub struct ArtanDesktop {
 impl ArtanDesktop {
     /// Initializes persistent `DesktopConfig`, Light/Dark theme, panels, Start Menu, and initial windows.
     pub fn new(screen_w: i32, screen_h: i32) -> Self {
-        let config = DesktopConfig::load();
+        let safe_mode = crate::recovery::is_safe_mode();
+        let config = if safe_mode {
+            effects::set_blur_radius(0);
+            effects::set_window_alpha(240);
+            DesktopConfig::safe_defaults()
+        } else {
+            DesktopConfig::load()
+        };
         let theme = ArtanTheme::for_mode(config.theme_mode);
         crate::ui::ipc::publish_theme(&theme, false);
         serial_println!(
-            "[UI] Loaded DesktopConfig: theme='{}', panel='{}', wallpaper='{}'.",
+            "[UI] Loaded DesktopConfig (safe_mode={}): theme='{}', panel='{}', wallpaper='{}'.",
+            safe_mode,
             config.theme_mode.as_cfg_str(),
             config.panel_mode.as_cfg_str(),
             config.wallpaper_path.as_deref().unwrap_or("procedural")
@@ -102,6 +113,7 @@ impl ArtanDesktop {
             config.dock_mode,
             config.dock_width,
             config.dock_align,
+            &config.dock_order,
         );
         if panel.mode() != config.panel_mode {
             panel.set_mode(config.panel_mode);
@@ -109,7 +121,7 @@ impl ArtanDesktop {
         let wa = panel.work_area(screen_w, screen_h);
         let surface = DesktopSurface::new(wa);
         let wm = WindowManager::new();
-        let start_menu = StartMenu::new();
+        let start_menu = StartMenu::new(config.launcher);
         let dock_preview = DockPreview::new();
         let context_menu = ContextMenu::new();
         let task_switcher = TaskSwitcher::new();
@@ -144,8 +156,15 @@ impl ArtanDesktop {
             startup_fm_placed: false,
         };
 
-        // Launch only user-enabled startup `.artapp` entries from `/Data/System/autostart.cfg` (0 by default).
-        let _ = crate::task::autostart::launch_enabled_entries();
+        // If boot sign-in is required, open directly on the full-screen Sign-In screen (apps start after login).
+        if security::require_login_on_boot() {
+            serial_println!("[SESSION] Boot sign-in enabled — presenting full-screen Sign-In screen.");
+            desktop.lock_screen.open_sign_in(false);
+        } else if safe_mode {
+            serial_println!("[SAFE MODE] Skipping all autostart .artapp entries and custom wallpapers.");
+        } else {
+            let _ = crate::task::autostart::launch_enabled_entries();
+        }
         desktop.sync_surface_focus();
 
         desktop
@@ -264,23 +283,22 @@ impl ArtanDesktop {
             self.show_dialog(DialogRequest::Confirm {
                 tag: String::from("crash_restart"),
                 tone: DialogTone::Error,
-                title: String::from("Application Stopped Unexpectedly"),
+                title: crate::i18n::tr("desktop.crash.title", "Application Stopped Unexpectedly"),
                 body,
-                ok_label: String::from("Restart"),
+                ok_label: crate::i18n::tr("desktop.crash.restart", "Restart App"),
             });
         } else {
             self.pending_crash_restart = None;
             self.show_dialog(DialogRequest::Message {
                 tag: String::from("crash_info"),
                 tone: DialogTone::Error,
-                title: String::from("Application Stopped Unexpectedly"),
+                title: crate::i18n::tr("desktop.crash.title", "Application Stopped Unexpectedly"),
                 body,
             });
         }
     }
 
-    /// Engages the Phase 10 full-screen Lock / Switch-User overlay (`Layer 6`).
-    pub fn lock_session(&mut self) {
+    fn dismiss_transient_overlays(&mut self) {
         let now = timer::ticks();
         self.start_menu.close(now);
         let _ = self.calendar_popup.close();
@@ -288,10 +306,156 @@ impl ArtanDesktop {
         let _ = self.dock_preview.dismiss(now);
         let _ = self.context_menu.close();
         let _ = self.task_switcher.cancel(now);
+        let _ = self.panel.cancel_dock_drag();
         self.hovered_panel = PanelHit::Outside;
         let _ = self.wm.clear_hover();
         let _ = self.surface.clear_hover();
-        self.lock_screen.lock();
+    }
+
+    /// Engages the privacy-first full-screen Lock Screen (open apps paused & hidden behind pure wallpaper).
+    pub fn lock_session(&mut self) {
+        self.dismiss_transient_overlays();
+        security::set_locked(true);
+        self.lock_screen.open_locked();
+        serial_println!(
+            "[SESSION] Locked session for '{}'.",
+            security::active_user().username
+        );
+    }
+
+    /// Opens the full-screen Lock Screen pre-targeted at switching to another user account.
+    pub fn switch_user_session(&mut self) {
+        let cur = security::active_user();
+        self.dismiss_transient_overlays();
+        self.surface.save_positions();
+        let _ = self.config.save_for_user(&cur.username);
+        security::set_locked(true);
+        self.lock_screen.open_switch_user();
+        serial_println!(
+            "[SESSION] Switch-user screen opened from '{}'.",
+            cur.username
+        );
+    }
+
+    /// Cleanly tears down all open windows and Ring 3 apps, signs out the current user, and opens Sign-In.
+    pub fn sign_out_session(&mut self) {
+        let prev = security::active_user();
+        self.dismiss_transient_overlays();
+        self.surface.save_positions();
+        let _ = self.config.save_for_user(&prev.username);
+        self.wm.close_all_windows();
+        let _ = crate::task::terminate_all_user_tasks();
+        crate::ui::ipc::discard_pending_spawns();
+        self.startup_term_placed = false;
+        self.startup_mon_placed = false;
+        self.startup_fm_placed = false;
+        security::sign_out();
+        self.lock_screen.open_sign_in(true);
+        self.sync_surface_focus();
+        serial_println!("[SESSION] Signed out '{}' cleanly -> Sign-In screen.", prev.username);
+    }
+
+    /// Reloads per-user desktop configuration, theme, panels, wallpaper, and shortcuts for the active user.
+    pub fn reload_session_for_active_user(&mut self, play_welcome: bool) {
+        let user = security::active_user();
+        let safe_mode = crate::recovery::is_safe_mode();
+        let next_cfg = if safe_mode {
+            effects::set_blur_radius(0);
+            effects::set_window_alpha(240);
+            DesktopConfig::safe_defaults()
+        } else {
+            DesktopConfig::load_for_user(&user.username)
+        };
+
+        self.config = next_cfg.clone();
+        self.theme = ArtanTheme::for_mode(self.config.theme_mode);
+        crate::ui::ipc::publish_theme(&self.theme, true);
+
+        self.panel.set_mode(self.config.panel_mode);
+        self.panel.set_floating(self.config.panel_floating);
+        self.panel.set_dock_mode(self.config.dock_mode);
+        self.panel.set_dock_width(self.config.dock_width);
+        self.panel.set_dock_align(self.config.dock_align);
+        self.panel.set_pinned_order(&self.config.dock_order);
+        self.start_menu.set_config(self.config.launcher);
+
+        let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        self.surface.onWorkAreaChanged(new_wa);
+        self.surface.reload_for_active_user();
+        let actions = self.wm.on_work_area_changed(new_wa);
+        self.process_actions(actions);
+
+        self.pending_wallpaper_sync = Some(self.config.wallpaper_path.clone());
+        self.startup_term_placed = false;
+        self.startup_mon_placed = false;
+        self.startup_fm_placed = false;
+
+        if !safe_mode && play_welcome {
+            let _ = crate::task::autostart::launch_enabled_entries();
+        }
+        if play_welcome {
+            crate::ui::request_session_welcome();
+        }
+        self.sync_surface_focus();
+        serial_println!(
+            "[SESSION] Loaded desktop profile for '{}' (theme={}, panel={}, wp={}).",
+            user.username,
+            self.config.theme_mode.as_cfg_str(),
+            self.config.panel_mode.as_cfg_str(),
+            self.config.wallpaper_path.as_deref().unwrap_or("procedural")
+        );
+    }
+
+    fn handle_lock_screen_event(&mut self, ev: LockScreenEvent) {
+        match ev {
+            LockScreenEvent::None => {}
+            LockScreenEvent::UnlockedSameUser => {
+                security::set_locked(false);
+                serial_println!(
+                    "[SESSION] Unlocked session for '{}'.",
+                    security::active_user().username
+                );
+            }
+            LockScreenEvent::SignedInNewSession {
+                username,
+                switched_from_active,
+            } => {
+                if switched_from_active {
+                    self.wm.close_all_windows();
+                    let _ = crate::task::terminate_all_user_tasks();
+                    crate::ui::ipc::discard_pending_spawns();
+                }
+                serial_println!(
+                    "[SESSION] Starting new session for '{}' (switched={}).",
+                    username,
+                    switched_from_active
+                );
+                self.reload_session_for_active_user(true);
+            }
+            LockScreenEvent::ToggleTheme => {
+                let next = self.theme.mode.toggle();
+                let custom = self.config.wallpaper_path.is_some();
+                self.set_theme_mode(next, custom);
+            }
+            LockScreenEvent::CycleLanguage => {
+                let _ = security::with_system_write(crate::i18n::cycle_locale);
+                self.lock_screen.refresh_locale();
+            }
+            LockScreenEvent::CycleKeyboard => {
+                let next = crate::drivers::keyboard::layout().cycle_next();
+                security::with_system_write(|| crate::drivers::keyboard::set_layout(next));
+            }
+            LockScreenEvent::PowerReboot => {
+                self.save_all_states();
+                let _ = self.config.save();
+                power::reboot();
+            }
+            LockScreenEvent::PowerShutdown => {
+                self.save_all_states();
+                let _ = self.config.save();
+                power::shutdown();
+            }
+        }
     }
 
     fn handle_dialog_result(&mut self, res: DialogResult) {
@@ -378,6 +542,42 @@ impl ArtanDesktop {
         self.calendar_popup.close();
         self.quick_settings.close();
         self.start_menu.toggle(now);
+    }
+
+    /// Explicitly opens or closes the Artan Start Menu overlay.
+    pub fn set_start_menu_open(&mut self, open: bool) {
+        let now = timer::ticks();
+        if open {
+            let _ = self.dock_preview.dismiss(now);
+            self.calendar_popup.close();
+            self.quick_settings.close();
+            self.start_menu.open(now);
+        } else {
+            self.start_menu.close(now);
+        }
+    }
+
+    /// Returns the active Start Menu / Launcher configuration.
+    #[inline]
+    pub const fn launcher_config(&self) -> LauncherConfig {
+        self.start_menu.config()
+    }
+
+    /// Applies and persists Start Menu layout preferences (`Panel`/`FullScreen`, `List`/`Grid`, `Alphabet`/`Flat`, icon size).
+    pub fn set_launcher_config(&mut self, cfg: LauncherConfig) {
+        self.start_menu.set_config(cfg);
+        if self.config.launcher != cfg {
+            self.config.launcher = cfg;
+            let saved = self.config.save();
+            serial_println!(
+                "[START] Launcher config updated -> mode={}, view={}, sort={}, size={} (persisted={}).",
+                cfg.display.as_cfg_str(),
+                cfg.view.as_cfg_str(),
+                cfg.sort.as_cfg_str(),
+                cfg.icon_size.as_cfg_str(),
+                saved
+            );
+        }
     }
 
     /// Toggles the Artan 1.0 frosted Calendar popup open/closed.
@@ -606,6 +806,9 @@ impl ArtanDesktop {
                     let custom_wp = self.config.wallpaper_path.is_some();
                     self.set_theme_mode(mode, custom_wp);
                 }
+                DesktopAction::SetLauncherConfig(cfg) => {
+                    self.set_launcher_config(cfg);
+                }
                 DesktopAction::SetWallpaper(wp) => {
                     self.set_wallpaper(wp);
                 }
@@ -629,6 +832,12 @@ impl ArtanDesktop {
                 }
                 DesktopAction::LockSession => {
                     self.lock_session();
+                }
+                DesktopAction::SwitchUser => {
+                    self.switch_user_session();
+                }
+                DesktopAction::SignOut => {
+                    self.sign_out_session();
                 }
                 DesktopAction::LaunchArtApp { path, args } => {
                     match crate::task::artapp::spawn_artapp_from_vfs(&path, &args) {
@@ -654,10 +863,10 @@ impl ArtanDesktop {
         self.sync_surface_focus();
     }
 
-    /// Returns `true` if a window move/resize drag or desktop pointer capture is active.
+    /// Returns `true` if a window move/resize drag, desktop pointer capture, or dockbar drag is active.
     #[inline]
     pub fn is_dragging(&self) -> bool {
-        self.wm.is_dragging() || self.surface.is_pointer_captured()
+        self.wm.is_dragging() || self.surface.is_pointer_captured() || self.panel.is_dock_dragging()
     }
 
     /// Returns the appropriate cursor sprite shape (`Arrow` vs 8-way resize arrows) at `(mx, my)`.
@@ -667,6 +876,7 @@ impl ArtanDesktop {
             || self.context_menu.is_open()
             || self.calendar_popup.is_open()
             || self.quick_settings.is_open()
+            || self.panel.has_dock_drag()
         {
             return CursorShape::Arrow;
         }
@@ -723,9 +933,11 @@ impl ArtanDesktop {
         let now = timer::ticks();
         let wa = self.panel.work_area(self.screen_w, self.screen_h);
 
-        // 0a. Phase 10 Lock Screen (`Layer 6`) captures all keyboard input while locked.
+        // 0a. Full-Screen Lock / Sign-In Screen (`Layer 6`) captures all keyboard input while active.
         if self.lock_screen.is_locked() {
-            return self.lock_screen.handle_key(ch, self.screen_w, self.screen_h);
+            let (dirty, ev) = self.lock_screen.handle_key(ch, self.screen_w, self.screen_h);
+            self.handle_lock_screen_event(ev);
+            return dirty;
         }
 
         // 0b. Phase 9 Modal Dialog (`Layer 5`) captures keyboard input exclusively when open.
@@ -788,12 +1000,23 @@ impl ArtanDesktop {
             };
         }
 
+        if ch == '\x1b' && self.panel.cancel_dock_drag() {
+            return true;
+        }
+
         if self.start_menu.is_open() {
             if ch == '\x1b' {
                 self.start_menu.close(now);
                 return true;
             }
-            if let Some(action) = self.start_menu.handle_key(ch, now) {
+            if let Some(action) = self.start_menu.handle_key(
+                ch,
+                self.panel.mode(),
+                self.panel.floating(),
+                self.screen_w,
+                self.screen_h,
+                now,
+            ) {
                 self.process_actions(vec![action]);
             }
             return true;
@@ -841,9 +1064,9 @@ impl ArtanDesktop {
 
         let wa = self.panel.work_area(self.screen_w, self.screen_h);
 
-        // 0a. Lock Screen (`Layer 6`) intercepts all mouse input when engaged.
+        // 0a. Full-Screen Lock / Sign-In Screen (`Layer 6`) intercepts all mouse input when active.
         if self.lock_screen.is_locked() {
-            return self.lock_screen.handle_mouse(
+            let (dirty, ev) = self.lock_screen.handle_mouse(
                 mouse.x,
                 mouse.y,
                 just_pressed,
@@ -852,6 +1075,8 @@ impl ArtanDesktop {
                 self.screen_w,
                 self.screen_h,
             );
+            self.handle_lock_screen_event(ev);
+            return dirty;
         }
 
         // 0b. Modal Dialog (`Layer 5`) intercepts all mouse input when active.
@@ -936,8 +1161,56 @@ impl ArtanDesktop {
             return dirty;
         }
 
-        // 2b. Track Dockbar Hover Preview (`Layer 4`) on pointer movement & clicks when Start Menu is closed.
+        // 2a. Ongoing Dockbar icon press / horizontal drag-to-reorder!
         let entries = self.wm.taskbar_entries();
+        if self.panel.has_dock_drag() {
+            if just_right_pressed {
+                let _ = self.panel.cancel_dock_drag();
+                return true;
+            }
+            match self.panel.update_dock_drag(
+                mouse.x,
+                mouse.left,
+                self.screen_w,
+                self.screen_h,
+                &entries,
+            ) {
+                DockDragUpdate::InProgress { dirty, started_drag } => {
+                    let mut d = dirty;
+                    if started_drag && self.dock_preview.dismiss(tick) {
+                        d = true;
+                    }
+                    return d;
+                }
+                DockDragUpdate::Click(hit) => {
+                    let _ = self.dock_preview.dismiss(tick);
+                    let pills = self.panel.all_pill_rects(self.screen_w, self.screen_h, &entries);
+                    self.wm.sync_pill_rects(&pills);
+                    match hit {
+                        PanelHit::QuickLaunch(kind) => {
+                            self.spawn_builtin(kind);
+                        }
+                        PanelHit::WindowPill(wid) => {
+                            let actions = self.wm.toggle_taskbar_pill(wid, wa);
+                            self.process_actions(actions);
+                        }
+                        _ => {}
+                    }
+                    return true;
+                }
+                DockDragUpdate::Dropped { pinned_changed } => {
+                    if pinned_changed {
+                        self.config.dock_order = self.panel.pinned_order().to_vec();
+                        let _ = self.config.save();
+                    }
+                    let pills = self.panel.all_pill_rects(self.screen_w, self.screen_h, &entries);
+                    self.wm.sync_pill_rects(&pills);
+                    return true;
+                }
+            }
+        }
+
+        // 2b. Track Dockbar Hover Preview (`Layer 4`) on pointer movement & clicks when Start Menu is closed.
         let mut preview_dirty = false;
         if just_pressed {
             match self.dock_preview.handle_click(
@@ -981,9 +1254,57 @@ impl ArtanDesktop {
             }
         }
 
-        // 3. Check Start Menu (`Layer 4`) and `ARTAN OS` Brand Button first!
+        // 3. Check Start Menu (`Layer 4`) scroll wheel, Full-Screen exclusive capture, and `ARTAN OS` Brand Button!
+        if self.start_menu.is_open() && mouse.scroll_y != 0 {
+            let scrolled = self.start_menu.handle_scroll(
+                mouse.scroll_y,
+                self.panel.mode(),
+                self.panel.floating(),
+                self.screen_w,
+                self.screen_h,
+            );
+            let hovered = self.start_menu.on_mouse_move(
+                mouse.x,
+                mouse.y,
+                self.panel.mode(),
+                self.panel.floating(),
+                self.screen_w,
+                self.screen_h,
+            );
+            return scrolled || hovered;
+        }
+
         let mut menu_closed_dirty = preview_dirty;
         if just_pressed {
+            // When Full-Screen Start Menu is open, it sits above all panels (`Layer 4` > `Layer 3`)
+            // and exclusively handles clicks across the whole viewport!
+            if self.start_menu.is_open() && self.start_menu.is_fullscreen() {
+                match self.start_menu.handle_click(
+                    mouse.x,
+                    mouse.y,
+                    self.panel.mode(),
+                    self.panel.floating(),
+                    self.screen_w,
+                    self.screen_h,
+                    &self.theme,
+                ) {
+                    StartMenuClick::Action { action, close_menu } => {
+                        if close_menu {
+                            self.start_menu.close(tick);
+                        }
+                        self.process_actions(vec![action]);
+                        return true;
+                    }
+                    StartMenuClick::ConsumedInside => {
+                        return true;
+                    }
+                    StartMenuClick::ClickedOutside => {
+                        self.start_menu.close(tick);
+                        return true;
+                    }
+                }
+            }
+
             let pills = self
                 .panel
                 .all_pill_rects(self.screen_w, self.screen_h, &entries);
@@ -1094,15 +1415,15 @@ impl ArtanDesktop {
                     let _ = self.dock_preview.dismiss(tick);
                     return menu_closed_dirty;
                 }
-                PanelHit::QuickLaunch(kind) => {
+                PanelHit::QuickLaunch(_) | PanelHit::WindowPill(_) => {
                     let _ = self.dock_preview.dismiss(tick);
-                    self.spawn_builtin(kind);
-                    return true;
-                }
-                PanelHit::WindowPill(wid) => {
-                    let _ = self.dock_preview.dismiss(tick);
-                    let actions = self.wm.toggle_taskbar_pill(wid, wa);
-                    self.process_actions(actions);
+                    let _ = self.panel.begin_dock_drag(
+                        phit,
+                        mouse.x,
+                        self.screen_w,
+                        self.screen_h,
+                        &entries,
+                    );
                     return true;
                 }
                 PanelHit::CyclePanelMode => {
@@ -1112,8 +1433,8 @@ impl ArtanDesktop {
                     return true;
                 }
             }
-        } else if (mouse.left || just_released) && self.start_menu.is_search_dragging() {
-            return self.start_menu.handle_search_drag(
+        } else if (mouse.left || just_released) && self.start_menu.is_pointer_dragging() {
+            return self.start_menu.handle_pointer_drag(
                 mouse.x,
                 mouse.y,
                 mouse.left,
@@ -1249,51 +1570,61 @@ impl ArtanDesktop {
         if on_shortcut || self.surface.has_selection() {
             items.push(ContextMenuItem::Action {
                 icon: IconId::ArtanLogo,
-                label: String::from("Open Selected Shortcuts"),
+                label: crate::i18n::tr("desktop.ctx.open_selected", "Open Selected"),
                 action: ContextMenuCommand::OpenSelectedShortcuts,
             });
             items.push(ContextMenuItem::Separator);
         }
         items.push(ContextMenuItem::Action {
             icon: IconId::Terminal,
-            label: String::from("Open Terminal"),
+            label: crate::i18n::tr("desktop.ctx.new_terminal", "Open Terminal"),
             action: ContextMenuCommand::Desktop(DesktopAction::SpawnApp(BuiltinAppKind::Terminal)),
         });
         items.push(ContextMenuItem::Action {
             icon: IconId::FileManager,
-            label: String::from("Open File Manager"),
+            label: crate::i18n::tr("desktop.ctx.file_manager", "File Manager"),
             action: ContextMenuCommand::Desktop(DesktopAction::SpawnApp(BuiltinAppKind::FileManager)),
         });
         items.push(ContextMenuItem::Action {
             icon: IconId::Settings,
-            label: String::from("Appearance & Settings"),
+            label: crate::i18n::tr("desktop.ctx.settings", "Appearance & Settings"),
             action: ContextMenuCommand::Desktop(DesktopAction::SpawnApp(BuiltinAppKind::Appearance)),
         });
         items.push(ContextMenuItem::Separator);
         items.push(ContextMenuItem::Action {
             icon: IconId::Display,
-            label: String::from("Toggle Theme"),
+            label: crate::i18n::tr("desktop.ctx.toggle_theme", "Toggle Light / Dark Theme"),
             action: ContextMenuCommand::ToggleTheme,
         });
         items.push(ContextMenuItem::Action {
             icon: IconId::UiKit,
-            label: String::from("Toggle Floating Panel"),
+            label: crate::i18n::tr("desktop.ctx.toggle_floating", "Toggle Floating Panels"),
             action: ContextMenuCommand::ToggleFloatingPanel,
         });
         items.push(ContextMenuItem::Action {
             icon: IconId::Folder,
-            label: String::from("Arrange Desktop Icons"),
+            label: crate::i18n::tr("desktop.ctx.reset_shortcuts", "Reset Desktop Shortcuts"),
             action: ContextMenuCommand::ResetDesktopShortcuts,
         });
         items.push(ContextMenuItem::Separator);
         items.push(ContextMenuItem::Action {
             icon: IconId::Lock,
-            label: String::from("Lock Session"),
+            label: crate::i18n::tr("desktop.ctx.lock", "Lock Session"),
             action: ContextMenuCommand::Desktop(DesktopAction::LockSession),
         });
         items.push(ContextMenuItem::Action {
+            icon: IconId::UserSwitch,
+            label: crate::i18n::tr("desktop.ctx.switch_user", "Switch User"),
+            action: ContextMenuCommand::Desktop(DesktopAction::SwitchUser),
+        });
+        items.push(ContextMenuItem::Action {
+            icon: IconId::LogOut,
+            label: crate::i18n::tr("desktop.ctx.sign_out", "Sign Out"),
+            action: ContextMenuCommand::Desktop(DesktopAction::SignOut),
+        });
+        items.push(ContextMenuItem::Action {
             icon: IconId::Info,
-            label: String::from("About Artan OS"),
+            label: crate::i18n::tr("desktop.ctx.about", "About Artan OS"),
             action: ContextMenuCommand::ShowAboutDialog,
         });
         self.context_menu
@@ -1321,78 +1652,126 @@ impl ArtanDesktop {
             }
             ContextMenuCommand::ShowAboutDialog => {
                 let u = security::active_user();
+                let role_lbl = if u.role == security::UserRole::Admin {
+                    crate::i18n::tr("user.role.admin", "Administrator")
+                } else {
+                    crate::i18n::tr("user.role.standard", "Standard User")
+                };
+                let body = alloc::format!(
+                    "{}\n{}",
+                    crate::i18n::tr(
+                        "desktop.about.body",
+                        "Artan OS 1.0 (64-bit Bare-Metal Rust)\nArtan UI Frosted-Glass Desktop"
+                    ),
+                    crate::i18n::tr_fmt(
+                        "settings.system.user",
+                        "Active User: {user} ({role})",
+                        &[("user", &u.display_name), ("role", &role_lbl)],
+                    )
+                );
                 self.show_dialog(DialogRequest::Message {
                     tag: String::from("about"),
                     tone: DialogTone::Info,
-                    title: String::from("About Artan OS"),
-                    body: alloc::format!(
-                        "Artan OS 64-bit (Artan UI)\nBare-metal UEFI + Rust Kernel\nActive User: {} ({})",
-                        u.display_name,
-                        u.role.label()
-                    ),
+                    title: crate::i18n::tr("desktop.about.title", "About Artan OS"),
+                    body,
                 });
             }
         }
     }
 
-    /// Composes the 5-layer cursor-free desktop frame:
-    /// `Wallpaper (L0) -> DesktopSurface (L1) -> Windows (L2) -> Panels (L3) -> DockPreview & StartMenu (L4)`.
+    /// Applies lightweight Safe Mode graphics settings live (used when transitioning from Recovery -> Safe Mode).
+    pub fn apply_safe_mode_live(&mut self) {
+        effects::set_blur_radius(0);
+        effects::set_window_alpha(240);
+        self.set_theme_mode(ThemeMode::Dark, false);
+        self.pending_wallpaper_sync = Some(None);
+    }
+
+    /// Composes the cursor-free frame:
+    /// - When locked or signed out: renders ONLY `Wallpaper (L0) -> Full-Screen Lock/Sign-In Screen (L6)`
+    ///   so zero open applications, windows, panels, or desktop icons leak behind the lock screen!
+    /// - When active: `Wallpaper (L0) -> DesktopSurface (L1) -> Windows (L2) -> Panels (L3) -> Popups/Dialogs (L4-L5)`.
     pub fn render_scene(&mut self, comp: &mut Compositor, tick: u64) {
         comp.restore_wallpaper();
-        self.surface.onRender(comp, &self.theme, tick);
 
-        let preview_wid = self
-            .task_switcher
-            .selected_window_id()
-            .or_else(|| self.dock_preview.visible_window_id());
-        self.wm.render_windows(comp, &self.theme, tick, preview_wid);
+        if self.lock_screen.is_locked() {
+            self.lock_screen
+                .render(comp, &self.theme, self.brand_icon.as_ref(), tick);
+        } else {
+            self.surface.onRender(comp, &self.theme, tick);
 
-        let entries = self.wm.taskbar_entries();
-        self.panel.render(
-            comp,
-            &self.theme,
-            self.brand_icon.as_ref(),
-            &entries,
-            self.start_menu.is_open(),
-            self.calendar_popup.is_open(),
-            self.quick_settings.is_open(),
-            self.dock_preview.hovered_pill_id(),
-            self.hovered_panel,
-        );
+            let preview_wid = self
+                .task_switcher
+                .selected_window_id()
+                .or_else(|| self.dock_preview.visible_window_id());
+            self.wm.render_windows(comp, &self.theme, tick, preview_wid);
 
-        let preview_thumb = self
-            .dock_preview
-            .render_window_id()
-            .and_then(|id| self.wm.preview_thumbnail(id));
-        self.dock_preview.render(
-            comp,
-            &self.theme,
-            self.panel.mode(),
-            &entries,
-            preview_thumb,
-            tick,
-        );
-        self.start_menu
-            .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
-        self.calendar_popup
-            .render(comp, &self.theme, self.panel.mode(), self.panel.floating());
-        let tray_anchor = self.panel.tray_rect(self.screen_w, self.screen_h);
-        self.quick_settings.render(
-            comp,
-            &self.theme,
-            self.panel.mode(),
-            self.panel.floating(),
-            tray_anchor,
-        );
-        self.context_menu.render(comp, &self.theme);
-        self.task_switcher.render(
-            comp,
-            &self.theme,
-            |id| self.wm.preview_thumbnail(id),
-            tick,
-        );
-        self.dialog.render(comp, &self.theme, tick);
-        self.lock_screen.render(comp, &self.theme, tick);
+            let entries = self.wm.taskbar_entries();
+            self.panel.render(
+                comp,
+                &self.theme,
+                self.brand_icon.as_ref(),
+                &entries,
+                self.start_menu.is_open(),
+                self.calendar_popup.is_open(),
+                self.quick_settings.is_open(),
+                self.dock_preview.hovered_pill_id(),
+                self.hovered_panel,
+            );
+
+            let preview_thumb = self
+                .dock_preview
+                .render_window_id()
+                .and_then(|id| self.wm.preview_thumbnail(id));
+            self.dock_preview.render(
+                comp,
+                &self.theme,
+                self.panel.mode(),
+                &entries,
+                preview_thumb,
+                tick,
+            );
+            self.start_menu
+                .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
+            self.calendar_popup
+                .render(comp, &self.theme, self.panel.mode(), self.panel.floating());
+            let tray_anchor = self.panel.tray_rect(self.screen_w, self.screen_h);
+            self.quick_settings.render(
+                comp,
+                &self.theme,
+                self.panel.mode(),
+                self.panel.floating(),
+                tray_anchor,
+            );
+            self.context_menu.render(comp, &self.theme);
+            self.task_switcher.render(
+                comp,
+                &self.theme,
+                |id| self.wm.preview_thumbnail(id),
+                tick,
+            );
+            self.dialog.render(comp, &self.theme, tick);
+
+            // Phase 15A: Unmistakable amber Safe Mode indicator pill in top-right desktop corner.
+            if crate::recovery::is_safe_mode() {
+                let badge_txt = crate::i18n::tr("recovery.safe_badge", "SAFE MODE");
+                let tw = Compositor::measure_text_px(&badge_txt);
+                let bw = tw + 24;
+                let bx = (self.screen_w - bw - 14).max(12);
+                let fy = if self.panel.floating() {
+                    crate::ui::panel::PANEL_FLOAT_MARGIN_Y
+                } else {
+                    0
+                };
+                let by = match self.panel.mode() {
+                    PanelMode::BottomOnly => 12,
+                    PanelMode::TopOnly => crate::ui::panel::TOP_ONLY_BAR_H + fy + 10,
+                    PanelMode::TopAndBottom => crate::ui::panel::DUAL_TOP_BAR_H + fy + 10,
+                };
+                comp.fill_rounded_rect_alpha(bx, by, bw, 24, 12, RgbColor::new(72, 42, 8), 228);
+                comp.draw_text_clipped(bx + 12, by + 4, &badge_txt, RgbColor::new(253, 224, 71), bw - 16);
+            }
+        }
 
         // Phase 13E: Live Display Brightness & Night-Light warmth filter (zero overhead at 100%)
         let bright = crate::drivers::display::brightness();

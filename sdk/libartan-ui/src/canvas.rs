@@ -313,37 +313,61 @@ impl<'a> Canvas<'a> {
     }
 
     #[inline]
-    fn inside_rounded(lx: i32, ly: i32, w: i32, h: i32, radius: i32) -> bool {
-        let r = radius.min(w / 2).min(h / 2).max(0);
-        if r == 0 {
-            return true;
+    fn isqrt_u64(n: u64) -> u64 {
+        if n <= 1 {
+            return n;
         }
-        let cx = if lx < r {
-            r - 1 - lx
-        } else if lx >= w - r {
-            lx - (w - r)
-        } else {
-            return true;
-        };
-        let cy = if ly < r {
-            r - 1 - ly
-        } else if ly >= h - r {
-            ly - (h - r)
-        } else {
-            return true;
-        };
-        cx * cx + cy * cy <= r * r
+        let shift = (64 - n.leading_zeros() + 1) >> 1;
+        let mut x = 1u64 << shift;
+        loop {
+            let y = (x + n / x) >> 1;
+            if y >= x {
+                return x;
+            }
+            x = y;
+        }
     }
 
+    #[inline]
+    fn corner_sd_q4(dx2: i32, dy2: i32, r: i32) -> i32 {
+        let dist_q4 =
+            Self::isqrt_u64(((dx2 as u64) * (dx2 as u64) + (dy2 as u64) * (dy2 as u64)) * 64)
+                as i32;
+        dist_q4 - r * 16
+    }
+
+    #[inline]
+    fn sd_to_fill_cov(sd_q4: i32) -> u32 {
+        if sd_q4 <= -8 {
+            255
+        } else if sd_q4 >= 8 {
+            0
+        } else {
+            (((8 - sd_q4) as u32) * 255 + 8) / 16
+        }
+    }
+
+    #[inline]
+    fn sd_to_stroke_cov(sd_q4: i32) -> u32 {
+        let d = (sd_q4 + 8).abs();
+        if d >= 16 {
+            0
+        } else {
+            (((16 - d) as u32) * 255 + 8) / 16
+        }
+    }
+
+    /// Fills a rounded rectangle with smooth integer `Q4` SDF anti-aliased corners.
     pub fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, color: Color) {
         if rect.w <= 0 || rect.h <= 0 || color.a() == 0 {
             return;
         }
-        let r = radius.min(rect.w / 2).min(rect.h / 2).max(0);
+        let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2));
         if r == 0 {
             self.fill_rect(rect, color);
             return;
         }
+        let base_a = color.a() as u32;
         for ly in 0..rect.h {
             let py = rect.y + ly;
             if py < 0 || py >= self.height {
@@ -353,43 +377,85 @@ impl<'a> Canvas<'a> {
                 self.fill_rect(Rect::new(rect.x, py, rect.w, 1), color);
                 continue;
             }
-            for lx in 0..rect.w {
-                if Self::inside_rounded(lx, ly, rect.w, rect.h, r) {
-                    self.blend_pixel(rect.x + lx, py, color);
+            let dy2 = if ly < r {
+                2 * r - (2 * ly + 1)
+            } else {
+                (2 * ly + 1) - 2 * (rect.h - r)
+            };
+            for k in 0..r {
+                let dx2 = 2 * r - (2 * k + 1);
+                let cov = Self::sd_to_fill_cov(Self::corner_sd_q4(dx2, dy2, r));
+                if cov == 0 {
+                    continue;
                 }
+                let eff_a = ((base_a * cov + 127) / 255) as u8;
+                if eff_a == 0 {
+                    continue;
+                }
+                let c = color.with_alpha(eff_a);
+                let lx = rect.x + k;
+                let rx = rect.x + rect.w - 1 - k;
+                self.blend_pixel(lx, py, c);
+                if rx > lx {
+                    self.blend_pixel(rx, py, c);
+                }
+            }
+            let mid_w = rect.w - r * 2;
+            if mid_w > 0 {
+                self.fill_rect(Rect::new(rect.x + r, py, mid_w, 1), color);
             }
         }
     }
 
+    /// Strokes a smooth 1px anti-aliased rounded rectangle border.
     pub fn stroke_rounded_rect(&mut self, rect: Rect, radius: i32, color: Color) {
         if rect.w <= 1 || rect.h <= 1 || color.a() == 0 {
             return;
         }
-        let r = radius.min(rect.w / 2).min(rect.h / 2).max(0);
-        for ly in 0..rect.h {
-            let py = rect.y + ly;
-            if py < 0 || py >= self.height {
-                continue;
-            }
-            if ly >= r && ly < rect.h - r {
-                self.blend_pixel(rect.x, py, color);
-                self.blend_pixel(rect.x + rect.w - 1, py, color);
-                continue;
-            }
-            for lx in 0..rect.w {
-                if !Self::inside_rounded(lx, ly, rect.w, rect.h, r) {
-                    continue;
-                }
-                let is_edge = lx == 0
-                    || ly == 0
-                    || lx == rect.w - 1
-                    || ly == rect.h - 1
-                    || !Self::inside_rounded(lx - 1, ly, rect.w, rect.h, r)
-                    || !Self::inside_rounded(lx + 1, ly, rect.w, rect.h, r)
-                    || !Self::inside_rounded(lx, ly - 1, rect.w, rect.h, r)
-                    || !Self::inside_rounded(lx, ly + 1, rect.w, rect.h, r);
-                if is_edge {
-                    self.blend_pixel(rect.x + lx, py, color);
+        let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2));
+        let base_a = color.a() as u32;
+
+        // Flat top & bottom edges
+        let mid_w = rect.w - r * 2;
+        if mid_w > 0 {
+            self.fill_rect(Rect::new(rect.x + r, rect.y, mid_w, 1), color);
+            self.fill_rect(Rect::new(rect.x + r, rect.bottom() - 1, mid_w, 1), color);
+        }
+        // Flat left & right edges
+        let mid_h = rect.h - r * 2;
+        if mid_h > 0 {
+            self.fill_rect(Rect::new(rect.x, rect.y + r, 1, mid_h), color);
+            self.fill_rect(Rect::new(rect.right() - 1, rect.y + r, 1, mid_h), color);
+        }
+        // Four symmetric anti-aliased corner arcs
+        if r > 0 {
+            for ky in 0..r {
+                let dy2 = 2 * r - (2 * ky + 1);
+                let top_y = rect.y + ky;
+                let bot_y = rect.bottom() - 1 - ky;
+                for kx in 0..r {
+                    let dx2 = 2 * r - (2 * kx + 1);
+                    let cov = Self::sd_to_stroke_cov(Self::corner_sd_q4(dx2, dy2, r));
+                    if cov == 0 {
+                        continue;
+                    }
+                    let eff_a = ((base_a * cov + 127) / 255) as u8;
+                    if eff_a == 0 {
+                        continue;
+                    }
+                    let c = color.with_alpha(eff_a);
+                    let lx = rect.x + kx;
+                    let rx = rect.right() - 1 - kx;
+                    self.blend_pixel(lx, top_y, c);
+                    if rx > lx {
+                        self.blend_pixel(rx, top_y, c);
+                    }
+                    if bot_y > top_y {
+                        self.blend_pixel(lx, bot_y, c);
+                        if rx > lx {
+                            self.blend_pixel(rx, bot_y, c);
+                        }
+                    }
                 }
             }
         }

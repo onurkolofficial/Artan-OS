@@ -178,7 +178,8 @@ impl DialogManager {
                 ok_label,
             } => {
                 serial_println!("[DIALOG] Input('{}')", title);
-                let mut input = TextBox::new(ID_INPUT_BOX, "Enter value...", 64).with_value(&initial);
+                let ph = crate::i18n::tr("dialog.enter_value", "Enter value...");
+                let mut input = TextBox::new(ID_INPUT_BOX, &ph, 64).with_value(&initial);
                 input.password_mode = password;
                 self.ui.set_focus(Some(ID_INPUT_BOX));
                 self.active = Some(ActiveDialog::Input {
@@ -205,8 +206,9 @@ impl DialogManager {
                 serial_println!("[DIALOG] File({:?}, dir='{}')", mode, start_dir);
                 let mut list = ListView::new(ID_FILE_LIST);
                 let entries = Self::load_dir_entries(&start_dir, &mut list);
+                let fn_ph = crate::i18n::tr("dialog.file_name", "File name...");
                 let filename =
-                    TextBox::new(ID_INPUT_BOX, "File name...", 64).with_value(&initial_name);
+                    TextBox::new(ID_INPUT_BOX, &fn_ph, 64).with_value(&initial_name);
                 if mode == FileDialogMode::SaveAs {
                     self.ui.set_focus(Some(ID_INPUT_BOX));
                 } else {
@@ -599,9 +601,8 @@ impl DialogManager {
             comp.draw_text_clipped(p.x + 40, p.y + 11, title, theme.text_primary, p.w - 56);
             comp.fill_rect_alpha(p.x + 12, p.y + 34, p.w - 24, 1, theme.border_inactive, 110);
         } else {
-            // Sleek Artan 1.0 rounded icon badge (`36x36`, `r=10`) on top-left
+            // Sleek Artan 1.0 borderless rounded icon badge (`36x36`, `r=10`) on top-left
             comp.fill_rounded_rect_alpha(p.x + 18, p.y + 16, 36, 36, 10, badge_col, 48);
-            comp.stroke_rounded_rect_alpha(p.x + 18, p.y + 16, 36, 36, 10, badge_col, 180);
             icons::draw_icon(comp, theme, icon_id, p.x + 26, p.y + 24, 20, 255);
             comp.draw_text_clipped(p.x + 66, p.y + 18, title, theme.text_primary, p.w - 84);
         }
@@ -619,7 +620,8 @@ impl DialogManager {
                         .render(comp, theme, p.x, p.y);
                 }
                 let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
-                Button::new(ID_BTN_OK, ok_r, "OK", ButtonVariant::Primary)
+                let ok_txt = crate::i18n::tr("common.ok", "OK");
+                Button::new(ID_BTN_OK, ok_r, &ok_txt, ButtonVariant::Primary)
                     .render(comp, theme, &self.ui, p.x, p.y);
             }
             ActiveDialog::Confirm {
@@ -636,9 +638,9 @@ impl DialogManager {
                         .render(comp, theme, p.x, p.y);
                 }
                 let cancel_lbl = if tag.starts_with("crash_") {
-                    "Close"
+                    crate::i18n::tr("common.close", "Close")
                 } else {
-                    "Cancel"
+                    crate::i18n::tr("common.cancel", "Cancel")
                 };
                 let cancel_r = Rect::new(p.w - 224, p.h - 42, 98, 28);
                 let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
@@ -649,7 +651,7 @@ impl DialogManager {
                 } else {
                     ButtonVariant::Primary
                 };
-                Button::new(ID_BTN_CANCEL, cancel_r, cancel_lbl, ButtonVariant::Secondary)
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_lbl, ButtonVariant::Secondary)
                     .render(comp, theme, &self.ui, p.x, p.y);
                 Button::new(ID_BTN_OK, ok_r, ok_label, ok_var)
                     .render(comp, theme, &self.ui, p.x, p.y);
@@ -667,7 +669,8 @@ impl DialogManager {
                 input.render(comp, theme, &self.ui, in_r, p.x, p.y, true, tick);
                 let cancel_r = Rect::new(p.w - 224, p.h - 42, 98, 28);
                 let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
-                Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Secondary)
+                let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Secondary)
                     .render(comp, theme, &self.ui, p.x, p.y);
                 Button::new(ID_BTN_OK, ok_r, ok_label, ButtonVariant::Primary)
                     .render(comp, theme, &self.ui, p.x, p.y);
@@ -679,12 +682,13 @@ impl DialogManager {
                 filename,
                 ..
             } => {
-                let loc_txt = format!("Path: {}", current_dir);
+                let loc_txt = crate::i18n::tr_fmt("dialog.path", "Path: {path}", &[("path", current_dir)]);
                 Label::new(Rect::new(14, 42, p.w - 110, 22), &loc_txt)
                     .tone(TextTone::Accent)
                     .render(comp, theme, p.x, p.y);
                 let up_r = Rect::new(p.w - 88, 40, 74, 26);
-                Button::new(ID_BTN_UP, up_r, "< Up", ButtonVariant::Secondary)
+                let up_txt = crate::i18n::tr("dialog.up", "< Up");
+                Button::new(ID_BTN_UP, up_r, &up_txt, ButtonVariant::Secondary)
                     .render(comp, theme, &self.ui, p.x, p.y);
 
                 let list_r = Rect::new(14, 72, p.w - 28, p.h - 158);
@@ -696,13 +700,14 @@ impl DialogManager {
                 let cancel_r = Rect::new(p.w - 224, p.h - 42, 98, 28);
                 let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
                 let ok_lbl = if *mode == FileDialogMode::SaveAs {
-                    "Save"
+                    crate::i18n::tr("common.save", "Save")
                 } else {
-                    "Open"
+                    crate::i18n::tr("common.open", "Open")
                 };
-                Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Secondary)
+                let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Secondary)
                     .render(comp, theme, &self.ui, p.x, p.y);
-                Button::new(ID_BTN_OK, ok_r, ok_lbl, ButtonVariant::Primary)
+                Button::new(ID_BTN_OK, ok_r, &ok_lbl, ButtonVariant::Primary)
                     .render(comp, theme, &self.ui, p.x, p.y);
             }
         }

@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod alloc_heap;
+pub mod locale;
 pub mod settings;
 
 use alloc::vec;
@@ -24,11 +25,12 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_BRK, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_GET_GLYPH,
-    SYS_GET_SYSINFO, SYS_GET_THEME, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_TASKS,
-    SYS_MKDIR, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
-    SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
-    SYS_SYS_CONFIG, SYS_UPTIME_MS, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_POLL_EVENT,
+    SYSCALL_ERR, SYS_BRK, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
+    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
+    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
+    SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE,
+    SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG,
+    SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_POLL_EVENT,
     SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
@@ -420,6 +422,60 @@ pub fn install_app(pkg_path: &str, create_shortcut: bool) -> bool {
         pkg_path.len() as u64,
         flags,
     ) == 0
+}
+
+/// Returns the active Artan OS system locale code (e.g. `"en-US"` or `"tr-TR"`) via `SYS_GET_LOCALE`.
+pub fn get_locale() -> alloc::string::String {
+    let mut buf = [0u8; 64];
+    let n = syscall2(SYS_GET_LOCALE, buf.as_mut_ptr() as u64, buf.len() as u64);
+    if n == SYSCALL_ERR || n == 0 {
+        return alloc::string::String::from("en-US");
+    }
+    let len = (n as usize).min(buf.len());
+    alloc::string::String::from(core::str::from_utf8(&buf[..len]).unwrap_or("en-US"))
+}
+
+/// Looks up a dotted `.artloc` translation key in Artan OS's system catalog via `SYS_TRANSLATE`.
+/// Returns `None` if the key does not exist in the active or fallback system `.artloc` files.
+pub fn translate_system(key: &str) -> Option<alloc::string::String> {
+    if key.is_empty() {
+        return None;
+    }
+    let mut buf = vec![0u8; 1024];
+    let n = syscall4(
+        SYS_TRANSLATE,
+        key.as_ptr() as u64,
+        key.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    if n == SYSCALL_ERR {
+        return None;
+    }
+    buf.truncate((n as usize).min(buf.len()));
+    alloc::string::String::from_utf8(buf).ok()
+}
+
+/// Lists all discovered `/System/Languages/*.artloc` packs as `code|name|english_name\n` via `SYS_LIST_LOCALES`.
+pub fn list_locales_raw() -> alloc::string::String {
+    let mut buf = vec![0u8; 2048];
+    let n = syscall2(SYS_LIST_LOCALES, buf.as_mut_ptr() as u64, buf.len() as u64);
+    if n == SYSCALL_ERR || n == 0 {
+        return alloc::string::String::new();
+    }
+    buf.truncate((n as usize).min(buf.len()));
+    alloc::string::String::from_utf8(buf).unwrap_or_default()
+}
+
+/// Returns the VFS executable / `.artapp` package path of the calling Ring 3 process via `SYS_GET_EXEC_PATH`.
+pub fn exec_path() -> alloc::string::String {
+    let mut buf = [0u8; 256];
+    let n = syscall2(SYS_GET_EXEC_PATH, buf.as_mut_ptr() as u64, buf.len() as u64);
+    if n == SYSCALL_ERR || n == 0 {
+        return alloc::string::String::new();
+    }
+    let len = (n as usize).min(buf.len());
+    alloc::string::String::from(core::str::from_utf8(&buf[..len]).unwrap_or(""))
 }
 
 // ============================================================================

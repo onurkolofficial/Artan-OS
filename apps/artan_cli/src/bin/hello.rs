@@ -1,12 +1,13 @@
 //! # `/Artan/Apps/hello.artapp` — Artan OS Ring 3 Greeting Utility
 //!
 //! Standalone Ring 3 executable packaged as `.artapp` and compiled in pure
-//! `#![no_std]` Rust using unified `sdk/libartan`.
+//! `#![no_std]` Rust using unified `sdk/libartan` and `.artloc` system localization.
 
 #![no_std]
 #![no_main]
 
-use libartan::{entry_point, getpid, println, read_file};
+use libartan::locale::{active_locale, tr_sys};
+use libartan::{entry_point, getpid, println};
 
 entry_point!(main);
 
@@ -18,20 +19,12 @@ fn main(args: &str) -> i32 {
         args.trim()
     };
 
-    let mut lang_buf = [0u8; 256];
-    let welcome_line = if let Some(n) = read_file("/System/Languages/en-US.txt", &mut lang_buf) {
-        let text = core::str::from_utf8(&lang_buf[..n]).unwrap_or("");
-        text.lines()
-            .find_map(|l| l.strip_prefix("welcome="))
-            .map(str::trim)
-            .unwrap_or("Welcome to Artan OS!")
-    } else {
-        "Welcome to Artan OS!"
-    };
+    let locale = active_locale();
+    let welcome_line = tr_sys("common.welcome", "Welcome to Artan OS!");
 
     println!(
-        "[hello.artapp PID={}] Hello {}! ({})",
-        pid, target, welcome_line
+        "[hello.artapp PID={} locale={}] Hello {}! ({})",
+        pid, locale, target, welcome_line
     );
     0
 }

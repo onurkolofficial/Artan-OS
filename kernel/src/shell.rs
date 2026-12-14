@@ -52,6 +52,19 @@ pub fn current_dir() -> String {
     }
 }
 
+/// Sets the interactive shell's current working directory (used when switching user sessions).
+pub fn set_current_dir(path: &str) {
+    let trimmed = path.trim().trim_matches('/');
+    let mut cwd = SHELL_CWD.lock();
+    cwd.clear();
+    if !trimmed.is_empty() {
+        let full = format!("/{}", trimmed);
+        if fs::dir_exists(&full) {
+            cwd.push_str(trimmed);
+        }
+    }
+}
+
 /// Resolves an input `path` (absolute or relative, supporting `.` and `..`) against `SHELL_CWD`.
 pub fn resolve_path(input: &str) -> String {
     let trimmed = input.trim();
@@ -330,7 +343,7 @@ fn execute_command_internal(
                     "  anim [on|off|slow|fast]    - Configure UI animations",
                     "  font [list|next|prev|set]  - Switch active TrueType font",
                     "  start | calendar | quick   - Toggle desktop popups",
-                    "  lock                       - Lock current user session",
+                    "  lock | logout | switchuser - Lock, sign out or switch user",
                 ] {
                     let _ = writeln!(SinkWriter(sink), "{}", line);
                 }
@@ -344,9 +357,13 @@ fn execute_command_internal(
                 for line in [
                     "  date | tz <offset> | datefmt - Clock, timezone & date format",
                     "  kbd [trq|trf|us]           - Switch keyboard layout",
-                    "  lang [en|tr]               - Switch system language",
+                    "  lang [list|next|set|tr]    - Manage .artloc system languages",
+                    "  fsck [repair]              - Audit or repair FAT16/32 & VFS integrity",
+                    "  recovery [enter|status|verify|safe-once|boot-once|normal]",
+                    "  bootscreen [preview|update|welcome|stage-update [ver]]",
+                    "  session [status|lock|logout|switch|bootlogin <on|off>]",
                     "  whoami | users | su | sudo - User accounts & elevation",
-                    "  useradd | passwd           - Manage user accounts",
+                    "  useradd | userdel | passwd - Manage local user accounts",
                     "  mem | uptime | clear       - Memory, uptime & clear screen",
                     "  reboot | shutdown          - Restart or power off system",
                 ] {
@@ -783,9 +800,50 @@ fn execute_command_internal(
             }
         }
         "start" | "menu" => {
-            ui::request_toggle_start_menu();
-            sink.set_color(ok_green);
-            let _ = writeln!(SinkWriter(sink), "Toggled Artan Start Menu.");
+            let trimmed = rest.trim();
+            if trimmed.is_empty() {
+                ui::request_toggle_start_menu();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Toggled Artan Start Menu.");
+            } else {
+                let mut upd = ui::PendingLauncherUpdate {
+                    open: None,
+                    display: None,
+                    view: None,
+                    sort: None,
+                    icon_size: None,
+                };
+                let mut valid = true;
+                for tok in trimmed.split_whitespace() {
+                    if tok.eq_ignore_ascii_case("open") || tok.eq_ignore_ascii_case("ac") {
+                        upd.open = Some(true);
+                    } else if tok.eq_ignore_ascii_case("close") || tok.eq_ignore_ascii_case("kapat") {
+                        upd.open = Some(false);
+                    } else if let Some(d) = ui::start_menu::LauncherDisplayMode::from_name(tok) {
+                        upd.display = Some(d);
+                    } else if let Some(v) = ui::start_menu::LauncherViewMode::from_name(tok) {
+                        upd.view = Some(v);
+                    } else if let Some(s) = ui::start_menu::LauncherSortMode::from_name(tok) {
+                        upd.sort = Some(s);
+                    } else if let Some(sz) = ui::start_menu::LauncherIconSize::from_name(tok) {
+                        upd.icon_size = Some(sz);
+                    } else {
+                        valid = false;
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Unknown start option '{}'. Options: open|close, panel|fullscreen, list|grid, alphabet|flat, small|medium|large",
+                            tok
+                        );
+                        break;
+                    }
+                }
+                if valid {
+                    ui::request_launcher_update(upd);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Updated Artan Start Menu ({}).", trimmed);
+                }
+            }
         }
         "calendar" | "takvim" => {
             ui::request_toggle_calendar();
@@ -860,6 +918,79 @@ fn execute_command_internal(
             sink.set_color(ok_green);
             let _ = writeln!(SinkWriter(sink), "Session locked.");
         }
+        "logout" | "signout" | "oturumkapat" => {
+            ui::request_sign_out();
+            sink.set_color(ok_green);
+            let _ = writeln!(SinkWriter(sink), "Signing out current session...");
+        }
+        "switchuser" | "switch" | "kullanicidegistir" => {
+            ui::request_switch_user();
+            sink.set_color(ok_green);
+            let _ = writeln!(SinkWriter(sink), "Opening Switch User screen...");
+        }
+        "session" | "oturum" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("status");
+            if sub.eq_ignore_ascii_case("status") {
+                let u = crate::security::active_user();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Session: state={} | user={} ({}) | boot_login={}",
+                    crate::security::session_state().as_str(),
+                    u.username,
+                    u.role.as_str(),
+                    crate::security::require_login_on_boot()
+                );
+            } else if sub.eq_ignore_ascii_case("lock") {
+                ui::request_lock_session();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Session locked.");
+            } else if sub.eq_ignore_ascii_case("logout") || sub.eq_ignore_ascii_case("signout") {
+                ui::request_sign_out();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Signing out current session...");
+            } else if sub.eq_ignore_ascii_case("switch") {
+                ui::request_switch_user();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Opening Switch User screen...");
+            } else if sub.eq_ignore_ascii_case("bootlogin") {
+                let arg = parts.next().unwrap_or("");
+                let enable = if arg.eq_ignore_ascii_case("on") || arg == "1" || arg.eq_ignore_ascii_case("true") {
+                    Some(true)
+                } else if arg.eq_ignore_ascii_case("off") || arg == "0" || arg.eq_ignore_ascii_case("false") {
+                    Some(false)
+                } else {
+                    None
+                };
+                match enable {
+                    Some(val) => match crate::security::set_require_login_on_boot(val) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Require sign-in screen on boot: {}",
+                                if val { "enabled" } else { "disabled" }
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "session error: {}", e);
+                        }
+                    },
+                    None => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: session bootlogin <on|off>");
+                    }
+                }
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: session <status | lock | logout | switch | bootlogin <on|off>>"
+                );
+            }
+        }
         "whoami" => {
             let u = crate::security::active_user();
             sink.set_color(dir_cyan);
@@ -901,6 +1032,7 @@ fn execute_command_internal(
             } else {
                 match crate::security::login(uname, pass) {
                     Ok(u) => {
+                        ui::request_session_reload();
                         sink.set_color(ok_green);
                         let _ = writeln!(
                             SinkWriter(sink),
@@ -966,6 +1098,24 @@ fn execute_command_internal(
                     Err(e) => {
                         sink.set_color(warn_amber);
                         let _ = writeln!(SinkWriter(sink), "useradd error: {}", e);
+                    }
+                }
+            }
+        }
+        "userdel" => {
+            let uname = rest.trim();
+            if uname.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: userdel <username>");
+            } else {
+                match crate::security::remove_user(uname) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Removed user '{}'.", uname);
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "userdel error: {}", e);
                     }
                 }
             }
@@ -1616,28 +1766,265 @@ fn execute_command_internal(
             }
         }
         "lang" => {
-            if rest.is_empty() {
-                let cur = crate::i18n::lang();
+            let trimmed = rest.trim();
+            if trimmed.is_empty() {
+                let code = crate::i18n::active_code();
+                let name = crate::i18n::active_name();
+                let keys = crate::i18n::active_key_count();
                 sink.set_color(ok_green);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Aktif Dil: {} ({}) -> {}",
-                    cur.display_name(),
-                    cur.short_slug(),
-                    crate::i18n::tr("welcome", "Artan OS")
+                    "Active Locale: {} ({}) [{} .artloc keys] -> {}",
+                    name,
+                    code,
+                    keys,
+                    crate::i18n::tr("common.welcome", "Welcome to Artan OS!")
                 );
-            } else if let Some(l) = crate::i18n::Language::from_str(rest) {
-                crate::i18n::set_lang(l);
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: lang <list|next|set <code>|tr <key>|en-US|tr-TR>"
+                );
+            } else if trimmed.eq_ignore_ascii_case("list") {
+                let cur = crate::i18n::active_code();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(SinkWriter(sink), "Installed .artloc Language Packs (/System/Languages):");
+                for d in crate::i18n::available_locales() {
+                    let active = if artan_shared::artloc::locale_eq(&d.code, &cur) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    sink.set_color(if active == "*" { ok_green } else { text_primary });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  [{}] {:<8} {} ({})",
+                        active,
+                        d.code,
+                        d.name,
+                        d.english_name
+                    );
+                }
+            } else if trimmed.eq_ignore_ascii_case("next") {
+                let d = crate::i18n::cycle_locale();
                 sink.set_color(ok_green);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Dil degistirildi: {} -> {}",
-                    l.display_name(),
-                    crate::i18n::tr("welcome", "Artan OS")
+                    "Language switched: {} ({}) -> {}",
+                    d.name,
+                    d.code,
+                    crate::i18n::tr("common.welcome", "Welcome to Artan OS!")
                 );
+            } else if let Some(key_q) = trimmed.strip_prefix("tr ").or_else(|| trimmed.strip_prefix("get ")) {
+                let k = key_q.trim();
+                match crate::i18n::tr_opt(k) {
+                    Some(v) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "{} = {}", k, v);
+                    }
+                    None => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Key '{}' not found in active .artloc catalog.", k);
+                    }
+                }
             } else {
-                sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "Kullanim: lang <tr|en>");
+                let target = trimmed.strip_prefix("set ").unwrap_or(trimmed).trim();
+                match crate::i18n::set_locale(target) {
+                    Ok(d) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Language switched: {} ({}) -> {}",
+                            d.name,
+                            d.code,
+                            crate::i18n::tr("common.welcome", "Welcome to Artan OS!")
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Error: {} (run 'lang list')", e);
+                    }
+                }
+            }
+        }
+        "fsck" => {
+            let repair = rest.trim().eq_ignore_ascii_case("repair")
+                || rest.trim().eq_ignore_ascii_case("--repair")
+                || rest.trim().eq_ignore_ascii_case("-y");
+            for (tone, line) in crate::recovery::run_fsck(repair) {
+                sink.set_color(match tone {
+                    crate::recovery::TONE_ACCENT => dir_cyan,
+                    crate::recovery::TONE_OK => ok_green,
+                    crate::recovery::TONE_WARN => warn_amber,
+                    crate::recovery::TONE_ERR => RgbColor::new(248, 113, 113),
+                    _ => text_primary,
+                });
+                let _ = writeln!(SinkWriter(sink), "{}", line);
+            }
+        }
+        "recovery" => {
+            let sub = rest.trim().to_ascii_lowercase();
+            match sub.as_str() {
+                "" | "enter" | "open" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Entering Ring 0 Artan OS Kernel Recovery Environment..."
+                    );
+                    crate::ui::request_enter_recovery();
+                }
+                "status" | "health" => {
+                    for (tone, line) in crate::recovery::health_summary_lines() {
+                        sink.set_color(match tone {
+                            crate::recovery::TONE_ACCENT => dir_cyan,
+                            crate::recovery::TONE_OK => ok_green,
+                            crate::recovery::TONE_WARN => warn_amber,
+                            crate::recovery::TONE_ERR => RgbColor::new(248, 113, 113),
+                            _ => text_primary,
+                        });
+                        let _ = writeln!(SinkWriter(sink), "{}", line);
+                    }
+                }
+                "verify" => {
+                    for (tone, line) in crate::recovery::run_package_verification() {
+                        sink.set_color(match tone {
+                            crate::recovery::TONE_ACCENT => dir_cyan,
+                            crate::recovery::TONE_OK => ok_green,
+                            crate::recovery::TONE_WARN => warn_amber,
+                            crate::recovery::TONE_ERR => RgbColor::new(248, 113, 113),
+                            _ => text_primary,
+                        });
+                        let _ = writeln!(SinkWriter(sink), "{}", line);
+                    }
+                }
+                "reset-ui" => {
+                    for (tone, line) in crate::recovery::reset_ui_and_autostart() {
+                        sink.set_color(match tone {
+                            crate::recovery::TONE_ACCENT => dir_cyan,
+                            crate::recovery::TONE_OK => ok_green,
+                            crate::recovery::TONE_WARN => warn_amber,
+                            crate::recovery::TONE_ERR => RgbColor::new(248, 113, 113),
+                            _ => text_primary,
+                        });
+                        let _ = writeln!(SinkWriter(sink), "{}", line);
+                    }
+                }
+                "boot-once" | "recovery-once" => {
+                    match crate::recovery::set_boot_mode_cfg(crate::recovery::BootMode::Recovery, true) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Next boot scheduled for Kernel Recovery Environment (one-shot)."
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(RgbColor::new(248, 113, 113));
+                            let _ = writeln!(SinkWriter(sink), "Error: {}", e);
+                        }
+                    }
+                }
+                "safe-once" => {
+                    match crate::recovery::set_boot_mode_cfg(crate::recovery::BootMode::Safe, true) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Next boot scheduled for Safe Boot Mode (one-shot)."
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(RgbColor::new(248, 113, 113));
+                            let _ = writeln!(SinkWriter(sink), "Error: {}", e);
+                        }
+                    }
+                }
+                "safe" => {
+                    match crate::recovery::set_boot_mode_cfg(crate::recovery::BootMode::Safe, false) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Persistent Safe Boot Mode enabled in /Data/System/boot_mode.cfg."
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(RgbColor::new(248, 113, 113));
+                            let _ = writeln!(SinkWriter(sink), "Error: {}", e);
+                        }
+                    }
+                }
+                "normal" => {
+                    crate::recovery::set_safe_mode(false);
+                    match crate::recovery::set_boot_mode_cfg(crate::recovery::BootMode::Normal, false) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Boot mode reset to Normal.");
+                        }
+                        Err(e) => {
+                            sink.set_color(RgbColor::new(248, 113, 113));
+                            let _ = writeln!(SinkWriter(sink), "Error: {}", e);
+                        }
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: recovery <enter|status|verify|reset-ui|boot-once|safe-once|safe|normal>"
+                    );
+                }
+            }
+        }
+        "bootscreen" => {
+            let trimmed = rest.trim();
+            let (sub, arg) = match trimmed.split_once(' ') {
+                Some((a, b)) => (a.trim().to_ascii_lowercase(), b.trim()),
+                None => (trimmed.to_ascii_lowercase(), ""),
+            };
+            match sub.as_str() {
+                "" | "preview" | "boot" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "Launching live Boot Animation & Welcome preview...");
+                    crate::ui::request_bootscreen_preview(1);
+                }
+                "update" | "preview-update" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "Launching live System Update screen preview...");
+                    crate::ui::request_bootscreen_preview(2);
+                }
+                "welcome" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "Launching live Welcome Greeting screen preview...");
+                    crate::ui::request_bootscreen_preview(3);
+                }
+                "stage-update" | "update-once" => {
+                    let ver = if arg.is_empty() { "1.1.0" } else { arg };
+                    match crate::ui::boot_splash::schedule_pending_update(
+                        ver,
+                        "Artan OS Core, Artan UI & .artloc System Update",
+                    ) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Staged offline System Update v{} in /Data/System/pending_update.cfg (will run on next boot).",
+                                ver
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(RgbColor::new(248, 113, 113));
+                            let _ = writeln!(SinkWriter(sink), "Error: {}", e);
+                        }
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: bootscreen <preview|update|welcome|stage-update [ver]>"
+                    );
+                }
             }
         }
         "datefmt" => {

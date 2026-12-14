@@ -56,6 +56,8 @@ $ElfPath = Join-Path $TargetDir "x86_64-unknown-none\$ProfileDir\$entryBin"
 if (-not (Test-Path $ElfPath)) { throw "Compiled ELF binary not found at $ElfPath" }
 
 $IconPath = if ($iconRel -ne "") { Join-Path $FullAppDir $iconRel } else { "" }
+$LocalesDir = Join-Path $FullAppDir "locales"
+if (-not (Test-Path $LocalesDir)) { $LocalesDir = "" }
 if ($OutDir -eq "") { $OutDir = Join-Path $RootDir "build\apps" }
 $OutFile = Join-Path $OutDir "$entryBin.artapp"
 
@@ -68,8 +70,9 @@ if (-not ($PackerTypeName -as [type])) {
 }
 $PackerType = $PackerTypeName -as [type]
 
-$bytes = $PackerType::Pack($ManifestPath, $ElfPath, $IconPath, $OutFile)
-Write-Host "[Artan SDK] Packed $OutFile ($bytes B)" -ForegroundColor Green
+$bytes = $PackerType::Pack($ManifestPath, $ElfPath, $IconPath, $LocalesDir, $OutFile)
+$locTag = if ($LocalesDir -ne "") { " [+locales]" } else { "" }
+Write-Host "[Artan SDK] Packed $OutFile ($bytes B)$locTag" -ForegroundColor Green
 
 if ($Installer) {
     $SetupFile = Join-Path $OutDir "$entryBin-setup.artapp"

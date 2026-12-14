@@ -2,6 +2,7 @@
 
 #![allow(non_snake_case)]
 
+use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
 use libartan_ui::{AppHandler, ArtanWindow, Canvas, Color, PointerEvent, Rect, Theme, UiState};
 
@@ -13,6 +14,7 @@ use crate::views::{display_view, history_view, keypad_view};
 pub struct CalculatorWindow {
     ctrl: CalcController,
     settings: AppSettings,
+    loc: LocaleCatalog,
     ui: UiState,
     width: i32,
     height: i32,
@@ -24,6 +26,7 @@ impl CalculatorWindow {
         Self {
             ctrl: CalcController::new(show_history),
             settings,
+            loc: LocaleCatalog::for_current_app("artan.calculator"),
             ui: UiState::new(),
             width: 344,
             height: 446,
@@ -90,6 +93,15 @@ impl CalculatorWindow {
 }
 
 impl AppHandler for CalculatorWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        win.setTitle(&self.loc.tr("calc.title", "Calculator"));
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        win.setTitle(&self.loc.tr("calc.title", "Calculator"));
+    }
+
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
         self.width = width;
         self.height = height;
@@ -141,6 +153,7 @@ impl AppHandler for CalculatorWindow {
             canvas,
             theme,
             &self.ui,
+            &self.loc,
             layout.header_rect,
             layout.display_rect,
             &self.ctrl,
@@ -149,7 +162,7 @@ impl AppHandler for CalculatorWindow {
         if let Some(h_rect) = layout.history_rect {
             if layout.side_by_side_history {
                 keypad_view::render(canvas, theme, &self.ui, layout.memory_rect, layout.keypad_rect);
-                history_view::render(canvas, theme, &self.ui, h_rect, &self.ctrl);
+                history_view::render(canvas, theme, &self.ui, &self.loc, h_rect, &self.ctrl);
             } else {
                 keypad_view::render(
                     canvas,
@@ -158,7 +171,7 @@ impl AppHandler for CalculatorWindow {
                     layout.memory_rect,
                     Rect::new(0, 0, 0, 0),
                 );
-                history_view::render(canvas, theme, &self.ui, h_rect, &self.ctrl);
+                history_view::render(canvas, theme, &self.ui, &self.loc, h_rect, &self.ctrl);
             }
         } else {
             keypad_view::render(canvas, theme, &self.ui, layout.memory_rect, layout.keypad_rect);

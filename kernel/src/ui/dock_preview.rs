@@ -478,21 +478,6 @@ impl DockPreview {
                 tbox.w - 12,
             );
         }
-        if op >= 110 {
-            comp.stroke_rounded_rect_alpha(
-                tbox.x,
-                tbox.y,
-                tbox.w,
-                tbox.h,
-                6,
-                if self.hover_thumb {
-                    theme.border_active
-                } else {
-                    theme.border_inactive
-                },
-                modulate_alpha(210, op),
-            );
-        }
 
         // Footer state strip
         if op >= 96 {

@@ -14,6 +14,7 @@ use artan_shared::artapp::{
     find_section, get_section_entry, section_kind, verify_package, ArtAppHeader, ArtAppSection,
     ARTAPP_FLAG_INSTALLER,
 };
+use artan_shared::artloc::{find_bundle_locale, lookup_raw, unescape_into, DEFAULT_LOCALE};
 
 use crate::fs::{self, VfsNodeKind};
 use crate::serial_println;
@@ -28,10 +29,12 @@ use crate::ui::ipc;
 pub struct ArtAppManifest {
     pub id: String,
     pub name: String,
+    pub name_key: String,
     pub version: String,
     pub category: String,
     pub author: String,
     pub description: String,
+    pub description_key: String,
     pub entry: String,
     pub min_os_version: String,
     pub permissions: String,
@@ -42,10 +45,12 @@ impl ArtAppManifest {
         let mut m = Self {
             id: String::new(),
             name: String::from(fallback_name),
+            name_key: String::new(),
             version: String::from("1.0.0"),
             category: String::from("Apps"),
             author: String::from("Artan Developer"),
             description: String::from("Standalone Ring 3 Artan OS application"),
+            description_key: String::new(),
             entry: String::from(fallback_name),
             min_os_version: String::from("1.0"),
             permissions: String::new(),
@@ -61,10 +66,12 @@ impl ArtAppManifest {
                 match k.trim() {
                     "id" => m.id = String::from(val),
                     "name" => m.name = String::from(val),
+                    "name_key" => m.name_key = String::from(val),
                     "version" => m.version = String::from(val),
                     "category" => m.category = String::from(val),
                     "author" => m.author = String::from(val),
                     "description" => m.description = String::from(val),
+                    "description_key" => m.description_key = String::from(val),
                     "entry" => m.entry = String::from(val),
                     "min_os_version" => m.min_os_version = String::from(val),
                     "permissions" => m.permissions = String::from(val),
@@ -85,6 +92,7 @@ pub struct InstalledArtApp {
     pub path: String,
     pub manifest: ArtAppManifest,
     pub icon_id: Option<u32>,
+    pub locales_bundle: Option<String>,
     pub file_size: usize,
 }
 
@@ -98,6 +106,70 @@ impl InstalledArtApp {
         } else {
             AppIcon::Pack(IconId::ArtanLogo)
         }
+    }
+
+    /// Resolves a dotted `.artloc` key for this package in the active OS language:
+    /// 1. App's embedded `section_kind::LOCALES` bundle (active locale)
+    /// 2. System `/System/Languages/*.artloc` catalog (active locale -> `en-US`)
+    /// 3. App's embedded `section_kind::LOCALES` bundle (`en-US` fallback)
+    pub fn lookup_locale(&self, key: &str) -> Option<String> {
+        if key.is_empty() {
+            return None;
+        }
+        let active = crate::i18n::active_code();
+        if let Some(ref bundle) = self.locales_bundle {
+            if let Some(block) = find_bundle_locale(bundle, &active) {
+                if let Some(raw) = lookup_raw(block, key) {
+                    let mut out = String::with_capacity(raw.len());
+                    let _ = unescape_into(raw, &mut out);
+                    return Some(out);
+                }
+            }
+        }
+        if let Some(sys_val) = crate::i18n::tr_opt(key) {
+            return Some(sys_val);
+        }
+        if let Some(ref bundle) = self.locales_bundle {
+            if let Some(block) = find_bundle_locale(bundle, DEFAULT_LOCALE) {
+                if let Some(raw) = lookup_raw(block, key) {
+                    let mut out = String::with_capacity(raw.len());
+                    let _ = unescape_into(raw, &mut out);
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the live-localized display name for Start Menu, Desktop Shortcuts, and Launcher.
+    pub fn localized_name(&self) -> String {
+        if !self.manifest.name_key.is_empty() {
+            if let Some(v) = self.lookup_locale(&self.manifest.name_key) {
+                return v;
+            }
+        }
+        // Standard convention: third-party apps can also define `[app]\nname=...` inside embedded `.artloc`.
+        if self.locales_bundle.is_some() {
+            if let Some(v) = self.lookup_locale("app.name") {
+                return v;
+            }
+        }
+        self.manifest.name.clone()
+    }
+
+    /// Returns the live-localized subtitle/description for Start Menu and App Info.
+    pub fn localized_description(&self) -> String {
+        if !self.manifest.description_key.is_empty() {
+            if let Some(v) = self.lookup_locale(&self.manifest.description_key) {
+                return v;
+            }
+        }
+        if self.locales_bundle.is_some() {
+            if let Some(v) = self.lookup_locale("app.description") {
+                return v;
+            }
+        }
+        self.manifest.description.clone()
     }
 }
 
@@ -196,19 +268,25 @@ pub fn scan_installed_apps() -> usize {
                     icons::register_dynamic_icon(img)
                 });
 
+            let locales_bundle = find_section(&bytes, section_kind::LOCALES)
+                .and_then(|b| core::str::from_utf8(b).ok())
+                .map(String::from);
+
             serial_println!(
-                "[ARTAPP] Discovered '{}' (id='{}', v{}, {} B, icon={})",
+                "[ARTAPP] Discovered '{}' (id='{}', v{}, {} B, icon={}, locales={})",
                 manifest.name,
                 manifest.id,
                 manifest.version,
                 bytes.len(),
-                icon_id.is_some()
+                icon_id.is_some(),
+                locales_bundle.is_some()
             );
 
             discovered.push(InstalledArtApp {
                 path: full_path,
                 manifest,
                 icon_id,
+                locales_bundle,
                 file_size: bytes.len(),
             });
         }
@@ -222,6 +300,15 @@ pub fn scan_installed_apps() -> usize {
 /// Returns a snapshot of all discovered `*.artapp` packages.
 pub fn installed_apps() -> Vec<InstalledArtApp> {
     INSTALLED_APPS.lock().clone()
+}
+
+/// Resolves the live-localized display name for a discovered `.artapp` package path (e.g. desktop shortcuts).
+pub fn localized_name_for_path(vfs_path: &str) -> Option<String> {
+    let pkg = {
+        let tbl = INSTALLED_APPS.lock();
+        tbl.iter().find(|a| a.path == vfs_path).cloned()
+    }?;
+    Some(pkg.localized_name())
 }
 
 /// Verifies, extracts, and launches a `*.artapp` package from `vfs_path` in Ring 3!

@@ -1,9 +1,11 @@
 id=artan.monitor
 name=System Monitor
+name_key=monitor.title
 version=1.0.0
 category=System
 author=Artan OS Team
 description=Real-time RAM, heap, CPU and Ring 3 task manager
+description_key=app.monitor.desc
 entry=monitor
 min_os_version=1.0
 icon=assets/icon.png

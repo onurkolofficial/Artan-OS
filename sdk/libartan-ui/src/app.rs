@@ -1,10 +1,11 @@
 //! # Ring 3 Artan Application & Window Lifecycle (`sdk/libartan-ui/src/app.rs`)
 //!
-//! Encapsulates SHM surface management, dynamic resizing, live Light/Dark theme
-//! and TrueType font synchronization, and the formal Artan camelCase lifecycle
-//! contract (`onCreate`, `onStart`, `onResume`, `onPause`, `onResize`,
-//! `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`,
-//! `onThemeChanged`, `onFontChanged`, `onTick`, `onRender`, `onSaveState`, `onClose`).
+//! Encapsulates SHM surface management, dynamic resizing, live Light/Dark theme,
+//! TrueType font, and `.artloc` language synchronization, plus the formal Artan
+//! camelCase lifecycle contract (`onCreate`, `onStart`, `onResume`, `onPause`,
+//! `onResize`, `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`,
+//! `onThemeChanged`, `onFontChanged`, `onLanguageChanged`, `onTick`, `onRender`,
+//! `onSaveState`, `onClose`).
 
 #![allow(non_snake_case)]
 
@@ -203,6 +204,7 @@ pub trait AppHandler {
     }
     fn onThemeChanged(&mut self, _win: &mut ArtanWindow) {}
     fn onFontChanged(&mut self, _win: &mut ArtanWindow) {}
+    fn onLanguageChanged(&mut self, _win: &mut ArtanWindow) {}
     fn onTick(&mut self, _win: &mut ArtanWindow, _uptime_ms: u64) -> bool {
         false
     }
@@ -291,6 +293,10 @@ impl ArtanApp {
                         win_event::FONT_CHANGED => {
                             clear_font_cache();
                             handler.onFontChanged(&mut win);
+                            dirty = true;
+                        }
+                        win_event::LANG_CHANGED => {
+                            handler.onLanguageChanged(&mut win);
                             dirty = true;
                         }
                         win_event::CLOSE_REQ => {

@@ -1471,3 +1471,298 @@ pub fn sync() -> Result<(), &'static str> {
         Ok(())
     }
 }
+
+/// Comprehensive FAT16/FAT32 structural integrity report returned by [`audit_and_repair`].
+#[derive(Debug, Clone)]
+pub struct FatAuditReport {
+    pub volume_label: String,
+    pub fat_kind: &'static str,
+    pub bytes_per_cluster: usize,
+    pub total_clusters: u32,
+    pub allocated_clusters: u32,
+    pub free_clusters: u32,
+    pub bad_clusters: u32,
+    pub dirs_checked: u32,
+    pub files_checked: u32,
+    pub fat_mirror_mismatches: u32,
+    pub fat_mirrors_repaired: u32,
+    pub broken_chains: u32,
+    pub cross_linked_clusters: u32,
+    pub orphaned_clusters: u32,
+    pub orphaned_reclaimed: u32,
+}
+
+impl FatAuditReport {
+    /// Returns `true` when zero unfixed filesystem anomalies remain.
+    pub const fn is_healthy(&self) -> bool {
+        self.fat_mirror_mismatches == self.fat_mirrors_repaired
+            && self.broken_chains == 0
+            && self.cross_linked_clusters == 0
+            && self.orphaned_clusters == self.orphaned_reclaimed
+    }
+}
+
+impl FatVolume {
+    #[inline]
+    fn bad_cluster_marker(&self) -> u32 {
+        match self.fat_type {
+            FatType::Fat12 => 0x0FF7,
+            FatType::Fat16 => 0xFFF7,
+            FatType::Fat32 { .. } => 0x0FFF_FFF7,
+        }
+    }
+
+    #[inline]
+    fn eoc_min_marker(&self) -> u32 {
+        match self.fat_type {
+            FatType::Fat12 => 0x0FF8,
+            FatType::Fat16 => 0xFFF8,
+            FatType::Fat32 { .. } => 0x0FFF_FFF8,
+        }
+    }
+
+    #[inline]
+    fn decode_fat_entry_from_buf(&self, fat_buf: &[u8], cluster: u32) -> u32 {
+        match self.fat_type {
+            FatType::Fat12 => {
+                let off = (cluster + (cluster / 2)) as usize;
+                if off + 1 >= fat_buf.len() {
+                    return 0;
+                }
+                let raw = le_u16(fat_buf, off);
+                if (cluster & 1) != 0 {
+                    ((raw >> 4) & 0x0FFF) as u32
+                } else {
+                    (raw & 0x0FFF) as u32
+                }
+            }
+            FatType::Fat16 => {
+                let off = (cluster as usize) * 2;
+                if off + 1 >= fat_buf.len() {
+                    return 0;
+                }
+                le_u16(fat_buf, off) as u32
+            }
+            FatType::Fat32 { .. } => {
+                let off = (cluster as usize) * 4;
+                if off + 3 >= fat_buf.len() {
+                    return 0;
+                }
+                le_u32(fat_buf, off) & 0x0FFF_FFFF
+            }
+        }
+    }
+
+    fn audit_and_repair(&mut self, repair: bool) -> Result<FatAuditReport, &'static str> {
+        let fat_kind = match self.fat_type {
+            FatType::Fat12 => "FAT12",
+            FatType::Fat16 => "FAT16",
+            FatType::Fat32 { .. } => "FAT32",
+        };
+        let can_write = repair && !matches!(self.fat_type, FatType::Fat12);
+        let fat_sectors = (self.fat_size_sectors as usize).min(2048);
+        let fat0_lba = self.partition_lba + (self.reserved_sectors as u64);
+
+        let mut fat0 = vec![0u8; fat_sectors * SECTOR_SIZE];
+        let mut sec_buf = [0u8; SECTOR_SIZE];
+        for s in 0..fat_sectors {
+            ahci::read_sector(fat0_lba + s as u64, &mut sec_buf)?;
+            fat0[s * SECTOR_SIZE..(s + 1) * SECTOR_SIZE].copy_from_slice(&sec_buf);
+        }
+
+        // 1. Compare FAT #1 mirror against FAT #0 (and resync if repair requested).
+        let mut fat_mirror_mismatches = 0u32;
+        let mut fat_mirrors_repaired = 0u32;
+        if self.num_fats >= 2 {
+            let fat1_lba = fat0_lba + (self.fat_size_sectors as u64);
+            let mut sec1 = [0u8; SECTOR_SIZE];
+            for s in 0..fat_sectors {
+                ahci::read_sector(fat1_lba + s as u64, &mut sec1)?;
+                let expected = &fat0[s * SECTOR_SIZE..(s + 1) * SECTOR_SIZE];
+                if sec1 != expected {
+                    fat_mirror_mismatches += 1;
+                    if can_write {
+                        let mut fixed = [0u8; SECTOR_SIZE];
+                        fixed.copy_from_slice(expected);
+                        if ahci::write_sector(fat1_lba + s as u64, &fixed).is_ok() {
+                            fat_mirrors_repaired += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Tally FAT table cluster states.
+        let max_c = (self.total_clusters + 2).min(131_072);
+        let bad_marker = self.bad_cluster_marker();
+        let eoc_min = self.eoc_min_marker();
+        let mut allocated_clusters = 0u32;
+        let mut free_clusters = 0u32;
+        let mut bad_clusters = 0u32;
+
+        for c in 2..max_c {
+            let v = self.decode_fat_entry_from_buf(&fat0, c);
+            if v == 0 {
+                free_clusters += 1;
+            } else if v == bad_marker {
+                bad_clusters += 1;
+            } else {
+                allocated_clusters += 1;
+            }
+        }
+
+        // 3. Walk the entire directory tree to verify every cluster chain & find cross-links/orphans.
+        let mut ref_count = vec![0u8; max_c as usize];
+        let mut dirs_checked = 0u32;
+        let mut files_checked = 0u32;
+        let mut broken_chains = 0u32;
+        let mut cross_linked_clusters = 0u32;
+
+        let mut dir_stack: Vec<(Option<u32>, u8)> = Vec::new();
+        match self.fat_type {
+            FatType::Fat32 { root_cluster } => {
+                // Mark FAT32 root directory cluster chain as referenced before descending.
+                let mut cur = root_cluster;
+                let mut steps = 0u32;
+                while cur >= 2 && cur < max_c && steps < max_c {
+                    steps += 1;
+                    if ref_count[cur as usize] > 0 {
+                        cross_linked_clusters += 1;
+                        break;
+                    }
+                    ref_count[cur as usize] = 1;
+                    let next = self.decode_fat_entry_from_buf(&fat0, cur);
+                    if next >= eoc_min {
+                        break;
+                    } else if next < 2 || next >= max_c {
+                        broken_chains += 1;
+                        break;
+                    }
+                    cur = next;
+                }
+                dir_stack.push((Some(root_cluster), 0));
+            }
+            FatType::Fat12 | FatType::Fat16 => {
+                dir_stack.push((None, 0));
+            }
+        }
+
+        while let Some((dir_cl, depth)) = dir_stack.pop() {
+            if depth > 24 {
+                continue;
+            }
+            dirs_checked += 1;
+            let raw_dir = match self.read_dir_table(dir_cl) {
+                Ok(d) => d,
+                Err(_) => {
+                    broken_chains += 1;
+                    continue;
+                }
+            };
+            let entries = self.parse_directory(&raw_dir);
+            for ent in entries {
+                if ent.name == "." || ent.name == ".." {
+                    continue;
+                }
+                if ent.is_dir {
+                    if ent.first_cluster >= 2 && ent.first_cluster < max_c {
+                        let already_seen = ref_count[ent.first_cluster as usize] > 0;
+                        let mut cur = ent.first_cluster;
+                        let mut steps = 0u32;
+                        while cur >= 2 && cur < max_c && steps < max_c {
+                            steps += 1;
+                            if ref_count[cur as usize] > 0 {
+                                cross_linked_clusters += 1;
+                                break;
+                            }
+                            ref_count[cur as usize] = 1;
+                            let next = self.decode_fat_entry_from_buf(&fat0, cur);
+                            if next >= eoc_min {
+                                break;
+                            } else if next < 2 || next >= max_c {
+                                broken_chains += 1;
+                                break;
+                            }
+                            cur = next;
+                        }
+                        if !already_seen {
+                            dir_stack.push((Some(ent.first_cluster), depth + 1));
+                        }
+                    } else if ent.first_cluster != 0 {
+                        broken_chains += 1;
+                    }
+                } else {
+                    files_checked += 1;
+                    if ent.first_cluster >= 2 && ent.first_cluster < max_c {
+                        let mut cur = ent.first_cluster;
+                        let mut steps = 0u32;
+                        while cur >= 2 && cur < max_c && steps < max_c {
+                            steps += 1;
+                            if ref_count[cur as usize] > 0 {
+                                cross_linked_clusters += 1;
+                                break;
+                            }
+                            ref_count[cur as usize] = 1;
+                            let next = self.decode_fat_entry_from_buf(&fat0, cur);
+                            if next >= eoc_min {
+                                break;
+                            } else if next < 2 || next >= max_c {
+                                broken_chains += 1;
+                                break;
+                            }
+                            cur = next;
+                        }
+                    } else if ent.first_cluster != 0 {
+                        broken_chains += 1;
+                    }
+                }
+            }
+        }
+
+        // 4. Identify (and optionally reclaim) orphaned allocated clusters unreferenced by any directory entry.
+        let mut orphaned_clusters = 0u32;
+        let mut orphaned_reclaimed = 0u32;
+        for c in 2..max_c {
+            let v = self.decode_fat_entry_from_buf(&fat0, c);
+            if v != 0 && v != bad_marker && ref_count[c as usize] == 0 {
+                orphaned_clusters += 1;
+                if can_write && self.write_fat_entry(c, 0).is_ok() {
+                    orphaned_reclaimed += 1;
+                    free_clusters += 1;
+                    allocated_clusters = allocated_clusters.saturating_sub(1);
+                }
+            }
+        }
+
+        self.free_clusters = free_clusters;
+        if can_write && (fat_mirrors_repaired > 0 || orphaned_reclaimed > 0) {
+            let _ = ahci::flush();
+        }
+
+        Ok(FatAuditReport {
+            volume_label: self.volume_label.clone(),
+            fat_kind,
+            bytes_per_cluster: (self.sectors_per_cluster as usize) * SECTOR_SIZE,
+            total_clusters: self.total_clusters,
+            allocated_clusters,
+            free_clusters,
+            bad_clusters,
+            dirs_checked,
+            files_checked,
+            fat_mirror_mismatches,
+            fat_mirrors_repaired,
+            broken_chains,
+            cross_linked_clusters,
+            orphaned_clusters,
+            orphaned_reclaimed,
+        })
+    }
+}
+
+/// Runs a full FAT16/FAT32 volume integrity audit (FAT mirrors, cluster chains, cross-links, orphans).
+/// When `repair == true`, resyncs FAT mirrors and reclaims orphaned clusters cleanly on disk.
+pub fn audit_and_repair(repair: bool) -> Result<FatAuditReport, &'static str> {
+    let mut guard = FAT_MOUNT.lock();
+    let vol = guard.as_mut().ok_or("FAT volume is not mounted")?;
+    vol.audit_and_repair(repair)
+}

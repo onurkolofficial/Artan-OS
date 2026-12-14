@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 use crate::ui::compositor::Compositor;
 use crate::ui::icons::{AppIcon, IconId};
 use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
+use crate::ui::start_menu::LauncherConfig;
 use crate::ui::theme::{ArtanTheme, Rect, ThemeMode};
 
 /// Monotonically increasing unique identifier assigned to each desktop window.
@@ -147,6 +148,8 @@ pub enum DesktopAction {
     SetDockAlignment(DockAlignment),
     /// Switches the system color theme (`ThemeMode::Dark` vs `ThemeMode::Light`).
     SetThemeMode(ThemeMode),
+    /// Updates and persists Start Menu / Launcher preferences (Panel/FullScreen, List/Grid, Sort, Icon Size).
+    SetLauncherConfig(LauncherConfig),
     /// Applies and persists a desktop wallpaper (`None` = procedural Artan UI backdrop, `Some(path)` = VFS image).
     SetWallpaper(Option<String>),
     /// Flushes disk state and powers off the machine via ACPI.
@@ -157,8 +160,12 @@ pub enum DesktopAction {
     CloseSelf(WindowId),
     /// Opens an Artan UI modal dialog (`Message`, `Confirm`, `Input`, or `File`) on `Layer 5` (Phase 9).
     ShowDialog(crate::ui::dialog::DialogRequest),
-    /// Locks the current user session and presents the Lock/Switch-User overlay (Phase 10).
+    /// Locks the current user session behind the wallpaper-only Lock Screen (open apps paused & hidden).
     LockSession,
+    /// Opens the Lock Screen pre-targeted at switching to another user account.
+    SwitchUser,
+    /// Saves states, closes all open windows & Ring 3 apps, and signs out to the Sign-In screen.
+    SignOut,
 }
 
 /// Client-relative mouse event delivered to `DesktopApp::onMouse`.

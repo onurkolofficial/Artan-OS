@@ -115,7 +115,7 @@ pub enum ButtonVariant {
     Subtle,
 }
 
-/// Renders an Artan 1.0 rounded button with hover highlight and active-press depth.
+/// Renders a borderless Artan 1.0 rounded tonal button with smooth hover lift and press depth.
 pub fn draw_button(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
@@ -129,20 +129,20 @@ pub fn draw_button(
     let hovered = ui.is_hovered(id);
     let active = ui.is_active(id);
 
-    let (mut bg, mut border, fg) = match variant {
+    let (mut bg, fg) = match variant {
         ButtonVariant::Standard => (
-            theme.surface_alt.with_alpha(232),
-            theme.border.with_alpha(150),
+            theme.surface_alt.with_alpha(if theme.is_light { 228 } else { 210 }),
             theme.text_primary,
         ),
         ButtonVariant::Operator => (
-            theme.surface.mix(theme.accent, 34).with_alpha(236),
-            theme.accent.with_alpha(115),
+            theme
+                .surface
+                .mix(theme.accent, if theme.is_light { 38 } else { 46 })
+                .with_alpha(238),
             theme.accent,
         ),
         ButtonVariant::Primary => (
             theme.accent,
-            theme.accent.lighten(40),
             if theme.is_light {
                 Color::rgb(255, 255, 255)
             } else {
@@ -150,47 +150,48 @@ pub fn draw_button(
             },
         ),
         ButtonVariant::Danger => (
-            theme.surface.mix(theme.danger_red, 44).with_alpha(236),
-            theme.danger_red.with_alpha(140),
-            theme.danger_red.lighten(if theme.is_light { 0 } else { 45 }),
+            theme
+                .surface
+                .mix(theme.danger_red, if theme.is_light { 38 } else { 52 })
+                .with_alpha(238),
+            theme.danger_red.lighten(if theme.is_light { 0 } else { 52 }),
         ),
         ButtonVariant::Subtle => (
-            theme.surface.with_alpha(190),
-            theme.border.with_alpha(105),
+            theme.surface.with_alpha(if theme.is_light { 165 } else { 145 }),
             theme.text_muted,
         ),
     };
 
     if active {
-        bg = bg.darken(28);
-        border = theme.accent;
+        bg = bg.darken(24);
     } else if hovered {
         bg = if theme.is_light {
             bg.darken(14)
         } else {
-            bg.lighten(24)
+            bg.lighten(22)
         };
-        border = theme.accent.with_alpha(225);
     }
 
-    let radius = (rect.h / 4).clamp(6, 12);
+    let radius = (rect.h / 3).clamp(8, 12);
     canvas.fill_rounded_rect(rect, radius, bg);
-    canvas.stroke_rounded_rect(rect, radius, border);
     canvas.draw_text_centered(rect, label, fg, scale);
 }
 
-/// Renders an Artan 1.0 rounded frosted card surface.
+/// Renders a clean borderless Artan 1.0 tonal card surface with smooth anti-aliased corners.
 pub fn draw_card(canvas: &mut Canvas<'_>, theme: &Theme, rect: Rect, radius: i32) {
-    canvas.fill_rounded_rect(rect, radius, theme.surface.with_alpha(220));
-    canvas.stroke_rounded_rect(rect, radius, theme.border.with_alpha(135));
+    canvas.fill_rounded_rect(
+        rect,
+        radius.max(10),
+        theme.surface.with_alpha(if theme.is_light { 212 } else { 196 }),
+    );
 }
 
 /// Renders a subtle horizontal divider line.
 pub fn draw_divider(canvas: &mut Canvas<'_>, theme: &Theme, x: i32, y: i32, w: i32) {
-    canvas.fill_rect(Rect::new(x, y, w, 1), theme.border.with_alpha(110));
+    canvas.fill_rect(Rect::new(x, y, w, 1), theme.border.with_alpha(95));
 }
 
-/// Renders a horizontal progress bar (`0..=100` percent).
+/// Renders a borderless rounded capsule progress bar (`0..=100` percent).
 pub fn draw_progress_bar(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
@@ -198,14 +199,15 @@ pub fn draw_progress_bar(
     percent: u8,
     fill: Color,
 ) {
-    canvas.fill_rounded_rect(rect, 6, theme.bg.with_alpha(215));
-    canvas.stroke_rounded_rect(rect, 6, theme.border.with_alpha(120));
+    let r = (rect.h / 2).clamp(4, 10);
+    canvas.fill_rounded_rect(rect, r, theme.bg.with_alpha(205));
     let inner_w = (rect.w - 4).max(0);
     let fill_w = (inner_w * (percent.min(100) as i32)) / 100;
     if fill_w > 0 {
+        let ir = ((rect.h - 4) / 2).clamp(3, 8);
         canvas.fill_rounded_rect(
-            Rect::new(rect.x + 2, rect.y + 2, fill_w.max(4).min(inner_w), rect.h - 4),
-            4,
+            Rect::new(rect.x + 2, rect.y + 2, fill_w.max(6).min(inner_w), rect.h - 4),
+            ir,
             fill,
         );
     }
@@ -246,19 +248,36 @@ pub fn draw_tab_bar(
     labels: &[&str],
     active_idx: usize,
 ) {
+    // Sleek borderless recessed segmented-control track behind tabs
+    canvas.fill_rounded_rect(
+        bar,
+        10,
+        theme.bg.with_alpha(if theme.is_light { 130 } else { 155 }),
+    );
+    let inner = bar.inset(3, 3);
     for (idx, lbl) in labels.iter().enumerate() {
-        let r = tab_item_rect(bar, labels.len(), idx);
+        let r = tab_item_rect(inner, labels.len(), idx);
         let id = base_id + idx as WidgetId;
-        let var = if idx == active_idx {
-            ButtonVariant::Operator
+        let hov = ui.is_hovered(id);
+        if idx == active_idx {
+            let bg = theme.surface_alt.with_alpha(if theme.is_light { 242 } else { 232 });
+            canvas.fill_rounded_rect(r, 8, bg);
+            canvas.draw_text_centered(r, lbl, theme.text_primary, 1);
         } else {
-            ButtonVariant::Subtle
-        };
-        draw_button(canvas, theme, ui, id, r, lbl, var, 1);
+            if hov {
+                canvas.fill_rounded_rect(r, 8, theme.surface_alt.with_alpha(110));
+            }
+            canvas.draw_text_centered(
+                r,
+                lbl,
+                if hov { theme.text_primary } else { theme.text_muted },
+                1,
+            );
+        }
     }
 }
 
-/// Renders a labeled Artan 1.0 toggle switch (`checked = true/false`).
+/// Renders a labeled borderless Artan 1.0 toggle switch (`checked = true/false`).
 pub fn draw_toggle(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
@@ -270,25 +289,26 @@ pub fn draw_toggle(
 ) {
     let hov = ui.is_hovered(id);
     if hov {
-        canvas.fill_rounded_rect(rect, 7, theme.surface_alt.with_alpha(130));
+        canvas.fill_rounded_rect(rect, 9, theme.surface_alt.with_alpha(115));
     }
     canvas.draw_text(
-        rect.x + 6,
+        rect.x + 8,
         rect.y + (rect.h - 16) / 2,
         label,
         theme.text_primary,
-        rect.w - 58,
+        rect.w - 60,
     );
 
-    let pill = Rect::new(rect.right() - 44, rect.y + (rect.h - 20) / 2, 40, 20);
-    let bg = if checked { theme.accent } else { theme.surface_alt };
-    canvas.fill_rounded_rect(pill, 10, bg);
-    canvas.stroke_rounded_rect(
-        pill,
-        10,
-        if hov { theme.accent } else { theme.border.with_alpha(150) },
-    );
-    let knob_x = if checked { pill.right() - 18 } else { pill.x + 2 };
-    let knob = Rect::new(knob_x, pill.y + 2, 16, 16);
+    let pill = Rect::new(rect.right() - 46, rect.y + (rect.h - 22) / 2, 42, 22);
+    let bg = if checked {
+        theme.accent
+    } else if hov {
+        theme.surface_alt.lighten(if theme.is_light { 0 } else { 18 })
+    } else {
+        theme.surface_alt
+    };
+    canvas.fill_rounded_rect(pill, 11, bg);
+    let knob_x = if checked { pill.right() - 19 } else { pill.x + 3 };
+    let knob = Rect::new(knob_x, pill.y + 3, 16, 16);
     canvas.fill_rounded_rect(knob, 8, Color::rgb(248, 250, 252));
 }

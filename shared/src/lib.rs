@@ -10,6 +10,7 @@
 #![no_std]
 
 pub mod artapp;
+pub mod artloc;
 
 /// Magic value placed in `BootInfo::magic` to verify a valid bootloader handoff.
 /// ASCII representation of "ARTN" in little-endian (`0x4E54_5241`).
@@ -235,6 +236,14 @@ pub mod syscall {
     pub const SYS_GET_GLYPH: u64 = 34;
     /// Install a `.artapp` or installer `.artapp` package into `/Artan/Apps/` (`rdi=path_ptr`, `rsi=path_len`, `rdx=flags`) -> `0`.
     pub const SYS_INSTALL_APP: u64 = 35;
+    /// Read active system locale code (e.g. `"en-US"` or `"tr-TR"`) (`rdi=out_ptr`, `rsi=out_cap`) -> bytes written.
+    pub const SYS_GET_LOCALE: u64 = 36;
+    /// Look up a system `.artloc` translation key (`rdi=key_ptr`, `rsi=key_len`, `rdx=out_ptr`, `r10=out_cap`) -> bytes written or `SYSCALL_ERR`.
+    pub const SYS_TRANSLATE: u64 = 37;
+    /// List discovered system `.artloc` language packs as `code|name|english_name\n` (`rdi=out_ptr`, `rsi=out_cap`) -> bytes written.
+    pub const SYS_LIST_LOCALES: u64 = 38;
+    /// Read the VFS executable/package path of the calling Ring 3 process (`rdi=out_ptr`, `rsi=out_cap`) -> bytes written.
+    pub const SYS_GET_EXEC_PATH: u64 = 39;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -255,6 +264,7 @@ pub mod win_event {
     pub const CLOSE_REQ: u32 = 9;
     pub const THEME_CHANGED: u32 = 10;
     pub const FONT_CHANGED: u32 = 11;
+    pub const LANG_CHANGED: u32 = 12;
 }
 
 /// Descriptor passed to `SYS_WIN_CREATE` when a Ring 3 app opens a managed Artan UI window.

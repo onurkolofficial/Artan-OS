@@ -1,14 +1,18 @@
 //! # Artan UI 1.0 Start Menu / Application Launcher (`kernel/src/ui/start_menu.rs`)
 //!
-//! Modern frosted-glass application launcher inspired by Artan 1.0 (`05-desktop-starter-1.png`):
-//! - Top live search box with glowing cyan focus outline (`Uygulama, ayar veya komut ara...`),
-//! - Filtered app list with icon, primary title, muted subtitle, and rounded category badge pill,
-//! - Sleek bottom User Profile card (initial avatar circle, username & Admin/Standard role),
-//!   quick Lock / Reboot controls, and circular crimson Power button.
+//! Two-mode frosted-glass application launcher featuring:
+//! - **Display Mode:** Floating **Panel Mode** anchored to the Artan button OR **Full Screen Mode**
+//!   frosted veil covering the entire display with a centered content column,
+//! - **View Mode:** Detailed **List View** (icon, title, subtitle, category badge) OR centered multi-column **Grid View**,
+//! - **Sorting / Grouping (List View):** **A-Z Alphabet** with accent initial-letter headers & hairline dividers OR **Flat List**,
+//! - **Icon Sizes:** **Small**, **Medium**, and **Large** scaling icons, list row heights, and grid tile/column geometry live,
+//! - Live search input with full selection/clipboard support, IntelliMouse wheel & scrollbar scrolling,
+//!   and bottom User Profile card with Switch User / Sign Out / Lock / Reboot / Power Off controls.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::drivers::keyboard::{KEY_DOWN, KEY_UP};
 use crate::framebuffer::RgbColor;
 use crate::security;
 use crate::serial_println;
@@ -26,10 +30,197 @@ use crate::ui::theme::{ArtanTheme, Rect};
 
 const ID_START_SEARCH: WidgetId = 901;
 
-pub const START_MENU_W: i32 = 432;
-pub const START_MENU_H: i32 = 528;
+const SEARCH_BAR_H: i32 = 38;
+const TOOLBAR_H: i32 = 28;
+const FOOTER_H: i32 = 52;
+const SCROLLBAR_W: i32 = 5;
+const SCROLLBAR_GUTTER: i32 = 12;
 
-const MAX_VISIBLE_ITEMS: usize = 8;
+/// Start Menu presentation surface (`Panel` card vs `FullScreen` frosted veil).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherDisplayMode {
+    Panel,
+    FullScreen,
+}
+
+impl LauncherDisplayMode {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("panel") || s.eq_ignore_ascii_case("compact") {
+            Some(Self::Panel)
+        } else if s.eq_ignore_ascii_case("fullscreen")
+            || s.eq_ignore_ascii_case("full")
+            || s.eq_ignore_ascii_case("tamekran")
+        {
+            Some(Self::FullScreen)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::Panel => "panel",
+            Self::FullScreen => "fullscreen",
+        }
+    }
+
+    pub const fn toggle(&self) -> Self {
+        match self {
+            Self::Panel => Self::FullScreen,
+            Self::FullScreen => Self::Panel,
+        }
+    }
+}
+
+/// Start Menu item layout (`List` detailed rows vs `Grid` multi-column icon tiles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherViewMode {
+    List,
+    Grid,
+}
+
+impl LauncherViewMode {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("list") || s.eq_ignore_ascii_case("liste") {
+            Some(Self::List)
+        } else if s.eq_ignore_ascii_case("grid") || s.eq_ignore_ascii_case("izgara") {
+            Some(Self::Grid)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Grid => "grid",
+        }
+    }
+
+    pub const fn toggle(&self) -> Self {
+        match self {
+            Self::List => Self::Grid,
+            Self::Grid => Self::List,
+        }
+    }
+}
+
+/// Start Menu list organization (`Alphabet` A-Z letter headers vs `Flat` straight sorted list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherSortMode {
+    Alphabet,
+    Flat,
+}
+
+impl LauncherSortMode {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("alphabet")
+            || s.eq_ignore_ascii_case("alpha")
+            || s.eq_ignore_ascii_case("az")
+            || s.eq_ignore_ascii_case("alfabetik")
+        {
+            Some(Self::Alphabet)
+        } else if s.eq_ignore_ascii_case("flat") || s.eq_ignore_ascii_case("duz") {
+            Some(Self::Flat)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::Alphabet => "alphabet",
+            Self::Flat => "flat",
+        }
+    }
+
+    pub const fn toggle(&self) -> Self {
+        match self {
+            Self::Alphabet => Self::Flat,
+            Self::Flat => Self::Alphabet,
+        }
+    }
+}
+
+/// Start Menu icon & density scale (`Small`, `Medium`, `Large`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherIconSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl LauncherIconSize {
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("small") || s.eq_ignore_ascii_case("sm") || s.eq_ignore_ascii_case("kucuk") {
+            Some(Self::Small)
+        } else if s.eq_ignore_ascii_case("medium") || s.eq_ignore_ascii_case("md") || s.eq_ignore_ascii_case("orta") {
+            Some(Self::Medium)
+        } else if s.eq_ignore_ascii_case("large") || s.eq_ignore_ascii_case("lg") || s.eq_ignore_ascii_case("buyuk") {
+            Some(Self::Large)
+        } else {
+            None
+        }
+    }
+
+    pub const fn as_cfg_str(&self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+
+    pub const fn cycle_next(&self) -> Self {
+        match self {
+            Self::Small => Self::Medium,
+            Self::Medium => Self::Large,
+            Self::Large => Self::Small,
+        }
+    }
+
+    /// `(icon_px, row_h, row_gap)` for List View.
+    const fn list_metrics(self) -> (i32, i32, i32) {
+        match self {
+            Self::Small => (22, 42, 4),
+            Self::Medium => (30, 52, 5),
+            Self::Large => (38, 62, 6),
+        }
+    }
+
+    /// `(icon_px, tile_w, tile_h, gap_x, gap_y)` for Grid View.
+    const fn grid_metrics(self) -> (i32, i32, i32, i32, i32) {
+        match self {
+            Self::Small => (30, 112, 84, 12, 10),
+            Self::Medium => (44, 138, 104, 14, 12),
+            Self::Large => (56, 156, 122, 16, 14),
+        }
+    }
+}
+
+/// Persistent per-user Start Menu configuration bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LauncherConfig {
+    pub display: LauncherDisplayMode,
+    pub view: LauncherViewMode,
+    pub sort: LauncherSortMode,
+    pub icon_size: LauncherIconSize,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            display: LauncherDisplayMode::Panel,
+            view: LauncherViewMode::List,
+            sort: LauncherSortMode::Alphabet,
+            icon_size: LauncherIconSize::Medium,
+        }
+    }
+}
 
 struct StartEntry {
     icon: AppIcon,
@@ -52,36 +243,102 @@ pub enum StartMenuClick {
 enum StartHover {
     None,
     Search,
+    BtnMode,
+    BtnSort,
+    BtnSize,
+    BtnView,
+    Scrollbar,
     Item(usize),
+    SwitchUser,
+    SignOut,
     Lock,
     Reboot,
     Power,
 }
 
+#[derive(Clone, Copy)]
+struct LauncherGeometry {
+    outer: Rect,
+    search: Rect,
+    btn_mode: Rect,
+    btn_sort: Option<Rect>,
+    btn_size: Rect,
+    btn_view: Rect,
+    viewport: Rect,
+    content_w: i32,
+    footer: Rect,
+    btn_switch_user: Rect,
+    btn_sign_out: Rect,
+    btn_lock: Rect,
+    btn_reboot: Rect,
+    btn_power: Rect,
+}
+
+enum LayoutNode {
+    LetterHeader { letter: char, rect: Rect },
+    AppRow { entry_idx: usize, rect: Rect },
+    AppTile { entry_idx: usize, rect: Rect },
+}
+
 pub struct StartMenu {
     open: bool,
+    config: LauncherConfig,
     reveal: ScalarTween,
     search: TextBox,
     search_ui: UiContext,
     hovered: StartHover,
+    scroll_y: i32,
+    scrollbar_dragging: bool,
+    scrollbar_drag_offset: i32,
 }
 
 impl StartMenu {
-    pub fn new() -> Self {
+    pub fn new(initial: LauncherConfig) -> Self {
         let mut search_ui = UiContext::new();
         search_ui.set_focus(Some(ID_START_SEARCH));
+        let mut search = TextBox::new(
+            ID_START_SEARCH,
+            &crate::i18n::tr(
+                "startmenu.search_placeholder",
+                "Search applications, settings, or commands...",
+            ),
+            48,
+        );
+        search.leading_icon = Some("search");
         Self {
             open: false,
+            config: initial,
             reveal: ScalarTween::settled(0),
-            search: TextBox::new(ID_START_SEARCH, "Search apps, settings, or commands...", 48),
+            search,
             search_ui,
             hovered: StartHover::None,
+            scroll_y: 0,
+            scrollbar_dragging: false,
+            scrollbar_drag_offset: 0,
         }
     }
 
     #[inline]
-    pub fn is_search_dragging(&self) -> bool {
-        self.open && self.search_ui.is_pressed(ID_START_SEARCH)
+    pub const fn config(&self) -> LauncherConfig {
+        self.config
+    }
+
+    /// Applies an updated [`LauncherConfig`] (e.g. loaded per user or via shell command) and resets scroll.
+    pub fn set_config(&mut self, cfg: LauncherConfig) {
+        self.config = cfg;
+        self.scroll_y = 0;
+        self.scrollbar_dragging = false;
+        self.hovered = StartHover::None;
+    }
+
+    #[inline]
+    pub const fn is_fullscreen(&self) -> bool {
+        matches!(self.config.display, LauncherDisplayMode::FullScreen)
+    }
+
+    #[inline]
+    pub fn is_pointer_dragging(&self) -> bool {
+        self.open && (self.search_ui.is_pressed(ID_START_SEARCH) || self.scrollbar_dragging)
     }
 
     pub fn clear_hover(&mut self) -> bool {
@@ -106,17 +363,36 @@ impl StartMenu {
         self.reveal.is_active(now_tick)
     }
 
+    pub fn open(&mut self, now_tick: u64) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        self.search.clear();
+        self.search.placeholder = crate::i18n::tr(
+            "startmenu.search_placeholder",
+            "Search applications, settings, or commands...",
+        );
+        self.search_ui.clear_transient();
+        self.search_ui.set_focus(Some(ID_START_SEARCH));
+        self.hovered = StartHover::None;
+        self.scroll_y = 0;
+        self.scrollbar_dragging = false;
+        self.reveal.retarget(255, now_tick, 14, Easing::CubicOut);
+        serial_println!(
+            "[START] Menu open=true (mode={}, view={}, sort={}, size={})",
+            self.config.display.as_cfg_str(),
+            self.config.view.as_cfg_str(),
+            self.config.sort.as_cfg_str(),
+            self.config.icon_size.as_cfg_str()
+        );
+    }
+
     pub fn toggle(&mut self, now_tick: u64) {
         if self.open {
             self.close(now_tick);
         } else {
-            self.open = true;
-            self.search.clear();
-            self.search_ui.clear_transient();
-            self.search_ui.set_focus(Some(ID_START_SEARCH));
-            self.hovered = StartHover::None;
-            self.reveal.retarget(255, now_tick, 14, Easing::CubicOut);
-            serial_println!("[START] Menu open=true");
+            self.open(now_tick);
         }
     }
 
@@ -126,8 +402,111 @@ impl StartMenu {
             self.search.clear();
             self.search_ui.clear_transient();
             self.hovered = StartHover::None;
+            self.scroll_y = 0;
+            self.scrollbar_dragging = false;
             self.reveal.retarget(0, now_tick, 10, Easing::CubicIn);
             serial_println!("[START] Menu closed.");
+        }
+    }
+
+    /// Case-insensitive Turkish/English alphabetical sort weight for a single Unicode scalar.
+    fn sort_weight(ch: char) -> u32 {
+        match ch {
+            '0'..='9' => 10 + (ch as u32 - '0' as u32),
+            'a' | 'A' => 100,
+            'b' | 'B' => 110,
+            'c' | 'C' => 120,
+            'ç' | 'Ç' => 125,
+            'd' | 'D' => 130,
+            'e' | 'E' => 140,
+            'f' | 'F' => 150,
+            'g' | 'G' => 160,
+            'ğ' | 'Ğ' => 165,
+            'h' | 'H' => 170,
+            'ı' | 'I' => 180,
+            'i' | 'İ' => 185,
+            'j' | 'J' => 190,
+            'k' | 'K' => 200,
+            'l' | 'L' => 210,
+            'm' | 'M' => 220,
+            'n' | 'N' => 230,
+            'o' | 'O' => 240,
+            'ö' | 'Ö' => 245,
+            'p' | 'P' => 250,
+            'q' | 'Q' => 260,
+            'r' | 'R' => 270,
+            's' | 'S' => 280,
+            'ş' | 'Ş' => 285,
+            't' | 'T' => 290,
+            'u' | 'U' => 300,
+            'ü' | 'Ü' => 305,
+            'v' | 'V' => 310,
+            'w' | 'W' => 320,
+            'x' | 'X' => 330,
+            'y' | 'Y' => 340,
+            'z' | 'Z' => 350,
+            other => 1000 + (other as u32),
+        }
+    }
+
+    fn cmp_titles(a: &str, b: &str) -> core::cmp::Ordering {
+        let mut ia = a.trim().chars();
+        let mut ib = b.trim().chars();
+        loop {
+            match (ia.next(), ib.next()) {
+                (Some(ca), Some(cb)) => {
+                    let ord = Self::sort_weight(ca).cmp(&Self::sort_weight(cb));
+                    if ord != core::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
+                (None, Some(_)) => return core::cmp::Ordering::Less,
+                (Some(_), None) => return core::cmp::Ordering::Greater,
+                (None, None) => return core::cmp::Ordering::Equal,
+            }
+        }
+    }
+
+    fn fold_for_search(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            let folded = match ch {
+                'A'..='Z' => (ch as u8 + 32) as char,
+                'Ç' => 'ç',
+                'Ğ' => 'ğ',
+                'İ' => 'i',
+                'ı' => 'i',
+                'Ö' => 'ö',
+                'Ş' => 'ş',
+                'Ü' => 'ü',
+                other => other,
+            };
+            out.push(folded);
+        }
+        out
+    }
+
+    fn group_letter(title: &str) -> char {
+        let first = match title.trim().chars().next() {
+            Some(c) => c,
+            None => return '#',
+        };
+        match first {
+            'a'..='z' => {
+                if first == 'i' && crate::i18n::active_code().eq_ignore_ascii_case("tr-TR") {
+                    'İ'
+                } else {
+                    (first as u8 - 32) as char
+                }
+            }
+            'A'..='Z' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' => first,
+            'ç' => 'Ç',
+            'ğ' => 'Ğ',
+            'ı' => 'I',
+            'ö' => 'Ö',
+            'ş' => 'Ş',
+            'ü' => 'Ü',
+            _ => '#',
         }
     }
 
@@ -135,7 +514,6 @@ impl StartMenu {
         let mut list = Vec::new();
         let installed = crate::task::artapp::installed_apps();
 
-        // Dynamically discovered native Ring 3 `.artapp` applications (with embedded 48x48 PNG icons).
         for pkg in &installed {
             if pkg.manifest.category.eq_ignore_ascii_case("Diagnostic")
                 || pkg.manifest.category.eq_ignore_ascii_case("CLI")
@@ -143,11 +521,20 @@ impl StartMenu {
             {
                 continue;
             }
+            let cat_disp = match pkg.manifest.category.as_str() {
+                "System" => crate::i18n::tr("startmenu.cat.system", "System"),
+                "Utilities" => crate::i18n::tr("startmenu.cat.utilities", "Utilities"),
+                "Apps" => crate::i18n::tr("startmenu.cat.apps", "Apps"),
+                "Developer" => crate::i18n::tr("startmenu.cat.developer", "Developer"),
+                "Hardware" => crate::i18n::tr("startmenu.cat.hardware", "Hardware"),
+                "Settings" => crate::i18n::tr("startmenu.cat.settings", "Settings"),
+                other => String::from(other),
+            };
             list.push(StartEntry {
                 icon: pkg.app_icon(),
-                title: pkg.manifest.name.clone(),
-                subtitle: pkg.manifest.description.clone(),
-                category: pkg.manifest.category.clone(),
+                title: pkg.localized_name(),
+                subtitle: pkg.localized_description(),
+                category: cat_disp,
                 action: DesktopAction::LaunchArtApp {
                     path: pkg.path.clone(),
                     args: String::new(),
@@ -155,84 +542,396 @@ impl StartMenu {
             });
         }
 
+        list.sort_by(|a, b| Self::cmp_titles(&a.title, &b.title));
         list
     }
 
     fn filtered_entries(&self) -> Vec<StartEntry> {
         let all = Self::all_entries();
-        let q = self.search.value.trim().to_ascii_lowercase();
+        let q = Self::fold_for_search(self.search.value.trim());
         if q.is_empty() {
             return all;
         }
         all.into_iter()
             .filter(|e| {
-                e.title.to_ascii_lowercase().contains(&q)
-                    || e.subtitle.to_ascii_lowercase().contains(&q)
-                    || e.category.to_ascii_lowercase().contains(&q)
+                Self::fold_for_search(&e.title).contains(&q)
+                    || Self::fold_for_search(&e.subtitle).contains(&q)
+                    || Self::fold_for_search(&e.category).contains(&q)
             })
             .collect()
     }
 
-    /// Handles typing, selection, and clipboard shortcuts inside the Start Menu search box.
-    pub fn handle_key(&mut self, ch: char, now_tick: u64) -> Option<DesktopAction> {
-        if !self.open {
+    fn mode_btn_label(&self) -> (&'static str, String) {
+        match self.config.display {
+            LauncherDisplayMode::Panel => (
+                "fullscreen",
+                crate::i18n::tr("startmenu.mode.fullscreen", "Full Screen"),
+            ),
+            LauncherDisplayMode::FullScreen => (
+                "minimize_screen",
+                crate::i18n::tr("startmenu.mode.panel", "Panel Mode"),
+            ),
+        }
+    }
+
+    fn sort_btn_label(&self) -> (&'static str, String) {
+        match self.config.sort {
+            LauncherSortMode::Alphabet => (
+                "sort_alpha",
+                crate::i18n::tr("startmenu.sort.alphabet", "A-Z Alphabet"),
+            ),
+            LauncherSortMode::Flat => (
+                "sort_flat",
+                crate::i18n::tr("startmenu.sort.flat", "Flat List"),
+            ),
+        }
+    }
+
+    fn size_btn_label(&self) -> (&'static str, String) {
+        match self.config.icon_size {
+            LauncherIconSize::Small => (
+                "icon_size",
+                crate::i18n::tr("startmenu.size.small", "Small"),
+            ),
+            LauncherIconSize::Medium => (
+                "icon_size",
+                crate::i18n::tr("startmenu.size.medium", "Medium"),
+            ),
+            LauncherIconSize::Large => (
+                "icon_size",
+                crate::i18n::tr("startmenu.size.large", "Large"),
+            ),
+        }
+    }
+
+    fn view_btn_label(&self) -> (&'static str, String) {
+        match self.config.view {
+            LauncherViewMode::List => (
+                "list",
+                crate::i18n::tr("startmenu.view.list", "List"),
+            ),
+            LauncherViewMode::Grid => (
+                "grid",
+                crate::i18n::tr("startmenu.view.grid", "Grid"),
+            ),
+        }
+    }
+
+    fn pill_btn_width(label: &str) -> i32 {
+        // 8px left pad + 14px icon + 6px gap + text width + 10px right pad
+        38 + Compositor::measure_text_px(label)
+    }
+
+    pub fn bounds(
+        &self,
+        panel_mode: PanelMode,
+        floating: bool,
+        screen_w: i32,
+        screen_h: i32,
+    ) -> Rect {
+        if self.config.display == LauncherDisplayMode::FullScreen {
+            return Rect::new(0, 0, screen_w, screen_h);
+        }
+        let x = if floating { PANEL_FLOAT_MARGIN_X } else { 8 };
+        let fy = if floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
+        let w = ((screen_w * 56) / 100).clamp(480, 660).min(screen_w - x * 2);
+        let (y, h) = match panel_mode {
+            PanelMode::TopOnly => {
+                let top = TOP_ONLY_BAR_H + fy + 8;
+                let avail = (screen_h - top - 16).max(320);
+                (top, 552.min(avail))
+            }
+            PanelMode::TopAndBottom => {
+                let top = DUAL_TOP_BAR_H + fy + 8;
+                let bottom_lim = screen_h - BOTTOM_BAR_H - fy - 10;
+                let avail = (bottom_lim - top).max(320);
+                (top, 560.min(avail))
+            }
+            PanelMode::BottomOnly => {
+                let bottom_lim = screen_h - BOTTOM_BAR_H - fy - 8;
+                let avail = (bottom_lim - 16).max(320);
+                let h = 552.min(avail);
+                ((bottom_lim - h).max(8), h)
+            }
+        };
+        Rect::new(x, y, w, h)
+    }
+
+    fn compute_geometry(
+        &self,
+        outer: Rect,
+        screen_w: i32,
+    ) -> LauncherGeometry {
+        let inner = if self.config.display == LauncherDisplayMode::FullScreen {
+            let side_pad = (screen_w / 10).clamp(24, 140);
+            Rect::new(
+                outer.x + side_pad,
+                outer.y + 22,
+                (outer.w - side_pad * 2).max(420),
+                (outer.h - 44).max(300),
+            )
+        } else {
+            Rect::new(
+                outer.x + 16,
+                outer.y + 14,
+                (outer.w - 32).max(320),
+                (outer.h - 28).max(260),
+            )
+        };
+
+        let search = Rect::new(inner.x, inner.y, inner.w, SEARCH_BAR_H);
+        let toolbar_y = search.bottom() + 10;
+
+        let (_, mode_lbl) = self.mode_btn_label();
+        let (_, view_lbl) = self.view_btn_label();
+        let (_, size_lbl) = self.size_btn_label();
+
+        let btn_mode_w = Self::pill_btn_width(&mode_lbl);
+        let btn_mode = Rect::new(inner.x, toolbar_y, btn_mode_w, TOOLBAR_H);
+
+        let btn_view_w = Self::pill_btn_width(&view_lbl);
+        let btn_view = Rect::new(inner.right() - btn_view_w, toolbar_y, btn_view_w, TOOLBAR_H);
+
+        let btn_size_w = Self::pill_btn_width(&size_lbl);
+        let btn_size = Rect::new(btn_view.x - 6 - btn_size_w, toolbar_y, btn_size_w, TOOLBAR_H);
+
+        let btn_sort = if self.config.view == LauncherViewMode::List {
+            let (_, sort_lbl) = self.sort_btn_label();
+            let w = Self::pill_btn_width(&sort_lbl);
+            Some(Rect::new(btn_size.x - 6 - w, toolbar_y, w, TOOLBAR_H))
+        } else {
+            None
+        };
+
+        let footer = Rect::new(inner.x, inner.bottom() - FOOTER_H, inner.w, FOOTER_H);
+        let vp_top = toolbar_y + TOOLBAR_H + 8;
+        let vp_h = (footer.y - 10 - vp_top).max(64);
+        let viewport = Rect::new(inner.x, vp_top, inner.w, vp_h);
+        let content_w = (viewport.w - SCROLLBAR_GUTTER).max(200);
+
+        let btn_y = footer.y + (FOOTER_H - 32) / 2;
+        let btn_power = Rect::new(footer.right() - 42, btn_y, 32, 32);
+        let btn_reboot = Rect::new(btn_power.x - 38, btn_y, 32, 32);
+        let btn_lock = Rect::new(btn_reboot.x - 38, btn_y, 32, 32);
+        let btn_sign_out = Rect::new(btn_lock.x - 38, btn_y, 32, 32);
+        let btn_switch_user = Rect::new(btn_sign_out.x - 38, btn_y, 32, 32);
+
+        LauncherGeometry {
+            outer,
+            search,
+            btn_mode,
+            btn_sort,
+            btn_size,
+            btn_view,
+            viewport,
+            content_w,
+            footer,
+            btn_switch_user,
+            btn_sign_out,
+            btn_lock,
+            btn_reboot,
+            btn_power,
+        }
+    }
+
+    fn search_local_rect(geom: &LauncherGeometry) -> Rect {
+        Rect::new(
+            geom.search.x - geom.outer.x,
+            geom.search.y - geom.outer.y,
+            geom.search.w,
+            geom.search.h,
+        )
+    }
+
+    /// Computes virtual content-space layout nodes and total scrollable height for `entries`.
+    fn build_layout(&self, entries: &[StartEntry], content_w: i32) -> (Vec<LayoutNode>, i32) {
+        let mut nodes = Vec::new();
+        if entries.is_empty() {
+            return (nodes, 0);
+        }
+
+        match self.config.view {
+            LauncherViewMode::List => {
+                let (_, row_h, row_gap) = self.config.icon_size.list_metrics();
+                let mut cur_y = 4i32;
+
+                if self.config.sort == LauncherSortMode::Alphabet {
+                    let mut last_letter: Option<char> = None;
+                    for (idx, entry) in entries.iter().enumerate() {
+                        let letter = Self::group_letter(&entry.title);
+                        if last_letter != Some(letter) {
+                            if last_letter.is_some() {
+                                cur_y += 6;
+                            }
+                            nodes.push(LayoutNode::LetterHeader {
+                                letter,
+                                rect: Rect::new(0, cur_y, content_w, 24),
+                            });
+                            cur_y += 28;
+                            last_letter = Some(letter);
+                        }
+                        nodes.push(LayoutNode::AppRow {
+                            entry_idx: idx,
+                            rect: Rect::new(0, cur_y, content_w, row_h),
+                        });
+                        cur_y += row_h + row_gap;
+                    }
+                } else {
+                    for (idx, _) in entries.iter().enumerate() {
+                        nodes.push(LayoutNode::AppRow {
+                            entry_idx: idx,
+                            rect: Rect::new(0, cur_y, content_w, row_h),
+                        });
+                        cur_y += row_h + row_gap;
+                    }
+                }
+                (nodes, cur_y + 4)
+            }
+            LauncherViewMode::Grid => {
+                let (_, tile_w, tile_h, gap_x, gap_y) = self.config.icon_size.grid_metrics();
+                let max_cols = match (self.config.display, self.config.icon_size) {
+                    (LauncherDisplayMode::FullScreen, LauncherIconSize::Large) => 5,
+                    (LauncherDisplayMode::FullScreen, _) => 6,
+                    (LauncherDisplayMode::Panel, LauncherIconSize::Small) => 5,
+                    (LauncherDisplayMode::Panel, LauncherIconSize::Medium) => 4,
+                    (LauncherDisplayMode::Panel, LauncherIconSize::Large) => 3,
+                };
+                let cols = ((content_w + gap_x) / (tile_w + gap_x)).clamp(2, max_cols);
+                let total_grid_w = cols * tile_w + (cols - 1) * gap_x;
+                let start_x = ((content_w - total_grid_w) / 2).max(0);
+                let start_y = 6i32;
+
+                for (idx, _) in entries.iter().enumerate() {
+                    let col = (idx as i32) % cols;
+                    let row = (idx as i32) / cols;
+                    let tx = start_x + col * (tile_w + gap_x);
+                    let ty = start_y + row * (tile_h + gap_y);
+                    nodes.push(LayoutNode::AppTile {
+                        entry_idx: idx,
+                        rect: Rect::new(tx, ty, tile_w, tile_h),
+                    });
+                }
+
+                let total_rows = ((entries.len() as i32) + cols - 1) / cols;
+                let total_h = start_y + total_rows * tile_h + (total_rows - 1).max(0) * gap_y + 8;
+                (nodes, total_h)
+            }
+        }
+    }
+
+    fn scrollbar_rects(viewport: Rect, content_h: i32, scroll_y: i32) -> Option<(Rect, Rect)> {
+        let max_scroll = content_h - viewport.h;
+        if max_scroll <= 0 || viewport.h <= 32 {
             return None;
         }
-        self.search_ui.set_focus(Some(ID_START_SEARCH));
-        let sr_local = Self::search_local_rect();
-        if self.search.handle_key(&mut self.search_ui, sr_local, ch) == WidgetEvent::Submitted {
-            let first = self.filtered_entries().into_iter().next().map(|e| e.action);
-            if let Some(act) = first {
-                self.close(now_tick);
-                return Some(act);
+        let track = Rect::new(
+            viewport.right() - SCROLLBAR_W - 2,
+            viewport.y + 2,
+            SCROLLBAR_W,
+            viewport.h - 4,
+        );
+        let thumb_h = ((track.h as i64 * viewport.h as i64) / (content_h as i64))
+            .clamp(28, track.h as i64) as i32;
+        let avail_travel = (track.h - thumb_h).max(1);
+        let clamped_scroll = scroll_y.clamp(0, max_scroll);
+        let thumb_y = track.y + ((clamped_scroll as i64 * avail_travel as i64) / (max_scroll as i64)) as i32;
+        let thumb = Rect::new(track.x, thumb_y, track.w, thumb_h);
+        Some((track, thumb))
+    }
+
+    fn hit_test_item(
+        nodes: &[LayoutNode],
+        viewport: Rect,
+        scroll_y: i32,
+        mx: i32,
+        my: i32,
+    ) -> Option<usize> {
+        if !viewport.contains(mx, my) {
+            return None;
+        }
+        let cx = mx - viewport.x;
+        let cy = my - viewport.y + scroll_y;
+        for node in nodes {
+            match *node {
+                LayoutNode::AppRow { entry_idx, rect } | LayoutNode::AppTile { entry_idx, rect } => {
+                    if rect.contains(cx, cy) {
+                        return Some(entry_idx);
+                    }
+                }
+                LayoutNode::LetterHeader { .. } => {}
             }
         }
         None
     }
 
-    pub fn bounds(&self, panel_mode: PanelMode, floating: bool, _screen_w: i32, screen_h: i32) -> Rect {
-        let x = if floating { PANEL_FLOAT_MARGIN_X } else { 8 };
-        let fy = if floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
-        let y = match panel_mode {
-            PanelMode::TopOnly => TOP_ONLY_BAR_H + fy + 8,
-            PanelMode::TopAndBottom => DUAL_TOP_BAR_H + fy + 8,
-            PanelMode::BottomOnly => (screen_h - BOTTOM_BAR_H - fy - START_MENU_H - 8).max(8),
-        };
-        Rect::new(x, y, START_MENU_W, START_MENU_H)
+    /// Handles typing, selection, scroll keys, and Enter-to-launch inside the Start Menu.
+    pub fn handle_key(
+        &mut self,
+        ch: char,
+        panel_mode: PanelMode,
+        floating: bool,
+        screen_w: i32,
+        screen_h: i32,
+        now_tick: u64,
+    ) -> Option<DesktopAction> {
+        if !self.open {
+            return None;
+        }
+        if ch == KEY_UP || ch == KEY_DOWN {
+            let delta = if ch == KEY_DOWN { 1 } else { -1 };
+            let _ = self.handle_scroll(delta, panel_mode, floating, screen_w, screen_h);
+            return None;
+        }
+
+        let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
+        let geom = self.compute_geometry(outer, screen_w);
+        self.search_ui.set_focus(Some(ID_START_SEARCH));
+        let sr_local = Self::search_local_rect(&geom);
+        match self.search.handle_key(&mut self.search_ui, sr_local, ch) {
+            WidgetEvent::Submitted => {
+                let first = self.filtered_entries().into_iter().next().map(|e| e.action);
+                if let Some(act) = first {
+                    self.close(now_tick);
+                    return Some(act);
+                }
+            }
+            WidgetEvent::TextChanged => {
+                self.scroll_y = 0;
+            }
+            _ => {}
+        }
+        None
     }
 
-    fn search_local_rect() -> Rect {
-        Rect::new(14, 14, START_MENU_W - 28, 34)
+    /// Scrolls the Start Menu application viewport cleanly using IntelliMouse wheel input.
+    pub fn handle_scroll(
+        &mut self,
+        scroll_delta: i8,
+        panel_mode: PanelMode,
+        floating: bool,
+        screen_w: i32,
+        screen_h: i32,
+    ) -> bool {
+        if !self.open || scroll_delta == 0 {
+            return false;
+        }
+        let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
+        let geom = self.compute_geometry(outer, screen_w);
+        let entries = self.filtered_entries();
+        let (_, content_h) = self.build_layout(&entries, geom.content_w);
+        let max_scroll = (content_h - geom.viewport.h).max(0);
+        if max_scroll <= 0 {
+            return false;
+        }
+        let next = (self.scroll_y + (scroll_delta as i32) * 38).clamp(0, max_scroll);
+        if next != self.scroll_y {
+            self.scroll_y = next;
+            return true;
+        }
+        false
     }
 
-    fn search_rect(menu: Rect) -> Rect {
-        Rect::new(menu.x + 14, menu.y + 14, menu.w - 28, 34)
-    }
-
-    fn item_rect(menu: Rect, idx: usize) -> Rect {
-        Rect::new(menu.x + 14, menu.y + 58 + (idx as i32) * 48, menu.w - 28, 43)
-    }
-
-    fn footer_rect(menu: Rect) -> Rect {
-        Rect::new(menu.x + 14, menu.bottom() - 62, menu.w - 28, 48)
-    }
-
-    fn power_btn_rect(menu: Rect) -> Rect {
-        let f = Self::footer_rect(menu);
-        Rect::new(f.right() - 40, f.y + 8, 32, 32)
-    }
-
-    fn reboot_btn_rect(menu: Rect) -> Rect {
-        let f = Self::footer_rect(menu);
-        Rect::new(f.right() - 78, f.y + 8, 32, 32)
-    }
-
-    fn lock_btn_rect(menu: Rect) -> Rect {
-        let f = Self::footer_rect(menu);
-        Rect::new(f.right() - 116, f.y + 8, 32, 32)
-    }
-
-    /// Tracks live pointer hover across search bar, filtered app rows, and footer buttons.
+    /// Tracks live pointer hover across search bar, toolbar controls, app items, scrollbar, and footer.
     pub fn on_mouse_move(
         &mut self,
         mx: i32,
@@ -245,27 +944,46 @@ impl StartMenu {
         if !self.open {
             return self.clear_hover();
         }
-        let menu = self.bounds(panel_mode, floating, screen_w, screen_h);
+        let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
+        let geom = self.compute_geometry(outer, screen_w);
+        let entries = self.filtered_entries();
+        let (nodes, content_h) = self.build_layout(&entries, geom.content_w);
+        let max_scroll = (content_h - geom.viewport.h).max(0);
+        self.scroll_y = self.scroll_y.clamp(0, max_scroll);
+
         let mut next = StartHover::None;
-        if menu.contains(mx, my) {
-            if Self::search_rect(menu).contains(mx, my) {
+        if outer.contains(mx, my) {
+            if geom.search.contains(mx, my) {
                 next = StartHover::Search;
-            } else if Self::power_btn_rect(menu).contains(mx, my) {
+            } else if geom.btn_mode.contains(mx, my) {
+                next = StartHover::BtnMode;
+            } else if geom.btn_sort.map_or(false, |r| r.contains(mx, my)) {
+                next = StartHover::BtnSort;
+            } else if geom.btn_size.contains(mx, my) {
+                next = StartHover::BtnSize;
+            } else if geom.btn_view.contains(mx, my) {
+                next = StartHover::BtnView;
+            } else if geom.btn_power.contains(mx, my) {
                 next = StartHover::Power;
-            } else if Self::reboot_btn_rect(menu).contains(mx, my) {
+            } else if geom.btn_reboot.contains(mx, my) {
                 next = StartHover::Reboot;
-            } else if Self::lock_btn_rect(menu).contains(mx, my) {
+            } else if geom.btn_lock.contains(mx, my) {
                 next = StartHover::Lock;
-            } else {
-                let count = self.filtered_entries().len().min(MAX_VISIBLE_ITEMS);
-                for vis_idx in 0..count {
-                    if Self::item_rect(menu, vis_idx).contains(mx, my) {
-                        next = StartHover::Item(vis_idx);
-                        break;
-                    }
-                }
+            } else if geom.btn_sign_out.contains(mx, my) {
+                next = StartHover::SignOut;
+            } else if geom.btn_switch_user.contains(mx, my) {
+                next = StartHover::SwitchUser;
+            } else if Self::scrollbar_rects(geom.viewport, content_h, self.scroll_y)
+                .map_or(false, |(track, _)| {
+                    Rect::new(track.x - 4, track.y, track.w + 8, track.h).contains(mx, my)
+                })
+            {
+                next = StartHover::Scrollbar;
+            } else if let Some(idx) = Self::hit_test_item(&nodes, geom.viewport, self.scroll_y, mx, my) {
+                next = StartHover::Item(idx);
             }
         }
+
         let mut dirty = false;
         if next != self.hovered {
             self.hovered = next;
@@ -273,26 +991,28 @@ impl StartMenu {
         }
         self.search_ui.begin_mouse();
         let ev = AppMouseEvent {
-            x: mx - menu.x,
-            y: my - menu.y,
-            client_w: menu.w,
-            client_h: menu.h,
+            x: mx - outer.x,
+            y: my - outer.y,
+            client_w: outer.w,
+            client_h: outer.h,
             left_pressed: false,
             left_held: false,
             left_released: false,
             right_pressed: false,
             scroll_y: 0,
         };
-        let _ = self.search.handle_mouse(&mut self.search_ui, Self::search_local_rect(), ev);
+        let _ = self
+            .search
+            .handle_mouse(&mut self.search_ui, Self::search_local_rect(&geom), ev);
         if self.search_ui.end_mouse(false) {
             dirty = true;
         }
         dirty
     }
 
-    /// Continues or finishes a mouse drag text-selection inside the Start Menu search box.
+    /// Continues or finishes a search-box text drag or scrollbar thumb drag.
     #[allow(clippy::too_many_arguments)]
-    pub fn handle_search_drag(
+    pub fn handle_pointer_drag(
         &mut self,
         mx: i32,
         my: i32,
@@ -304,22 +1024,47 @@ impl StartMenu {
         screen_h: i32,
     ) -> bool {
         if !self.open {
+            self.scrollbar_dragging = false;
             return false;
         }
-        let menu = self.bounds(panel_mode, floating, screen_w, screen_h);
+        let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
+        let geom = self.compute_geometry(outer, screen_w);
+
+        if self.scrollbar_dragging {
+            if left_released || !left_held {
+                self.scrollbar_dragging = false;
+                return true;
+            }
+            let entries = self.filtered_entries();
+            let (_, content_h) = self.build_layout(&entries, geom.content_w);
+            let max_scroll = (content_h - geom.viewport.h).max(0);
+            if let Some((track, thumb)) = Self::scrollbar_rects(geom.viewport, content_h, self.scroll_y) {
+                let avail_travel = (track.h - thumb.h).max(1);
+                let new_thumb_top = (my - self.scrollbar_drag_offset - track.y).clamp(0, avail_travel);
+                let next_scroll = ((new_thumb_top as i64 * max_scroll as i64) / (avail_travel as i64)) as i32;
+                if next_scroll != self.scroll_y {
+                    self.scroll_y = next_scroll.clamp(0, max_scroll);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         self.search_ui.begin_mouse();
         let ev = AppMouseEvent {
-            x: mx - menu.x,
-            y: my - menu.y,
-            client_w: menu.w,
-            client_h: menu.h,
+            x: mx - outer.x,
+            y: my - outer.y,
+            client_w: outer.w,
+            client_h: outer.h,
             left_pressed: false,
             left_held,
             left_released,
             right_pressed: false,
             scroll_y: 0,
         };
-        let _ = self.search.handle_mouse(&mut self.search_ui, Self::search_local_rect(), ev);
+        let _ = self
+            .search
+            .handle_mouse(&mut self.search_ui, Self::search_local_rect(&geom), ev);
         self.search_ui.end_mouse(left_released)
     }
 
@@ -334,32 +1079,96 @@ impl StartMenu {
         screen_h: i32,
         _current_theme: &ArtanTheme,
     ) -> StartMenuClick {
-        let menu = self.bounds(panel_mode, floating, screen_w, screen_h);
-        if !menu.contains(mx, my) {
+        let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
+        if !outer.contains(mx, my) {
             return StartMenuClick::ClickedOutside;
         }
+        let geom = self.compute_geometry(outer, screen_w);
 
-        if Self::search_rect(menu).contains(mx, my) {
+        // 1. Search Box
+        if geom.search.contains(mx, my) {
             self.search_ui.begin_mouse();
             let ev = AppMouseEvent {
-                x: mx - menu.x,
-                y: my - menu.y,
-                client_w: menu.w,
-                client_h: menu.h,
+                x: mx - outer.x,
+                y: my - outer.y,
+                client_w: outer.w,
+                client_h: outer.h,
                 left_pressed: true,
                 left_held: true,
                 left_released: false,
                 right_pressed: false,
                 scroll_y: 0,
             };
-            let _ = self.search.handle_mouse(&mut self.search_ui, Self::search_local_rect(), ev);
+            let res = self
+                .search
+                .handle_mouse(&mut self.search_ui, Self::search_local_rect(&geom), ev);
             let _ = self.search_ui.end_mouse(false);
+            if res == WidgetEvent::TextChanged {
+                self.scroll_y = 0;
+            }
             return StartMenuClick::ConsumedInside;
         }
 
+        // 2. Toolbar Controls (instant live reflow + per-user persistence!)
+        if geom.btn_mode.contains(mx, my) {
+            self.config.display = self.config.display.toggle();
+            self.scroll_y = 0;
+            return StartMenuClick::Action {
+                action: DesktopAction::SetLauncherConfig(self.config),
+                close_menu: false,
+            };
+        }
+        if geom.btn_sort.map_or(false, |r| r.contains(mx, my)) {
+            self.config.sort = self.config.sort.toggle();
+            self.scroll_y = 0;
+            return StartMenuClick::Action {
+                action: DesktopAction::SetLauncherConfig(self.config),
+                close_menu: false,
+            };
+        }
+        if geom.btn_size.contains(mx, my) {
+            self.config.icon_size = self.config.icon_size.cycle_next();
+            self.scroll_y = 0;
+            return StartMenuClick::Action {
+                action: DesktopAction::SetLauncherConfig(self.config),
+                close_menu: false,
+            };
+        }
+        if geom.btn_view.contains(mx, my) {
+            self.config.view = self.config.view.toggle();
+            self.scroll_y = 0;
+            return StartMenuClick::Action {
+                action: DesktopAction::SetLauncherConfig(self.config),
+                close_menu: false,
+            };
+        }
+
+        // 3. Scrollbar track/thumb interaction
         let entries = self.filtered_entries();
-        for (vis_idx, entry) in entries.into_iter().take(MAX_VISIBLE_ITEMS).enumerate() {
-            if Self::item_rect(menu, vis_idx).contains(mx, my) {
+        let (nodes, content_h) = self.build_layout(&entries, geom.content_w);
+        let max_scroll = (content_h - geom.viewport.h).max(0);
+        self.scroll_y = self.scroll_y.clamp(0, max_scroll);
+
+        if let Some((track, thumb)) = Self::scrollbar_rects(geom.viewport, content_h, self.scroll_y) {
+            let hit_track = Rect::new(track.x - 5, track.y, track.w + 10, track.h);
+            if hit_track.contains(mx, my) {
+                if my >= thumb.y && my < thumb.bottom() {
+                    self.scrollbar_dragging = true;
+                    self.scrollbar_drag_offset = my - thumb.y;
+                } else {
+                    let avail_travel = (track.h - thumb.h).max(1);
+                    let target_top = (my - track.y - thumb.h / 2).clamp(0, avail_travel);
+                    self.scroll_y = ((target_top as i64 * max_scroll as i64) / (avail_travel as i64)) as i32;
+                    self.scrollbar_dragging = true;
+                    self.scrollbar_drag_offset = thumb.h / 2;
+                }
+                return StartMenuClick::ConsumedInside;
+            }
+        }
+
+        // 4. Application List Row / Grid Tile launch
+        if let Some(idx) = Self::hit_test_item(&nodes, geom.viewport, self.scroll_y, mx, my) {
+            if let Some(entry) = entries.into_iter().nth(idx) {
                 return StartMenuClick::Action {
                     action: entry.action,
                     close_menu: true,
@@ -367,26 +1176,113 @@ impl StartMenu {
             }
         }
 
-        if Self::lock_btn_rect(menu).contains(mx, my) {
+        // 5. Bottom User Profile & Session/Power Controls
+        if geom.btn_switch_user.contains(mx, my) {
+            return StartMenuClick::Action {
+                action: DesktopAction::SwitchUser,
+                close_menu: true,
+            };
+        }
+        if geom.btn_sign_out.contains(mx, my) {
+            return StartMenuClick::Action {
+                action: DesktopAction::SignOut,
+                close_menu: true,
+            };
+        }
+        if geom.btn_lock.contains(mx, my) {
             return StartMenuClick::Action {
                 action: DesktopAction::LockSession,
                 close_menu: true,
             };
         }
-        if Self::reboot_btn_rect(menu).contains(mx, my) {
+        if geom.btn_reboot.contains(mx, my) {
             return StartMenuClick::Action {
                 action: DesktopAction::PowerReboot,
                 close_menu: true,
             };
         }
-        if Self::power_btn_rect(menu).contains(mx, my) {
+        if geom.btn_power.contains(mx, my) {
             return StartMenuClick::Action {
                 action: DesktopAction::PowerShutdown,
                 close_menu: true,
             };
         }
+        if geom.footer.contains(mx, my) {
+            return StartMenuClick::ConsumedInside;
+        }
+
+        // In Full Screen mode, clicking empty frosted backdrop space closes the launcher cleanly!
+        if self.config.display == LauncherDisplayMode::FullScreen {
+            return StartMenuClick::ClickedOutside;
+        }
 
         StartMenuClick::ConsumedInside
+    }
+
+    fn draw_toolbar_btn(
+        comp: &mut Compositor,
+        theme: &ArtanTheme,
+        rect: Rect,
+        icon_name: &str,
+        label: &str,
+        hovered: bool,
+        op: u8,
+    ) {
+        if hovered {
+            comp.fill_rounded_rect_alpha(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                8,
+                theme.surface_alt,
+                modulate_alpha(if theme.is_light() { 195 } else { 175 }, op),
+            );
+        }
+        let fg = if hovered {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        };
+        icons::draw_named_icon(
+            comp,
+            icon_name,
+            rect.x + 8,
+            rect.y + (rect.h - 14) / 2,
+            14,
+            Some(fg),
+            op,
+        );
+        if op >= 96 {
+            comp.draw_text_clipped(
+                rect.x + 28,
+                rect.y + (rect.h - 16) / 2,
+                label,
+                fg,
+                (rect.w - 34).max(16),
+            );
+        }
+    }
+
+    /// Truncates `text` with `..` if it exceeds `max_w` pixels, returning the rendered label.
+    fn fit_label_ellipsis(text: &str, max_w: i32) -> String {
+        if Compositor::measure_text_px(text) <= max_w {
+            return String::from(text);
+        }
+        let ell = "..";
+        let ell_w = Compositor::measure_text_px(ell);
+        let budget = (max_w - ell_w).max(8);
+        let mut out = String::new();
+        for ch in text.chars() {
+            let mut next = out.clone();
+            next.push(ch);
+            if Compositor::measure_text_px(&next) > budget {
+                break;
+            }
+            out = next;
+        }
+        out.push_str(ell);
+        out
     }
 
     pub fn render(
@@ -402,214 +1298,450 @@ impl StartMenu {
             return;
         }
         let op = op_i32 as u8;
+        let sw = comp.width();
+        let sh = comp.height();
+        let base = self.bounds(panel_mode, floating, sw, sh);
 
-        let base = self.bounds(panel_mode, floating, comp.width(), comp.height());
-        let slide_px = ((255 - op_i32) * 14) / 255;
-        let anim_y = match panel_mode {
-            PanelMode::BottomOnly => base.y + slide_px,
-            PanelMode::TopOnly | PanelMode::TopAndBottom => base.y - slide_px,
+        let outer = if self.config.display == LauncherDisplayMode::FullScreen {
+            base
+        } else {
+            let slide_px = ((255 - op_i32) * 14) / 255;
+            let anim_y = match panel_mode {
+                PanelMode::BottomOnly => base.y + slide_px,
+                PanelMode::TopOnly | PanelMode::TopAndBottom => base.y - slide_px,
+            };
+            Rect::new(base.x, anim_y, base.w, base.h)
         };
-        let menu = Rect::new(base.x, anim_y, base.w, base.h);
 
         let fx = effects::config();
-        let mut glass = GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
-        glass.corner_radius = 14;
-        glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
-        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
-        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
 
-        comp.draw_soft_shadow(
-            menu.x,
-            menu.y,
-            menu.w,
-            menu.h,
-            14,
-            (fx.shadow_spread as i32).max(12),
-            modulate_alpha(theme.shadow_focused, op),
-        );
-        comp.draw_glass_surface(menu.x, menu.y, menu.w, menu.h, glass);
+        // 0. Container Surface: Full-Screen Frosted Veil vs Floating Panel Card
+        if self.config.display == LauncherDisplayMode::FullScreen {
+            let fs_tint = if theme.is_light() {
+                RgbColor::new(236, 241, 249)
+            } else {
+                RgbColor::new(11, 14, 24)
+            };
+            let fs_glass = GlassStyle {
+                tint: fs_tint,
+                tint_alpha: modulate_alpha(if theme.is_light() { 214 } else { 208 }, op),
+                blur_radius: fx.blur_radius.min(10),
+                blur_passes: 1,
+                border: theme.border_inactive,
+                border_alpha: 0,
+                highlight_alpha: 0,
+                corner_radius: 0,
+            };
+            comp.draw_glass_surface(0, 0, sw, sh, fs_glass);
+        } else {
+            let mut glass =
+                GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
+            glass.corner_radius = 16;
+            glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
+            glass.border_alpha = modulate_alpha(glass.border_alpha, op);
+            glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
 
-        // 1. Sleek Top Search Bar (`TextBox` with full click/double-click/triple-click/drag selection!)
-        let sr = Self::search_rect(menu);
+            comp.draw_soft_shadow(
+                outer.x,
+                outer.y,
+                outer.w,
+                outer.h,
+                16,
+                (fx.shadow_spread as i32).max(12),
+                modulate_alpha(theme.shadow_focused, op),
+            );
+            comp.draw_glass_surface(outer.x, outer.y, outer.w, outer.h, glass);
+        }
+
+        let geom = self.compute_geometry(outer, sw);
+
+        // 1. Sleek Top Search Capsule (`leading_icon = "search"`, cyan focus outline)
         if op >= 96 {
             self.search.render(
                 comp,
                 theme,
                 &self.search_ui,
-                Self::search_local_rect(),
-                menu.x,
-                menu.y,
+                Self::search_local_rect(&geom),
+                outer.x,
+                outer.y,
                 true,
                 now_tick,
             );
         } else {
-            comp.fill_rounded_rect_alpha(sr.x, sr.y, sr.w, sr.h, 8, theme.canvas, modulate_alpha(215, op));
+            comp.fill_rounded_rect_alpha(
+                geom.search.x,
+                geom.search.y,
+                geom.search.w,
+                geom.search.h,
+                12,
+                theme.canvas,
+                modulate_alpha(215, op),
+            );
         }
 
-        // 2. Filtered Application List with Category Pills & crisp hover glow
+        // 2. Borderless Compact Control Toolbar Strip (`Full Screen/Panel Mode` | `A-Z/Flat` | `Small/Medium/Large` | `List/Grid`)
+        let (mode_ic, mode_lbl) = self.mode_btn_label();
+        Self::draw_toolbar_btn(
+            comp,
+            theme,
+            geom.btn_mode,
+            mode_ic,
+            &mode_lbl,
+            self.hovered == StartHover::BtnMode,
+            op,
+        );
+
+        if let Some(sort_rect) = geom.btn_sort {
+            let (sort_ic, sort_lbl) = self.sort_btn_label();
+            Self::draw_toolbar_btn(
+                comp,
+                theme,
+                sort_rect,
+                sort_ic,
+                &sort_lbl,
+                self.hovered == StartHover::BtnSort,
+                op,
+            );
+        }
+
+        let (size_ic, size_lbl) = self.size_btn_label();
+        Self::draw_toolbar_btn(
+            comp,
+            theme,
+            geom.btn_size,
+            size_ic,
+            &size_lbl,
+            self.hovered == StartHover::BtnSize,
+            op,
+        );
+
+        let (view_ic, view_lbl) = self.view_btn_label();
+        Self::draw_toolbar_btn(
+            comp,
+            theme,
+            geom.btn_view,
+            view_ic,
+            &view_lbl,
+            self.hovered == StartHover::BtnView,
+            op,
+        );
+
+        // 3. Scrollable Application Viewport (pixel-perfect scissor clipping!)
         let entries = self.filtered_entries();
-        for (vis_idx, entry) in entries.iter().take(MAX_VISIBLE_ITEMS).enumerate() {
-            let r = Self::item_rect(menu, vis_idx);
-            let is_hovered = self.hovered == StartHover::Item(vis_idx);
-            let is_top_match = vis_idx == 0 && !self.search.value.is_empty();
-            if is_hovered {
-                comp.fill_rounded_rect_alpha(
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    9,
-                    theme.accent,
-                    modulate_alpha(58, op),
+        let (nodes, content_h) = self.build_layout(&entries, geom.content_w);
+        let max_scroll = (content_h - geom.viewport.h).max(0);
+        let eff_scroll = self.scroll_y.clamp(0, max_scroll);
+
+        comp.set_clip(Some(geom.viewport));
+        if entries.is_empty() {
+            if op >= 96 {
+                let empty_lbl = crate::i18n::tr("startmenu.no_results", "No matching applications");
+                let ew = Compositor::measure_text_px(&empty_lbl);
+                comp.draw_text_clipped(
+                    geom.viewport.x + (geom.content_w - ew) / 2,
+                    geom.viewport.y + (geom.viewport.h - 16) / 2,
+                    &empty_lbl,
+                    theme.text_muted,
+                    geom.content_w,
                 );
-                comp.stroke_rounded_rect_alpha(
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    9,
-                    theme.border_active,
-                    modulate_alpha(235, op),
-                );
-            } else {
-                comp.fill_rounded_rect_alpha(
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    9,
-                    theme.surface_alt,
-                    modulate_alpha(if is_top_match { 195 } else { 118 }, op),
-                );
-                if is_top_match && op >= 100 {
-                    comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 9, theme.accent, modulate_alpha(210, op));
+            }
+        } else {
+            let (list_icon_px, _, _) = self.config.icon_size.list_metrics();
+            let (grid_icon_px, _, _, _, _) = self.config.icon_size.grid_metrics();
+            let has_query = !self.search.value.trim().is_empty();
+
+            for node in &nodes {
+                match *node {
+                    LayoutNode::LetterHeader { letter, rect } => {
+                        let sy = geom.viewport.y + rect.y - eff_scroll;
+                        if sy + rect.h < geom.viewport.y || sy > geom.viewport.bottom() {
+                            continue;
+                        }
+                        let sx = geom.viewport.x + rect.x;
+                        if op >= 96 {
+                            let mut lbuf = [0u8; 4];
+                            let lstr = letter.encode_utf8(&mut lbuf);
+                            comp.draw_text_clipped(sx + 8, sy + 2, lstr, theme.accent, 24);
+                        }
+                        // Crisp 1px horizontal divider spanning the group header (matching Artan 1.0 reference)
+                        comp.fill_rect_alpha(
+                            sx + 4,
+                            sy + rect.h - 2,
+                            (rect.w - 8).max(8),
+                            1,
+                            theme.border_inactive,
+                            modulate_alpha(if theme.is_light() { 70 } else { 58 }, op),
+                        );
+                    }
+                    LayoutNode::AppRow { entry_idx, rect } => {
+                        let sy = geom.viewport.y + rect.y - eff_scroll;
+                        if sy + rect.h < geom.viewport.y || sy > geom.viewport.bottom() {
+                            continue;
+                        }
+                        let sx = geom.viewport.x + rect.x;
+                        let r = Rect::new(sx, sy, rect.w, rect.h);
+                        let entry = &entries[entry_idx];
+                        let is_hovered = self.hovered == StartHover::Item(entry_idx);
+                        let is_top_match = entry_idx == 0 && has_query;
+
+                        if is_hovered {
+                            comp.fill_rounded_rect_alpha(
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                10,
+                                theme.accent,
+                                modulate_alpha(if theme.is_light() { 38 } else { 48 }, op),
+                            );
+                        } else if is_top_match {
+                            comp.fill_rounded_rect_alpha(
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                10,
+                                theme.surface_alt,
+                                modulate_alpha(150, op),
+                            );
+                        }
+
+                        let icon_x = r.x + 12;
+                        let icon_y = r.y + (r.h - list_icon_px) / 2;
+                        icons::draw_app_icon(comp, theme, entry.icon, icon_x, icon_y, list_icon_px, op);
+
+                        if op >= 96 {
+                            let cat_w = Compositor::measure_text_px(&entry.category) + 20;
+                            let cat_x = r.right() - cat_w - 10;
+                            let cat_y = r.y + (r.h - 24) / 2;
+                            comp.fill_rounded_rect_alpha(
+                                cat_x,
+                                cat_y,
+                                cat_w,
+                                24,
+                                11,
+                                theme.surface_alt,
+                                modulate_alpha(if theme.is_light() { 165 } else { 150 }, op),
+                            );
+                            comp.draw_text_clipped(
+                                cat_x + 10,
+                                cat_y + 4,
+                                &entry.category,
+                                theme.text_primary,
+                                cat_w - 14,
+                            );
+
+                            let text_x = icon_x + list_icon_px + 14;
+                            let text_lim = (cat_x - text_x - 12).max(48);
+                            let block_top = r.y + ((r.h - 34) / 2).max(3);
+                            comp.draw_text_clipped(
+                                text_x,
+                                block_top,
+                                &entry.title,
+                                theme.text_primary,
+                                text_lim,
+                            );
+                            comp.draw_text_clipped(
+                                text_x,
+                                block_top + 18,
+                                &entry.subtitle,
+                                theme.text_muted,
+                                text_lim,
+                            );
+                        }
+                    }
+                    LayoutNode::AppTile { entry_idx, rect } => {
+                        let sy = geom.viewport.y + rect.y - eff_scroll;
+                        if sy + rect.h < geom.viewport.y || sy > geom.viewport.bottom() {
+                            continue;
+                        }
+                        let sx = geom.viewport.x + rect.x;
+                        let r = Rect::new(sx, sy, rect.w, rect.h);
+                        let entry = &entries[entry_idx];
+                        let is_hovered = self.hovered == StartHover::Item(entry_idx);
+                        let is_top_match = entry_idx == 0 && has_query;
+
+                        if is_hovered {
+                            comp.fill_rounded_rect_alpha(
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                14,
+                                theme.accent,
+                                modulate_alpha(if theme.is_light() { 38 } else { 52 }, op),
+                            );
+                        } else if is_top_match {
+                            comp.fill_rounded_rect_alpha(
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                14,
+                                theme.surface_alt,
+                                modulate_alpha(150, op),
+                            );
+                        }
+
+                        let content_stack_h = grid_icon_px + 8 + 16;
+                        let icon_y = r.y + ((r.h - content_stack_h) / 2).max(8);
+                        let icon_x = r.x + (r.w - grid_icon_px) / 2;
+                        icons::draw_app_icon(comp, theme, entry.icon, icon_x, icon_y, grid_icon_px, op);
+
+                        if op >= 96 {
+                            let max_lbl_w = (r.w - 10).max(32);
+                            let fitted = Self::fit_label_ellipsis(&entry.title, max_lbl_w);
+                            let tw = Compositor::measure_text_px(&fitted).min(max_lbl_w);
+                            let tx = r.x + (r.w - tw) / 2;
+                            let ty = icon_y + grid_icon_px + 8;
+                            comp.draw_text_clipped(tx, ty, &fitted, theme.text_primary, max_lbl_w);
+                        }
+                    }
                 }
             }
-            icons::draw_app_icon(comp, theme, entry.icon, r.x + 10, r.y + 8, 26, op);
-            if op >= 96 {
-                let cat_w = Compositor::measure_text_px(&entry.category) + 18;
-                let cat_x = r.right() - cat_w - 8;
-                comp.fill_rounded_rect_alpha(
-                    cat_x,
-                    r.y + 10,
-                    cat_w,
-                    22,
-                    10,
-                    theme.surface_recessed,
-                    modulate_alpha(210, op),
-                );
-                comp.draw_text_clipped(
-                    cat_x + 9,
-                    r.y + 13,
-                    &entry.category,
-                    theme.text_muted,
-                    cat_w - 12,
-                );
-                let text_lim = (cat_x - (r.x + 48) - 8).max(40);
-                comp.draw_text_clipped(r.x + 48, r.y + 5, &entry.title, theme.text_primary, text_lim);
-                comp.draw_text_clipped(r.x + 48, r.y + 22, &entry.subtitle, theme.text_muted, text_lim);
-            }
+        }
+        comp.set_clip(None);
+
+        // Slim Vertical Scrollbar Thumb (shown cleanly when content overflows viewport)
+        if let Some((_track, thumb)) = Self::scrollbar_rects(geom.viewport, content_h, eff_scroll) {
+            let active = self.scrollbar_dragging || self.hovered == StartHover::Scrollbar;
+            let thumb_col = if active {
+                theme.accent
+            } else {
+                theme.text_muted
+            };
+            let thumb_alpha = if active { 215 } else { 115 };
+            comp.fill_rounded_rect_alpha(
+                thumb.x,
+                thumb.y,
+                thumb.w,
+                thumb.h,
+                3,
+                thumb_col,
+                modulate_alpha(thumb_alpha, op),
+            );
         }
 
-        // 3. Sleek Bottom User Profile Card + Circular Crimson Power Button (`05-desktop-starter-1.png`)
-        let fr = Self::footer_rect(menu);
+        // 4. Sleek Borderless Bottom User Profile Card + Circular Session & Power Controls
+        let fr = geom.footer;
         comp.fill_rounded_rect_alpha(
             fr.x,
             fr.y,
             fr.w,
             fr.h,
-            12,
+            14,
             theme.surface_recessed,
-            modulate_alpha(220, op),
-        );
-        comp.stroke_rounded_rect_alpha(
-            fr.x,
-            fr.y,
-            fr.w,
-            fr.h,
-            12,
-            theme.border_inactive,
-            modulate_alpha(135, op),
+            modulate_alpha(if theme.is_light() { 220 } else { 212 }, op),
         );
 
         let user = security::active_user();
-        // User initial avatar badge
-        comp.fill_rounded_rect_alpha(fr.x + 10, fr.y + 8, 32, 32, 16, theme.surface_alt, modulate_alpha(235, op));
+        let av_y = fr.y + (fr.h - 34) / 2;
+        comp.fill_rounded_rect_alpha(
+            fr.x + 12,
+            av_y,
+            34,
+            34,
+            17,
+            theme.surface_alt,
+            modulate_alpha(235, op),
+        );
         if op >= 96 {
-            let init = user.username.chars().next().unwrap_or('A').to_ascii_uppercase();
+            let init = user
+                .username
+                .chars()
+                .next()
+                .unwrap_or('A')
+                .to_ascii_uppercase();
             let mut ibuf = [0u8; 4];
             let istr = init.encode_utf8(&mut ibuf);
             let iw = Compositor::measure_text_px(istr);
-            comp.draw_text_clipped(fr.x + 10 + (32 - iw) / 2, fr.y + 16, istr, theme.accent, 24);
-            comp.draw_text_clipped(fr.x + 52, fr.y + 7, &user.username, theme.text_primary, 180);
-            comp.draw_text_clipped(fr.x + 52, fr.y + 25, user.role.label(), theme.text_muted, 180);
-        }
-
-        let lck = Self::lock_btn_rect(menu);
-        let lck_hov = self.hovered == StartHover::Lock;
-        comp.fill_rounded_rect_alpha(
-            lck.x,
-            lck.y,
-            lck.w,
-            lck.h,
-            16,
-            if lck_hov { theme.accent } else { theme.surface_alt },
-            modulate_alpha(if lck_hov { 84 } else { 220 }, op),
-        );
-        if lck_hov {
-            comp.stroke_rounded_rect_alpha(lck.x, lck.y, lck.w, lck.h, 16, theme.border_active, modulate_alpha(240, op));
-        }
-        icons::draw_icon(comp, theme, IconId::Lock, lck.x + 8, lck.y + 8, 16, op);
-
-        let reb = Self::reboot_btn_rect(menu);
-        let reb_hov = self.hovered == StartHover::Reboot;
-        comp.fill_rounded_rect_alpha(
-            reb.x,
-            reb.y,
-            reb.w,
-            reb.h,
-            16,
-            if reb_hov { theme.accent } else { theme.surface_alt },
-            modulate_alpha(if reb_hov { 84 } else { 220 }, op),
-        );
-        if reb_hov {
-            comp.stroke_rounded_rect_alpha(reb.x, reb.y, reb.w, reb.h, 16, theme.border_active, modulate_alpha(240, op));
-        }
-        icons::draw_icon(comp, theme, IconId::Reboot, reb.x + 8, reb.y + 8, 16, op);
-
-        let pwr = Self::power_btn_rect(menu);
-        let pwr_hov = self.hovered == StartHover::Power;
-        if pwr_hov {
-            comp.stroke_rounded_rect_alpha(
-                pwr.x - 1,
-                pwr.y - 1,
-                pwr.w + 2,
-                pwr.h + 2,
-                17,
-                RgbColor::new(255, 165, 165),
-                modulate_alpha(150, op),
+            comp.draw_text_clipped(
+                fr.x + 12 + (34 - iw) / 2,
+                av_y + 9,
+                istr,
+                theme.accent,
+                24,
             );
+            let role_txt = if user.role == security::UserRole::Admin {
+                crate::i18n::tr("user.role.admin", "Administrator")
+            } else {
+                crate::i18n::tr("user.role.standard", "Standard User")
+            };
+            let name_lim = (geom.btn_switch_user.x - (fr.x + 58) - 10).max(80);
+            comp.draw_text_clipped(fr.x + 56, fr.y + 8, &user.display_name, theme.text_primary, name_lim);
+            comp.draw_text_clipped(fr.x + 56, fr.y + 27, &role_txt, theme.text_muted, name_lim);
         }
+
+        let footer_btns: [(Rect, StartHover, IconId); 4] = [
+            (geom.btn_switch_user, StartHover::SwitchUser, IconId::UserSwitch),
+            (geom.btn_sign_out, StartHover::SignOut, IconId::LogOut),
+            (geom.btn_lock, StartHover::Lock, IconId::Lock),
+            (geom.btn_reboot, StartHover::Reboot, IconId::Reboot),
+        ];
+        for (br, hv, ic) in footer_btns {
+            let is_hov = self.hovered == hv;
+            comp.fill_rounded_rect_alpha(
+                br.x,
+                br.y,
+                br.w,
+                br.h,
+                16,
+                if is_hov { theme.accent } else { theme.surface_alt },
+                modulate_alpha(if is_hov { 76 } else { 195 }, op),
+            );
+            icons::draw_icon(comp, theme, ic, br.x + 8, br.y + 8, 16, op);
+        }
+
+        let pwr = geom.btn_power;
+        let pwr_hov = self.hovered == StartHover::Power;
         comp.fill_rounded_rect_alpha(
             pwr.x,
             pwr.y,
             pwr.w,
             pwr.h,
             16,
-            if pwr_hov { RgbColor::new(248, 113, 113) } else { theme.danger_red },
-            modulate_alpha(250, op),
+            if pwr_hov {
+                RgbColor::new(248, 113, 113)
+            } else {
+                theme.danger_red
+            },
+            modulate_alpha(245, op),
         );
-        if pwr_hov {
-            comp.stroke_rounded_rect_alpha(
-                pwr.x,
-                pwr.y,
-                pwr.w,
-                pwr.h,
-                16,
-                RgbColor::new(255, 200, 200),
-                modulate_alpha(240, op),
-            );
-        }
         icons::draw_icon(comp, theme, IconId::PowerOff, pwr.x + 8, pwr.y + 8, 16, op);
+
+        // Floating localized tooltip pill above hovered footer session/power button
+        if op >= 180 {
+            let tip = match self.hovered {
+                StartHover::SwitchUser => Some((
+                    geom.btn_switch_user,
+                    crate::i18n::tr("startmenu.switch_user_tooltip", "Switch User"),
+                )),
+                StartHover::SignOut => Some((
+                    geom.btn_sign_out,
+                    crate::i18n::tr("startmenu.sign_out_tooltip", "Sign Out"),
+                )),
+                StartHover::Lock => Some((
+                    geom.btn_lock,
+                    crate::i18n::tr("startmenu.lock_tooltip", "Lock Session"),
+                )),
+                StartHover::Reboot => Some((
+                    geom.btn_reboot,
+                    crate::i18n::tr("startmenu.reboot_tooltip", "Restart System"),
+                )),
+                StartHover::Power => Some((
+                    geom.btn_power,
+                    crate::i18n::tr("startmenu.power_tooltip", "Power Off"),
+                )),
+                _ => None,
+            };
+            if let Some((anchor, label)) = tip {
+                let tw = Compositor::measure_text_px(&label) + 18;
+                let tx = (anchor.x + (anchor.w - tw) / 2).clamp(fr.x, fr.right() - tw);
+                let ty = fr.y - 28;
+                comp.draw_soft_shadow(tx, ty, tw, 24, 8, 6, 95);
+                comp.fill_rounded_rect_alpha(tx, ty, tw, 24, 8, theme.surface_recessed, 245);
+                comp.draw_text_clipped(tx + 9, ty + 4, &label, theme.text_primary, tw - 14);
+            }
+        }
     }
 }

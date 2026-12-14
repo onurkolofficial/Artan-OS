@@ -381,25 +381,14 @@ impl TaskSwitcher {
                 c.y,
                 c.w,
                 c.h,
-                7,
+                10,
                 card_bg,
-                modulate_alpha(if is_sel { 238 } else { 196 }, op),
+                modulate_alpha(if is_sel { 238 } else { 192 }, op),
             );
 
             if is_sel && op >= 100 {
-                // Crisp Artan 1.0 rounded cyan selection glow ring
-                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.accent, modulate_alpha(248, op));
-                comp.stroke_rounded_rect_alpha(
-                    c.x + 1,
-                    c.y + 1,
-                    c.w - 2,
-                    c.h - 2,
-                    9,
-                    theme.border_active,
-                    modulate_alpha(180, op),
-                );
-            } else if op >= 110 {
-                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.border_inactive, modulate_alpha(150, op));
+                // Clean single hairline accent ring on the selected Alt+Tab window
+                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.accent, modulate_alpha(185, op));
             }
 
             // Card header: AppIcon + Window Title

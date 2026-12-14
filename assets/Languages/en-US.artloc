@@ -1,0 +1,340 @@
+# Artan OS System Localization Catalog (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@english_name=English (US)
+@fallback=en-US
+
+[common]
+welcome=Welcome to Artan OS!
+ok=OK
+cancel=Cancel
+apply=Apply
+save=Save
+close=Close
+open=Open
+finish=Finish
+back=Back
+next=Next
+yes=Yes
+no=No
+retry=Retry
+refresh=Refresh
+reset=Reset
+delete=Delete
+rename=Rename
+copy=Copy
+paste=Paste
+cut=Cut
+search=Search
+clear=Clear
+help=Help
+about=About
+on=On
+off=Off
+enabled=Enabled
+disabled=Disabled
+loading=Loading...
+ready=Ready
+error=Error
+warning=Warning
+info=Information
+unknown=Unknown
+none=None
+all=All
+new=New
+edit=Edit
+view=View
+install=Install
+uninstall=Uninstall
+launch=Launch
+launch_now=Launch Now
+settings=Settings
+properties=Properties
+up=Up
+home=Home
+exit=Exit
+
+[user]
+role.admin=Administrator
+role.standard=Standard User
+
+[desktop]
+ctx.open_selected=Open Selected
+ctx.new_terminal=Open Terminal
+ctx.file_manager=File Manager
+ctx.settings=Appearance & Settings
+ctx.toggle_theme=Toggle Light / Dark Theme
+ctx.toggle_floating=Toggle Floating Panels
+ctx.reset_shortcuts=Reset Desktop Shortcuts
+ctx.about=About Artan OS
+ctx.lock=Lock Session
+ctx.switch_user=Switch User
+ctx.sign_out=Sign Out
+about.title=About Artan OS
+about.body=Artan OS 1.0 (64-bit Bare-Metal Rust)\nArtan UI Frosted-Glass Desktop\nRing 3 Isolated .artapp Architecture
+crash.title=Application Stopped Unexpectedly
+crash.body={app} (PID {pid}) encountered an error:\n{reason}\n\nArtan OS isolated the fault safely.
+crash.restart=Restart App
+
+[startmenu]
+search_placeholder=Search applications, settings, or commands...
+switch_user_tooltip=Switch User
+sign_out_tooltip=Sign Out
+lock_tooltip=Lock Session
+reboot_tooltip=Restart System
+power_tooltip=Power Off
+mode.fullscreen=Full Screen
+mode.panel=Panel Mode
+view.list=List
+view.grid=Grid
+sort.alphabet=A-Z Alphabet
+sort.flat=Flat List
+size.small=Small
+size.medium=Medium
+size.large=Large
+no_results=No matching applications
+cat.system=System
+cat.utilities=Utilities
+cat.apps=Apps
+cat.developer=Developer
+cat.hardware=Hardware
+cat.settings=Settings
+
+[quicksettings]
+wifi=Wi-Fi
+bluetooth=Bluetooth
+night_light=Night Light
+dark_theme=Dark Theme
+power_saver=Power Saver
+floating_bar=Floating Bar
+dark=Dark
+light=Light
+balanced=Balanced
+docked=Docked
+devices=Devices
+settings=Settings
+lock=Lock
+
+[calendar]
+today=Today
+day.mon=Mo
+day.tue=Tu
+day.wed=We
+day.thu=Th
+day.fri=Fr
+day.sat=Sa
+day.sun=Su
+weekday.1=Monday
+weekday.2=Tuesday
+weekday.3=Wednesday
+weekday.4=Thursday
+weekday.5=Friday
+weekday.6=Saturday
+weekday.7=Sunday
+month.1=January
+month.2=February
+month.3=March
+month.4=April
+month.5=May
+month.6=June
+month.7=July
+month.8=August
+month.9=September
+month.10=October
+month.11=November
+month.12=December
+
+[dialog]
+path=Path: {path}
+up=< Up
+enter_value=Enter value...
+file_name=File name...
+
+[lock]
+session_title=Artan OS Session
+badge.locked=Locked
+badge.sign_in=Sign In
+user_account=User Account:
+password=Password:
+password_hint=Enter password...
+no_password_hint=No password required — press Enter
+sign_in=Sign In
+unlock_btn=Unlock
+unlock_resume=Unlock to resume your session
+switch_warning=Switch user (ends active session)
+notice.signed_out=Session signed out cleanly
+notice.switch_user=Select an account to switch
+privacy_note=Session locked — open apps hidden
+signin_note=Select an account to start a session
+accounts_header=Accounts
+power.reboot=Restart
+power.shutdown=Shut Down
+error.bad_password=Incorrect password. Try again.
+default_hint=Default: artan / artan  |  guest / (empty)
+
+[settings]
+title=Appearance & Settings
+tab.appearance=Appearance
+tab.effects=Effects FX
+tab.system=System
+status.synced=Settings synced with Artan OS
+status.updated=Updated
+theme.section=System Color Theme:
+theme.dark=Artan Dark
+theme.light=Artan Light
+panel.section=Panel Layout:
+panel.top=Top Only
+panel.bottom=Bottom Only
+panel.both=Top + Bottom
+panel.floating=Floating Inset Panels
+panel.compact_dock=Compact Icon-Only Dockbar
+dock.width=Dockbar Width:
+dock.full=Full Width
+dock.content=Fit Content
+dock.position=Dockbar Position:
+dock.alignment=Dockbar Icon Alignment:
+align.left=Left
+align.center=Center
+align.right=Right
+fx.section=Artan UI Frosted Glass Engine:
+fx.blur=Backdrop Blur Radius : {val} px
+fx.alpha=Window Glass Alpha   : {val} / 255
+fx.reset=Reset Defaults
+system.language=System Language: {lang}
+system.keyboard=Keyboard Layout: {kbd}
+system.kbd_trq=Turkish Q
+system.kbd_trf=Turkish F
+system.kbd_us=US QWERTY
+system.font=Active Font: {font}
+system.font_next=Switch Next Font
+system.user=Active User: {user} ({role})
+system.boot_login=Require Sign-In Screen on Boot
+system.lock=Lock
+system.switch_user=Switch User
+system.sign_out=Sign Out
+system.recovery=Kernel Recovery Tools
+
+[installer]
+title=Artan App Installer
+setup_title=Setup - {name}
+header=Install {name} (v{version})
+publisher=Publisher   : {author}   |   Category: {category}
+destination=Destination : {path}
+permissions=Permissions : {perms}
+package=Package     : {path} ({kib} KiB, CRC32 Verified)
+shortcut_toggle=Create Desktop Shortcut & Add to Start Menu
+status.ready=Ready to install verified package
+status.no_path=No installer package path provided.
+status.read_err=Cannot read '{path}'
+status.crc_err=Integrity check failed: {err}
+status.installed=Installed to {path}
+status.failed=Installation failed (check storage)
+
+[monitor]
+title=System Monitor
+tab.overview=Overview
+tab.processes=Processes
+cpu_ram=CPU & Memory Telemetry
+ram_usage=Physical RAM : {used} / {total} MiB ({pct}%)
+heap_usage=Kernel Heap  : {used} / {total} KiB ({allocs} allocs)
+runtime=Uptime: {uptime}s  |  Tasks: {tasks}  |  Cores: {cores}
+syscalls=Syscalls: {syscalls}  |  Switches: {switches}  |  Crashes: {crashes}
+kill_btn=Terminate Selected
+refresh_btn=Refresh
+
+[devices]
+title=Device Manager
+tab.cpu=CPU & Power
+tab.net=Net & Audio
+tab.display=Display & GPU
+tab.storage=Storage & PCI
+
+[filemanager]
+title=File Manager
+up_btn=Up
+home_btn=Home
+apps_btn=Apps
+refresh_btn=Refresh
+new_folder=New Folder
+empty_dir=This folder is empty.
+
+[terminal]
+title=Artan Terminal
+welcome=Artan OS Native Terminal — Type 'help' for commands.
+
+[uikit]
+title=Artan UI Showcase
+subtitle=Interactive Artan UI 1.0 Component Showcase
+
+[shortcut]
+terminal=Terminal
+files=Files
+monitor=Monitor
+settings=Settings
+uikit=Artan UI
+notes=Notes
+devices=Devices
+
+[app]
+notes.title=Artan Notes
+notes.desc=Persistent timestamped Ring 3 notes CLI utility
+devices.desc=CPU, power, network, audio, display, GPU and PCI devices
+filemanager.desc=2-pane disk browser and .artapp launcher
+installer.desc=Setup wizard for installing .artapp software packages
+monitor.desc=Real-time RAM, heap, CPU and Ring 3 task manager
+settings.desc=Theme, panels, frosted glass effects, fonts and language
+terminal.desc=Interactive Ring 3 shell and application runner
+uikit.desc=Interactive Artan 1.0 Ring 3 UI component studio
+
+[recovery]
+safe_badge=SAFE MODE
+banner.title=ARTAN OS - KERNEL RECOVERY
+banner.subtitle=Ring 0 Pre-Desktop Recovery, Filesystem Repair & Safe Boot Environment
+menu.header=Recovery & Repair Actions
+health.header=System Health Telemetry
+log.header=Diagnostic & Repair Output
+shell.header=Artan OS Kernel Recovery Shell (Ring 0) - Type 'help', 'fsck repair', 'verify', 'continue', or [Esc]
+footer.menu=Keys: [Up/Down] Navigate  |  [Enter] Run Selected  |  [1-9] Direct Action  |  [0] Power Off
+footer.shell=Keys: [Enter] Run Command  |  [Up/Down] History  |  [Esc] Return to Recovery Menu
+menu.1.title=[1] Continue Normal Boot
+menu.1.desc=Exit Recovery Environment and launch Artan UI Desktop normally.
+menu.2.title=[2] Boot into Safe Mode
+menu.2.desc=Skip all autostart apps, disable heavy effects, use safe defaults.
+menu.3.title=[3] Check & Repair Filesystem (fsck)
+menu.3.desc=Verify FAT16/32 mirrors, cluster chains, orphans & VFS directories.
+menu.4.title=[4] Verify .artapp & .artloc Integrity
+menu.4.desc=CRC32-validate every installed .artapp package and .artloc catalog.
+menu.5.title=[5] Reset UI Configs & Disable Autostart
+menu.5.desc=Restore factory desktop/theme/font settings; keeps /Artan/Users safe.
+menu.6.title=[6] Inspect Saved Crash Logs
+menu.6.desc=Display Ring 3 crash dumps recorded in /Data/Logs/crashes.
+menu.7.title=[7] Restore Default Admin Account
+menu.7.desc=Reset 'artan' (Admin / password: artan) and 'guest' user accounts.
+menu.8.title=[8] Open Kernel Recovery Shell (CLI)
+menu.8.desc=Interactive Ring 0 command line for advanced repair & inspection.
+menu.9.title=[9] Reboot System   |   [0] Power Off
+menu.9.desc=Flush storage caches and cleanly restart or power off hardware.
+
+[boot]
+starting=Starting Artan OS...
+stage.hw=Initializing hardware & storage...
+stage.fs=Mounting Artan OS filesystem...
+stage.sys=Loading fonts & localization...
+stage.apps=Indexing .artapp packages...
+stage.ready=Preparing Artan UI Desktop...
+safe_banner=SAFE MODE — Minimal graphics, autostart disabled
+recovery_banner=Entering Kernel Recovery Environment...
+hotkey_hint=[F8] Safe Mode   |   [F9] Kernel Recovery
+update.banner=ARTAN OS SYSTEM UPDATE
+update.title=Installing System Update {version}
+update.stage.verify=Verifying update package integrity...
+update.stage.apply=Applying core system components...
+update.stage.finish=Finalizing system configuration...
+update.warning=Please keep your computer powered on during the update.
+
+[welcome]
+greeting=Welcome, {user}
+subtitle.normal=Preparing your Artan OS workspace...
+subtitle.safe=Safe Mode active — Autostart & heavy effects disabled
+hint=Press Space or Enter to continue immediately

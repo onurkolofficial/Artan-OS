@@ -5,7 +5,7 @@
 //! a CRC32-verified single-file `*.artapp` binary container.
 //!
 //! ## Usage
-//! - `artapp-pack pack --manifest <path> --elf <path> [--icon <path>] --out <out.artapp>`
+//! - `artapp-pack pack --manifest <path> --elf <path> [--icon <path>] [--locales <dir|file>] --out <out.artapp>`
 //! - `artapp-pack pack --installer --manifest <path> --payload <inner.artapp> [--icon <path>] --out <setup.artapp>`
 //! - `artapp-pack inspect <file.artapp>`
 
@@ -18,6 +18,7 @@ use artan_shared::artapp::{
     crc32, get_section_entry, section_kind, section_kind_name, verify_package, ArtAppHeader,
     ArtAppSection, ARTAPP_ARCH_X86_64, ARTAPP_FLAG_INSTALLER, ARTAPP_MAGIC, ARTAPP_VERSION,
 };
+use artan_shared::artloc::{is_artloc_path, parse_header};
 
 fn as_bytes<T>(val: &T) -> &[u8] {
     unsafe { core::slice::from_raw_parts((val as *const T) as *const u8, size_of::<T>()) }
@@ -27,11 +28,53 @@ fn align8(n: usize) -> usize {
     (n + 7) & !7
 }
 
+fn build_locales_bundle(path: &str) -> Vec<u8> {
+    let p = std::path::Path::new(path);
+    if p.is_file() {
+        return fs::read(p).unwrap_or_else(|e| {
+            eprintln!("Failed to read locales file '{}': {}", path, e);
+            process::exit(1);
+        });
+    }
+    let mut files: Vec<std::path::PathBuf> = fs::read_dir(p)
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to read locales directory '{}': {}", path, e);
+            process::exit(1);
+        })
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .filter(|fp| fp.is_file() && fp.to_str().map(is_artloc_path).unwrap_or(false))
+        .collect();
+    files.sort();
+    let mut out = String::new();
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap_or_else(|e| {
+            eprintln!("Failed to read '{}': {}", f.display(), e);
+            process::exit(1);
+        });
+        let hdr = parse_header(&text);
+        let fallback_stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("en-US");
+        let loc_code = if hdr.locale.is_empty() {
+            fallback_stem
+        } else {
+            hdr.locale
+        };
+        out.push_str("@@locale=");
+        out.push_str(loc_code);
+        out.push('\n');
+        out.push_str(&text.replace("\r\n", "\n"));
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
+}
+
 fn cmd_pack(args: &[String]) {
     let mut manifest_path: Option<String> = None;
     let mut elf_path: Option<String> = None;
     let mut payload_path: Option<String> = None;
     let mut icon_path: Option<String> = None;
+    let mut locales_path: Option<String> = None;
     let mut out_path: Option<String> = None;
     let mut installer_mode = false;
 
@@ -56,6 +99,10 @@ fn cmd_pack(args: &[String]) {
             "--icon" | "-i" => {
                 i += 1;
                 icon_path = args.get(i).cloned();
+            }
+            "--locales" | "-l" => {
+                i += 1;
+                locales_path = args.get(i).cloned();
             }
             "--out" | "-o" => {
                 i += 1;
@@ -122,6 +169,13 @@ fn cmd_pack(args: &[String]) {
             process::exit(1);
         });
         sections_raw.push((section_kind::ICON_PNG, icon_data));
+    }
+
+    if let Some(lp) = locales_path {
+        let loc_data = build_locales_bundle(&lp);
+        if !loc_data.is_empty() {
+            sections_raw.push((section_kind::LOCALES, loc_data));
+        }
     }
 
     let hdr_sz = size_of::<ArtAppHeader>();
@@ -238,7 +292,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!("Usage:");
-        eprintln!("  artapp-pack pack --manifest <m> --elf <e> [--icon <i>] --out <out.artapp>");
+        eprintln!("  artapp-pack pack --manifest <m> --elf <e> [--icon <i>] [--locales <dir|file>] --out <out.artapp>");
         eprintln!("  artapp-pack pack --installer --manifest <m> --payload <app.artapp> [--icon <i>] --out <setup.artapp>");
         eprintln!("  artapp-pack inspect <file.artapp>");
         process::exit(1);

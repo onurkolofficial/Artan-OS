@@ -1,0 +1,12 @@
+# Artan Calculator Application Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[calc]
+title=Calculator
+description=Precision desktop calculator with persistent history
+mode.standard=Standard
+history=History
+history.empty=No calculations yet

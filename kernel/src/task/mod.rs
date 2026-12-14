@@ -200,21 +200,28 @@ pub fn init() {
     let artapp_count = artapp::scan_installed_apps();
     serial_println!("[TASK] Indexed {} installed .artapp package(s).", artapp_count);
 
-    // Boot-time Ring 3 `.artapp` verification: launch `/Artan/Apps/hello.artapp` directly from SATA disk!
-    match artapp::spawn_artapp_from_vfs("/Artan/Apps/hello.artapp", "ArtanOS") {
-        Ok((pid, entry)) => {
-            serial_println!(
-                "[TASK] Loaded Ring 3 package '/Artan/Apps/hello.artapp' (PID={}, entry=0x{:x}).",
-                pid,
-                entry
-            );
+    // Boot-time Ring 3 `.artapp` verification: skipped in Safe Mode / Recovery Mode to guarantee a clean Ring 0 start.
+    if crate::recovery::active_boot_mode() == crate::recovery::BootMode::Normal {
+        match artapp::spawn_artapp_from_vfs("/Artan/Apps/hello.artapp", "ArtanOS") {
+            Ok((pid, entry)) => {
+                serial_println!(
+                    "[TASK] Loaded Ring 3 package '/Artan/Apps/hello.artapp' (PID={}, entry=0x{:x}).",
+                    pid,
+                    entry
+                );
+            }
+            Err(err) => {
+                serial_println!(
+                    "[TASK] Note: boot verification package '/Artan/Apps/hello.artapp' not launched ({}).",
+                    err
+                );
+            }
         }
-        Err(err) => {
-            serial_println!(
-                "[TASK] Note: boot verification package '/Artan/Apps/hello.artapp' not launched ({}).",
-                err
-            );
-        }
+    } else {
+        serial_println!(
+            "[TASK] Boot mode '{}' active: skipping Ring 3 boot probe.",
+            crate::recovery::active_boot_mode().as_str()
+        );
     }
 }
 
@@ -651,6 +658,32 @@ pub fn kill_pid(pid: u64) -> bool {
         serial_println!("[TASK] Force-terminated Ring 3 PID={}.", pid);
     }
     killed
+}
+
+/// Cleanly terminates every running Ring 3 user application and reclaims their memory (used on Sign Out / Switch User).
+pub fn terminate_all_user_tasks() -> usize {
+    let pids: Vec<u64> = {
+        let sched = SCHEDULER.lock();
+        sched
+            .tasks
+            .iter()
+            .filter(|t| t.ring == 3 && !matches!(t.state, TaskState::Exited(_)))
+            .map(|t| t.pid)
+            .collect()
+    };
+    let mut count = 0usize;
+    for pid in pids {
+        if kill_pid(pid) {
+            count += 1;
+        }
+    }
+    CONSOLE_OUTPUT_QUEUE.lock().clear();
+    reap_zombies();
+    serial_println!(
+        "[TASK] Session teardown terminated {} Ring 3 user process(es).",
+        count
+    );
+    count
 }
 
 pub fn kill_faulting_user_task(

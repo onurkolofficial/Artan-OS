@@ -107,102 +107,46 @@ impl<'a> Button<'a> {
         } else {
             RgbColor::new(10, 16, 26)
         };
-        let (mut bg, mut fg, mut border, mut alpha, draw_border) = match effective_variant {
-            ButtonVariant::Primary => (
-                theme.accent,
-                primary_fg,
-                theme.border_active,
-                240u8,
-                true,
-            ),
+        let (mut bg, mut fg, mut alpha) = match effective_variant {
+            ButtonVariant::Primary => (theme.accent, primary_fg, 245u8),
             ButtonVariant::Secondary => (
                 theme.surface_alt,
                 theme.text_primary,
-                theme.border_inactive,
-                if theme.is_light() { 226 } else { 206 },
-                true,
+                if theme.is_light() { 218 } else { 200 },
             ),
             ButtonVariant::Ghost => (
                 theme.surface_alt,
                 theme.text_primary,
-                theme.border_inactive,
-                if hovered || pressed { 176 } else { 0 },
-                hovered || pressed,
+                if hovered || pressed { 172 } else { 0 },
             ),
-            ButtonVariant::Danger => (
-                theme.danger_red,
-                RgbColor::new(255, 255, 255),
-                blend_rgb(theme.danger_red, RgbColor::new(255, 255, 255), 72),
-                236,
-                true,
-            ),
+            ButtonVariant::Danger => (theme.danger_red, RgbColor::new(255, 255, 255), 238),
             ButtonVariant::Toggle { .. } => unreachable!(),
         };
 
         if self.disabled {
             bg = theme.surface_recessed;
             fg = theme.text_muted;
-            border = theme.border_inactive;
             alpha = 150;
         } else if pressed {
-            bg = blend_rgb(bg, RgbColor::new(0, 0, 0), 48);
-            border = theme.border_active;
+            bg = blend_rgb(bg, RgbColor::new(0, 0, 0), 44);
         } else if hovered {
             bg = match effective_variant {
-                ButtonVariant::Primary => blend_rgb(bg, RgbColor::new(255, 255, 255), 54),
-                ButtonVariant::Danger => blend_rgb(bg, RgbColor::new(255, 255, 255), 50),
+                ButtonVariant::Primary => blend_rgb(bg, RgbColor::new(255, 255, 255), 42),
+                ButtonVariant::Danger => blend_rgb(bg, RgbColor::new(255, 255, 255), 42),
                 ButtonVariant::Secondary | ButtonVariant::Ghost => {
-                    let lift = if theme.is_light() {
-                        blend_rgb(bg, theme.accent, 42)
+                    if theme.is_light() {
+                        blend_rgb(bg, theme.accent, 34)
                     } else {
-                        blend_rgb(bg, theme.accent, 56)
-                    };
-                    lift
+                        blend_rgb(bg, theme.accent, 46)
+                    }
                 }
                 ButtonVariant::Toggle { .. } => unreachable!(),
             };
             alpha = alpha.max(225);
-            border = if effective_variant == ButtonVariant::Danger {
-                RgbColor::new(255, 160, 160)
-            } else {
-                theme.border_active
-            };
-        }
-
-        if hovered && !self.disabled && !pressed {
-            let glow_col = if effective_variant == ButtonVariant::Danger {
-                theme.danger_red
-            } else {
-                theme.accent
-            };
-            comp.stroke_rounded_rect_alpha(r.x - 1, r.y - 1, r.w + 2, r.h + 2, 9, glow_col, 72);
         }
 
         if alpha > 0 {
-            comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 8, bg, alpha);
-            if hovered && !self.disabled && !pressed && r.h > 8 {
-                comp.fill_rounded_rect_alpha(
-                    r.x + 2,
-                    r.y + 1,
-                    (r.w - 4).max(0),
-                    2,
-                    1,
-                    RgbColor::new(255, 255, 255),
-                    if theme.is_light() { 70 } else { 42 },
-                );
-            }
-        }
-
-        if draw_border {
-            comp.stroke_rounded_rect_alpha(
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                8,
-                border,
-                if hovered || pressed { 250 } else { 155 },
-            );
+            comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 9, bg, alpha);
         }
 
         let tw = Compositor::measure_text_px(self.label);

@@ -47,15 +47,19 @@ Stored as UTF-8 `key=value` text inside `SECTION_MANIFEST`:
 ```ini
 id=artan.calculator
 name=Calculator
+name_key=calc.title
 version=1.0.0
 category=Utilities
 author=Artan OS Team
 description=Precision desktop calculator with persistent history
+description_key=calc.description
 entry=calculator
 min_os_version=1.0
 icon=assets/icon.png
 permissions=storage.appdata
 ```
+
+> `name_key` and `description_key` are optional `.artloc` keys resolved live by Desktop Shortcuts and the Start Menu from the package's embedded `Locales` section (or `/System/Languages/*.artloc`). Third-party packages without explicit `name_key` may also define `[app]\nname=...` and `[app]\ndescription=...` inside their `.artloc` bundle.
 
 ---
 
@@ -70,10 +74,13 @@ permissions=storage.appdata
 
 ### Cross-Platform Rust CLI (`tools/artapp-pack`)
 ```bash
-artapp-pack pack --manifest app.manifest --elf target/user/x86_64-unknown-none/release/calculator --icon assets/icon.png --out calculator.artapp
+artapp-pack pack --manifest app.manifest --elf target/user/x86_64-unknown-none/release/calculator --icon assets/icon.png --locales locales --out calculator.artapp
 artapp-pack pack --installer --manifest app.manifest --payload calculator.artapp --icon assets/icon.png --out calculator-setup.artapp
 artapp-pack inspect calculator-setup.artapp
 ```
+
+### Embedded `.artloc` Locales Section (`section_kind::LOCALES = 5`)
+When an application directory contains a `locales/` folder with `*.artloc` files (e.g. `locales/en-US.artloc`, `locales/tr-TR.artloc`), `build-app.ps1`, `build.ps1`, and `artapp-pack --locales` automatically concatenate them with `@@locale=<code>` headers into `section_kind::LOCALES`. At runtime, `libartan::locale::LocaleCatalog::for_current_app(...)` extracts the active locale block via `SYS_GET_EXEC_PATH` and falls back cleanly to system `/System/Languages/*.artloc` keys.
 
 ### Inside Artan OS Terminal & GUI
 ```text

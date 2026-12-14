@@ -18,11 +18,12 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_BRK, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_GET_GLYPH,
-    SYS_GET_SYSINFO, SYS_GET_THEME, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_TASKS,
-    SYS_MKDIR, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
-    SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
-    SYS_SYS_CONFIG, SYS_UPTIME_MS, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_POLL_EVENT,
+    SYSCALL_ERR, SYS_BRK, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
+    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
+    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
+    SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE,
+    SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG,
+    SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_POLL_EVENT,
     SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
@@ -787,7 +788,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let dalign = crate::ui::panel::current_dock_align();
             let user = crate::security::active_user();
             let out = format!(
-                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\nshadow={}\nradius={}\nkbd={}\nfont={}\nuser={}\nrole={}\nvolume={}\nbrightness={}\ncwd={}\n",
+                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\nshadow={}\nradius={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 pmode.as_cfg_str(),
                 pfloat,
@@ -798,10 +799,14 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 fx.window_alpha,
                 fx.shadow_spread,
                 fx.corner_radius,
+                crate::i18n::active_code(),
+                crate::i18n::active_name(),
                 crate::drivers::keyboard::layout().display_name(),
                 crate::font::active_font_name(),
                 user.username,
                 user.role.label(),
+                crate::security::require_login_on_boot(),
+                crate::security::session_state().as_str(),
                 crate::drivers::audio::volume(),
                 crate::drivers::display::snapshot().brightness,
                 crate::shell::current_dir(),
@@ -970,6 +975,82 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 Ok(_) => 0,
                 Err(_) => SYSCALL_ERR,
             };
+            frame
+        }
+        SYS_GET_LOCALE => {
+            let cap = (arg1 as usize).min(64);
+            if cap == 0 || !vmm::is_user_range_accessible(arg0, cap, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let code = crate::i18n::active_code();
+            let b = code.as_bytes();
+            let n = b.len().min(cap);
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), arg0 as *mut u8, n);
+            }
+            f.rax = n as u64;
+            frame
+        }
+        SYS_TRANSLATE => {
+            let key_len = (arg1 as usize).min(128);
+            let out_cap = (arg3 as usize).min(4096);
+            if key_len == 0
+                || out_cap == 0
+                || !vmm::is_user_range_accessible(arg0, key_len, false)
+                || !vmm::is_user_range_accessible(arg2, out_cap, true)
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let k_bytes = unsafe { core::slice::from_raw_parts(arg0 as *const u8, key_len) };
+            let Ok(key_str) = core::str::from_utf8(k_bytes) else {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            };
+            if let Some(val) = crate::i18n::tr_opt(key_str) {
+                let b = val.as_bytes();
+                let n = b.len().min(out_cap);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(b.as_ptr(), arg2 as *mut u8, n);
+                }
+                f.rax = n as u64;
+            } else {
+                f.rax = SYSCALL_ERR;
+            }
+            frame
+        }
+        SYS_LIST_LOCALES => {
+            let cap = (arg1 as usize).min(4096);
+            if cap == 0 || !vmm::is_user_range_accessible(arg0, cap, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut out = String::new();
+            for loc in crate::i18n::available_locales() {
+                out.push_str(&format!("{}|{}|{}\n", loc.code, loc.name, loc.english_name));
+            }
+            let b = out.as_bytes();
+            let n = b.len().min(cap);
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), arg0 as *mut u8, n);
+            }
+            f.rax = n as u64;
+            frame
+        }
+        SYS_GET_EXEC_PATH => {
+            let cap = (arg1 as usize).min(256);
+            if cap == 0 || !vmm::is_user_range_accessible(arg0, cap, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let (_, _, exec_path, _) = crate::task::current_task_meta();
+            let b = exec_path.as_bytes();
+            let n = b.len().min(cap);
+            unsafe {
+                core::ptr::copy_nonoverlapping(b.as_ptr(), arg0 as *mut u8, n);
+            }
+            f.rax = n as u64;
             frame
         }
         SYS_EXIT => {

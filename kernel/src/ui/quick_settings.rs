@@ -7,6 +7,7 @@
 //! - Quick action row (**Donanım**, **Ayarlar**, **Kilitle**).
 
 use alloc::format;
+use alloc::string::String;
 
 use crate::drivers::battery::{self, PowerProfile};
 use crate::drivers::{audio, bluetooth, display, net};
@@ -21,8 +22,8 @@ use crate::ui::panel::{
 };
 use crate::ui::theme::{ArtanTheme, Rect};
 
-const QS_W: i32 = 324;
-const QS_H: i32 = 324;
+const QS_W: i32 = 332;
+const QS_H: i32 = 332;
 
 pub enum QuickSettingsClick {
     Outside,
@@ -347,13 +348,13 @@ impl QuickSettingsPopup {
 
         let fx = effects::config();
         let mut glass = GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
-        glass.corner_radius = 14;
+        glass.corner_radius = 16;
         comp.draw_soft_shadow(
             r.x,
             r.y,
             r.w,
             r.h,
-            14,
+            16,
             (fx.shadow_spread as i32).max(10),
             theme.shadow_focused,
         );
@@ -366,46 +367,62 @@ impl QuickSettingsPopup {
         let is_dark = !theme.is_light();
         let is_float = panel::is_floating();
 
-        let tiles: [(IconId, &str, &str, bool); 6] = [
+        let t_on = crate::i18n::tr("common.on", "On");
+        let t_off = crate::i18n::tr("common.off", "Off");
+        let tiles: [(IconId, String, String, bool); 6] = [
             (
                 IconId::Wifi,
-                "Wi-Fi",
-                if ns.wifi_enabled { "On" } else { "Off" },
+                crate::i18n::tr("quicksettings.wifi", "Wi-Fi"),
+                if ns.wifi_enabled { t_on.clone() } else { t_off.clone() },
                 ns.wifi_enabled,
             ),
             (
                 IconId::Bluetooth,
-                "Bluetooth",
-                if bts.powered { "On" } else { "Off" },
+                crate::i18n::tr("quicksettings.bluetooth", "Bluetooth"),
+                if bts.powered { t_on.clone() } else { t_off.clone() },
                 bts.powered,
             ),
             (
                 IconId::Display,
-                "Night Light",
-                if nl { "On" } else { "Off" },
+                crate::i18n::tr("quicksettings.night_light", "Night Light"),
+                if nl { t_on.clone() } else { t_off.clone() },
                 nl,
             ),
             (
                 IconId::Settings,
-                "Dark Theme",
-                if is_dark { "Dark" } else { "Light" },
+                crate::i18n::tr("quicksettings.dark_theme", "Dark Theme"),
+                if is_dark {
+                    crate::i18n::tr("quicksettings.dark", "Dark")
+                } else {
+                    crate::i18n::tr("quicksettings.light", "Light")
+                },
                 is_dark,
             ),
             (
                 IconId::Battery,
-                "Power Saver",
-                if pwr.profile == PowerProfile::PowerSaver { "On" } else { "Balanced" },
+                crate::i18n::tr("quicksettings.power_saver", "Power Saver"),
+                if pwr.profile == PowerProfile::PowerSaver {
+                    t_on.clone()
+                } else {
+                    crate::i18n::tr("quicksettings.balanced", "Balanced")
+                },
                 pwr.profile == PowerProfile::PowerSaver,
             ),
             (
                 IconId::UiKit,
-                "Floating Bar",
-                if is_float { "On" } else { "Docked" },
+                crate::i18n::tr("quicksettings.floating_bar", "Floating Bar"),
+                if is_float {
+                    t_on
+                } else {
+                    crate::i18n::tr("quicksettings.docked", "Docked")
+                },
                 is_float,
             ),
         ];
 
-        for (idx, &(icon, title, sub, active)) in tiles.iter().enumerate() {
+        for (idx, (icon, title, sub, active)) in tiles.iter().enumerate() {
+            let icon = *icon;
+            let active = *active;
             let tr = Self::tile_rect(r, idx);
             let is_hov = self.hovered == QuickHover::Tile(idx);
             let (bg, alpha, title_fg, sub_fg) = if active {
@@ -437,15 +454,7 @@ impl QuickSettingsPopup {
             } else {
                 (theme.surface_alt, 200u8, theme.text_primary, theme.text_muted)
             };
-            if is_hov {
-                comp.stroke_rounded_rect_alpha(tr.x - 1, tr.y - 1, tr.w + 2, tr.h + 2, 11, theme.accent, 74);
-            }
-            comp.fill_rounded_rect_alpha(tr.x, tr.y, tr.w, tr.h, 10, bg, alpha);
-            if is_hov {
-                comp.stroke_rounded_rect_alpha(tr.x, tr.y, tr.w, tr.h, 10, theme.border_active, 240);
-            } else if !active {
-                comp.stroke_rounded_rect_alpha(tr.x, tr.y, tr.w, tr.h, 10, theme.border_inactive, 130);
-            }
+            comp.fill_rounded_rect_alpha(tr.x, tr.y, tr.w, tr.h, 12, bg, alpha);
             icons::draw_icon(comp, theme, icon, tr.x + 10, tr.y + 15, 20, 255);
             comp.draw_text_clipped(tr.x + 38, tr.y + 8, title, title_fg, tr.w - 44);
             comp.draw_text_clipped(tr.x + 38, tr.y + 26, sub, sub_fg, tr.w - 44);
@@ -480,7 +489,12 @@ impl QuickSettingsPopup {
 
         // Divider + footer buttons (`Devices`, `Settings`, `Lock`)
         comp.fill_rect_alpha(r.x + 14, r.bottom() - 52, r.w - 28, 1, theme.border_inactive, 110);
-        for (idx, lbl) in ["Devices", "Settings", "Lock"].iter().enumerate() {
+        let footer_labels = [
+            crate::i18n::tr("quicksettings.devices", "Devices"),
+            crate::i18n::tr("quicksettings.settings", "Settings"),
+            crate::i18n::tr("quicksettings.lock", "Lock"),
+        ];
+        for (idx, lbl) in footer_labels.iter().enumerate() {
             let br = Self::footer_btn(r, idx);
             let f_hov = self.hovered == QuickHover::Footer(idx);
             comp.fill_rounded_rect_alpha(
@@ -488,18 +502,9 @@ impl QuickSettingsPopup {
                 br.y,
                 br.w,
                 br.h,
-                8,
+                9,
                 if f_hov { theme.accent } else { theme.surface_alt },
-                if f_hov { 62 } else { 215 },
-            );
-            comp.stroke_rounded_rect_alpha(
-                br.x,
-                br.y,
-                br.w,
-                br.h,
-                8,
-                if f_hov { theme.border_active } else { theme.border_inactive },
-                if f_hov { 235 } else { 145 },
+                if f_hov { 62 } else { 195 },
             );
             let lw = Compositor::measure_text_px(lbl);
             comp.draw_text_clipped(

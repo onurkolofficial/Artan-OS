@@ -1,9 +1,11 @@
 id=artan.filemanager
 name=File Manager
+name_key=filemanager.title
 version=1.0.0
 category=Utilities
 author=Artan OS Team
 description=2-pane disk browser and .artapp launcher
+description_key=app.filemanager.desc
 entry=filemanager
 min_os_version=1.0
 icon=assets/icon.png

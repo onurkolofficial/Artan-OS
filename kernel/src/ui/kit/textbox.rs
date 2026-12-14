@@ -69,6 +69,7 @@ pub struct TextBox {
     pub scroll_chars: usize,
     pub max_len: usize,
     pub password_mode: bool,
+    pub leading_icon: Option<&'static str>,
     drag_mode: DragMode,
     click_count: u8,
     last_click_tick: u64,
@@ -87,6 +88,7 @@ impl TextBox {
             scroll_chars: 0,
             max_len: max_len.max(1),
             password_mode: false,
+            leading_icon: None,
             drag_mode: DragMode::None,
             click_count: 0,
             last_click_tick: 0,
@@ -198,8 +200,13 @@ impl TextBox {
     }
 
     #[inline]
-    fn text_max_w(rect: Rect, has_clear_btn: bool) -> i32 {
-        (rect.w - 16 - if has_clear_btn { 22 } else { 0 }).max(16)
+    fn text_pad_left(&self) -> i32 {
+        if self.leading_icon.is_some() { 34 } else { 8 }
+    }
+
+    #[inline]
+    fn text_max_w(&self, rect: Rect, has_clear_btn: bool) -> i32 {
+        (rect.w - self.text_pad_left() - 8 - if has_clear_btn { 22 } else { 0 }).max(16)
     }
 
     #[inline]
@@ -235,7 +242,7 @@ impl TextBox {
         self.anchor = self.anchor.min(len);
         self.scroll_chars = self.scroll_chars.min(len);
 
-        let max_w = Self::text_max_w(rect, has_clear_btn);
+        let max_w = self.text_max_w(rect, has_clear_btn);
         if self.cursor < self.scroll_chars {
             self.scroll_chars = self.cursor;
         } else {
@@ -257,7 +264,7 @@ impl TextBox {
         if len == 0 {
             return 0;
         }
-        let text_left = rect.x + 8;
+        let text_left = rect.x + self.text_pad_left();
         if ev_x < text_left {
             return if allow_left_autoscroll {
                 self.scroll_chars.saturating_sub(1)
@@ -286,7 +293,7 @@ impl TextBox {
         if len == 0 {
             return 0;
         }
-        let text_left = rect.x + 8;
+        let text_left = rect.x + self.text_pad_left();
         if ev_x <= text_left {
             return self.scroll_chars.min(len - 1);
         }
@@ -669,38 +676,38 @@ impl TextBox {
         };
         let bg = if hovered && !focused {
             if theme.is_light() {
-                RgbColor::new(242, 248, 255)
+                RgbColor::new(244, 248, 255)
             } else {
-                blend_rgb(base_bg, theme.accent, 22)
+                blend_rgb(base_bg, theme.accent, 18)
             }
         } else {
             base_bg
         };
+        let radius = if self.leading_icon.is_some() { 12 } else { 9 };
+        comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, radius, bg, 238);
+
         if focused {
-            comp.stroke_rounded_rect_alpha(r.x - 1, r.y - 1, r.w + 2, r.h + 2, 9, theme.accent, 74);
+            comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, radius, theme.accent, 215);
         } else if hovered {
-            comp.stroke_rounded_rect_alpha(r.x - 1, r.y - 1, r.w + 2, r.h + 2, 9, theme.accent, 44);
+            comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, radius, theme.border_inactive, 110);
         }
-        comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 8, bg, 238);
 
-        let border = if focused {
-            theme.accent
-        } else if hovered {
-            theme.border_active
-        } else {
-            theme.border_inactive
-        };
-        let border_alpha = if focused {
-            250
-        } else if hovered {
-            228
-        } else {
-            150
-        };
-        comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 8, border, border_alpha);
+        if let Some(icon_name) = self.leading_icon {
+            let icon_tint = if focused { theme.text_primary } else { theme.text_muted };
+            crate::ui::icons::draw_named_icon(
+                comp,
+                icon_name,
+                r.x + 11,
+                r.y + (r.h - 15) / 2,
+                15,
+                Some(icon_tint),
+                215,
+            );
+        }
 
+        let pad_l = self.text_pad_left();
         let has_clear = !self.value.is_empty() && r.w >= 72;
-        let text_max_w = Self::text_max_w(r, has_clear);
+        let text_max_w = self.text_max_w(r, has_clear);
         let ty = r.y + ((r.h - 16) / 2).max(2);
 
         // Translucent Artan 1.0 rounded text selection highlight behind selected span
@@ -717,7 +724,7 @@ impl TextBox {
                         54
                     };
                     comp.fill_rounded_rect_alpha(
-                        r.x + 8 + x0_off,
+                        r.x + pad_l + x0_off,
                         r.y + 4,
                         (x1_off - x0_off).max(2),
                         (r.h - 8).max(12),
@@ -727,7 +734,7 @@ impl TextBox {
                     );
                     if focused {
                         comp.stroke_rounded_rect_alpha(
-                            r.x + 8 + x0_off,
+                            r.x + pad_l + x0_off,
                             r.y + 4,
                             (x1_off - x0_off).max(2),
                             (r.h - 8).max(12),
@@ -741,13 +748,13 @@ impl TextBox {
         }
 
         if self.value.is_empty() {
-            comp.draw_text_clipped(r.x + 8, ty, &self.placeholder, theme.text_muted, text_max_w);
+            comp.draw_text_clipped(r.x + pad_l, ty, &self.placeholder, theme.text_muted, text_max_w);
         } else {
             let start_b = self.byte_index_for_char(self.scroll_chars);
             let slice = &self.value[start_b..];
             if self.password_mode {
-                let mut x = r.x + 8;
-                let lim = r.x + 8 + text_max_w;
+                let mut x = r.x + pad_l;
+                let lim = r.x + pad_l + text_max_w;
                 let star_adv = font::measure_char_px('*', 16).max(1);
                 for _ in slice.chars() {
                     if x + star_adv > lim {
@@ -757,15 +764,15 @@ impl TextBox {
                     x += star_adv;
                 }
             } else {
-                comp.draw_text_clipped(r.x + 8, ty, slice, theme.text_primary, text_max_w);
+                comp.draw_text_clipped(r.x + pad_l, ty, slice, theme.text_primary, text_max_w);
             }
         }
 
         // Blinking 2px vertical caret (`~500 ms` cadence) when focused without an active range selection
         if focused && !self.has_selection() && ((tick / 45) % 2 == 0) {
             let caret_offset_px = self.slice_width_chars(self.scroll_chars, self.cursor);
-            let caret_x = r.x + 8 + caret_offset_px;
-            if caret_x >= r.x + 6 && caret_x <= r.x + 8 + text_max_w {
+            let caret_x = r.x + pad_l + caret_offset_px;
+            if caret_x >= r.x + pad_l - 2 && caret_x <= r.x + pad_l + text_max_w {
                 comp.fill_rect(caret_x, r.y + 5, 2, (r.h - 10).max(12), theme.accent);
             }
         }

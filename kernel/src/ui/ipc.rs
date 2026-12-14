@@ -207,6 +207,21 @@ pub fn notify_font_changed() {
     }
 }
 
+/// Broadcasts `WIN_EVENT_LANG_CHANGED` to all open Ring 3 windows so they reload `.artloc` catalogs and redraw.
+pub fn notify_lang_changed() {
+    let mut tbl = IPC_WINDOWS.lock();
+    let ev = WinEvent {
+        kind: win_event::LANG_CHANGED,
+        ..WinEvent::default()
+    };
+    for slot in tbl.slots.iter_mut() {
+        if !slot.closed_by_client && !slot.closed_by_wm && slot.events.len() < MAX_EVENTS_PER_WINDOW {
+            slot.events.push_back(ev);
+        }
+    }
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+}
+
 /// Creates a new Ring 3 desktop window entry queued for spawning on `PID 0` (`SYS_WIN_CREATE`).
 #[allow(clippy::too_many_arguments)]
 pub fn create_window(
@@ -428,6 +443,16 @@ pub fn take_pending_spawns() -> Vec<PendingRemoteSpawn> {
         }
     }
     out
+}
+
+/// Drains and discards any pending Ring 3 window spawns (called during Sign Out / Switch User teardown).
+pub fn discard_pending_spawns() {
+    let mut tbl = IPC_WINDOWS.lock();
+    for slot in tbl.slots.iter_mut() {
+        slot.pending_spawn = false;
+        slot.closed_by_wm = true;
+    }
+    HAS_PENDING_PRESENT.store(false, Ordering::Release);
 }
 
 /// Pushes an input or lifecycle [`WinEvent`] from `PID 0` to the Ring 3 window's event queue.

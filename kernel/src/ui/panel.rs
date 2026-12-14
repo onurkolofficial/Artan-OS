@@ -25,17 +25,17 @@ use crate::ui::lifecycle::{AppState, BuiltinAppKind, WindowId};
 use crate::ui::theme::{ArtanTheme, Rect};
 
 /// Height of the single Top bar when `PanelMode::TopOnly` is active.
-pub const TOP_ONLY_BAR_H: i32 = 40;
+pub const TOP_ONLY_BAR_H: i32 = 48;
 
-/// Height of the compact Top status bar when `PanelMode::TopAndBottom` is active.
-pub const DUAL_TOP_BAR_H: i32 = 36;
+/// Height of the sleek Top status bar when `PanelMode::TopAndBottom` is active.
+pub const DUAL_TOP_BAR_H: i32 = 42;
 
-/// Height of the sleek Bottom dockbar when `PanelMode::BottomOnly` or `PanelMode::TopAndBottom` is active.
-pub const BOTTOM_BAR_H: i32 = 46;
+/// Height of the spacious Bottom dockbar when `PanelMode::BottomOnly` or `PanelMode::TopAndBottom` is active.
+pub const BOTTOM_BAR_H: i32 = 54;
 
 /// Outer horizontal/vertical margin around floating panels.
-pub const PANEL_FLOAT_MARGIN_X: i32 = 10;
-pub const PANEL_FLOAT_MARGIN_Y: i32 = 7;
+pub const PANEL_FLOAT_MARGIN_X: i32 = 12;
+pub const PANEL_FLOAT_MARGIN_Y: i32 = 8;
 
 /// Persistent desktop layout configuration path on the FAT16 system disk.
 pub const DESKTOP_CFG_PATH: &str = "/Data/System/desktop.cfg";
@@ -304,13 +304,110 @@ pub enum PanelHit {
     QuickTray,
 }
 
-const PINNED_APPS: [(&str, BuiltinAppKind, IconId); 4] = [
-    ("artan.filemanager", BuiltinAppKind::FileManager, IconId::FileManager),
-    ("artan.terminal", BuiltinAppKind::Terminal, IconId::Terminal),
-    ("artan.settings", BuiltinAppKind::Appearance, IconId::Settings),
-    ("artan.devices", BuiltinAppKind::DeviceManager, IconId::DeviceManager),
+const DEFAULT_PINNED_APPS: [BuiltinAppKind; 4] = [
+    BuiltinAppKind::FileManager,
+    BuiltinAppKind::Terminal,
+    BuiltinAppKind::Appearance,
+    BuiltinAppKind::DeviceManager,
 ];
 
+/// Returns canonical `(app_id, icon)` metadata for a dockbar-pinned built-in application.
+pub const fn pinned_app_meta(kind: BuiltinAppKind) -> Option<(&'static str, IconId)> {
+    match kind {
+        BuiltinAppKind::FileManager => Some(("artan.filemanager", IconId::FileManager)),
+        BuiltinAppKind::Terminal => Some(("artan.terminal", IconId::Terminal)),
+        BuiltinAppKind::Appearance => Some(("artan.settings", IconId::Settings)),
+        BuiltinAppKind::DeviceManager => Some(("artan.devices", IconId::DeviceManager)),
+        _ => None,
+    }
+}
+
+/// Default pinned Dockbar icon order.
+pub fn default_dock_order() -> Vec<BuiltinAppKind> {
+    DEFAULT_PINNED_APPS.to_vec()
+}
+
+/// Normalizes a dockbar pinned order list, deduplicating entries and appending any missing defaults.
+pub fn normalize_dock_order(order: &[BuiltinAppKind]) -> Vec<BuiltinAppKind> {
+    let mut out = Vec::with_capacity(DEFAULT_PINNED_APPS.len());
+    for &kind in order {
+        if pinned_app_meta(kind).is_some() && !out.contains(&kind) {
+            out.push(kind);
+        }
+    }
+    for &def in &DEFAULT_PINNED_APPS {
+        if !out.contains(&def) {
+            out.push(def);
+        }
+    }
+    out
+}
+
+/// Parses a comma-separated `dock_order=` config line (e.g. `artan.terminal,artan.filemanager,...`).
+pub fn parse_dock_order(raw: &str) -> Vec<BuiltinAppKind> {
+    let mut parsed = Vec::new();
+    for tok in raw.split(',') {
+        let s = tok.trim();
+        if s.eq_ignore_ascii_case("artan.filemanager") || s.eq_ignore_ascii_case("filemanager") {
+            parsed.push(BuiltinAppKind::FileManager);
+        } else if s.eq_ignore_ascii_case("artan.terminal") || s.eq_ignore_ascii_case("terminal") {
+            parsed.push(BuiltinAppKind::Terminal);
+        } else if s.eq_ignore_ascii_case("artan.settings") || s.eq_ignore_ascii_case("settings") {
+            parsed.push(BuiltinAppKind::Appearance);
+        } else if s.eq_ignore_ascii_case("artan.devices") || s.eq_ignore_ascii_case("devices") {
+            parsed.push(BuiltinAppKind::DeviceManager);
+        }
+    }
+    normalize_dock_order(&parsed)
+}
+
+/// Formats a pinned Dockbar icon order list into a comma-separated config string.
+pub fn format_dock_order(order: &[BuiltinAppKind]) -> String {
+    let norm = normalize_dock_order(order);
+    let mut out = String::new();
+    for (i, kind) in norm.iter().enumerate() {
+        if let Some((app_id, _)) = pinned_app_meta(*kind) {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(app_id);
+        }
+    }
+    out
+}
+
+/// Identifies which item is currently being dragged left/right inside the Dockbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockDragTarget {
+    Pinned(BuiltinAppKind),
+    Unpinned(WindowId),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DockDragState {
+    target: DockDragTarget,
+    click_hit: PanelHit,
+    start_x: i32,
+    grab_offset_x: i32,
+    current_x: i32,
+    active: bool,
+    reordered: bool,
+}
+
+/// Outcome returned by [`PanelManager::update_dock_drag`] on mouse move or button release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockDragUpdate {
+    /// Drag/press is still in progress (`dirty` indicates redraw needed; `started_drag` fires once at threshold).
+    InProgress { dirty: bool, started_drag: bool },
+    /// Left button was released before passing the drag threshold -> perform normal dockbar click!
+    Click(PanelHit),
+    /// Drag completed cleanly on release (`pinned_changed` indicates persistent `dock_order` changed).
+    Dropped { pinned_changed: bool },
+}
+
+const DOCK_DRAG_THRESHOLD_PX: i32 = 6;
+
+#[derive(Clone, Copy)]
 struct DockSlot {
     rect: Rect,
     pinned: Option<(BuiltinAppKind, IconId)>,
@@ -335,6 +432,11 @@ pub struct PanelManager {
     dock_mode: DockDisplayMode,
     dock_width: DockWidthMode,
     dock_align: DockAlignment,
+    pinned_order: Vec<BuiltinAppKind>,
+    unpinned_order: Vec<WindowId>,
+    drag: Option<DockDragState>,
+    drag_backup_pinned: Vec<BuiltinAppKind>,
+    drag_backup_unpinned: Vec<WindowId>,
 }
 
 impl PanelManager {
@@ -343,12 +445,14 @@ impl PanelManager {
         initial_dock_mode: DockDisplayMode,
         initial_dock_width: DockWidthMode,
         initial_dock_align: DockAlignment,
+        initial_pinned_order: &[BuiltinAppKind],
     ) -> Self {
         let mut mode = PanelMode::TopAndBottom;
         let mut floating = initial_floating;
         let mut dock_mode = initial_dock_mode;
         let mut dock_width = initial_dock_width;
         let mut dock_align = initial_dock_align;
+        let mut pinned_order = normalize_dock_order(initial_pinned_order);
         if let Ok(bytes) = fs::read_file(DESKTOP_CFG_PATH) {
             if let Ok(txt) = core::str::from_utf8(&bytes) {
                 for line in txt.lines() {
@@ -376,6 +480,10 @@ impl PanelManager {
                         if let Some(da) = DockAlignment::from_name(val) {
                             dock_align = da;
                         }
+                    } else if let Some(val) = t.strip_prefix("dock_order=") {
+                        if initial_pinned_order.is_empty() {
+                            pinned_order = parse_dock_order(val);
+                        }
                     }
                 }
             }
@@ -400,6 +508,320 @@ impl PanelManager {
             dock_mode,
             dock_width,
             dock_align,
+            pinned_order,
+            unpinned_order: Vec::new(),
+            drag: None,
+            drag_backup_pinned: Vec::new(),
+            drag_backup_unpinned: Vec::new(),
+        }
+    }
+
+    /// Returns the active pinned Dockbar application order.
+    #[inline]
+    pub fn pinned_order(&self) -> &[BuiltinAppKind] {
+        &self.pinned_order
+    }
+
+    /// Replaces the pinned Dockbar application order (e.g. on user profile switch).
+    pub fn set_pinned_order(&mut self, order: &[BuiltinAppKind]) {
+        self.pinned_order = normalize_dock_order(order);
+        self.drag = None;
+    }
+
+    /// Returns `true` if a Dockbar icon press or active left/right drag is in progress.
+    #[inline]
+    pub const fn has_dock_drag(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Returns `true` once the pointer crossed the drag threshold and is actively reordering a Dockbar icon.
+    #[inline]
+    pub const fn is_dock_dragging(&self) -> bool {
+        match self.drag {
+            Some(d) => d.active,
+            None => false,
+        }
+    }
+
+    /// Cancels any active Dockbar icon drag cleanly (restoring pre-drag order on Esc / Right-Click).
+    pub fn cancel_dock_drag(&mut self) -> bool {
+        if let Some(d) = self.drag.take() {
+            if d.reordered {
+                match d.target {
+                    DockDragTarget::Pinned(_) if !self.drag_backup_pinned.is_empty() => {
+                        self.pinned_order = self.drag_backup_pinned.clone();
+                    }
+                    DockDragTarget::Unpinned(_) => {
+                        self.unpinned_order = self.drag_backup_unpinned.clone();
+                    }
+                    _ => {}
+                }
+            }
+            self.drag_backup_pinned.clear();
+            self.drag_backup_unpinned.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Starts tracking a potential click or horizontal drag on a Dockbar icon/pill.
+    pub fn begin_dock_drag(
+        &mut self,
+        hit: PanelHit,
+        mx: i32,
+        screen_w: i32,
+        screen_h: i32,
+        windows: &[PanelWindowEntry],
+    ) -> bool {
+        let layout = self.compute_layout(screen_w, screen_h, windows);
+        let mut found: Option<(DockDragTarget, Rect)> = None;
+        for slot in &layout.dock_slots {
+            match hit {
+                PanelHit::QuickLaunch(kind) => {
+                    if let Some((pk, _)) = slot.pinned {
+                        if pk == kind {
+                            found = Some((DockDragTarget::Pinned(kind), slot.rect));
+                            break;
+                        }
+                    }
+                }
+                PanelHit::WindowPill(wid) => {
+                    if let Some(idx) = slot.win_idx {
+                        if let Some(w) = windows.get(idx) {
+                            if w.id == wid {
+                                if let Some((pk, _)) = slot.pinned {
+                                    found = Some((DockDragTarget::Pinned(pk), slot.rect));
+                                } else {
+                                    found = Some((DockDragTarget::Unpinned(wid), slot.rect));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some((target, rect)) = found else {
+            return false;
+        };
+
+        // Ensure `unpinned_order` is synced with all currently visible unpinned windows before reordering.
+        if matches!(target, DockDragTarget::Unpinned(_)) {
+            self.sync_unpinned_order(windows);
+        }
+        self.drag_backup_pinned = self.pinned_order.clone();
+        self.drag_backup_unpinned = self.unpinned_order.clone();
+
+        self.drag = Some(DockDragState {
+            target,
+            click_hit: hit,
+            start_x: mx,
+            grab_offset_x: (mx - rect.x).clamp(0, rect.w.max(1)),
+            current_x: mx,
+            active: false,
+            reordered: false,
+        });
+        true
+    }
+
+    /// Synchronizes `self.unpinned_order` with live unclaimed running windows.
+    fn sync_unpinned_order(&mut self, windows: &[PanelWindowEntry]) {
+        let mut claimed = alloc::vec![false; windows.len()];
+        for &kind in &self.pinned_order {
+            let Some((pin_id, _)) = pinned_app_meta(kind) else {
+                continue;
+            };
+            let matched = windows
+                .iter()
+                .enumerate()
+                .find(|&(i, w)| !claimed[i] && w.is_focused && w.app_id.eq_ignore_ascii_case(pin_id))
+                .or_else(|| {
+                    windows
+                        .iter()
+                        .enumerate()
+                        .find(|&(i, w)| !claimed[i] && w.app_id.eq_ignore_ascii_case(pin_id))
+                })
+                .map(|(i, _)| i);
+            if let Some(idx) = matched {
+                claimed[idx] = true;
+            }
+        }
+
+        let live_unpinned: Vec<WindowId> = windows
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !claimed[i])
+            .map(|(_, w)| w.id)
+            .collect();
+
+        self.unpinned_order.retain(|wid| live_unpinned.contains(wid));
+        for wid in live_unpinned {
+            if !self.unpinned_order.contains(&wid) {
+                self.unpinned_order.push(wid);
+            }
+        }
+    }
+
+    /// Advances an ongoing Dockbar press/drag on mouse motion or left-button release.
+    pub fn update_dock_drag(
+        &mut self,
+        mx: i32,
+        left_held: bool,
+        screen_w: i32,
+        screen_h: i32,
+        windows: &[PanelWindowEntry],
+    ) -> DockDragUpdate {
+        let Some(mut drag) = self.drag else {
+            return DockDragUpdate::Dropped { pinned_changed: false };
+        };
+
+        if !left_held {
+            self.drag = None;
+            if !drag.active {
+                return DockDragUpdate::Click(drag.click_hit);
+            }
+            let pinned_changed = drag.reordered && matches!(drag.target, DockDragTarget::Pinned(_));
+            if pinned_changed {
+                serial_println!(
+                    "[PANEL] Dockbar pinned order updated -> '{}'.",
+                    format_dock_order(&self.pinned_order)
+                );
+            }
+            return DockDragUpdate::Dropped { pinned_changed };
+        }
+
+        let mut dirty = false;
+        let mut started_drag = false;
+
+        if mx != drag.current_x {
+            drag.current_x = mx;
+            if drag.active {
+                dirty = true;
+            }
+        }
+
+        if !drag.active && (mx - drag.start_x).abs() >= DOCK_DRAG_THRESHOLD_PX {
+            drag.active = true;
+            started_drag = true;
+            dirty = true;
+        }
+
+        if drag.active {
+            // Iteratively swap with left/right siblings inside the same group (strictly hysteresis-safe!).
+            for _ in 0..8 {
+                let layout = self.compute_layout(screen_w, screen_h, windows);
+                let mut cur_slot_idx: Option<usize> = None;
+                for (si, slot) in layout.dock_slots.iter().enumerate() {
+                    if Self::slot_matches_target(slot, windows, drag.target) {
+                        cur_slot_idx = Some(si);
+                        break;
+                    }
+                }
+                let Some(si) = cur_slot_idx else {
+                    break;
+                };
+
+                let cur_rect = layout.dock_slots[si].rect;
+                let drag_center_x = (drag.current_x - drag.grab_offset_x) + cur_rect.w / 2;
+
+                // Check right neighbor in same group
+                if si + 1 < layout.dock_slots.len() {
+                    let next_slot = layout.dock_slots[si + 1];
+                    if Self::same_drag_group(drag.target, &next_slot) {
+                        let next_center = next_slot.rect.x + next_slot.rect.w / 2;
+                        if drag_center_x > next_center {
+                            if self.swap_target_with_neighbor(drag.target, true, windows) {
+                                drag.reordered = true;
+                                dirty = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Check left neighbor in same group
+                if si > 0 {
+                    let prev_slot = layout.dock_slots[si - 1];
+                    if Self::same_drag_group(drag.target, &prev_slot) {
+                        let prev_center = prev_slot.rect.x + prev_slot.rect.w / 2;
+                        if drag_center_x < prev_center {
+                            if self.swap_target_with_neighbor(drag.target, false, windows) {
+                                drag.reordered = true;
+                                dirty = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                break;
+            }
+        }
+
+        self.drag = Some(drag);
+        DockDragUpdate::InProgress { dirty, started_drag }
+    }
+
+    fn slot_matches_target(
+        slot: &DockSlot,
+        windows: &[PanelWindowEntry],
+        target: DockDragTarget,
+    ) -> bool {
+        match target {
+            DockDragTarget::Pinned(kind) => slot.pinned.map_or(false, |(pk, _)| pk == kind),
+            DockDragTarget::Unpinned(wid) => {
+                slot.pinned.is_none()
+                    && slot
+                        .win_idx
+                        .and_then(|idx| windows.get(idx))
+                        .map_or(false, |w| w.id == wid)
+            }
+        }
+    }
+
+    const fn same_drag_group(target: DockDragTarget, slot: &DockSlot) -> bool {
+        match target {
+            DockDragTarget::Pinned(_) => slot.pinned.is_some(),
+            DockDragTarget::Unpinned(_) => slot.pinned.is_none() && slot.win_idx.is_some(),
+        }
+    }
+
+    fn swap_target_with_neighbor(
+        &mut self,
+        target: DockDragTarget,
+        move_right: bool,
+        windows: &[PanelWindowEntry],
+    ) -> bool {
+        match target {
+            DockDragTarget::Pinned(kind) => {
+                let Some(pos) = self.pinned_order.iter().position(|&k| k == kind) else {
+                    return false;
+                };
+                if move_right && pos + 1 < self.pinned_order.len() {
+                    self.pinned_order.swap(pos, pos + 1);
+                    return true;
+                } else if !move_right && pos > 0 {
+                    self.pinned_order.swap(pos, pos - 1);
+                    return true;
+                }
+                false
+            }
+            DockDragTarget::Unpinned(wid) => {
+                self.sync_unpinned_order(windows);
+                let Some(pos) = self.unpinned_order.iter().position(|&id| id == wid) else {
+                    return false;
+                };
+                if move_right && pos + 1 < self.unpinned_order.len() {
+                    self.unpinned_order.swap(pos, pos + 1);
+                    return true;
+                } else if !move_right && pos > 0 {
+                    self.unpinned_order.swap(pos, pos - 1);
+                    return true;
+                }
+                false
+            }
         }
     }
 
@@ -513,9 +935,9 @@ impl PanelManager {
         let clock_w = Compositor::measure_text_px(&clock_str) + 24;
 
         let mode_lbl = self.mode.short_badge();
-        let mode_w = Compositor::measure_text_px(mode_lbl) + 18;
+        let mode_w = Compositor::measure_text_px(mode_lbl) + 22;
 
-        let tray_w = 178;
+        let tray_w = 190;
         let bar_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 0 };
         let bar_w = (screen_w - bar_x * 2).max(400);
         let bar_right = bar_x + bar_w;
@@ -524,42 +946,50 @@ impl PanelManager {
 
         match self.mode {
             PanelMode::TopAndBottom => {
-                // Sleek Artan 1.0 Top Status Bar (`36px`)
+                // Sleek Artan 1.0 Top Status Bar (`42px`)
                 let top_h = DUAL_TOP_BAR_H;
                 let top_y = fy;
-                let ctl_h = top_h - 10;
-                let pad_y = top_y + 5;
+                let ctl_h = 30;
+                let pad_y = top_y + (top_h - ctl_h) / 2;
 
-                let brand_rect = Rect::new(bar_x + 8, top_y + 4, 86, top_h - 8);
+                let brand_rect = Rect::new(bar_x + 10, pad_y, 90, ctl_h);
                 let clock_rect = Rect::new((screen_w - clock_w) / 2, pad_y, clock_w, ctl_h);
 
-                let mode_x = bar_right - mode_w - 8;
+                let mode_x = bar_right - mode_w - 10;
                 let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
-                let tray_x = mode_x - tray_w - 6;
+                let tray_x = mode_x - tray_w - 8;
                 let tray_rect = Rect::new(tray_x, pad_y, tray_w, ctl_h);
 
-                // Unified Bottom Dockbar (`46px`) supporting FullWidth & ContentWidth + Left/Center/Right!
+                // Spacious Bottom Dockbar (`54px`) supporting FullWidth & ContentWidth + Left/Center/Right!
                 let bot_h = BOTTOM_BAR_H;
                 let bot_y = screen_h - bot_h - fy;
-                let dock_y = bot_y + 4;
-                let dock_h = bot_h - 12;
+                let dock_h = bot_h - 14;
+                let dock_y = bot_y + 5;
 
-                let avail_w = (bar_w - 24).max(120);
-                let (mut dock_slots, total_w) =
-                    build_dock_slots(windows, icon_only, avail_w, dock_y, dock_h, true);
+                let avail_w = (bar_w - 28).max(120);
+                let (mut dock_slots, total_w) = build_dock_slots(
+                    &self.pinned_order,
+                    &self.unpinned_order,
+                    windows,
+                    icon_only,
+                    avail_w,
+                    dock_y,
+                    dock_h,
+                    true,
+                );
 
                 let (dock_surface, dock_rounded, start_x) = match self.dock_width {
                     DockWidthMode::FullWidth => {
                         let sx = match self.dock_align {
-                            DockAlignment::Left => bar_x + 12,
-                            DockAlignment::Center => bar_x + ((bar_w - total_w) / 2).max(12),
-                            DockAlignment::Right => (bar_right - total_w - 12).max(bar_x + 12),
+                            DockAlignment::Left => bar_x + 14,
+                            DockAlignment::Center => bar_x + ((bar_w - total_w) / 2).max(14),
+                            DockAlignment::Right => (bar_right - total_w - 14).max(bar_x + 14),
                         };
                         (Rect::new(bar_x, bot_y, bar_w, bot_h), self.floating, sx)
                     }
                     DockWidthMode::ContentWidth => {
-                        let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 8 };
-                        let dock_w = (total_w + 20).clamp(56, (screen_w - edge_x * 2).max(56));
+                        let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 10 };
+                        let dock_w = (total_w + 24).clamp(64, (screen_w - edge_x * 2).max(64));
                         let dock_x = match self.dock_align {
                             DockAlignment::Left => edge_x,
                             DockAlignment::Center => (screen_w - dock_w) / 2,
@@ -593,24 +1023,34 @@ impl PanelManager {
                 let is_top = self.mode == PanelMode::TopOnly;
                 let bar_h = if is_top { TOP_ONLY_BAR_H } else { BOTTOM_BAR_H };
                 let bar_y = if is_top { fy } else { screen_h - bar_h - fy };
-                let pad_y = bar_y + 5;
-                let ctl_h = bar_h - 10;
+                let pill_h = 32;
+                let pill_y = bar_y + (bar_h - pill_h) / 2;
+                let dock_h = bar_h - 14;
+                let dock_y = bar_y + (bar_h - dock_h) / 2;
 
                 match self.dock_width {
                     DockWidthMode::FullWidth => {
-                        let brand_rect = Rect::new(bar_x + 8, pad_y, 86, ctl_h);
-                        let clock_x = (bar_right - clock_w - 8).max(bar_x + 520);
-                        let clock_rect = Rect::new(clock_x, pad_y, clock_w, ctl_h);
-                        let mode_x = clock_x - mode_w - 6;
-                        let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
-                        let tray_x = mode_x - tray_w - 6;
-                        let tray_rect = Rect::new(tray_x, pad_y, tray_w, ctl_h);
+                        let brand_rect = Rect::new(bar_x + 10, pill_y, 90, pill_h);
+                        let clock_x = (bar_right - clock_w - 10).max(bar_x + 520);
+                        let clock_rect = Rect::new(clock_x, pill_y, clock_w, pill_h);
+                        let mode_x = clock_x - mode_w - 8;
+                        let mode_btn = Rect::new(mode_x, pill_y, mode_w, pill_h);
+                        let tray_x = mode_x - tray_w - 8;
+                        let tray_rect = Rect::new(tray_x, pill_y, tray_w, pill_h);
 
-                        let zone_l = brand_rect.right() + 12;
-                        let zone_r = (tray_x - 12).max(zone_l);
+                        let zone_l = brand_rect.right() + 14;
+                        let zone_r = (tray_x - 14).max(zone_l);
                         let zone_w = (zone_r - zone_l).max(0);
-                        let (mut dock_slots, total_w) =
-                            build_dock_slots(windows, icon_only, zone_w, pad_y, ctl_h, false);
+                        let (mut dock_slots, total_w) = build_dock_slots(
+                            &self.pinned_order,
+                            &self.unpinned_order,
+                            windows,
+                            icon_only,
+                            zone_w,
+                            dock_y,
+                            dock_h,
+                            false,
+                        );
 
                         let start_x = match self.dock_align {
                             DockAlignment::Left => zone_l,
@@ -641,32 +1081,34 @@ impl PanelManager {
                     }
                     DockWidthMode::ContentWidth => {
                         // Sleek 3-island segmented floating dock: [Artan]  [Content-Width Dock]  [Tray|Mode|Clock]
-                        let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 8 };
-                        let brand_island = Rect::new(edge_x, bar_y, 86 + 14, bar_h);
-                        let brand_rect = Rect::new(edge_x + 7, pad_y, 86, ctl_h);
+                        let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 10 };
+                        let brand_island = Rect::new(edge_x, bar_y, 90 + 16, bar_h);
+                        let brand_rect = Rect::new(edge_x + 8, pill_y, 90, pill_h);
 
-                        let status_inner_w = tray_w + 6 + mode_w + 6 + clock_w;
-                        let status_island_w = status_inner_w + 14;
+                        let status_inner_w = tray_w + 8 + mode_w + 8 + clock_w;
+                        let status_island_w = status_inner_w + 18;
                         let status_island_x =
                             (screen_w - edge_x - status_island_w).max(brand_island.right() + 60);
                         let status_island = Rect::new(status_island_x, bar_y, status_island_w, bar_h);
 
-                        let tray_rect = Rect::new(status_island_x + 7, pad_y, tray_w, ctl_h);
-                        let mode_btn = Rect::new(tray_rect.right() + 6, pad_y, mode_w, ctl_h);
-                        let clock_rect = Rect::new(mode_btn.right() + 6, pad_y, clock_w, ctl_h);
+                        let tray_rect = Rect::new(status_island_x + 9, pill_y, tray_w, pill_h);
+                        let mode_btn = Rect::new(tray_rect.right() + 8, pill_y, mode_w, pill_h);
+                        let clock_rect = Rect::new(mode_btn.right() + 8, pill_y, clock_w, pill_h);
 
-                        let mid_l = brand_island.right() + 10;
-                        let mid_r = (status_island.x - 10).max(mid_l);
+                        let mid_l = brand_island.right() + 12;
+                        let mid_r = (status_island.x - 12).max(mid_l);
                         let mid_w = (mid_r - mid_l).max(0);
                         let (mut dock_slots, total_w) = build_dock_slots(
+                            &self.pinned_order,
+                            &self.unpinned_order,
                             windows,
                             icon_only,
-                            (mid_w - 18).max(0),
-                            pad_y,
-                            ctl_h,
+                            (mid_w - 22).max(0),
+                            dock_y,
+                            dock_h,
                             false,
                         );
-                        let dock_w = (total_w + 18).min(mid_w).max(48.min(mid_w));
+                        let dock_w = (total_w + 22).min(mid_w).max(54.min(mid_w));
                         let dock_x = match self.dock_align {
                             DockAlignment::Left => mid_l,
                             DockAlignment::Center => {
@@ -821,22 +1263,20 @@ impl PanelManager {
             comp.draw_glass_surface(surf.x, surf.y, surf.w, surf.h, glass);
         }
 
-        // 2. Minimalist `Artan` brand launcher pill with hover/open cyan glow
+        // 2. Minimalist borderless `Artan` brand launcher pill
         let br = layout.brand_rect;
         let brand_hov = hovered_hit == PanelHit::BrandButton;
         if start_menu_open {
-            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.accent, 52);
-            comp.stroke_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.accent, 235);
+            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, br.h / 2, theme.accent, 52);
         } else if brand_hov {
-            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.accent, 38);
-            comp.stroke_rounded_rect_alpha(br.x, br.y, br.w, br.h, 8, theme.border_active, 205);
+            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, br.h / 2, theme.surface_alt, 175);
         }
         let brand_txt_x = if let Some(icon) = brand_icon {
             let iy = br.y + (br.h - icon.height as i32) / 2;
-            comp.blit_image(icon, br.x + 6, iy, 255);
-            br.x + 30
+            comp.blit_image(icon, br.x + 8, iy, 255);
+            br.x + 32
         } else {
-            br.x + 10
+            br.x + 12
         };
         comp.draw_text_clipped(
             brand_txt_x,
@@ -846,7 +1286,7 @@ impl PanelManager {
             br.right() - brand_txt_x - 4,
         );
 
-        // 3. In `TopAndBottom` mode, show subtle active app pill on Top Bar left of centered clock
+        // 3. In `TopAndBottom` mode, show subtle borderless active app capsule on Top Bar
         if self.mode == PanelMode::TopAndBottom {
             if let Some(top) = layout.top_bar {
                 let badge_x = br.right() + 10;
@@ -857,186 +1297,122 @@ impl PanelManager {
                         .find(|w| w.is_focused)
                         .map(|w| w.title.as_str())
                         .unwrap_or("Desktop");
-                    let pill_w = (Compositor::measure_text_px(active_txt) + 20).min(max_w);
+                    let pill_w = (Compositor::measure_text_px(active_txt) + 24).min(max_w);
+                    let ph = 28;
+                    let py = top.y + (top.h - ph) / 2;
                     comp.fill_rounded_rect_alpha(
                         badge_x,
-                        top.y + 6,
+                        py,
                         pill_w,
-                        top.h - 12,
-                        10,
+                        ph,
+                        ph / 2,
                         theme.surface_alt,
-                        if theme.is_light() { 180 } else { 150 },
+                        if theme.is_light() { 175 } else { 155 },
                     );
                     comp.draw_text_clipped(
-                        badge_x + 10,
-                        top.y + (top.h - 16) / 2,
+                        badge_x + 12,
+                        py + (ph - 16) / 2,
                         active_txt,
                         theme.text_primary,
-                        pill_w - 16,
+                        pill_w - 20,
                     );
                 }
             }
         }
 
-        // 4. Unified Pinned + Running Dockbar slots (pinned apps highlight in-place without duplication!)
-        for slot in &layout.dock_slots {
+        // 4. Unified Pinned + Running Dockbar slots (with live drag-to-reorder placeholder & floating ghost!)
+        let active_drag = self.drag.filter(|d| d.active);
+        let mut floating_drag_slot: Option<(DockSlot, i32, i32)> = None;
+
+        // Compute horizontal drag clamping range for the active drag group
+        let (group_min_x, group_max_x) = if let Some(d) = active_drag {
+            let mut min_x = i32::MAX;
+            let mut max_x = i32::MIN;
+            for s in &layout.dock_slots {
+                if Self::same_drag_group(d.target, s) {
+                    min_x = min_x.min(s.rect.x);
+                    max_x = max_x.max(s.rect.right());
+                }
+            }
+            if min_x < max_x {
+                (min_x - 8, max_x + 8)
+            } else {
+                (0, sw)
+            }
+        } else {
+            (0, sw)
+        };
+
+        for &slot in &layout.dock_slots {
             if slot.has_leading_sep {
                 let sep_x = slot.rect.x - 6;
                 comp.fill_rect_alpha(
                     sep_x,
-                    slot.rect.y + 6,
+                    slot.rect.y + 8,
                     1,
-                    (slot.rect.h - 12).max(8),
+                    (slot.rect.h - 16).max(10),
                     theme.border_inactive,
-                    150,
+                    120,
                 );
             }
 
-            let prect = slot.rect;
-            if let Some(idx) = slot.win_idx {
-                let Some(win) = windows.get(idx) else {
+            if let Some(d) = active_drag {
+                if Self::slot_matches_target(&slot, windows, d.target) {
+                    // Render soft glowing drop-zone placeholder in the target slot!
+                    let r = slot.rect;
+                    comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 11, theme.accent, 28);
+                    comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 11, theme.accent, 96);
+                    floating_drag_slot = Some((slot, d.current_x, d.grab_offset_x));
                     continue;
-                };
-                let is_hovered =
-                    hovered_pill == Some(win.id) || hovered_hit == PanelHit::WindowPill(win.id);
-                if win.is_focused || is_hovered {
-                    comp.fill_rounded_rect_alpha(
-                        prect.x,
-                        prect.y,
-                        prect.w,
-                        prect.h,
-                        9,
-                        if is_hovered && !win.is_focused {
-                            theme.accent
-                        } else {
-                            theme.surface_alt
-                        },
-                        if win.is_focused {
-                            if is_hovered { 235 } else { 210 }
-                        } else {
-                            52
-                        },
-                    );
-                    comp.stroke_rounded_rect_alpha(
-                        prect.x,
-                        prect.y,
-                        prect.w,
-                        prect.h,
-                        9,
-                        if win.is_focused || is_hovered {
-                            theme.border_active
-                        } else {
-                            theme.border_inactive
-                        },
-                        if win.is_focused || is_hovered { 230 } else { 150 },
-                    );
-                } else if self.dock_mode == DockDisplayMode::IconAndTitle {
-                    comp.fill_rounded_rect_alpha(
-                        prect.x,
-                        prect.y,
-                        prect.w,
-                        prect.h,
-                        9,
-                        theme.surface_recessed,
-                        160,
-                    );
-                } else {
-                    comp.fill_rounded_rect_alpha(
-                        prect.x,
-                        prect.y,
-                        prect.w,
-                        prect.h,
-                        9,
-                        theme.surface_recessed,
-                        110,
-                    );
                 }
-
-                // Glowing active pill / subtle dot neatly underneath running app slot
-                let dot_col = if win.is_focused {
-                    theme.accent
-                } else if win.is_minimized {
-                    theme.warn_amber
-                } else {
-                    theme.text_muted
-                };
-                let dot_w = if win.is_focused { 16 } else { 6 };
-                let dot_y = if self.mode == PanelMode::TopAndBottom {
-                    prect.bottom() + 2
-                } else {
-                    prect.bottom() - 3
-                };
-                comp.fill_rounded_rect_alpha(
-                    prect.x + (prect.w - dot_w) / 2,
-                    dot_y,
-                    dot_w,
-                    3,
-                    1,
-                    dot_col,
-                    250,
-                );
-
-                if self.dock_mode == DockDisplayMode::IconOnly {
-                    let isz = (prect.h - 10).clamp(18, 22);
-                    let ix = prect.x + (prect.w - isz) / 2;
-                    let iy = prect.y + (prect.h - isz) / 2;
-                    icons::draw_app_icon(
-                        comp,
-                        theme,
-                        win.icon,
-                        ix,
-                        iy,
-                        isz,
-                        if win.is_minimized { 185 } else { 255 },
-                    );
-                } else {
-                    let isz = 16;
-                    let ix = prect.x + 8;
-                    let iy = prect.y + (prect.h - isz) / 2;
-                    icons::draw_app_icon(
-                        comp,
-                        theme,
-                        win.icon,
-                        ix,
-                        iy,
-                        isz,
-                        if win.is_minimized { 185 } else { 255 },
-                    );
-                    let fg = if win.is_minimized {
-                        theme.text_muted
-                    } else {
-                        theme.text_primary
-                    };
-                    comp.draw_text_clipped(
-                        prect.x + 30,
-                        prect.y + (prect.h - 16) / 2,
-                        &win.title,
-                        fg,
-                        (prect.w - 36).max(0),
-                    );
-                }
-            } else if let Some((kind, ic)) = slot.pinned {
-                // Idle pinned icon (not currently running)
-                if hovered_hit == PanelHit::QuickLaunch(kind) {
-                    comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 9, theme.accent, 48);
-                    comp.stroke_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 9, theme.border_active, 215);
-                }
-                let isz = (prect.h - 10).clamp(18, 24);
-                let ix = prect.x + (prect.w - isz) / 2;
-                let iy = prect.y + (prect.h - isz) / 2;
-                icons::draw_icon(comp, theme, ic, ix, iy, isz, 255);
             }
+
+            self.render_dock_slot(
+                comp,
+                theme,
+                slot,
+                slot.rect,
+                windows,
+                hovered_pill,
+                hovered_hit,
+                false,
+            );
         }
 
-        // 6. Centered/Right Clock Pill (glows cyan when hovered or CalendarPopup is open!)
+        // 4b. Floating lifted Dockbar icon drawn cleanly on top of all neighboring icons during drag!
+        if let Some((slot, cur_x, grab_off_x)) = floating_drag_slot {
+            let r = slot.rect;
+            let drag_x = (cur_x - grab_off_x).clamp(group_min_x, (group_max_x - r.w).max(group_min_x));
+            let lift_dy = if self.mode == PanelMode::TopOnly { 4 } else { -4 };
+            let float_rect = Rect::new(drag_x, r.y + lift_dy, r.w, r.h);
+            comp.draw_soft_shadow(
+                float_rect.x,
+                float_rect.y,
+                float_rect.w,
+                float_rect.h,
+                11,
+                8,
+                theme.shadow_focused,
+            );
+            self.render_dock_slot(
+                comp,
+                theme,
+                slot,
+                float_rect,
+                windows,
+                None,
+                PanelHit::Outside,
+                true,
+            );
+        }
+
+        // 6. Centered/Right borderless Clock Pill
         let cr = layout.clock_rect;
         let clock_hov = hovered_hit == PanelHit::Clock;
         if calendar_open {
-            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.accent, 48);
-            comp.stroke_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.accent, 235);
+            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, cr.h / 2, theme.accent, 48);
         } else if clock_hov {
-            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.accent, 34);
-            comp.stroke_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, 10, theme.border_active, 200);
+            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, cr.h / 2, theme.surface_alt, 175);
         }
         let clock_fg = if calendar_open || clock_hov {
             theme.accent
@@ -1052,34 +1428,26 @@ impl PanelManager {
             cr.w - 8,
         );
 
-        // 7. Sleek System Tray Status Pill (`Net | BT | Audio | Battery %100 | KBD`)
+        // 7. Sleek Borderless System Tray Capsule (`Net | BT | Audio | Battery %100 | KBD`)
         let tr = layout.tray_rect;
         let tray_hov = hovered_hit == PanelHit::QuickTray;
+        let tray_r = tr.h / 2;
         comp.fill_rounded_rect_alpha(
             tr.x,
             tr.y,
             tr.w,
             tr.h,
-            12,
+            tray_r,
             if quick_open || tray_hov { theme.accent } else { theme.surface_alt },
             if quick_open {
-                52
+                54
             } else if tray_hov {
-                40
+                42
             } else if theme.is_light() {
-                205
+                195
             } else {
-                175
+                168
             },
-        );
-        comp.stroke_rounded_rect_alpha(
-            tr.x,
-            tr.y,
-            tr.w,
-            tr.h,
-            12,
-            if quick_open || tray_hov { theme.border_active } else { theme.border_inactive },
-            if quick_open || tray_hov { 235 } else { 145 },
         );
         let iy = tr.y + (tr.h - 15) / 2;
         let ns = net::snapshot();
@@ -1093,7 +1461,7 @@ impl PanelManager {
             } else {
                 IconId::WifiOff
             },
-            tr.x + 8,
+            tr.x + 12,
             iy,
             15,
             if ns.link_up || ns.wifi_enabled { 245 } else { 150 },
@@ -1107,7 +1475,7 @@ impl PanelManager {
             } else {
                 IconId::BluetoothOff
             },
-            tr.x + 27,
+            tr.x + 32,
             iy,
             15,
             if bts.powered { 245 } else { 150 },
@@ -1116,7 +1484,7 @@ impl PanelManager {
             comp,
             theme,
             if audio::is_muted() { IconId::AudioMuted } else { IconId::Audio },
-            tr.x + 46,
+            tr.x + 52,
             iy,
             15,
             245,
@@ -1130,21 +1498,21 @@ impl PanelManager {
             } else {
                 IconId::Battery
             },
-            tr.x + 65,
+            tr.x + 72,
             iy,
             15,
             245,
         );
         let tray_txt = format!("%{}  {}", bs.percent, keyboard::layout().short_badge());
         comp.draw_text_clipped(
-            tr.x + 85,
+            tr.x + 93,
             tr.y + (tr.h - 16) / 2,
             &tray_txt,
             theme.text_primary,
-            tr.w - 92,
+            tr.w - 102,
         );
 
-        // 8. Compact Panel Mode switcher pill
+        // 8. Compact borderless Panel Mode switcher capsule
         let mr = layout.mode_btn;
         let mode_hov = hovered_hit == PanelHit::CyclePanelMode;
         comp.fill_rounded_rect_alpha(
@@ -1152,18 +1520,9 @@ impl PanelManager {
             mr.y,
             mr.w,
             mr.h,
-            10,
+            mr.h / 2,
             if mode_hov { theme.accent } else { theme.surface_alt },
-            if mode_hov { 48 } else { 175 },
-        );
-        comp.stroke_rounded_rect_alpha(
-            mr.x,
-            mr.y,
-            mr.w,
-            mr.h,
-            10,
-            if mode_hov { theme.border_active } else { theme.border_inactive },
-            if mode_hov { 235 } else { 130 },
+            if mode_hov { 52 } else { 165 },
         );
         let ml = self.mode.short_badge();
         let mlw = Compositor::measure_text_px(ml);
@@ -1175,10 +1534,151 @@ impl PanelManager {
             mr.w - 6,
         );
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_dock_slot(
+        &self,
+        comp: &mut Compositor,
+        theme: &ArtanTheme,
+        slot: DockSlot,
+        prect: Rect,
+        windows: &[PanelWindowEntry],
+        hovered_pill: Option<WindowId>,
+        hovered_hit: PanelHit,
+        is_floating_drag: bool,
+    ) {
+        if let Some(idx) = slot.win_idx {
+            let Some(win) = windows.get(idx) else {
+                return;
+            };
+            let is_hovered =
+                !is_floating_drag && (hovered_pill == Some(win.id) || hovered_hit == PanelHit::WindowPill(win.id));
+            if is_floating_drag {
+                comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.surface_alt, 238);
+                comp.stroke_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.accent, 170);
+            } else if win.is_focused || is_hovered {
+                comp.fill_rounded_rect_alpha(
+                    prect.x,
+                    prect.y,
+                    prect.w,
+                    prect.h,
+                    11,
+                    if is_hovered && !win.is_focused {
+                        theme.accent
+                    } else {
+                        theme.surface_alt
+                    },
+                    if win.is_focused {
+                        if is_hovered { 232 } else { 202 }
+                    } else {
+                        48
+                    },
+                );
+            } else if self.dock_mode == DockDisplayMode::IconAndTitle {
+                comp.fill_rounded_rect_alpha(
+                    prect.x,
+                    prect.y,
+                    prect.w,
+                    prect.h,
+                    11,
+                    theme.surface_recessed,
+                    145,
+                );
+            } else {
+                comp.fill_rounded_rect_alpha(
+                    prect.x,
+                    prect.y,
+                    prect.w,
+                    prect.h,
+                    11,
+                    theme.surface_recessed,
+                    95,
+                );
+            }
+
+            // Glowing active pill / subtle dot neatly underneath running app slot
+            let dot_col = if win.is_focused {
+                theme.accent
+            } else if win.is_minimized {
+                theme.warn_amber
+            } else {
+                theme.text_muted
+            };
+            let dot_w = if win.is_focused { 18 } else { 6 };
+            let dot_y = if self.mode == PanelMode::TopAndBottom {
+                prect.bottom() + 2
+            } else {
+                prect.bottom() - 2
+            };
+            comp.fill_rounded_rect_alpha(
+                prect.x + (prect.w - dot_w) / 2,
+                dot_y,
+                dot_w,
+                3,
+                1,
+                dot_col,
+                250,
+            );
+
+            if self.dock_mode == DockDisplayMode::IconOnly {
+                let isz = (prect.h - 12).clamp(20, 26);
+                let ix = prect.x + (prect.w - isz) / 2;
+                let iy = prect.y + (prect.h - isz) / 2;
+                icons::draw_app_icon(
+                    comp,
+                    theme,
+                    win.icon,
+                    ix,
+                    iy,
+                    isz,
+                    if win.is_minimized { 185 } else { 255 },
+                );
+            } else {
+                let isz = 18;
+                let ix = prect.x + 10;
+                let iy = prect.y + (prect.h - isz) / 2;
+                icons::draw_app_icon(
+                    comp,
+                    theme,
+                    win.icon,
+                    ix,
+                    iy,
+                    isz,
+                    if win.is_minimized { 185 } else { 255 },
+                );
+                let fg = if win.is_minimized {
+                    theme.text_muted
+                } else {
+                    theme.text_primary
+                };
+                comp.draw_text_clipped(
+                    prect.x + 34,
+                    prect.y + (prect.h - 16) / 2,
+                    &win.title,
+                    fg,
+                    (prect.w - 42).max(0),
+                );
+            }
+        } else if let Some((kind, ic)) = slot.pinned {
+            if is_floating_drag {
+                comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.surface_alt, 238);
+                comp.stroke_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.accent, 170);
+            } else if hovered_hit == PanelHit::QuickLaunch(kind) {
+                comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.surface_alt, 178);
+            }
+            let isz = (prect.h - 12).clamp(20, 26);
+            let ix = prect.x + (prect.w - isz) / 2;
+            let iy = prect.y + (prect.h - isz) / 2;
+            icons::draw_icon(comp, theme, ic, ix, iy, isz, 255);
+        }
+    }
 }
 
 /// Builds unified pinned + running Dockbar slots anchored at relative `x = 0`, returning `(slots, total_width)`.
+#[allow(clippy::too_many_arguments)]
 fn build_dock_slots(
+    pinned_order: &[BuiltinAppKind],
+    unpinned_order: &[WindowId],
     windows: &[PanelWindowEntry],
     icon_only: bool,
     avail_w: i32,
@@ -1189,8 +1689,11 @@ fn build_dock_slots(
     let mut claimed = alloc::vec![false; windows.len()];
     let mut raw: Vec<(Option<(BuiltinAppKind, IconId)>, Option<usize>, bool)> = Vec::new();
 
-    // 1. Pinned apps: bind the focused (or first) matching running window right onto its pinned slot!
-    for &(pin_id, kind, ic) in &PINNED_APPS {
+    // 1. Pinned apps in user-chosen left-to-right order: bind focused/first matching running window onto its pinned slot!
+    for &kind in pinned_order {
+        let Some((pin_id, ic)) = pinned_app_meta(kind) else {
+            continue;
+        };
         let matched = windows
             .iter()
             .enumerate()
@@ -1211,24 +1714,28 @@ fn build_dock_slots(
         }
     }
 
-    // 2. Unpinned running windows (or additional instances of pinned apps) follow cleanly after a hairline divider.
-    let mut added_unpinned = false;
-    for (idx, _) in windows.iter().enumerate() {
-        if !claimed[idx] {
-            raw.push((None, Some(idx), !added_unpinned));
-            added_unpinned = true;
-        }
+    // 2. Unpinned running windows (ordered by user's drag order in `unpinned_order`, then open order) after a hairline divider.
+    let mut unpinned_indices: Vec<usize> = (0..windows.len()).filter(|&i| !claimed[i]).collect();
+    unpinned_indices.sort_by_key(|&idx| {
+        let wid = windows[idx].id;
+        unpinned_order
+            .iter()
+            .position(|&id| id == wid)
+            .unwrap_or(usize::MAX)
+    });
+    for (pos, idx) in unpinned_indices.into_iter().enumerate() {
+        raw.push((None, Some(idx), pos == 0));
     }
 
-    let gap = 6;
-    let sep_extra = 8;
-    let idle_w = if is_dual_bottom { 36 } else { 34 };
+    let gap = 8;
+    let sep_extra = 10;
+    let idle_w = if is_dual_bottom { 42 } else { 40 };
     let active_max_w = if icon_only {
-        if is_dual_bottom { 38 } else { 36 }
+        if is_dual_bottom { 44 } else { 42 }
     } else {
-        152
+        158
     };
-    let active_min_w = if icon_only { 32 } else { 68 };
+    let active_min_w = if icon_only { 36 } else { 72 };
 
     let mut fixed_w = 0i32;
     let mut active_count = 0i32;

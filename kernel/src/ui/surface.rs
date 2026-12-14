@@ -63,6 +63,8 @@ pub enum ShortcutTarget {
 pub struct DesktopShortcut {
     pub id: String,
     pub label: String,
+    /// Optional `.artloc` translation key (e.g. `"shortcut.files"`) resolved live on render.
+    pub label_key: Option<String>,
     pub icon: AppIcon,
     pub target: ShortcutTarget,
     pub col: usize,
@@ -71,6 +73,24 @@ pub struct DesktopShortcut {
 }
 
 impl DesktopShortcut {
+    /// Resolves the live display label for this shortcut in the active system language.
+    ///
+    /// Priority:
+    /// 1. Explicit `label_key` resolved from `/System/Languages/<active>.artloc`
+    /// 2. `.artapp` package's localized manifest (`name_key`) or embedded `LOCALES` (`app.name`)
+    /// 3. Static fallback `self.label`
+    pub fn display_label(&self) -> String {
+        if let Some(ref key) = self.label_key {
+            return crate::i18n::tr(key, &self.label);
+        }
+        if let ShortcutTarget::ArtApp { ref path, .. } = self.target {
+            if let Some(loc_name) = crate::task::artapp::localized_name_for_path(path) {
+                return loc_name;
+            }
+        }
+        self.label.clone()
+    }
+
     fn to_action(&self) -> DesktopAction {
         match &self.target {
             ShortcutTarget::Builtin(kind) => DesktopAction::SpawnApp(*kind),
@@ -134,6 +154,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("terminal"),
                 label: String::from("Terminal"),
+                label_key: Some(String::from("shortcut.terminal")),
                 icon: BuiltinAppKind::Terminal.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::Terminal),
                 col: 0,
@@ -143,6 +164,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("filemanager"),
                 label: String::from("Files"),
+                label_key: Some(String::from("shortcut.files")),
                 icon: BuiltinAppKind::FileManager.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::FileManager),
                 col: 0,
@@ -152,6 +174,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("monitor"),
                 label: String::from("Monitor"),
+                label_key: Some(String::from("shortcut.monitor")),
                 icon: BuiltinAppKind::SystemMonitor.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::SystemMonitor),
                 col: 0,
@@ -161,6 +184,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("settings"),
                 label: String::from("Settings"),
+                label_key: Some(String::from("shortcut.settings")),
                 icon: BuiltinAppKind::Appearance.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::Appearance),
                 col: 0,
@@ -170,6 +194,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("uikit"),
                 label: String::from("Artan UI"),
+                label_key: Some(String::from("shortcut.uikit")),
                 icon: BuiltinAppKind::UiKitDemo.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::UiKitDemo),
                 col: 0,
@@ -179,6 +204,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("notes"),
                 label: String::from("Notes"),
+                label_key: Some(String::from("shortcut.notes")),
                 icon: AppIcon::Pack(IconId::Notes),
                 target: ShortcutTarget::ArtApp {
                     path: String::from("/Artan/Apps/note.artapp"),
@@ -191,6 +217,7 @@ impl DesktopSurface {
             DesktopShortcut {
                 id: String::from("devices"),
                 label: String::from("Devices"),
+                label_key: Some(String::from("shortcut.devices")),
                 icon: BuiltinAppKind::DeviceManager.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::DeviceManager),
                 col: 1,
@@ -204,6 +231,7 @@ impl DesktopSurface {
     pub fn add_artapp_shortcut(&mut self, id: String, label: String, icon: AppIcon, path: String) {
         if let Some(existing) = self.shortcuts.iter_mut().find(|s| s.id == id) {
             existing.label = label;
+            existing.label_key = None;
             existing.icon = icon;
             existing.target = ShortcutTarget::ArtApp {
                 path,
@@ -224,6 +252,7 @@ impl DesktopSurface {
         self.shortcuts.push(DesktopShortcut {
             id,
             label,
+            label_key: None,
             icon,
             target: ShortcutTarget::ArtApp {
                 path,
@@ -236,8 +265,15 @@ impl DesktopSurface {
         self.save_positions();
     }
 
+    fn active_user_icons_path() -> String {
+        let user = crate::security::active_user();
+        format!("/Artan/Users/{}/desktop_icons.cfg", user.username)
+    }
+
     fn load_positions(&mut self) {
-        if let Ok(bytes) = fs::read_file(DESKTOP_ICONS_PATH) {
+        let user_path = Self::active_user_icons_path();
+        let bytes = fs::read_file(&user_path).or_else(|_| fs::read_file(DESKTOP_ICONS_PATH));
+        if let Ok(bytes) = bytes {
             if let Ok(txt) = core::str::from_utf8(&bytes) {
                 let (cols, rows) = self.grid_dimensions();
                 for line in txt.lines() {
@@ -255,12 +291,25 @@ impl DesktopSurface {
         }
     }
 
-    fn save_positions(&self) {
+    pub fn save_positions(&self) {
         let mut out = String::new();
         for sc in &self.shortcuts {
             out.push_str(&format!("{},{},{}\n", sc.id, sc.col, sc.row));
         }
-        let _ = fs::write_file(DESKTOP_ICONS_PATH, out.as_bytes());
+        let user_path = Self::active_user_icons_path();
+        let _ = fs::write_file(&user_path, out.as_bytes());
+        if crate::security::can_write_system() {
+            let _ = fs::write_file(DESKTOP_ICONS_PATH, out.as_bytes());
+        }
+    }
+
+    /// Reloads desktop shortcut layout cleanly for the newly signed-in user session.
+    pub fn reload_for_active_user(&mut self) {
+        self.drag = None;
+        self.last_click = None;
+        self.hovered = None;
+        self.shortcuts = Self::default_shortcuts();
+        self.load_positions();
     }
 
     /// Resets and tidies all desktop shortcuts into column-major grid order.
@@ -683,26 +732,16 @@ impl DesktopSurface {
             let alpha = if being_dragged { 110 } else { 255 };
 
             if sc.selected {
-                comp.fill_rounded_rect_alpha(cell.x, cell.y, cell.w, cell.h, 10, theme.accent, 74);
-                comp.stroke_rounded_rect_alpha(cell.x, cell.y, cell.w, cell.h, 10, theme.accent, 235);
+                comp.fill_rounded_rect_alpha(cell.x, cell.y, cell.w, cell.h, 12, theme.accent, 68);
             } else if self.hovered == Some(i) {
                 comp.fill_rounded_rect_alpha(
                     cell.x,
                     cell.y,
                     cell.w,
                     cell.h,
-                    10,
+                    12,
                     if theme.is_light() { RgbColor::new(255, 255, 255) } else { theme.surface_alt },
-                    if theme.is_light() { 112 } else { 132 },
-                );
-                comp.stroke_rounded_rect_alpha(
-                    cell.x,
-                    cell.y,
-                    cell.w,
-                    cell.h,
-                    10,
-                    theme.border_active,
-                    185,
+                    if theme.is_light() { 112 } else { 118 },
                 );
             }
 
@@ -711,13 +750,14 @@ impl DesktopSurface {
             let iy = cell.y + 8;
             icons::draw_app_icon(comp, theme, sc.icon, ix, iy, icon_sz, alpha);
 
-            let tw = Compositor::measure_text_px(&sc.label);
+            let label = sc.display_label();
+            let tw = Compositor::measure_text_px(&label);
             let tx = cell.x + ((cell.w - tw) / 2).max(4);
             let ty = cell.y + 52;
             // Crisp drop shadow behind floating desktop icon caption (`02-desktop.png` / `04-desktop-double-light.png`)
-            comp.draw_text_clipped(tx, ty + 1, &sc.label, RgbColor::new(4, 6, 12), cell.w - 8);
-            comp.draw_text_clipped(tx + 1, ty + 1, &sc.label, RgbColor::new(4, 6, 12), cell.w - 8);
-            comp.draw_text_clipped(tx, ty, &sc.label, RgbColor::new(250, 252, 255), cell.w - 8);
+            comp.draw_text_clipped(tx, ty + 1, &label, RgbColor::new(4, 6, 12), cell.w - 8);
+            comp.draw_text_clipped(tx + 1, ty + 1, &label, RgbColor::new(4, 6, 12), cell.w - 8);
+            comp.draw_text_clipped(tx, ty, &label, RgbColor::new(250, 252, 255), cell.w - 8);
         }
 
         // Render active drag ghosts (single or full multi-selection group) OR Marquee rectangle.
@@ -750,12 +790,13 @@ impl DesktopSurface {
                             icon_sz,
                             236,
                         );
-                        let tw = Compositor::measure_text_px(&sc.label);
+                        let label = sc.display_label();
+                        let tw = Compositor::measure_text_px(&label);
                         let tx = gx + ((base.w - tw) / 2).max(4);
                         comp.draw_text_clipped(
                             tx,
                             gy + 52,
-                            &sc.label,
+                            &label,
                             RgbColor::new(255, 255, 255),
                             base.w - 8,
                         );

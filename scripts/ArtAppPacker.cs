@@ -64,10 +64,79 @@ public static class ArtAppPacker
     }
 
     /// <summary>
+    /// Builds a multi-locale UTF-8 .artloc bundle (`@@locale=...`) from all *.artloc files in localesDir.
+    /// Returns null if localesDir is empty, missing, or contains no .artloc files.
+    /// </summary>
+    public static byte[] BuildLocalesBundle(string localesDir)
+    {
+        if (string.IsNullOrEmpty(localesDir))
+        {
+            return null;
+        }
+        if (File.Exists(localesDir))
+        {
+            return File.ReadAllBytes(localesDir);
+        }
+        if (!Directory.Exists(localesDir))
+        {
+            return null;
+        }
+        string[] files = Directory.GetFiles(localesDir, "*.artloc");
+        if (files.Length == 0)
+        {
+            return null;
+        }
+        Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+        var sb = new StringBuilder();
+        foreach (string f in files)
+        {
+            string text = File.ReadAllText(f, Encoding.UTF8);
+            string locCode = Path.GetFileNameWithoutExtension(f);
+            using (var sr = new StringReader(text))
+            {
+                string line;
+                while ((line = sr.ReadLine()) != null)
+                {
+                    string t = line.Trim();
+                    if (t.StartsWith("@locale=", StringComparison.Ordinal))
+                    {
+                        string parsed = t.Substring(8).Trim().Trim('"');
+                        if (!string.IsNullOrEmpty(parsed))
+                        {
+                            locCode = parsed;
+                        }
+                        break;
+                    }
+                    if (t.StartsWith("[", StringComparison.Ordinal))
+                    {
+                        break;
+                    }
+                }
+            }
+            sb.Append("@@locale=").Append(locCode).Append('\n');
+            sb.Append(text.Replace("\r\n", "\n"));
+            if (!text.EndsWith("\n", StringComparison.Ordinal))
+            {
+                sb.Append('\n');
+            }
+        }
+        return new UTF8Encoding(false).GetBytes(sb.ToString());
+    }
+
+    /// <summary>
     /// Packs a manifest, static x86_64 ELF64 binary, and optional PNG icon into outPath (.artapp).
     /// Returns the total written byte count.
     /// </summary>
     public static int Pack(string manifestPath, string elfPath, string iconPath, string outPath)
+    {
+        return Pack(manifestPath, elfPath, iconPath, "", outPath);
+    }
+
+    /// <summary>
+    /// Packs a manifest, static x86_64 ELF64 binary, optional PNG icon, and optional .artloc locales folder/file into outPath (.artapp).
+    /// Returns the total written byte count.
+    /// </summary>
+    public static int Pack(string manifestPath, string elfPath, string iconPath, string localesDir, string outPath)
     {
         byte[] manifestData = File.ReadAllBytes(manifestPath);
         byte[] elfData = File.ReadAllBytes(elfPath);
@@ -83,6 +152,12 @@ public static class ArtAppPacker
         if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
         {
             sections.Add(Tuple.Create(SectionIconPng, File.ReadAllBytes(iconPath)));
+        }
+
+        byte[] localesBundle = BuildLocalesBundle(localesDir);
+        if (localesBundle != null && localesBundle.Length > 0)
+        {
+            sections.Add(Tuple.Create(SectionLocales, localesBundle));
         }
 
         return WriteContainer(sections, 0u, outPath);

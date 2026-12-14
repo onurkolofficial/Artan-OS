@@ -10,12 +10,18 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::framebuffer::RgbColor;
 use crate::fs;
+use crate::ui::lifecycle::BuiltinAppKind;
 use crate::ui::panel::{
-    DockAlignment, DockDisplayMode, DockWidthMode, PanelMode, DESKTOP_CFG_PATH,
+    default_dock_order, format_dock_order, parse_dock_order, DockAlignment, DockDisplayMode,
+    DockWidthMode, PanelMode, DESKTOP_CFG_PATH,
+};
+use crate::ui::start_menu::{
+    LauncherConfig, LauncherDisplayMode, LauncherIconSize, LauncherSortMode, LauncherViewMode,
 };
 
 /// Path to the active Artan UI theme descriptor under `/System/ui/Themes`.
@@ -146,25 +152,55 @@ pub struct DesktopConfig {
     pub dock_mode: DockDisplayMode,
     pub dock_width: DockWidthMode,
     pub dock_align: DockAlignment,
+    /// User-chosen left-to-right order of pinned Dockbar icons.
+    pub dock_order: Vec<BuiltinAppKind>,
     pub theme_mode: ThemeMode,
+    /// Start Menu / Launcher layout preferences (Panel/FullScreen, List/Grid, A-Z/Flat, icon size).
+    pub launcher: LauncherConfig,
     /// `None` = procedural Artan UI backdrop, `Some(path)` = VFS wallpaper image path.
     pub wallpaper_path: Option<String>,
 }
 
 impl DesktopConfig {
-    /// Loads persistent desktop settings from `/Data/System/desktop.cfg` (falling back to `artan-ui.cfg`).
+    /// Guaranteed-safe desktop configuration used in Phase 15A Safe Boot Mode (no custom wallpaper, non-floating panel).
+    pub fn safe_defaults() -> Self {
+        Self {
+            panel_mode: PanelMode::BottomOnly,
+            panel_floating: false,
+            dock_mode: DockDisplayMode::IconOnly,
+            dock_width: DockWidthMode::FullWidth,
+            dock_align: DockAlignment::Center,
+            dock_order: default_dock_order(),
+            theme_mode: ThemeMode::Dark,
+            launcher: LauncherConfig::default(),
+            wallpaper_path: None,
+        }
+    }
+
+    /// Loads persistent desktop settings for the currently active user (`/Artan/Users/<user>/desktop.cfg`),
+    /// falling back to system defaults (`/Data/System/desktop.cfg` / `artan-ui.cfg`).
     pub fn load() -> Self {
+        let user = crate::security::active_user();
+        Self::load_for_user(&user.username)
+    }
+
+    /// Loads persistent desktop settings for `username`, inheriting system defaults when unconfigured.
+    pub fn load_for_user(username: &str) -> Self {
         let mut cfg = Self {
             panel_mode: PanelMode::TopAndBottom,
             panel_floating: true,
             dock_mode: DockDisplayMode::IconOnly,
             dock_width: DockWidthMode::FullWidth,
             dock_align: DockAlignment::Center,
+            dock_order: default_dock_order(),
             theme_mode: ThemeMode::Dark,
+            launcher: LauncherConfig::default(),
             wallpaper_path: None,
         };
 
-        for path in [ARTAN_THEME_CFG_PATH, DESKTOP_CFG_PATH] {
+        let user_cfg_path = format!("/Artan/Users/{}/desktop.cfg", username);
+        let paths = [ARTAN_THEME_CFG_PATH, DESKTOP_CFG_PATH, user_cfg_path.as_str()];
+        for path in paths {
             if let Ok(bytes) = fs::read_file(path) {
                 if let Ok(txt) = core::str::from_utf8(&bytes) {
                     for line in txt.lines() {
@@ -198,6 +234,8 @@ impl DesktopConfig {
                             if let Some(da) = DockAlignment::from_name(v) {
                                 cfg.dock_align = da;
                             }
+                        } else if let Some(v) = t.strip_prefix("dock_order=") {
+                            cfg.dock_order = parse_dock_order(v);
                         } else if let Some(v) = t.strip_prefix("theme_mode=") {
                             if let Some(tm) = ThemeMode::from_name(v) {
                                 cfg.theme_mode = tm;
@@ -205,6 +243,22 @@ impl DesktopConfig {
                         } else if let Some(v) = t.strip_prefix("theme=") {
                             if let Some(tm) = ThemeMode::from_name(v) {
                                 cfg.theme_mode = tm;
+                            }
+                        } else if let Some(v) = t.strip_prefix("launcher_mode=") {
+                            if let Some(m) = LauncherDisplayMode::from_name(v) {
+                                cfg.launcher.display = m;
+                            }
+                        } else if let Some(v) = t.strip_prefix("launcher_view=") {
+                            if let Some(vw) = LauncherViewMode::from_name(v) {
+                                cfg.launcher.view = vw;
+                            }
+                        } else if let Some(v) = t.strip_prefix("launcher_sort=") {
+                            if let Some(st) = LauncherSortMode::from_name(v) {
+                                cfg.launcher.sort = st;
+                            }
+                        } else if let Some(v) = t.strip_prefix("launcher_icon_size=") {
+                            if let Some(sz) = LauncherIconSize::from_name(v) {
+                                cfg.launcher.icon_size = sz;
                             }
                         } else if let Some(v) = t.strip_prefix("wallpaper=") {
                             let w = v.trim();
@@ -224,46 +278,69 @@ impl DesktopConfig {
         cfg
     }
 
-    /// Saves `panel_mode`, `theme_mode`, and `wallpaper` to `/Data/System/desktop.cfg`
-    /// AND mirrors theme/wallpaper metadata to `/System/ui/Themes/artan-ui.cfg`.
+    /// Saves preferences for the currently active user (`/Artan/Users/<user>/desktop.cfg`),
+    /// and mirrors them to `/Data/System/desktop.cfg` & `/System/ui/Themes/artan-ui.cfg` when Admin.
     pub fn save(&self) -> bool {
+        let user = crate::security::active_user();
+        self.save_for_user(&user.username)
+    }
+
+    /// Saves `panel_mode`, `theme_mode`, and `wallpaper` for `username` (and system defaults if Admin).
+    pub fn save_for_user(&self, username: &str) -> bool {
         let wp_val = self.wallpaper_path.as_deref().unwrap_or("procedural");
 
+        let dock_order_str = format_dock_order(&self.dock_order);
         let desktop_payload = format!(
-            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ntheme_mode={}\nwallpaper={}\n",
+            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nwallpaper={}\n",
             self.panel_mode.as_cfg_str(),
             self.panel_floating,
             self.dock_mode.as_cfg_str(),
             self.dock_width.as_cfg_str(),
             self.dock_align.as_cfg_str(),
+            dock_order_str,
             self.theme_mode.as_cfg_str(),
+            self.launcher.display.as_cfg_str(),
+            self.launcher.view.as_cfg_str(),
+            self.launcher.sort.as_cfg_str(),
+            self.launcher.icon_size.as_cfg_str(),
             wp_val
         );
-        let ok_data = fs::write_file(DESKTOP_CFG_PATH, desktop_payload.as_bytes()).is_ok();
 
-        let theme_payload = match self.theme_mode {
-            ThemeMode::Dark => format!(
-                "theme=Artan UI Dark\ntheme_mode=dark\naccent=#1F6FEB\nsurface=#141A26\ncanvas=#0A0E16\npanel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\nwallpaper={}\n",
-                self.panel_mode.as_cfg_str(),
-                self.panel_floating,
-                self.dock_mode.as_cfg_str(),
-                self.dock_width.as_cfg_str(),
-                self.dock_align.as_cfg_str(),
-                wp_val
-            ),
-            ThemeMode::Light => format!(
-                "theme=Artan UI Light\ntheme_mode=light\naccent=#0969DA\nsurface=#F0F4FA\ncanvas=#FAFCFF\npanel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\nwallpaper={}\n",
-                self.panel_mode.as_cfg_str(),
-                self.panel_floating,
-                self.dock_mode.as_cfg_str(),
-                self.dock_width.as_cfg_str(),
-                self.dock_align.as_cfg_str(),
-                wp_val
-            ),
-        };
-        let _ = fs::write_file(ARTAN_THEME_CFG_PATH, theme_payload.as_bytes());
+        let user_dir = format!("/Artan/Users/{}", username);
+        if !fs::dir_exists(&user_dir) {
+            let _ = fs::create_dir(&user_dir);
+        }
+        let user_cfg_path = format!("{}/desktop.cfg", user_dir);
+        let ok_user = fs::write_file(&user_cfg_path, desktop_payload.as_bytes()).is_ok();
 
-        ok_data
+        let mut ok_sys = false;
+        if crate::security::can_write_system() {
+            ok_sys = fs::write_file(DESKTOP_CFG_PATH, desktop_payload.as_bytes()).is_ok();
+
+            let theme_payload = match self.theme_mode {
+                ThemeMode::Dark => format!(
+                    "theme=Artan UI Dark\ntheme_mode=dark\naccent=#1F6FEB\nsurface=#141A26\ncanvas=#0A0E16\npanel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\nwallpaper={}\n",
+                    self.panel_mode.as_cfg_str(),
+                    self.panel_floating,
+                    self.dock_mode.as_cfg_str(),
+                    self.dock_width.as_cfg_str(),
+                    self.dock_align.as_cfg_str(),
+                    wp_val
+                ),
+                ThemeMode::Light => format!(
+                    "theme=Artan UI Light\ntheme_mode=light\naccent=#0969DA\nsurface=#F0F4FA\ncanvas=#FAFCFF\npanel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\nwallpaper={}\n",
+                    self.panel_mode.as_cfg_str(),
+                    self.panel_floating,
+                    self.dock_mode.as_cfg_str(),
+                    self.dock_width.as_cfg_str(),
+                    self.dock_align.as_cfg_str(),
+                    wp_val
+                ),
+            };
+            let _ = fs::write_file(ARTAN_THEME_CFG_PATH, theme_payload.as_bytes());
+        }
+
+        ok_user || ok_sys
     }
 }
 

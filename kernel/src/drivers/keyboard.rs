@@ -38,6 +38,8 @@ pub const KEY_END: char = '\x16';
 pub const KEY_ALT_TAB: char = '\x18';
 pub const KEY_ALT_SHIFT_TAB: char = '\x19';
 pub const KEY_ALT_RELEASE: char = '\x1A';
+pub const KEY_F8: char = '\x1C';
+pub const KEY_F9: char = '\x1D';
 pub const KEY_DELETE: char = '\x7F';
 
 /// Supported Phase 12 keyboard layouts.
@@ -315,6 +317,13 @@ pub fn process_scancode_byte(scancode: u8) {
             if ALT_HELD.swap(false, Ordering::Relaxed) {
                 push_char(KEY_ALT_RELEASE);
             }
+        }
+        // Function keys F8 (0x42 = Safe Boot) & F9 (0x43 = Kernel Recovery Environment)
+        0x42 => {
+            push_char(KEY_F8);
+        }
+        0x43 => {
+            push_char(KEY_F9);
         }
         // Caps Lock (0x3A) pressed -> toggle state
         0x3A => {

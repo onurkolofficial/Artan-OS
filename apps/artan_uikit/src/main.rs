@@ -7,6 +7,7 @@
 extern crate alloc;
 
 use alloc::format;
+use libartan::locale::LocaleCatalog;
 use libartan_ui::{
     draw_button, draw_card, draw_divider, draw_progress_bar, draw_tab_bar, draw_toggle,
     interact_tab_bar, AppHandler, ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color,
@@ -29,6 +30,7 @@ const TABS: [&str; 2] = ["Controls & States", "Theme & Metrics"];
 
 struct UiKitWindow {
     ui: UiState,
+    loc: LocaleCatalog,
     tab: usize,
     clicks: u32,
     progress: u8,
@@ -42,6 +44,7 @@ impl UiKitWindow {
     fn new() -> Self {
         Self {
             ui: UiState::new(),
+            loc: LocaleCatalog::for_current_app("artan.uikit"),
             tab: 0,
             clicks: 0,
             progress: 65,
@@ -101,6 +104,15 @@ impl UiKitWindow {
 }
 
 impl AppHandler for UiKitWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        win.setTitle(&self.loc.tr("uikit.title", "Artan UI Kit"));
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        win.setTitle(&self.loc.tr("uikit.title", "Artan UI Kit"));
+    }
+
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
         self.width = width;
         self.height = height;

@@ -11,6 +11,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
 use libartan::{list_dir, read_file, spawn_app};
 use libartan_ui::{
@@ -43,6 +44,7 @@ struct DirEntry {
 
 struct FileManagerWindow {
     ui: UiState,
+    loc: LocaleCatalog,
     settings: AppSettings,
     cwd: String,
     entries: Vec<DirEntry>,
@@ -57,6 +59,7 @@ impl FileManagerWindow {
         let start = settings.get("cwd").unwrap_or("/").into();
         let mut s = Self {
             ui: UiState::new(),
+            loc: LocaleCatalog::for_current_app("artan.filemanager"),
             settings,
             cwd: start,
             entries: Vec::new(),
@@ -221,6 +224,15 @@ impl FileManagerWindow {
 }
 
 impl AppHandler for FileManagerWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        win.setTitle(&self.loc.tr("filemanager.title", "File Manager"));
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        win.setTitle(&self.loc.tr("filemanager.title", "File Manager"));
+    }
+
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
         self.width = width;
         self.height = height;
@@ -243,9 +255,10 @@ impl AppHandler for FileManagerWindow {
         let (path_r, up_r, side_r, list_r, foot_r) = self.layout_rects();
 
         draw_card(canvas, theme, path_r, 7);
-        let plbl = format!("Path: {}", self.cwd);
+        let plbl = self.loc.tr_fmt("dialog.path", "Path: {path}", &[("path", &self.cwd)]);
         canvas.draw_text(path_r.x + 8, path_r.y + 5, &plbl, theme.accent, path_r.w - 16);
-        draw_button(canvas, theme, &self.ui, ID_BTN_UP, up_r, "< Up", ButtonVariant::Standard, 1);
+        let up_lbl = self.loc.tr("dialog.up", "< Up");
+        draw_button(canvas, theme, &self.ui, ID_BTN_UP, up_r, &up_lbl, ButtonVariant::Standard, 1);
 
         if side_r.w > 0 {
             draw_card(canvas, theme, side_r, 8);

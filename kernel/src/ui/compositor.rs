@@ -178,6 +178,7 @@ pub struct Compositor {
     backbuffer: Vec<u32>,
     vram_shadow: Vec<u32>,
     blur_scratch: Vec<u32>,
+    clip: Option<Rect>,
 }
 
 impl Compositor {
@@ -197,6 +198,7 @@ impl Compositor {
             backbuffer: vec![0u32; total_pixels],
             vram_shadow: vec![u32::MAX; total_pixels],
             blur_scratch: Vec::with_capacity((width as usize) * 64),
+            clip: None,
         };
         comp.reset_procedural_wallpaper(initial_theme);
         comp
@@ -315,6 +317,25 @@ impl Compositor {
         self.height
     }
 
+    /// Sets or clears an active scissor clip rectangle for scrollable UI viewports.
+    #[inline]
+    pub fn set_clip(&mut self, rect: Option<Rect>) {
+        self.clip = rect;
+    }
+
+    #[inline]
+    fn effective_clip(&self) -> (i32, i32, i32, i32) {
+        match self.clip {
+            Some(r) => (
+                r.x.clamp(0, self.width),
+                r.y.clamp(0, self.height),
+                r.right().clamp(0, self.width),
+                r.bottom().clamp(0, self.height),
+            ),
+            None => (0, 0, self.width, self.height),
+        }
+    }
+
     /// Resets the backbuffer to the cached desktop wallpaper in a single fast slice copy.
     pub fn restore_wallpaper(&mut self) {
         self.backbuffer.copy_from_slice(&self.wallpaper);
@@ -413,11 +434,11 @@ impl Compositor {
         color: RgbColor,
         alpha: u8,
     ) {
-        effects::fill_rounded_rect_alpha(
+        let clip = self.effective_clip();
+        effects::fill_rounded_rect_alpha_clipped(
             &mut self.backbuffer,
             self.width as usize,
-            self.width,
-            self.height,
+            clip,
             self.info.pixel_format,
             x,
             y,
@@ -461,11 +482,11 @@ impl Compositor {
 
     /// Blits a decoded RGBA `ImageBuffer` onto the backbuffer with per-pixel alpha blending.
     pub fn blit_image(&mut self, img: &ImageBuffer, x: i32, y: i32, opacity: u8) {
-        effects::blit_image_alpha(
+        let clip = self.effective_clip();
+        effects::blit_image_alpha_clipped(
             &mut self.backbuffer,
             self.width as usize,
-            self.width,
-            self.height,
+            clip,
             self.info.pixel_format,
             img,
             x,
@@ -483,11 +504,11 @@ impl Compositor {
         tint: RgbColor,
         opacity: u8,
     ) {
-        effects::blit_image_tinted(
+        let clip = self.effective_clip();
+        effects::blit_image_tinted_clipped(
             &mut self.backbuffer,
             self.width as usize,
-            self.width,
-            self.height,
+            clip,
             self.info.pixel_format,
             img,
             x,
@@ -584,10 +605,11 @@ impl Compositor {
         if w <= 0 || h <= 0 {
             return;
         }
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x + w).min(self.width);
-        let y1 = (y + h).min(self.height);
+        let (cx0, cy0, cx1, cy1) = self.effective_clip();
+        let x0 = x.max(cx0);
+        let y0 = y.max(cy0);
+        let x1 = (x + w).min(cx1);
+        let y1 = (y + h).min(cy1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -605,6 +627,64 @@ impl Compositor {
     /// Blends a translucent axis-aligned rectangle `(x, y, w, h)` with `alpha` (`0..=255`).
     pub fn fill_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, color: RgbColor, alpha: u8) {
         self.fill_rounded_rect_alpha(x, y, w, h, 0, color, alpha);
+    }
+
+    /// Blends a smooth vertical alpha gradient of `color` from `alpha_top` down to `alpha_bottom`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_vertical_gradient_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        color: RgbColor,
+        alpha_top: u8,
+        alpha_bottom: u8,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let x1 = (x + w).min(self.width);
+        let y0 = y.max(0);
+        let y1 = (y + h).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let sr = ((color.0 >> 16) & 0xFF) as u32;
+        let sg = ((color.0 >> 8) & 0xFF) as u32;
+        let sb = (color.0 & 0xFF) as u32;
+        let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr | PixelFormat::Unknown);
+        let stride = self.width as usize;
+        let span = (h - 1).max(1);
+        let at = alpha_top as i32;
+        let ab = alpha_bottom as i32;
+
+        for py in y0..y1 {
+            let a = (at + ((ab - at) * (py - y)) / span).clamp(0, 255) as u32;
+            if a == 0 {
+                continue;
+            }
+            let inv = 255 - a;
+            let row = (py as usize) * stride;
+            for px in x0..x1 {
+                let idx = row + (px as usize);
+                let bg = self.backbuffer[idx];
+                let (br, bg_g, bb) = if is_bgr {
+                    ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF)
+                } else {
+                    (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF)
+                };
+                let nr = (sr * a + br * inv + 127) / 255;
+                let ng = (sg * a + bg_g * inv + 127) / 255;
+                let nb = (sb * a + bb * inv + 127) / 255;
+                self.backbuffer[idx] = if is_bgr {
+                    (nr << 16) | (ng << 8) | nb
+                } else {
+                    (nb << 16) | (ng << 8) | nr
+                };
+            }
+        }
     }
 
     /// Draws a 1-pixel outline rectangle around `(x, y, w, h)`.
@@ -647,7 +727,8 @@ impl Compositor {
         );
     }
 
-    /// Draws the signature Artan 1.0 glowing cyan/cobalt focus ring (`2px` core + soft `1px` outer halo).
+    /// Draws a subtle Artan 1.0 rounded focus ring (`1px` accent hairline + delicate outer whisper).
+    #[allow(dead_code)]
     pub fn draw_focus_glow_border(
         &mut self,
         x: i32,
@@ -657,27 +738,17 @@ impl Compositor {
         radius: i32,
         color: RgbColor,
     ) {
-        self.stroke_rounded_rect_alpha(x - 1, y - 1, w + 2, h + 2, radius + 1, color, 82);
-        self.stroke_rounded_rect_alpha(x, y, w, h, radius, color, 250);
-        if w > 4 && h > 4 {
-            self.stroke_rounded_rect_alpha(
-                x + 1,
-                y + 1,
-                w - 2,
-                h - 2,
-                (radius - 1).max(0),
-                color,
-                168,
-            );
-        }
+        self.stroke_rounded_rect_alpha(x - 1, y - 1, w + 2, h + 2, radius + 1, color, 34);
+        self.stroke_rounded_rect_alpha(x, y, w, h, radius, color, 155);
     }
 
     /// Draws a single native `8x16` UTF-8 glyph (including Turkish diacritics) with transparent background.
     pub fn draw_glyph_8x16(&mut self, x: i32, y: i32, ch: char, fg: RgbColor) {
-        if x + (GLYPH_WIDTH as i32) <= 0
-            || x >= self.width
-            || y + (GLYPH_HEIGHT_16 as i32) <= 0
-            || y >= self.height
+        let (cx0, cy0, cx1, cy1) = self.effective_clip();
+        if x + (GLYPH_WIDTH as i32) <= cx0
+            || x >= cx1
+            || y + (GLYPH_HEIGHT_16 as i32) <= cy0
+            || y >= cy1
         {
             return;
         }
@@ -691,14 +762,14 @@ impl Compositor {
                 continue;
             }
             let py = y + (row as i32);
-            if py < 0 || py >= self.height {
+            if py < cy0 || py >= cy1 {
                 continue;
             }
             let row_base = (py as usize) * stride;
             for col in 0..GLYPH_WIDTH {
                 if ((bits >> (7 - col)) & 1) != 0 {
                     let px = x + (col as i32);
-                    if px >= 0 && px < self.width {
+                    if px >= cx0 && px < cx1 {
                         self.backbuffer[row_base + (px as usize)] = encoded;
                     }
                 }
@@ -713,6 +784,7 @@ impl Compositor {
             self.draw_glyph_8x16(x, y, ch, fg);
             return;
         }
+        let (cx0, cy0, cx1, cy1) = self.effective_clip();
         let glyph = glyph_16_for(ch);
         let encoded = fg.encode(self.info.pixel_format);
         let stride = self.width as usize;
@@ -723,7 +795,7 @@ impl Compositor {
             }
             for sy in 0..s {
                 let py = y + (row as i32) * s + sy;
-                if py < 0 || py >= self.height {
+                if py < cy0 || py >= cy1 {
                     continue;
                 }
                 let row_base = (py as usize) * stride;
@@ -732,7 +804,7 @@ impl Compositor {
                         let px0 = x + (col as i32) * s;
                         for sx in 0..s {
                             let px = px0 + sx;
-                            if px >= 0 && px < self.width {
+                            if px >= cx0 && px < cx1 {
                                 self.backbuffer[row_base + (px as usize)] = encoded;
                             }
                         }
@@ -754,6 +826,7 @@ impl Compositor {
         if g.width <= 0 || g.height <= 0 || g.alpha.is_empty() {
             return;
         }
+        let (cx0, cy0, cx1, cy1) = self.effective_clip();
         let fg_r = ((fg.0 >> 16) & 0xFF) as u32;
         let fg_g = ((fg.0 >> 8) & 0xFF) as u32;
         let fg_b = (fg.0 & 0xFF) as u32;
@@ -761,11 +834,11 @@ impl Compositor {
         let stride = self.width as usize;
         let gx0 = x + g.x_off;
         let gy0 = y + g.y_off;
-        let max_x = self.width.min(clip_right);
+        let max_x = cx1.min(clip_right);
 
         for ry in 0..g.height {
             let py = gy0 + ry;
-            if py < 0 || py >= self.height {
+            if py < cy0 || py >= cy1 {
                 continue;
             }
             let row_base = (py as usize) * stride;
@@ -776,7 +849,7 @@ impl Compositor {
                     continue;
                 }
                 let px = gx0 + rx;
-                if px < 0 || px >= max_x {
+                if px < cx0 || px >= max_x {
                     continue;
                 }
                 let dst_idx = row_base + (px as usize);
@@ -856,9 +929,51 @@ impl Compositor {
 
     /// Measures exact pixel width of a scaled UTF-8 string using the active font.
     #[inline]
+    #[allow(dead_code)]
     pub fn measure_text_scaled_px(text: &str, scale: i32) -> i32 {
         let s = scale.clamp(1, 4);
         font::measure_text_at_px(text, (16 * s).clamp(16, 48))
+    }
+
+    /// Measures exact pixel width of a UTF-8 string rendered at an explicit TrueType `px_height`.
+    #[inline]
+    pub fn measure_text_at_px(text: &str, px_height: i32) -> i32 {
+        font::measure_text_at_px(text, px_height.clamp(12, 64))
+    }
+
+    /// Draws a single-line UTF-8 string at an explicit pixel height (`px_height`, anti-aliased TrueType when active).
+    pub fn draw_text_at_px(
+        &mut self,
+        mut x: i32,
+        y: i32,
+        text: &str,
+        fg: RgbColor,
+        px_height: i32,
+        max_width: i32,
+    ) {
+        if max_width <= 0 {
+            return;
+        }
+        let ph = px_height.clamp(12, 64);
+        let limit_x = x + max_width;
+        if font::is_ttf_active() {
+            for ch in text.chars() {
+                let adv = font::with_ttf_glyph(ch, ph, |g| {
+                    if x < limit_x {
+                        self.blit_ttf_glyph(x, y, g, fg, limit_x);
+                    }
+                    g.advance
+                })
+                .unwrap_or(UI_CHAR_W * (ph / 16).max(1));
+                x += adv;
+                if x >= limit_x {
+                    break;
+                }
+            }
+            return;
+        }
+        let scale = (ph / 16).clamp(1, 4);
+        self.draw_text_scaled(x, y, text, fg, scale, max_width);
     }
 
     /// Draws a single-line UI text string clipped horizontally to `max_width` pixels.
@@ -1041,6 +1156,12 @@ impl Compositor {
             }
         }
         self.draw_cursor(new_x, new_y, new_shape);
+    }
+
+    /// Invalidates the VRAM shadow cache so the next [`Self::present_diff`] repaints every scanline
+    /// (used after returning from the Ring 0 Kernel Recovery Environment).
+    pub fn invalidate_shadow(&mut self) {
+        self.vram_shadow.fill(u32::MAX);
     }
 
     /// Scanline dirty-span presenter: compares `backbuffer` against `vram_shadow` in fast cached RAM

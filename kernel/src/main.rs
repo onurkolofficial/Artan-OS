@@ -31,6 +31,7 @@ mod fs;
 mod i18n;
 mod io;
 mod memory;
+mod recovery;
 mod security;
 mod serial;
 mod shell;
@@ -75,14 +76,24 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     // 2. Memory Subsystem: PMM + 4-level VMM + Coalescing Kernel Heap (`alloc`).
     let mem_report = memory::init(info);
 
+    // 2b. Phase 15B: Launch early graphical Boot Splash Animation immediately on GOP framebuffer!
+    let mut splash = ui::boot_splash::BootSplash::begin(info.framebuffer);
+    splash.set_stage(18, "Initializing hardware & storage...");
+
     // 3. Hardware Peripherals: PIT, PS/2 Keyboard/Mouse, PIC, PCI, AHCI, Net, Audio, CPU/ACPI, GPU, USB.
     drivers::init(info);
+    splash.set_stage(36, "Mounting Artan OS filesystem...");
 
     // 4. Unified Artan OS Root VFS (`/Boot`, `/Artan`, `/Data`, `/System`).
     let fs_report = fs::init();
+    splash.load_brand_assets();
     security::init();
     font::init();
     i18n::init();
+    splash.set_stage(
+        56,
+        &i18n::tr("boot.stage.sys", "Loading fonts & localization..."),
+    );
     drivers::rtc::load_config();
     drivers::keyboard::load_config();
     drivers::net::load_config();
@@ -103,10 +114,53 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         fs_report.selftest_passed
     );
 
-    // 5. Preemptive Scheduler, Ring 0 worker (`PID 1`), and boot Ring 3 ELF64 (`PID 2`).
-    task::init();
+    // 5. Phase 15A: Resolve Boot Mode (`/Data/System/boot_mode.cfg` or early `F8`/`F9` hotkeys).
+    let boot_mode = recovery::init_boot_mode();
+    splash.sync_boot_mode(boot_mode);
+    splash.set_stage(
+        74,
+        &i18n::tr("boot.stage.apps", "Indexing .artapp packages..."),
+    );
 
-    // 6. Launch the double-buffered Artan UI Graphical Desktop (`PID 0`).
+    // 6. Preemptive Scheduler, Ring 0 worker (`PID 1`), and `.artapp` package discovery.
+    task::init();
+    splash.set_stage(
+        86,
+        &i18n::tr("boot.stage.ready", "Preparing Artan UI Desktop..."),
+    );
+
+    // 7. Complete animated Boot Splash (listening live for F8 Safe Mode / F9 Recovery),
+    //    run offline System Update screen if queued, or jump straight to Ring 0 Recovery!
+    if boot_mode != recovery::BootMode::Recovery && !splash.recovery_requested() {
+        splash.animate_boot_completion(75);
+    }
+
+    if boot_mode == recovery::BootMode::Recovery || splash.recovery_requested() {
+        drop(splash);
+        let outcome = recovery::run_environment(info.framebuffer);
+        let mut welcome = ui::boot_splash::BootSplash::begin(info.framebuffer);
+        welcome.load_brand_assets();
+        welcome.sync_boot_mode(if outcome == recovery::RecoveryOutcome::SafeDesktop {
+            recovery::BootMode::Safe
+        } else {
+            recovery::BootMode::Normal
+        });
+        welcome.show_welcome_screen(135);
+        drop(welcome);
+    } else {
+        if splash.safe_mode_requested() {
+            recovery::set_safe_mode(true);
+        }
+        if let Some(upd) = ui::boot_splash::check_pending_update() {
+            splash.run_update_sequence(&upd, true);
+        }
+        if !security::require_login_on_boot() {
+            splash.show_welcome_screen(140);
+        }
+        drop(splash);
+    }
+
+    // 8. Launch the double-buffered Artan UI Graphical Desktop (`PID 0`).
     ui::run_desktop(info.framebuffer);
 }
 

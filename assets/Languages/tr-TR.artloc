@@ -1,0 +1,340 @@
+# Artan OS Sistem Yerelleştirme Kataloğu (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@english_name=Turkish
+@fallback=en-US
+
+[common]
+welcome=Artan OS'a Hoş Geldiniz!
+ok=Tamam
+cancel=İptal
+apply=Uygula
+save=Kaydet
+close=Kapat
+open=Aç
+finish=Bitir
+back=Geri
+next=İleri
+yes=Evet
+no=Hayır
+retry=Tekrar Dene
+refresh=Yenile
+reset=Sıfırla
+delete=Sil
+rename=Yeniden Adlandır
+copy=Kopyala
+paste=Yapıştır
+cut=Kes
+search=Ara
+clear=Temizle
+help=Yardım
+about=Hakkında
+on=Açık
+off=Kapalı
+enabled=Etkin
+disabled=Devre Dışı
+loading=Yükleniyor...
+ready=Hazır
+error=Hata
+warning=Uyarı
+info=Bilgi
+unknown=Bilinmiyor
+none=Yok
+all=Tümü
+new=Yeni
+edit=Düzenle
+view=Görünüm
+install=Kur
+uninstall=Kaldır
+launch=Başlat
+launch_now=Şimdi Başlat
+settings=Ayarlar
+properties=Özellikler
+up=Yukarı
+home=Ana Dizin
+exit=Çıkış
+
+[user]
+role.admin=Yönetici
+role.standard=Standart Kullanıcı
+
+[desktop]
+ctx.open_selected=Seçileni Aç
+ctx.new_terminal=Terminali Aç
+ctx.file_manager=Dosya Yöneticisi
+ctx.settings=Görünüm ve Ayarlar
+ctx.toggle_theme=Aydınlık / Koyu Tema Değiştir
+ctx.toggle_floating=Yüzen Panelleri Aç / Kapat
+ctx.reset_shortcuts=Masaüstü Kısayollarını Sıfırla
+ctx.about=Artan OS Hakkında
+ctx.lock=Oturumu Kilitle
+ctx.switch_user=Kullanıcı Değiştir
+ctx.sign_out=Oturumu Kapat
+about.title=Artan OS Hakkında
+about.body=Artan OS 1.0 (64-bit Yalın Donanım Rust)\nArtan UI Buzlu Cam Masaüstü\nRing 3 İzole .artapp Uygulama Mimarisi
+crash.title=Uygulama Beklenmedik Şekilde Durdu
+crash.body={app} (PID {pid}) bir hatayla karşılaştı:\n{reason}\n\nArtan OS hatayı güvenli biçimde yalıttı.
+crash.restart=Yeniden Başlat
+
+[startmenu]
+search_placeholder=Uygulama, ayar veya komut ara...
+switch_user_tooltip=Kullanıcı Değiştir
+sign_out_tooltip=Oturumu Kapat
+lock_tooltip=Oturumu Kilitle
+reboot_tooltip=Sistemi Yeniden Başlat
+power_tooltip=Bilgisayarı Kapat
+mode.fullscreen=Tam Ekran
+mode.panel=Panel Modu
+view.list=Liste
+view.grid=Izgara
+sort.alphabet=A-Z Alfabetik
+sort.flat=Düz Liste
+size.small=Küçük
+size.medium=Orta
+size.large=Büyük
+no_results=Eşleşen uygulama bulunamadı
+cat.system=Sistem
+cat.utilities=Araçlar
+cat.apps=Uygulamalar
+cat.developer=Geliştirici
+cat.hardware=Donanım
+cat.settings=Ayarlar
+
+[quicksettings]
+wifi=Wi-Fi
+bluetooth=Bluetooth
+night_light=Gece Işığı
+dark_theme=Koyu Tema
+power_saver=Güç Tasarrufu
+floating_bar=Yüzen Panel
+dark=Koyu
+light=Aydınlık
+balanced=Dengeli
+docked=Sabit
+devices=Donanım
+settings=Ayarlar
+lock=Kilitle
+
+[calendar]
+today=Bugün
+day.mon=Pt
+day.tue=Sa
+day.wed=Ça
+day.thu=Pe
+day.fri=Cu
+day.sat=Ct
+day.sun=Pz
+weekday.1=Pazartesi
+weekday.2=Salı
+weekday.3=Çarşamba
+weekday.4=Perşembe
+weekday.5=Cuma
+weekday.6=Cumartesi
+weekday.7=Pazar
+month.1=Ocak
+month.2=Şubat
+month.3=Mart
+month.4=Nisan
+month.5=Mayıs
+month.6=Haziran
+month.7=Temmuz
+month.8=Ağustos
+month.9=Eylül
+month.10=Ekim
+month.11=Kasım
+month.12=Aralık
+
+[dialog]
+path=Konum: {path}
+up=< Yukarı
+enter_value=Değer girin...
+file_name=Dosya adı...
+
+[lock]
+session_title=Artan OS Oturumu
+badge.locked=Kilitli
+badge.sign_in=Oturum Aç
+user_account=Kullanıcı Hesabı:
+password=Parola:
+password_hint=Parolanızı girin...
+no_password_hint=Parola gerekmiyor — Enter'a basın
+sign_in=Oturum Aç
+unlock_btn=Kilidi Aç
+unlock_resume=Oturuma devam etmek için kilidi açın
+switch_warning=Kullanıcı değiştir (etkin oturum kapanır)
+notice.signed_out=Oturum güvenli biçimde kapatıldı
+notice.switch_user=Geçiş yapılacak hesabı seçin
+privacy_note=Oturum kilitli — açık uygulamalar gizlendi
+signin_note=Oturum başlatmak için bir hesap seçin
+accounts_header=Hesaplar
+power.reboot=Yeniden Başlat
+power.shutdown=Kapat
+error.bad_password=Hatalı parola. Tekrar deneyin.
+default_hint=Varsayılan: artan / artan  |  guest / (boş)
+
+[settings]
+title=Görünüm ve Ayarlar
+tab.appearance=Görünüm
+tab.effects=Efektler FX
+tab.system=Sistem
+status.synced=Ayarlar Artan OS ile eşitlendi
+status.updated=Güncellendi
+theme.section=Sistem Renk Teması:
+theme.dark=Artan Koyu
+theme.light=Artan Aydınlık
+panel.section=Panel Düzeni:
+panel.top=Sadece Üst
+panel.bottom=Sadece Alt
+panel.both=Üst + Alt
+panel.floating=Yüzen Kenar Boşluklu Paneller
+panel.compact_dock=Sadece Simgeli Dockbar
+dock.width=Dockbar Genişliği:
+dock.full=Tam Genişlik
+dock.content=İçerik Genişliği
+dock.position=Dockbar Konumu:
+dock.alignment=Dockbar Simge Hizalaması:
+align.left=Sol
+align.center=Orta
+align.right=Sağ
+fx.section=Artan UI Buzlu Cam Efekt Motoru:
+fx.blur=Arka Plan Bulanıklık : {val} px
+fx.alpha=Pencere Cam Saydamlık : {val} / 255
+fx.reset=Varsayılanlara Sıfırla
+system.language=Sistem Dili: {lang}
+system.keyboard=Klavye Düzeni: {kbd}
+system.kbd_trq=Türkçe Q
+system.kbd_trf=Türkçe F
+system.kbd_us=US QWERTY
+system.font=Etkin Yazı Tipi: {font}
+system.font_next=Sonraki Yazı Tipi
+system.user=Etkin Kullanıcı: {user} ({role})
+system.boot_login=Önyüklemede Oturum Açma Ekranı Göster
+system.lock=Kilitle
+system.switch_user=Kullanıcı Değiştir
+system.sign_out=Oturumu Kapat
+system.recovery=Çekirdek Kurtarma Araçları
+
+[installer]
+title=Artan Uygulama Kurucu
+setup_title=Kurulum - {name}
+header={name} Kurulumu (v{version})
+publisher=Yayıncı     : {author}   |   Kategori: {category}
+destination=Hedef Konum : {path}
+permissions=İzinler     : {perms}
+package=Paket       : {path} ({kib} KiB, CRC32 Doğrulandı)
+shortcut_toggle=Masaüstü Kısayolu Oluştur ve Başlat Menüsüne Ekle
+status.ready=Doğrulanmış paket kuruluma hazır
+status.no_path=Kurulum paketi yolu belirtilmedi.
+status.read_err='{path}' okunamadı
+status.crc_err=Bütünlük doğrulaması başarısız: {err}
+status.installed={path} konumuna kuruldu
+status.failed=Kurulum başarısız (depolamayı kontrol edin)
+
+[monitor]
+title=Sistem İzleyici
+tab.overview=Genel Bakış
+tab.processes=İşlemler
+cpu_ram=İşlemci ve Bellek Telemetrisi
+ram_usage=Fiziksel RAM : {used} / {total} MiB (%{pct})
+heap_usage=Çekirdek Heap: {used} / {total} KiB ({allocs} tahsis)
+runtime=Çalışma: {uptime}sn  |  Görev: {tasks}  |  Çekirdek: {cores}
+syscalls=Sistem Çağrısı: {syscalls}  |  Geçiş: {switches}  |  Çökme: {crashes}
+kill_btn=Seçiliyi Sonlandır
+refresh_btn=Yenile
+
+[devices]
+title=Donanım Yöneticisi
+tab.cpu=İşlemci ve Güç
+tab.net=Ağ ve Ses
+tab.display=Ekran ve GPU
+tab.storage=Depolama ve PCI
+
+[filemanager]
+title=Dosya Yöneticisi
+up_btn=Yukarı
+home_btn=Ana Dizin
+apps_btn=Uygulamalar
+refresh_btn=Yenile
+new_folder=Yeni Klasör
+empty_dir=Bu klasör boş.
+
+[terminal]
+title=Artan Terminal
+welcome=Artan OS Yerel Terminali — Komutlar için 'help' yazın.
+
+[uikit]
+title=Artan UI Bileşenleri
+subtitle=Etkileşimli Artan UI 1.0 Bileşen Vitrini
+
+[shortcut]
+terminal=Terminal
+files=Dosyalar
+monitor=İzleyici
+settings=Ayarlar
+uikit=Artan UI
+notes=Notlar
+devices=Donanım
+
+[app]
+notes.title=Artan Notlar
+notes.desc=Kalıcı zaman damgalı Ring 3 not alma aracı
+devices.desc=İşlemci, güç, ağ, ses, ekran, GPU ve PCI donanımları
+filemanager.desc=Çift bölmeli disk tarayıcı ve .artapp başlatıcı
+installer.desc=.artapp yazılım paketleri için grafik kurulum sihirbazı
+monitor.desc=Canlı RAM, heap, işlemci ve Ring 3 görev yöneticisi
+settings.desc=Tema, paneller, cam efektleri, yazı tipi ve dil ayarları
+terminal.desc=Etkileşimli Ring 3 komut satırı ve uygulama başlatıcı
+uikit.desc=Etkileşimli Artan 1.0 Ring 3 UI bileşen stüdyosu
+
+[recovery]
+safe_badge=GÜVENLİ KİP
+banner.title=ARTAN OS - ÇEKİRDEK KURTARMA
+banner.subtitle=Ring 0 Masaüstü Öncesi Kurtarma, Disk Onarımı ve Güvenli Önyükleme Ortamı
+menu.header=Kurtarma ve Onarım Araçları
+health.header=Sistem Sağlık Telemetrisi
+log.header=Tanı ve Onarım Çıktısı
+shell.header=Artan OS Kurtarma Kabuğu (Ring 0) - 'help', 'fsck repair', 'verify', 'continue' veya [Esc]
+footer.menu=Tuşlar: [Yukarı/Aşağı] Seç  |  [Enter] Çalıştır  |  [1-9] Hızlı İşlem  |  [0] Kapat
+footer.shell=Tuşlar: [Enter] Komutu Çalıştır  |  [Yukarı/Aşağı] Geçmiş  |  [Esc] Kurtarma Menüsü
+menu.1.title=[1] Normal Önyüklemeye Devam Et
+menu.1.desc=Kurtarmadan çık ve Artan UI Masaüstünü normal aç.
+menu.2.title=[2] Güvenli Kipte Başlat (Safe Mode)
+menu.2.desc=Otomatik başlatmayı atla, hafif ve güvenli kip aç.
+menu.3.title=[3] Dosya Sistemi Doğrula ve Onar (fsck)
+menu.3.desc=FAT16/32 aynaları, küme zinciri ve VFS onarımı.
+menu.4.title=[4] .artapp ve .artloc Bütünlüğünü Doğrula
+menu.4.desc=Kurulu tüm .artapp (CRC32) ve .artloc dosyaları.
+menu.5.title=[5] Arayüz Ayarlarını ve Başlangıcı Sıfırla
+menu.5.desc=Tema/efekt/başlangıcı sıfırlar; /Artan/Users kalır.
+menu.6.title=[6] Kayıtlı Çökme Günlüklerini İncele
+menu.6.desc=/Data/Logs/crashes altındaki kayıtları listele.
+menu.7.title=[7] Varsayılan Yönetici Hesabını Geri Yükle
+menu.7.desc='artan' (Yönetici / artan) ve 'guest' hesapları.
+menu.8.title=[8] Çekirdek Kurtarma Kabuğunu Aç (CLI)
+menu.8.desc=İleri düzey onarım için etkileşimli Ring 0 kabuğu.
+menu.9.title=[9] Sistemi Yeniden Başlat  |  [0] Kapat
+menu.9.desc=Diski eşitle ve donanımı yeniden başlat / kapat.
+
+[boot]
+starting=Artan OS Başlatılıyor...
+stage.hw=Donanım ve depolama başlatılıyor...
+stage.fs=Artan OS dosya sistemi bağlanıyor...
+stage.sys=Yazı tipleri ve dil katalogları yükleniyor...
+stage.apps=.artapp uygulama paketleri taranıyor...
+stage.ready=Artan UI Masaüstü hazırlanıyor...
+safe_banner=GÜVENLİ KİP — Hafif grafik, otomatik başlatma kapalı
+recovery_banner=Çekirdek Kurtarma Ortamına geçiliyor...
+hotkey_hint=[F8] Güvenli Kip   |   [F9] Kurtarma Ortamı
+update.banner=ARTAN OS SİSTEM GÜNCELLEMESİ
+update.title=Sistem Güncellemesi Kuruluyor {version}
+update.stage.verify=Güncelleme paketi bütünlüğü doğrulanıyor...
+update.stage.apply=Çekirdek sistem bileşenleri güncelleniyor...
+update.stage.finish=Sistem yapılandırması tamamlanıyor...
+update.warning=Güncelleme tamamlanana kadar bilgisayarınızı kapatmayın.
+
+[welcome]
+greeting=Hoş Geldiniz, {user}
+subtitle.normal=Artan OS çalışma alanınız hazırlanıyor...
+subtitle.safe=Güvenli Kip etkin — Otomatik başlatma ve ağır efektler kapalı
+hint=Hemen geçmek için Boşluk veya Enter tuşuna basın

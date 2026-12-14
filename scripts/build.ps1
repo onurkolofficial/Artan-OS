@@ -159,7 +159,7 @@ if (-not $BootOnly) {
     Copy-Item -Force $BootEfiSrc   (Join-Path $EspRoot "EFI\BOOT\BOOTX64.EFI")
     Copy-Item -Force $KernelElfSrc (Join-Path $EspRoot "Boot\kernel.elf")
 
-    # Stage Ring 3 native `.artapp` application & CLI packages (CRC32-verified with manifest + embedded PNG icons).
+    # Stage Ring 3 native `.artapp` application & CLI packages (CRC32-verified with manifest, PNG icon, and optional `.artloc` locales).
     $UserBinDir = Join-Path $UserTargetDir "x86_64-unknown-none\$ProfileDir"
     foreach ($app in $StandaloneApps) {
         $elfPath = Join-Path $UserBinDir $app.Bin
@@ -167,13 +167,17 @@ if (-not $BootOnly) {
             $appDir = Join-Path $RootDir $app.Dir
             $iconPath = Join-Path $appDir "assets\icon.png"
             if (-not (Test-Path $iconPath)) { $iconPath = "" }
+            $localesDir = Join-Path $appDir "locales"
+            if (-not (Test-Path $localesDir)) { $localesDir = "" }
             $outBytes = $PackerType::Pack(
                 (Join-Path $appDir "app.manifest"),
                 $elfPath,
                 $iconPath,
+                $localesDir,
                 (Join-Path $EspRoot $app.Dest)
             )
-            Write-Host "[Artan OS] Packed /$($app.Dest.Replace('\','/')) ($outBytes B)" -ForegroundColor Green
+            $locTag = if ($localesDir -ne "") { " [+locales]" } else { "" }
+            Write-Host "[Artan OS] Packed /$($app.Dest.Replace('\','/')) ($outBytes B)$locTag" -ForegroundColor Green
         }
     }
 
@@ -293,14 +297,15 @@ if (-not $BootOnly) {
         (Join-Path $EspRoot "System\Fonts\artan-bold.afnt"),
         "name=Artan Bold`nprofile=bold`ncell=8x16`nutf8_turkish=true`n"
     )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Languages\tr-TR.txt"),
-        "code=tr-TR`nname=Türkçe`nwelcome=Artan OS'a Hoş Geldiniz!`nsettings=Görünüm ve Ayarlar`nterminal=Artan Terminal`nfiles=Dosya Yöneticisi`nmonitor=Sistem İzleyici`ndevices=Donanım Yöneticisi`nlock=Oturumu Kilitle`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Languages\en-US.txt"),
-        "code=en-US`nname=English`nwelcome=Welcome to Artan OS!`nsettings=Appearance & Settings`nterminal=Artan Terminal`nfiles=File Manager`nmonitor=System Monitor`ndevices=Device Manager`nlock=Lock Session`n"
-    )
+    # Stage system `.artloc` language catalogs (`assets/Languages/*.artloc` -> `/System/Languages/*.artloc`).
+    $AssetsLangDir = Join-Path $RootDir "assets\Languages"
+    if (Test-Path $AssetsLangDir) {
+        $langFiles = Get-ChildItem -Path $AssetsLangDir -File -Filter "*.artloc"
+        foreach ($lf in $langFiles) {
+            Copy-Item -Force $lf.FullName (Join-Path $EspRoot "System\Languages\$($lf.Name)")
+        }
+        Write-Host "[Artan OS] Staged $($langFiles.Count) system .artloc language packs into /System/Languages" -ForegroundColor Cyan
+    }
 
     [FatDiskBuilder]::BuildFromDirectory($EspRoot, $DiskImgPath)
     Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green

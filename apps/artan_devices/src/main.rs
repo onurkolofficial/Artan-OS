@@ -9,6 +9,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libartan::locale::LocaleCatalog;
 use libartan::{exec_shell, query_hw};
 use libartan_ui::{
     draw_button, draw_card, draw_divider, draw_tab_bar, interact_tab_bar, AppHandler, ArtanApp,
@@ -23,10 +24,9 @@ const ID_ACT_1: WidgetId = 20;
 const ID_ACT_2: WidgetId = 21;
 const ID_ACT_3: WidgetId = 22;
 
-const TABS: [&str; 4] = ["CPU & Power", "Net & Audio", "Display & GPU", "Storage & PCI"];
-
 struct DevicesWindow {
     ui: UiState,
+    loc: LocaleCatalog,
     tab: usize,
     lines: Vec<String>,
     status: String,
@@ -38,6 +38,7 @@ impl DevicesWindow {
     fn new() -> Self {
         let mut s = Self {
             ui: UiState::new(),
+            loc: LocaleCatalog::for_current_app("artan.devices"),
             tab: 0,
             lines: Vec::new(),
             status: String::from("Hardware inventory synchronized"),
@@ -46,6 +47,15 @@ impl DevicesWindow {
         };
         s.reload();
         s
+    }
+
+    fn tab_labels(&self) -> [String; 4] {
+        [
+            self.loc.tr("devices.tab.cpu", "CPU & Power"),
+            self.loc.tr("devices.tab.net", "Net & Audio"),
+            self.loc.tr("devices.tab.display", "Display & GPU"),
+            self.loc.tr("devices.tab.storage", "Storage & PCI"),
+        ]
     }
 
     fn reload(&mut self) {
@@ -81,8 +91,10 @@ impl DevicesWindow {
         self.ui.begin(ev);
         let mut acted = false;
 
+        let tabs = self.tab_labels();
+        let tab_refs = [tabs[0].as_str(), tabs[1].as_str(), tabs[2].as_str(), tabs[3].as_str()];
         let tab_r = Rect::new(10, 8, (self.width - 20).max(200), 28);
-        if let Some(t) = interact_tab_bar(ID_TABS, tab_r, &TABS, &mut self.ui, ev) {
+        if let Some(t) = interact_tab_bar(ID_TABS, tab_r, &tab_refs, &mut self.ui, ev) {
             self.tab = t;
             self.reload();
             acted = true;
@@ -105,6 +117,15 @@ impl DevicesWindow {
 }
 
 impl AppHandler for DevicesWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        win.setTitle(&self.loc.tr("devices.title", "Device Manager"));
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        win.setTitle(&self.loc.tr("devices.title", "Device Manager"));
+    }
+
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
         self.width = width;
         self.height = height;
@@ -127,8 +148,10 @@ impl AppHandler for DevicesWindow {
         let w = canvas.width();
         let h = canvas.height();
 
+        let tabs = self.tab_labels();
+        let tab_refs = [tabs[0].as_str(), tabs[1].as_str(), tabs[2].as_str(), tabs[3].as_str()];
         let tab_r = Rect::new(10, 8, (w - 20).max(200), 28);
-        draw_tab_bar(canvas, theme, &self.ui, ID_TABS, tab_r, &TABS, self.tab);
+        draw_tab_bar(canvas, theme, &self.ui, ID_TABS, tab_r, &tab_refs, self.tab);
 
         let body = Rect::new(10, 44, (w - 20).max(200), (h - 118).max(100));
         draw_card(canvas, theme, body, 10);

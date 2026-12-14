@@ -1,5 +1,6 @@
 //! # Calculator Header & Display View (`views/display_view.rs`)
 
+use libartan::locale::LocaleCatalog;
 use libartan_ui::{
     draw_button, draw_card, ButtonVariant, Canvas, PointerEvent, Rect, Theme, UiState, WidgetId,
 };
@@ -24,15 +25,17 @@ pub fn render(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
     ui: &UiState,
+    loc: &LocaleCatalog,
     header: Rect,
     display: Rect,
     ctrl: &CalcController,
 ) {
-    // Mode badge + History toggle button
+    // Mode badge + History toggle button (localized via embedded app `.artloc` bundle!)
+    let mode_lbl = loc.tr("calc.mode.standard", "Standard");
     canvas.draw_text(
         header.x + 2,
         header.y + 5,
-        "Standard",
+        &mode_lbl,
         theme.text_primary,
         header.w - 140,
     );
@@ -48,13 +51,14 @@ pub fn render(
     } else {
         ButtonVariant::Subtle
     };
+    let hist_lbl = loc.tr("calc.history", "History");
     draw_button(
         canvas,
         theme,
         ui,
         ID_BTN_HISTORY,
         history_btn_rect(header),
-        "History",
+        &hist_lbl,
         hist_var,
         1,
     );

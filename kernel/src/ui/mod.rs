@@ -9,6 +9,7 @@
 
 pub mod animation;
 pub mod apps;
+pub mod boot_splash;
 pub mod calendar_popup;
 pub mod compositor;
 pub mod context_menu;
@@ -33,7 +34,7 @@ pub mod window;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use artan_shared::FramebufferInfo;
 
@@ -46,6 +47,9 @@ use crate::ui::compositor::Compositor;
 use crate::ui::desktop::ArtanDesktop;
 use crate::ui::lifecycle::BuiltinAppKind;
 use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
+use crate::ui::start_menu::{
+    LauncherDisplayMode, LauncherIconSize, LauncherSortMode, LauncherViewMode,
+};
 use crate::ui::surface::FocusTarget;
 use crate::ui::theme::ThemeMode;
 use crate::ui::window::WindowDiagnostic;
@@ -74,6 +78,18 @@ static PENDING_THEME_MODE: IrqSpinLock<Option<ThemeMode>> = IrqSpinLock::new(Non
 /// Pending Start Menu toggle requested from shell (`start`).
 static PENDING_START_TOGGLE: AtomicBool = AtomicBool::new(false);
 
+/// Pending Start Menu explicit open/close & layout switches requested from shell (`start ...`).
+#[derive(Clone, Copy)]
+pub struct PendingLauncherUpdate {
+    pub open: Option<bool>,
+    pub display: Option<LauncherDisplayMode>,
+    pub view: Option<LauncherViewMode>,
+    pub sort: Option<LauncherSortMode>,
+    pub icon_size: Option<LauncherIconSize>,
+}
+
+static PENDING_LAUNCHER_UPDATE: IrqSpinLock<Option<PendingLauncherUpdate>> = IrqSpinLock::new(None);
+
 /// Pending Calendar popup toggle requested from shell (`calendar` / `takvim`).
 static PENDING_CALENDAR_TOGGLE: AtomicBool = AtomicBool::new(false);
 
@@ -92,6 +108,27 @@ static PENDING_DIALOG: IrqSpinLock<Option<dialog::DialogRequest>> = IrqSpinLock:
 /// Pending Phase 10 Lock Screen request from shell (`lock`).
 static PENDING_LOCK_SESSION: AtomicBool = AtomicBool::new(false);
 
+/// Pending Switch User request from shell / Settings (`switchuser`).
+static PENDING_SWITCH_USER: AtomicBool = AtomicBool::new(false);
+
+/// Pending full Sign Out request from shell / Settings (`logout`).
+static PENDING_SIGN_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Pending session reload after CLI `su <user>` switch.
+static PENDING_SESSION_RELOAD: AtomicBool = AtomicBool::new(false);
+
+/// Pending frosted Welcome Greeting transition after authenticating a new user session.
+static PENDING_SESSION_WELCOME: AtomicBool = AtomicBool::new(false);
+
+/// Flag requesting an immediate desktop redraw (e.g., live `.artloc` language change).
+static PENDING_REDRAW: AtomicBool = AtomicBool::new(false);
+
+/// Flag requesting live transition into the Ring 0 Kernel Recovery Environment (`recovery`).
+static PENDING_RECOVERY_ENTER: AtomicBool = AtomicBool::new(false);
+
+/// Pending live Boot Splash / System Update / Welcome preview mode (`1=boot`, `2=update`, `3=welcome`).
+static PENDING_BOOTSCREEN_PREVIEW: AtomicU8 = AtomicU8::new(0);
+
 /// Pending `.artapp` desktop shortcuts created by the Artan App Installer (`SYS_INSTALL_APP`).
 static PENDING_SHORTCUTS: IrqSpinLock<Vec<(String, String, icons::AppIcon, String)>> =
     IrqSpinLock::new(Vec::new());
@@ -101,6 +138,21 @@ static WINDOW_SNAPSHOT: IrqSpinLock<Vec<String>> = IrqSpinLock::new(Vec::new());
 
 /// Latest active focus target summary (`"Desktop"` or `"Window#N"`).
 static FOCUS_SUMMARY: IrqSpinLock<String> = IrqSpinLock::new(String::new());
+
+/// Schedules an immediate full desktop redraw (used on live language/system state updates).
+pub fn request_redraw() {
+    PENDING_REDRAW.store(true, Ordering::Release);
+}
+
+/// Schedules a live handoff into the Ring 0 Kernel Recovery Environment (`Phase 15A`).
+pub fn request_enter_recovery() {
+    PENDING_RECOVERY_ENTER.store(true, Ordering::Release);
+}
+
+/// Schedules a live preview of the Boot Animation (`1`), System Update screen (`2`), or Welcome screen (`3`).
+pub fn request_bootscreen_preview(mode: u8) {
+    PENDING_BOOTSCREEN_PREVIEW.store(mode, Ordering::Release);
+}
 
 /// Schedules a live & persistent desktop wallpaper update (`None` = procedural Artan UI, `Some(path)` = VFS image).
 pub fn request_wallpaper_change(path: Option<&str>) {
@@ -146,6 +198,33 @@ pub fn request_toggle_start_menu() {
     PENDING_START_TOGGLE.store(true, Ordering::Relaxed);
 }
 
+/// Schedules explicit Start Menu open/close and/or layout mode changes (`start ...`).
+pub fn request_launcher_update(upd: PendingLauncherUpdate) {
+    let mut slot = PENDING_LAUNCHER_UPDATE.lock();
+    match slot.as_mut() {
+        Some(existing) => {
+            if upd.open.is_some() {
+                existing.open = upd.open;
+            }
+            if upd.display.is_some() {
+                existing.display = upd.display;
+            }
+            if upd.view.is_some() {
+                existing.view = upd.view;
+            }
+            if upd.sort.is_some() {
+                existing.sort = upd.sort;
+            }
+            if upd.icon_size.is_some() {
+                existing.icon_size = upd.icon_size;
+            }
+        }
+        None => {
+            *slot = Some(upd);
+        }
+    }
+}
+
 /// Schedules toggling the Artan 1.0 frosted Calendar popup.
 pub fn request_toggle_calendar() {
     PENDING_CALENDAR_TOGGLE.store(true, Ordering::Relaxed);
@@ -176,9 +255,29 @@ pub fn request_add_artapp_shortcut(id: String, label: String, icon: icons::AppIc
     PENDING_SHORTCUTS.lock().push((id, label, icon, path));
 }
 
-/// Schedules locking the desktop session (Phase 10).
+/// Schedules locking the desktop session behind the wallpaper-only Lock Screen.
 pub fn request_lock_session() {
-    PENDING_LOCK_SESSION.store(true, Ordering::Relaxed);
+    PENDING_LOCK_SESSION.store(true, Ordering::Release);
+}
+
+/// Schedules opening the Switch User prompt on the full-screen Lock Screen.
+pub fn request_switch_user() {
+    PENDING_SWITCH_USER.store(true, Ordering::Release);
+}
+
+/// Schedules signing out the current user session (closes all apps -> full-screen Sign-In screen).
+pub fn request_sign_out() {
+    PENDING_SIGN_OUT.store(true, Ordering::Release);
+}
+
+/// Schedules reloading per-user desktop configuration after a CLI `su` account switch.
+pub fn request_session_reload() {
+    PENDING_SESSION_RELOAD.store(true, Ordering::Release);
+}
+
+/// Schedules displaying the Artan OS frosted Welcome Greeting Screen for a newly signed-in session.
+pub fn request_session_welcome() {
+    PENDING_SESSION_WELCOME.store(true, Ordering::Release);
 }
 
 /// Returns a formatted snapshot of all currently open windows for the `wm` / `windows` shell command.
@@ -265,6 +364,35 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
+    if let Some(upd) = PENDING_LAUNCHER_UPDATE.lock().take() {
+        let mut cfg = desktop.launcher_config();
+        let mut changed = false;
+        if let Some(d) = upd.display {
+            cfg.display = d;
+            changed = true;
+        }
+        if let Some(v) = upd.view {
+            cfg.view = v;
+            changed = true;
+        }
+        if let Some(s) = upd.sort {
+            cfg.sort = s;
+            changed = true;
+        }
+        if let Some(sz) = upd.icon_size {
+            cfg.icon_size = sz;
+            changed = true;
+        }
+        if changed {
+            desktop.set_launcher_config(cfg);
+            dirty = true;
+        }
+        if let Some(open) = upd.open {
+            desktop.set_start_menu_open(open);
+            dirty = true;
+        }
+    }
+
     if PENDING_CALENDAR_TOGGLE.swap(false, Ordering::Relaxed) {
         desktop.toggle_calendar_popup();
         dirty = true;
@@ -297,8 +425,27 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
-    if PENDING_LOCK_SESSION.swap(false, Ordering::Relaxed) {
+    if PENDING_LOCK_SESSION.swap(false, Ordering::AcqRel) {
         desktop.lock_session();
+        dirty = true;
+    }
+
+    if PENDING_SWITCH_USER.swap(false, Ordering::AcqRel) {
+        desktop.switch_user_session();
+        dirty = true;
+    }
+
+    if PENDING_SIGN_OUT.swap(false, Ordering::AcqRel) {
+        desktop.sign_out_session();
+        dirty = true;
+    }
+
+    if PENDING_SESSION_RELOAD.swap(false, Ordering::AcqRel) {
+        desktop.reload_session_for_active_user(false);
+        dirty = true;
+    }
+
+    if PENDING_REDRAW.swap(false, Ordering::AcqRel) {
         dirty = true;
     }
 
@@ -355,6 +502,44 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
 
     loop {
         task::reap_zombies();
+
+        // Phase 15A: Live handoff to Ring 0 Kernel Recovery Environment when requested (`recovery` / Settings).
+        if PENDING_RECOVERY_ENTER.swap(false, Ordering::AcqRel) {
+            let outcome = crate::recovery::run_environment(fb_info);
+            if outcome == crate::recovery::RecoveryOutcome::SafeDesktop {
+                desktop.apply_safe_mode_live();
+            }
+            let _ = desktop.sync_compositor(&mut comp);
+            comp.invalidate_shadow();
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            desktop.render_scene(&mut comp, timer::ticks());
+            comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+            comp.present_diff();
+            prev_cx = cur.x;
+            prev_cy = cur.y;
+            prev_shape = cur_shape;
+            last_scene_tick = timer::ticks();
+            continue;
+        }
+
+        // Phase 15B: Live preview of Boot Splash, System Update screen, or Welcome screen (`bootscreen`).
+        let preview_mode = PENDING_BOOTSCREEN_PREVIEW.swap(0, Ordering::AcqRel);
+        if preview_mode != 0 {
+            boot_splash::run_live_preview(fb_info, preview_mode);
+            comp.invalidate_shadow();
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            desktop.render_scene(&mut comp, timer::ticks());
+            comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+            comp.present_diff();
+            prev_cx = cur.x;
+            prev_cy = cur.y;
+            prev_shape = cur_shape;
+            last_scene_tick = timer::ticks();
+            continue;
+        }
+
         let mut scene_dirty = false;
         let mut cursor_moved = false;
         let now_ticks = timer::ticks();
@@ -436,6 +621,23 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             last_periodic_tick = now_ticks;
             let _ = desktop.handle_tick(now_ticks);
             scene_dirty = true;
+        }
+
+        // Flicker-free Welcome Greeting transition immediately after authenticating a new user session.
+        if PENDING_SESSION_WELCOME.swap(false, Ordering::AcqRel) {
+            boot_splash::show_session_welcome(fb_info);
+            let _ = desktop.sync_compositor(&mut comp);
+            comp.invalidate_shadow();
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            desktop.render_scene(&mut comp, timer::ticks());
+            comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+            comp.present_diff();
+            prev_cx = cur.x;
+            prev_cy = cur.y;
+            prev_shape = cur_shape;
+            last_scene_tick = timer::ticks();
+            continue;
         }
 
         if scene_dirty {

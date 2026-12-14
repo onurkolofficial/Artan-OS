@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libartan::locale::LocaleCatalog;
 use libartan::{exec_shell, poll_console, sys_config};
 use libartan_ui::{
     AppHandler, ArtanApp, ArtanWindow, Canvas, Color, Rect, Theme, WindowConfig,
@@ -30,6 +31,7 @@ struct TermLine {
 }
 
 struct TerminalWindow {
+    loc: LocaleCatalog,
     lines: Vec<TermLine>,
     input: String,
     history: Vec<String>,
@@ -43,7 +45,13 @@ struct TerminalWindow {
 
 impl TerminalWindow {
     fn new() -> Self {
+        let loc = LocaleCatalog::for_current_app("artan.terminal");
+        let welcome_msg = loc.tr(
+            "terminal.welcome",
+            "Artan OS Native Terminal — Type 'help' for commands.",
+        );
         let mut s = Self {
+            loc,
             lines: Vec::new(),
             input: String::new(),
             history: Vec::new(),
@@ -61,10 +69,7 @@ impl TerminalWindow {
             ),
             1,
         );
-        s.push_line(
-            String::from("Commands: help, ls, artapp list, calculator, crashes, crashtest pf"),
-            0,
-        );
+        s.push_line(welcome_msg, 0);
         s.sync_cwd();
         s
     }
@@ -143,6 +148,15 @@ impl TerminalWindow {
 }
 
 impl AppHandler for TerminalWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        win.setTitle(&self.loc.tr("terminal.title", "Artan Terminal"));
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        win.setTitle(&self.loc.tr("terminal.title", "Artan Terminal"));
+    }
+
     fn onResize(&mut self, _win: &mut ArtanWindow, _width: i32, height: i32) {
         self.height = height;
     }

@@ -207,7 +207,6 @@ impl ContextMenu {
                 ContextMenuItem::Action { icon, label, .. } => {
                     let is_hov = self.hovered == Some(i);
                     if is_hov {
-                        // Artan 1.0 translucent cyan glass hover pill + glowing cyan outline (`10-desktop-contextm.png`)
                         comp.fill_rounded_rect_alpha(
                             ir.x + 2,
                             ir.y + 1,
@@ -215,16 +214,7 @@ impl ContextMenu {
                             ir.h - 2,
                             8,
                             theme.accent,
-                            if theme.is_light() { 48 } else { 54 },
-                        );
-                        comp.stroke_rounded_rect_alpha(
-                            ir.x + 2,
-                            ir.y + 1,
-                            ir.w - 4,
-                            ir.h - 2,
-                            8,
-                            theme.accent,
-                            220,
+                            if theme.is_light() { 46 } else { 52 },
                         );
                     }
                     icons::draw_icon(comp, theme, *icon, ir.x + 10, ir.y + 7, 16, 255);

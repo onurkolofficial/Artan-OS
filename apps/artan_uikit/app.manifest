@@ -1,9 +1,11 @@
 id=artan.uikit
 name=Artan UI Showcase
+name_key=uikit.title
 version=1.0.0
 category=Developer
 author=Artan OS Team
 description=Interactive Artan 1.0 Ring 3 UI component studio
+description_key=app.uikit.desc
 entry=uikit
 min_os_version=1.0
 icon=assets/icon.png

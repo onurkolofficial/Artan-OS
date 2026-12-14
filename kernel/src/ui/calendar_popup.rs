@@ -5,6 +5,7 @@
 //! highlighted `#38BDF8` today badge, and `Bugün` reset button.
 
 use alloc::format;
+use alloc::string::String;
 
 use crate::drivers::rtc;
 use crate::framebuffer::RgbColor;
@@ -248,25 +249,19 @@ impl CalendarPopup {
             pb.y,
             pb.w,
             pb.h,
-            7,
+            8,
             if pb_hov { theme.accent } else { theme.surface_alt },
-            if pb_hov { 62 } else { 200 },
+            if pb_hov { 62 } else { 185 },
         );
-        if pb_hov {
-            comp.stroke_rounded_rect_alpha(pb.x, pb.y, pb.w, pb.h, 7, theme.border_active, 230);
-        }
         comp.fill_rounded_rect_alpha(
             nb.x,
             nb.y,
             nb.w,
             nb.h,
-            7,
+            8,
             if nb_hov { theme.accent } else { theme.surface_alt },
-            if nb_hov { 62 } else { 200 },
+            if nb_hov { 62 } else { 185 },
         );
-        if nb_hov {
-            comp.stroke_rounded_rect_alpha(nb.x, nb.y, nb.w, nb.h, 7, theme.border_active, 230);
-        }
         comp.draw_text_clipped(pb.x + 10, pb.y + 5, "<", if pb_hov { theme.accent } else { theme.text_primary }, 12);
         comp.draw_text_clipped(nb.x + 10, nb.y + 5, ">", if nb_hov { theme.accent } else { theme.text_primary }, 12);
 
@@ -280,12 +275,20 @@ impl CalendarPopup {
             r.w - 96,
         );
 
-        // Weekday headings (`Mo Tu We Th Fr Sa Su`)
-        let days_hdr = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+        // Weekday headings (`Mo Tu We Th Fr Sa Su` localized via `.artloc`)
+        let days_hdr = [
+            crate::i18n::tr("calendar.day.mon", "Mo"),
+            crate::i18n::tr("calendar.day.tue", "Tu"),
+            crate::i18n::tr("calendar.day.wed", "We"),
+            crate::i18n::tr("calendar.day.thu", "Th"),
+            crate::i18n::tr("calendar.day.fri", "Fr"),
+            crate::i18n::tr("calendar.day.sat", "Sa"),
+            crate::i18n::tr("calendar.day.sun", "Su"),
+        ];
         let gx0 = r.x + 14;
         let gy0 = r.y + 54;
         let cw = (r.w - 28) / 7;
-        for (i, &lbl) in days_hdr.iter().enumerate() {
+        for (i, lbl) in days_hdr.iter().enumerate() {
             let lw = Compositor::measure_text_px(lbl);
             comp.draw_text_clipped(
                 gx0 + (i as i32) * cw + (cw - lw) / 2,
@@ -349,15 +352,6 @@ impl CalendarPopup {
                     theme.accent,
                     50,
                 );
-                comp.stroke_rounded_rect_alpha(
-                    cell_x + 3,
-                    cell_y + 1,
-                    cw - 6,
-                    rh - 4,
-                    8,
-                    theme.border_active,
-                    185,
-                );
             }
             let txt = format!("{}", disp_day);
             let dw = Compositor::measure_text_px(&txt);
@@ -389,23 +383,14 @@ impl CalendarPopup {
             tb.h,
             8,
             if tb_hov { theme.accent } else { theme.surface_alt },
-            if tb_hov { 64 } else { 224 },
+            if tb_hov { 64 } else { 195 },
         );
-        comp.stroke_rounded_rect_alpha(
-            tb.x,
-            tb.y,
-            tb.w,
-            tb.h,
-            8,
-            if tb_hov { theme.border_active } else { theme.border_inactive },
-            if tb_hov { 240 } else { 170 },
-        );
-        let tlbl = "Today";
-        let tlw = Compositor::measure_text_px(tlbl);
+        let tlbl = crate::i18n::tr("calendar.today", "Today");
+        let tlw = Compositor::measure_text_px(&tlbl);
         comp.draw_text_clipped(
             tb.x + (tb.w - tlw) / 2,
             tb.y + 5,
-            tlbl,
+            &tlbl,
             theme.text_primary,
             tb.w - 8,
         );
@@ -425,19 +410,19 @@ fn days_in_month(y: i32, m: u8) -> u8 {
     }
 }
 
-fn month_name(m: u8) -> &'static str {
+fn month_name(m: u8) -> String {
     match m {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        _ => "December",
+        1 => crate::i18n::tr("calendar.month.1", "January"),
+        2 => crate::i18n::tr("calendar.month.2", "February"),
+        3 => crate::i18n::tr("calendar.month.3", "March"),
+        4 => crate::i18n::tr("calendar.month.4", "April"),
+        5 => crate::i18n::tr("calendar.month.5", "May"),
+        6 => crate::i18n::tr("calendar.month.6", "June"),
+        7 => crate::i18n::tr("calendar.month.7", "July"),
+        8 => crate::i18n::tr("calendar.month.8", "August"),
+        9 => crate::i18n::tr("calendar.month.9", "September"),
+        10 => crate::i18n::tr("calendar.month.10", "October"),
+        11 => crate::i18n::tr("calendar.month.11", "November"),
+        _ => crate::i18n::tr("calendar.month.12", "December"),
     }
 }

@@ -201,11 +201,10 @@ impl Card {
                 r.y,
                 r.w,
                 r.h,
-                10,
+                12,
                 theme.surface_recessed,
-                if theme.is_light() { 210 } else { 188 },
+                if theme.is_light() { 206 } else { 184 },
             );
-            comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 10, border, 135);
         }
     }
 }

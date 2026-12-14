@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::fs;
 use crate::serial_println;
@@ -19,6 +19,39 @@ use crate::sync::IrqSpinLock;
 
 /// Persistent account database stored under `/Data/System`.
 pub const USERS_CFG_PATH: &str = "/Data/System/users.cfg";
+
+/// Persistent session manager configuration (`last_user`, `require_login`).
+pub const SESSION_CFG_PATH: &str = "/Data/System/session.cfg";
+
+/// Active graphical session lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SessionState {
+    /// No user session is active (Sign-In screen displayed, all user apps closed).
+    SignedOut = 0,
+    /// A user session is actively running on the desktop.
+    Active = 1,
+    /// A user session is running in the background but locked behind the wallpaper Lock Screen.
+    Locked = 2,
+}
+
+impl SessionState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SignedOut => "signed_out",
+            Self::Active => "active",
+            Self::Locked => "locked",
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::SignedOut,
+            2 => Self::Locked,
+            _ => Self::Active,
+        }
+    }
+}
 
 /// Privilege tier assigned to an Artan OS user account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +110,53 @@ static SECURITY: IrqSpinLock<SecurityState> = IrqSpinLock::new(SecurityState {
 
 /// Lock-free mirror indicating whether the active session has Admin/elevated write clearance.
 static HAS_ADMIN_CLEARANCE: AtomicBool = AtomicBool::new(true);
+
+/// Lock-free mirror of the current [`SessionState`].
+static SESSION_STATE: AtomicU8 = AtomicU8::new(SessionState::Active as u8);
+
+/// When `true`, Artan OS opens directly to the full-screen Sign-In screen after boot.
+static REQUIRE_LOGIN_ON_BOOT: AtomicBool = AtomicBool::new(false);
+
+/// Executes a kernel-internal VFS write with temporary system clearance and restores prior clearance.
+pub fn with_system_write<T>(f: impl FnOnce() -> T) -> T {
+    let prev = HAS_ADMIN_CLEARANCE.swap(true, Ordering::AcqRel);
+    let res = f();
+    HAS_ADMIN_CLEARANCE.store(prev, Ordering::Release);
+    res
+}
+
+fn save_session_cfg(last_user: &str, require_login: bool) {
+    let body = format!(
+        "# Artan OS Session Manager Configuration\nlast_user={}\nrequire_login={}\n",
+        last_user, require_login
+    );
+    with_system_write(|| {
+        let _ = fs::write_file(SESSION_CFG_PATH, body.as_bytes());
+    });
+}
+
+fn load_session_cfg() -> (Option<String>, bool) {
+    let mut last_user: Option<String> = None;
+    let mut req_login = false;
+    if let Ok(bytes) = fs::read_file(SESSION_CFG_PATH) {
+        if let Ok(txt) = core::str::from_utf8(&bytes) {
+            for line in txt.lines() {
+                if let Some((k, v)) = line.trim().split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    if key == "last_user" && !val.is_empty() {
+                        last_user = Some(String::from(val));
+                    } else if key == "require_login" {
+                        req_login = val.eq_ignore_ascii_case("true")
+                            || val == "1"
+                            || val.eq_ignore_ascii_case("on");
+                    }
+                }
+            }
+        }
+    }
+    (last_user, req_login)
+}
 
 /// Deterministic salted iterative 64-bit password hash (`#![no_std]`, zero external deps).
 pub fn hash_password(username: &str, password: &str) -> u64 {
@@ -147,6 +227,27 @@ fn refresh_clearance(st: &SecurityState) {
     HAS_ADMIN_CLEARANCE.store(ok, Ordering::Relaxed);
 }
 
+/// Restores the default Artan OS local accounts (`artan` Admin + `guest` Standard),
+/// recreates their home folders, and switches the active session back to `artan`.
+pub fn reset_to_defaults() {
+    let defaults = default_accounts();
+    for u in &defaults {
+        if !fs::dir_exists(&u.home_dir) {
+            let _ = fs::create_dir(&u.home_dir);
+        }
+    }
+    {
+        let mut st = SECURITY.lock();
+        st.users = defaults;
+        st.active_idx = 0;
+        st.elevated = true;
+        refresh_clearance(&st);
+        save_accounts_locked(&st.users);
+    }
+    let _ = fs::sync();
+    serial_println!("[SECURITY] Restored default accounts (artan=Admin, guest=Standard).");
+}
+
 /// Initializes the Artan OS user database from `/Data/System/users.cfg` and ensures user home directories.
 pub fn init() {
     let mut loaded = Vec::new();
@@ -186,23 +287,91 @@ pub fn init() {
         save_accounts_locked(&loaded);
     }
 
+    let (saved_last_user, req_login) = load_session_cfg();
+    REQUIRE_LOGIN_ON_BOOT.store(req_login, Ordering::Release);
+
+    let initial_idx = saved_last_user
+        .as_deref()
+        .and_then(|name| loaded.iter().position(|u| u.username.eq_ignore_ascii_case(name)))
+        .unwrap_or(0);
+
     let count = loaded.len();
-    let active_name = loaded[0].username.clone();
-    let active_role = loaded[0].role.as_str();
+    let active_name = loaded[initial_idx].username.clone();
+    let active_home = loaded[initial_idx].home_dir.clone();
+    let active_role = loaded[initial_idx].role.as_str();
     {
         let mut st = SECURITY.lock();
         st.users = loaded;
-        st.active_idx = 0;
+        st.active_idx = initial_idx;
         st.elevated = false;
         st.boot_bypass = false;
         refresh_clearance(&st);
     }
+    SESSION_STATE.store(
+        if req_login {
+            SessionState::SignedOut as u8
+        } else {
+            SessionState::Active as u8
+        },
+        Ordering::Release,
+    );
+    crate::shell::set_current_dir(&active_home);
     serial_println!(
-        "[SECURITY] Initialized {} user account(s); active='{}' ({}).",
+        "[SECURITY] Initialized {} user account(s); active='{}' ({}, require_login={}).",
         count,
         active_name,
-        active_role
+        active_role,
+        req_login
     );
+}
+
+/// Returns the current [`SessionState`] (`SignedOut`, `Active`, or `Locked`).
+#[inline]
+pub fn session_state() -> SessionState {
+    SessionState::from_u8(SESSION_STATE.load(Ordering::Acquire))
+}
+
+/// Marks the active session as locked (`true`) or unlocked (`false`).
+pub fn set_locked(locked: bool) {
+    let next = if locked {
+        SessionState::Locked
+    } else {
+        SessionState::Active
+    };
+    SESSION_STATE.store(next as u8, Ordering::Release);
+}
+
+/// Signs out the current user session, dropping any temporary elevation and clearing active session state.
+pub fn sign_out() {
+    let prev_name = {
+        let mut st = SECURITY.lock();
+        st.elevated = false;
+        refresh_clearance(&st);
+        st.users
+            .get(st.active_idx)
+            .map(|u| u.username.clone())
+            .unwrap_or_default()
+    };
+    SESSION_STATE.store(SessionState::SignedOut as u8, Ordering::Release);
+    serial_println!("[SECURITY] Signed out session for '{}'.", prev_name);
+}
+
+/// Returns `true` if Artan OS should open directly to the Sign-In screen after boot.
+#[inline]
+pub fn require_login_on_boot() -> bool {
+    REQUIRE_LOGIN_ON_BOOT.load(Ordering::Acquire)
+}
+
+/// Enables or disables requiring user sign-in on system boot (`/Data/System/session.cfg`).
+pub fn set_require_login_on_boot(enabled: bool) -> Result<(), &'static str> {
+    if !can_write_system() {
+        return Err("Administrator privileges required");
+    }
+    REQUIRE_LOGIN_ON_BOOT.store(enabled, Ordering::Release);
+    let cur = active_user();
+    save_session_cfg(&cur.username, enabled);
+    serial_println!("[SECURITY] Boot sign-in screen require_login={}.", enabled);
+    Ok(())
 }
 
 /// Lock-free check used by VFS to guard `/Data/System` and `/System/ui/Themes`.
@@ -249,6 +418,15 @@ pub fn login(username: &str, password: &str) -> Result<UserAccount, &'static str
     st.elevated = false;
     refresh_clearance(&st);
     let user = st.users[idx].clone();
+    drop(st);
+
+    if !fs::dir_exists(&user.home_dir) {
+        let _ = fs::create_dir(&user.home_dir);
+    }
+    SESSION_STATE.store(SessionState::Active as u8, Ordering::Release);
+    save_session_cfg(&user.username, require_login_on_boot());
+    crate::shell::set_current_dir(&user.home_dir);
+
     serial_println!(
         "[SECURITY] Logged in as '{}' ({})",
         user.username,
@@ -323,6 +501,45 @@ pub fn add_user(
     let _ = fs::create_dir(&home);
     save_accounts_locked(&snapshot);
     serial_println!("[SECURITY] Added user '{}' ({})", clean, role.as_str());
+    Ok(())
+}
+
+/// Removes an existing local user account (requires Admin clearance; cannot remove active user or last Admin).
+pub fn remove_user(username: &str) -> Result<(), &'static str> {
+    if !can_write_system() {
+        return Err("Administrator privileges required (sudo/admin)");
+    }
+    let clean = username.trim();
+    let mut st = SECURITY.lock();
+    let Some(idx) = st
+        .users
+        .iter()
+        .position(|u| u.username.eq_ignore_ascii_case(clean))
+    else {
+        return Err("User not found");
+    };
+    if idx == st.active_idx {
+        return Err("Cannot remove currently signed-in user");
+    }
+    if st.users[idx].role == UserRole::Admin {
+        let admin_count = st
+            .users
+            .iter()
+            .filter(|u| u.role == UserRole::Admin)
+            .count();
+        if admin_count <= 1 {
+            return Err("Cannot remove the last Administrator account");
+        }
+    }
+    let removed = st.users.remove(idx);
+    if st.active_idx > idx {
+        st.active_idx -= 1;
+    }
+    let snapshot = st.users.clone();
+    drop(st);
+
+    save_accounts_locked(&snapshot);
+    serial_println!("[SECURITY] Removed user '{}'.", removed.username);
     Ok(())
 }
 

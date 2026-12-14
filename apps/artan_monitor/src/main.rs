@@ -10,6 +10,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use libartan::locale::LocaleCatalog;
 use libartan::{get_sysinfo, getpid, kill_task, list_tasks, SystemInfoSnapshot};
 use libartan_ui::{
     draw_button, draw_card, draw_progress_bar, AppHandler, ArtanApp, ArtanWindow, ButtonVariant,
@@ -31,6 +32,7 @@ struct TaskRow {
 
 struct MonitorWindow {
     ui: UiState,
+    loc: LocaleCatalog,
     snap: SystemInfoSnapshot,
     tasks: Vec<TaskRow>,
     selected_pid: Option<u64>,
@@ -46,6 +48,7 @@ impl MonitorWindow {
     fn new() -> Self {
         let mut s = Self {
             ui: UiState::new(),
+            loc: LocaleCatalog::for_current_app("artan.monitor"),
             snap: SystemInfoSnapshot::default(),
             tasks: Vec::new(),
             selected_pid: None,
@@ -139,6 +142,15 @@ impl MonitorWindow {
 }
 
 impl AppHandler for MonitorWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        win.setTitle(&self.loc.tr("monitor.title", "System Monitor"));
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        win.setTitle(&self.loc.tr("monitor.title", "System Monitor"));
+    }
+
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
         self.width = width;
         self.height = height;
@@ -173,15 +185,26 @@ impl AppHandler for MonitorWindow {
         let ram_tot_mib = (self.snap.total_ram_kib / 1024).max(1);
         let ram_pct = ((self.snap.used_ram_kib * 100) / self.snap.total_ram_kib.max(1)).min(100) as u8;
 
-        let ram_lbl = format!("Physical RAM: {} / {} MiB", ram_used_mib, ram_tot_mib);
+        let ram_used_s = format!("{}", ram_used_mib);
+        let ram_tot_s = format!("{}", ram_tot_mib);
+        let ram_pct_s = format!("{}", ram_pct);
+        let ram_lbl = self.loc.tr_fmt(
+            "monitor.ram_usage",
+            "Physical RAM : {used} / {total} MiB ({pct}%)",
+            &[("used", &ram_used_s), ("total", &ram_tot_s), ("pct", &ram_pct_s)],
+        );
         canvas.draw_text(10, 4, &ram_lbl, theme.text_primary, w - 20);
         draw_progress_bar(canvas, theme, Rect::new(10, 22, w - 20, 12), ram_pct, theme.accent);
 
         let heap_pct =
             ((self.snap.heap_used_kib * 100) / self.snap.heap_total_kib.max(1)).min(100) as u8;
-        let heap_lbl = format!(
-            "Kernel Heap: {} / {} KiB ({} obj)",
-            self.snap.heap_used_kib, self.snap.heap_total_kib, self.snap.heap_allocs
+        let hu_s = format!("{}", self.snap.heap_used_kib);
+        let ht_s = format!("{}", self.snap.heap_total_kib);
+        let ha_s = format!("{}", self.snap.heap_allocs);
+        let heap_lbl = self.loc.tr_fmt(
+            "monitor.heap_usage",
+            "Kernel Heap  : {used} / {total} KiB ({allocs} allocs)",
+            &[("used", &hu_s), ("total", &ht_s), ("allocs", &ha_s)],
         );
         canvas.draw_text(10, 39, &heap_lbl, theme.text_primary, w - 20);
         draw_progress_bar(
@@ -237,13 +260,14 @@ impl AppHandler for MonitorWindow {
             &self.status_msg
         };
         canvas.draw_text(10, h - 24, msg, theme.text_muted, w - 120);
+        let kill_lbl = self.loc.tr("monitor.kill_btn", "End Task");
         draw_button(
             canvas,
             theme,
             &self.ui,
             ID_END_TASK,
             self.end_btn_rect(),
-            "End Task",
+            &kill_lbl,
             ButtonVariant::Danger,
             1,
         );
