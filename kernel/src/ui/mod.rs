@@ -12,6 +12,7 @@ pub mod apps;
 pub mod boot_splash;
 pub mod calendar_popup;
 pub mod compositor;
+pub mod constants;
 pub mod context_menu;
 pub mod desktop;
 pub mod dialog;
@@ -123,11 +124,17 @@ static PENDING_SESSION_WELCOME: AtomicBool = AtomicBool::new(false);
 /// Flag requesting an immediate desktop redraw (e.g., live `.artloc` language change).
 static PENDING_REDRAW: AtomicBool = AtomicBool::new(false);
 
+/// Flag requesting persistence of updated per-surface Effects FX settings into `desktop.cfg`.
+static PENDING_SAVE_EFFECTS: AtomicBool = AtomicBool::new(false);
+
 /// Flag requesting live transition into the Ring 0 Kernel Recovery Environment (`recovery`).
 static PENDING_RECOVERY_ENTER: AtomicBool = AtomicBool::new(false);
 
-/// Pending live Boot Splash / System Update / Welcome preview mode (`1=boot`, `2=update`, `3=welcome`).
+/// Pending live Boot Splash / System Update / Welcome / Power preview mode (`1=boot`, `2=update`, `3=welcome`, `4=shutdown`, `5=reboot`).
 static PENDING_BOOTSCREEN_PREVIEW: AtomicU8 = AtomicU8::new(0);
+
+/// Pending graceful shutdown (`1`) or reboot (`2`) requested from shell (`shutdown` / `reboot`).
+static PENDING_POWER_ACTION: AtomicU8 = AtomicU8::new(0);
 
 /// Pending `.artapp` desktop shortcuts created by the Artan App Installer (`SYS_INSTALL_APP`).
 static PENDING_SHORTCUTS: IrqSpinLock<Vec<(String, String, icons::AppIcon, String)>> =
@@ -144,14 +151,29 @@ pub fn request_redraw() {
     PENDING_REDRAW.store(true, Ordering::Release);
 }
 
+/// Schedules persisting per-surface Effects FX settings into the active user's `desktop.cfg`.
+pub fn request_save_effects() {
+    PENDING_SAVE_EFFECTS.store(true, Ordering::Release);
+}
+
 /// Schedules a live handoff into the Ring 0 Kernel Recovery Environment (`Phase 15A`).
 pub fn request_enter_recovery() {
     PENDING_RECOVERY_ENTER.store(true, Ordering::Release);
 }
 
-/// Schedules a live preview of the Boot Animation (`1`), System Update screen (`2`), or Welcome screen (`3`).
+/// Schedules a live preview of Boot (`1`), Update (`2`), Welcome (`3`), Shutdown (`4`), or Reboot (`5`).
 pub fn request_bootscreen_preview(mode: u8) {
     PENDING_BOOTSCREEN_PREVIEW.store(mode, Ordering::Release);
+}
+
+/// Schedules a clean desktop shutdown (`save_all_states` -> `"Shutting down..."` -> ACPI power-off).
+pub fn request_power_shutdown() {
+    PENDING_POWER_ACTION.store(1, Ordering::Release);
+}
+
+/// Schedules a clean desktop reboot (`save_all_states` -> `"Restarting..."` -> hardware reset).
+pub fn request_power_reboot() {
+    PENDING_POWER_ACTION.store(2, Ordering::Release);
 }
 
 /// Schedules a live & persistent desktop wallpaper update (`None` = procedural Artan UI, `Some(path)` = VFS image).
@@ -445,6 +467,11 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
+    if PENDING_SAVE_EFFECTS.swap(false, Ordering::AcqRel) {
+        desktop.sync_and_save_effects();
+        dirty = true;
+    }
+
     if PENDING_REDRAW.swap(false, Ordering::AcqRel) {
         dirty = true;
     }
@@ -523,7 +550,17 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             continue;
         }
 
-        // Phase 15B: Live preview of Boot Splash, System Update screen, or Welcome screen (`bootscreen`).
+        // Graceful shell-requested shutdown / reboot executed cleanly on PID 0 with full timer interrupts.
+        let pwr_act = PENDING_POWER_ACTION.swap(0, Ordering::AcqRel);
+        if pwr_act == 1 {
+            desktop.save_all_states();
+            arch::power::shutdown();
+        } else if pwr_act == 2 {
+            desktop.save_all_states();
+            arch::power::reboot();
+        }
+
+        // Phase 15B: Live preview of Boot Splash, System Update screen, Welcome, or Power screens (`bootscreen`).
         let preview_mode = PENDING_BOOTSCREEN_PREVIEW.swap(0, Ordering::AcqRel);
         if preview_mode != 0 {
             boot_splash::run_live_preview(fb_info, preview_mode);

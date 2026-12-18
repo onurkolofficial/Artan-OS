@@ -9,9 +9,10 @@
 
 #![allow(non_snake_case)]
 
+use alloc::string::String;
 use libartan::{
-    get_theme, shm_create, shm_map, shm_unmap, sleep_ms, uptime_ms, win_close, win_create,
-    win_event, win_poll_event, win_present, win_set_title, SharedThemeInfo,
+    get_theme, logger::AppLogger, shm_create, shm_map, shm_unmap, sleep_ms, uptime_ms, win_close,
+    win_create, win_event, win_poll_event, win_present, win_set_title, SharedThemeInfo,
 };
 
 use crate::canvas::{clear_font_cache, Canvas, Color};
@@ -218,7 +219,10 @@ pub struct ArtanApp;
 
 impl ArtanApp {
     pub fn run<H: AppHandler>(cfg: WindowConfig<'_>, mut handler: H) -> i32 {
+        let app_id = String::from(cfg.app_id);
+        let logger = AppLogger::new(&app_id);
         let Some(mut win) = ArtanWindow::open(cfg) else {
+            logger.error("Failed to open Artan UI window");
             return 1;
         };
 
@@ -233,6 +237,7 @@ impl ArtanApp {
             handler.onRender(&mut canvas, &theme);
         }
         win.present();
+        logger.info("Application started");
 
         let mut last_tick_ms = uptime_ms();
 
@@ -337,6 +342,7 @@ impl ArtanApp {
 
         handler.onSaveState();
         handler.onClose();
+        logger.info("Application closed");
         win.close();
         0
     }

@@ -1,16 +1,30 @@
 //! # Artan OS Unified Image Codec & Resampler (`kernel/src/ui/image/mod.rs`)
 //!
-//! Zero-dependency `#![no_std]` image decoding and high-quality resampling
+//! Zero-dependency, pure-integer `#![no_std]` image decoding and high-quality resampling
 //! subsystem supporting:
-//! - **PNG** (`\x89PNG\r\n\x1A\n`): RFC 1950 Zlib + RFC 1951 DEFLATE + all 5 PNG
-//!   scanline filters + 8-bit Grayscale, RGB, Palette (`PLTE`/`tRNS`), Gray+Alpha, and RGBA.
-//! - **JPEG** (`\xFF\xD8\xFF`): ITU-T T.81 Baseline (`SOF0`) and multi-scan
-//!   Progressive (`SOF2`) DCT with `4:4:4`, `4:2:2`, `4:2:0`, and Grayscale sampling.
-//! - **Smooth Scaling:** Box/area-integrated downsampling (eliminating aliasing on
-//!   high-ratio icon/photo shrinks) and bilinear upsampling.
+//! - **PNG** (`\x89PNG\r\n\x1A\n`): RFC 1950 Zlib + RFC 1951 DEFLATE + all 5 scanline filters
+//!   + Grayscale, RGB, Palette (`PLTE`/`tRNS`), Gray+Alpha, and RGBA.
+//! - **JPEG** (`\xFF\xD8\xFF`): ITU-T T.81 Baseline (`SOF0`) and Progressive (`SOF2`) DCT.
+//! - **GIF** (`GIF87a` / `GIF89a`): Variable-width LZW (`2..=12` bits), interlacing, transparency,
+//!   disposal methods, and multi-frame animation compositing (`AnimatedImage`).
+//! - **WebP** (`RIFF....WEBP`): Complete Lossless (`VP8L`, RFC 9649), Lossy Keyframe (`VP8 `,
+//!   RFC 6386), Extended Alpha (`VP8X` + `ALPH`), and Animated (`ANMF`) compositing.
+//! - **BMP** (`BM`): `BITMAPCOREHEADER` through `BITMAPV5HEADER`, 1/4/8/16/24/32-bpp,
+//!   `BI_RGB`, `BI_RLE8`, `BI_RLE4`, `BI_BITFIELDS`, and `BI_ALPHABITFIELDS`.
+//! - **ICO / CUR**: Multi-entry Windows icon containers (PNG-embedded and DIB + 1-bpp AND mask).
+//! - **TGA**: Uncompressed and RLE-compressed TrueColor, Grayscale, and Color-Mapped images.
+//! - **PNM** (`P1`–`P6`): ASCII and binary PBM, PGM, and PPM images.
+//! - **Smooth & Bicubic Scaling:** Area-integrated downsampling, bilinear upsampling, and
+//!   2-pass separable Catmull-Rom bicubic cover resampling.
 
+pub mod bmp;
+pub mod gif;
+pub mod ico;
 pub mod jpeg;
 pub mod png;
+pub mod pnm;
+pub mod tga;
+pub mod webp;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -22,14 +36,124 @@ use crate::fs;
 pub enum ImageFormat {
     Png,
     Jpeg,
+    Bmp,
+    Gif,
+    WebP,
+    Ico,
+    Tga,
+    Pnm,
 }
 
 impl ImageFormat {
     pub const fn as_str(self) -> &'static str {
+        let im = &crate::constants::SYSTEM.IMAGE;
         match self {
-            ImageFormat::Png => "PNG",
-            ImageFormat::Jpeg => "JPEG",
+            ImageFormat::Png => im.PNG,
+            ImageFormat::Jpeg => im.JPEG,
+            ImageFormat::Bmp => im.BMP,
+            ImageFormat::Gif => im.GIF,
+            ImageFormat::WebP => im.WEBP,
+            ImageFormat::Ico => im.ICO,
+            ImageFormat::Tga => im.TGA,
+            ImageFormat::Pnm => im.PNM,
         }
+    }
+
+    /// Detects the container format from file magic bytes (returns `None` if unrecognized).
+    pub fn detect(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() >= 8 && bytes[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+            Some(Self::Png)
+        } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            Some(Self::Jpeg)
+        } else if gif::is_gif(bytes) {
+            Some(Self::Gif)
+        } else if webp::is_webp(bytes) {
+            Some(Self::WebP)
+        } else if bytes.len() >= 26 && bytes[0] == b'B' && bytes[1] == b'M' {
+            Some(Self::Bmp)
+        } else if pnm::is_pnm(bytes) {
+            Some(Self::Pnm)
+        } else if ico::is_ico(bytes) {
+            Some(Self::Ico)
+        } else if tga::is_plausible_tga(bytes) {
+            Some(Self::Tga)
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns `true` if `path` ends with an image file extension supported by the kernel codec suite.
+#[allow(dead_code)]
+pub fn is_supported_extension(path: &str) -> bool {
+    let dot = match path.rfind('.') {
+        Some(i) => &path[i + 1..],
+        None => return false,
+    };
+    crate::constants::matches_any(dot, crate::constants::SYSTEM.IMAGE.EXTS)
+}
+
+/// A single composited frame inside an animated GIF or WebP sequence.
+#[derive(Clone)]
+pub struct AnimationFrame {
+    pub image: ImageBuffer,
+    /// Frame display duration in milliseconds (`0` for still images or unspecified delay).
+    pub delay_ms: u32,
+}
+
+/// Decoded still or multi-frame animated image container (GIF89a / animated WebP).
+#[derive(Clone)]
+pub struct AnimatedImage {
+    pub width: u32,
+    pub height: u32,
+    pub format: ImageFormat,
+    /// Animation repeat count (`0` = loop infinitely).
+    pub loop_count: u16,
+    pub frames: Vec<AnimationFrame>,
+}
+
+impl AnimatedImage {
+    /// Decodes a static or animated image from raw container bytes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+        if gif::is_gif(bytes) {
+            gif::decode_gif_animated(bytes)
+        } else if webp::is_webp(bytes) {
+            webp::decode_webp_animated(bytes)
+        } else {
+            let img = ImageBuffer::decode_bounded(bytes, 0, 0)?;
+            let width = img.width;
+            let height = img.height;
+            let format = img.format;
+            Ok(Self {
+                width,
+                height,
+                format,
+                loop_count: 0,
+                frames: vec![AnimationFrame {
+                    image: img,
+                    delay_ms: 0,
+                }],
+            })
+        }
+    }
+
+    /// Reads an image file from the Artan OS VFS and decodes all animation frames.
+    #[allow(dead_code)]
+    pub fn load_from_vfs(path: &str) -> Result<Self, &'static str> {
+        let bytes = fs::read_file(path)?;
+        Self::decode(&bytes)
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn is_animated(&self) -> bool {
+        self.frames.len() > 1
+    }
+
+    pub fn total_duration_ms(&self) -> u32 {
+        self.frames
+            .iter()
+            .fold(0u32, |acc, f| acc.saturating_add(f.delay_ms))
     }
 }
 
@@ -47,24 +171,36 @@ pub struct ImageBuffer {
 }
 
 impl ImageBuffer {
-    /// Inspects `bytes` magic header and decodes PNG or JPEG (clamping output buffer to `max_dim` if > 0).
+    /// Inspects `bytes` magic header and decodes any supported format (clamping output to `max_w x max_h` if > 0).
     pub fn decode_bounded(bytes: &[u8], max_w: u32, max_h: u32) -> Result<Self, &'static str> {
-        if bytes.len() >= 8 && bytes[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
-            let img = png::decode_png(bytes)?;
-            if max_w > 0 && max_h > 0 && (img.width > max_w || img.height > max_h) {
-                let (tw, th) = fit_dimensions(img.width, img.height, max_w, max_h);
-                Ok(img.scale_smooth(tw, th))
-            } else {
-                Ok(img)
-            }
-        } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-            jpeg::decode_jpeg_fit(bytes, max_w, max_h)
+        let fmt = ImageFormat::detect(bytes)
+            .ok_or("Unsupported image signature (supported: PNG, JPEG, GIF, WebP, BMP, ICO, TGA, PNM)")?;
+
+        if fmt == ImageFormat::Jpeg {
+            return jpeg::decode_jpeg_fit(bytes, max_w, max_h);
+        }
+
+        let img = match fmt {
+            ImageFormat::Png => png::decode_png(bytes)?,
+            ImageFormat::Gif => gif::decode_gif(bytes)?,
+            ImageFormat::WebP => webp::decode_webp(bytes)?,
+            ImageFormat::Bmp => bmp::decode_bmp(bytes)?,
+            ImageFormat::Ico => ico::decode_ico(bytes)?,
+            ImageFormat::Tga => tga::decode_tga(bytes)?,
+            ImageFormat::Pnm => pnm::decode_pnm(bytes)?,
+            ImageFormat::Jpeg => unreachable!(),
+        };
+
+        if max_w > 0 && max_h > 0 && (img.width > max_w || img.height > max_h) {
+            let (tw, th) = fit_dimensions(img.width, img.height, max_w, max_h);
+            Ok(img.scale_smooth(tw, th))
         } else {
-            Err("Unsupported image signature (expected PNG or JPEG)")
+            Ok(img)
         }
     }
 
     /// Reads an image file from the Artan OS VFS and decodes it within `(max_w, max_h)`.
+    #[allow(dead_code)]
     pub fn load_from_vfs_fit(path: &str, max_w: u32, max_h: u32) -> Result<Self, &'static str> {
         let bytes = fs::read_file(path)?;
         Self::decode_bounded(&bytes, max_w, max_h)

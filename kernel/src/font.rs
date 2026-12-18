@@ -28,10 +28,10 @@ pub const GLYPH_HEIGHT: usize = 8;
 pub const GLYPH_HEIGHT_16: usize = 16;
 
 /// Persistent active font preference file.
-pub const FONT_CONFIG_PATH: &str = "/Data/System/font.cfg";
+pub const FONT_CONFIG_PATH: &str = crate::constants::PATH.CFG.FONT;
 
 /// System directory containing `.afnt` font profile descriptors.
-pub const SYSTEM_FONTS_DIR: &str = "/System/Fonts";
+pub const SYSTEM_FONTS_DIR: &str = crate::constants::PATH.DIR.SYSTEM_FONTS;
 
 /// Available built-in / VFS-configured Artan UI font rendering profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,26 +48,30 @@ pub enum FontProfile {
 impl FontProfile {
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::ArtanSans => "sans",
-            Self::ArtanMono => "mono",
-            Self::ArtanBold => "bold",
+            Self::ArtanSans => crate::constants::SYSTEM.FONT.PROFILE.SANS,
+            Self::ArtanMono => crate::constants::SYSTEM.FONT.PROFILE.MONO,
+            Self::ArtanBold => crate::constants::SYSTEM.FONT.PROFILE.BOLD,
         }
     }
 
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::ArtanSans => "Artan Sans",
-            Self::ArtanMono => "Artan Mono",
-            Self::ArtanBold => "Artan Bold",
+            Self::ArtanSans => crate::constants::SYSTEM.FONT.PROFILE.SANS_NAME,
+            Self::ArtanMono => crate::constants::SYSTEM.FONT.PROFILE.MONO_NAME,
+            Self::ArtanBold => crate::constants::SYSTEM.FONT.PROFILE.BOLD_NAME,
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim() {
-            "sans" | "artan-sans" | "Artan Sans" | "0" => Some(Self::ArtanSans),
-            "mono" | "artan-mono" | "Artan Mono" | "1" => Some(Self::ArtanMono),
-            "bold" | "artan-bold" | "Artan Bold" | "2" => Some(Self::ArtanBold),
-            _ => None,
+        let fp = &crate::constants::SYSTEM.FONT.PROFILE;
+        if crate::constants::matches_any(s, fp.SANS_ALIASES) {
+            Some(Self::ArtanSans)
+        } else if crate::constants::matches_any(s, fp.MONO_ALIASES) {
+            Some(Self::ArtanMono)
+        } else if crate::constants::matches_any(s, fp.BOLD_ALIASES) {
+            Some(Self::ArtanBold)
+        } else {
+            None
         }
     }
 
@@ -264,23 +268,17 @@ fn find_matching_idx(catalog: &[FontDescriptor], query: &str) -> Option<usize> {
         return Some(i);
     }
     // 2. Classic family aliases (`arial` -> LiberationSans, `times` -> LiberationSerif, `tahoma` -> Carlito, `courier` -> LiberationMono)
-    let alias_target = if q.eq_ignore_ascii_case("arial") {
-        Some("LiberationSans")
-    } else if q.eq_ignore_ascii_case("arialbold") || q.eq_ignore_ascii_case("arial-bold") {
-        Some("LiberationSansBold")
-    } else if q.eq_ignore_ascii_case("times")
-        || q.eq_ignore_ascii_case("timesnewroman")
-        || q.eq_ignore_ascii_case("serif")
-    {
-        Some("LiberationSerif")
-    } else if q.eq_ignore_ascii_case("tahoma")
-        || q.eq_ignore_ascii_case("calibri")
-        || q.eq_ignore_ascii_case("verdana")
-        || q.eq_ignore_ascii_case("ui")
-    {
-        Some("Carlito")
-    } else if q.eq_ignore_ascii_case("courier") || q.eq_ignore_ascii_case("consolas") {
-        Some("LiberationMono")
+    let f = &crate::constants::SYSTEM.FONT;
+    let alias_target = if crate::constants::matches_any(q, f.ALIAS.ARIAL) {
+        Some(f.STEM.LIBERATION_SANS)
+    } else if crate::constants::matches_any(q, f.ALIAS.ARIAL_BOLD) {
+        Some(f.STEM.LIBERATION_SANS_BOLD)
+    } else if crate::constants::matches_any(q, f.ALIAS.TIMES) {
+        Some(f.STEM.LIBERATION_SERIF)
+    } else if crate::constants::matches_any(q, f.ALIAS.TAHOMA) {
+        Some(f.STEM.CARLITO)
+    } else if crate::constants::matches_any(q, f.ALIAS.COURIER) {
+        Some(f.STEM.LIBERATION_MONO)
     } else {
         None
     };

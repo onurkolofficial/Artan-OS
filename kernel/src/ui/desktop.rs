@@ -63,7 +63,6 @@ pub struct ArtanDesktop {
     lock_screen: LockScreen,
     pending_crash_restart: Option<(String, String)>,
     pending_wallpaper_sync: Option<Option<String>>,
-    hovered_panel: PanelHit,
     prev_left_btn: bool,
     prev_right_btn: bool,
     startup_term_placed: bool,
@@ -76,12 +75,11 @@ impl ArtanDesktop {
     pub fn new(screen_w: i32, screen_h: i32) -> Self {
         let safe_mode = crate::recovery::is_safe_mode();
         let config = if safe_mode {
-            effects::set_blur_radius(0);
-            effects::set_window_alpha(240);
             DesktopConfig::safe_defaults()
         } else {
             DesktopConfig::load()
         };
+        effects::apply_config(config.effects);
         let theme = ArtanTheme::for_mode(config.theme_mode);
         crate::ui::ipc::publish_theme(&theme, false);
         serial_println!(
@@ -95,9 +93,10 @@ impl ArtanDesktop {
         let brand_icon = match ImageBuffer::load_from_vfs("/System/ui/Images/artan-icon.png") {
             Ok(raw) => {
                 serial_println!(
-                    "[UI] Decoded '/System/ui/Images/artan-icon.png' ({}x{} PNG, alpha={}).",
+                    "[UI] Decoded '/System/ui/Images/artan-icon.png' ({}x{} {}, alpha={}).",
                     raw.orig_width,
                     raw.orig_height,
+                    raw.format.as_str(),
                     raw.has_alpha
                 );
                 Some(raw.scale_smooth(20, 20))
@@ -148,7 +147,6 @@ impl ArtanDesktop {
             lock_screen,
             pending_crash_restart: None,
             pending_wallpaper_sync: initial_wp,
-            hovered_panel: PanelHit::Outside,
             prev_left_btn: false,
             prev_right_btn: false,
             startup_term_placed: false,
@@ -246,11 +244,11 @@ impl ArtanDesktop {
     pub fn show_dialog(&mut self, req: DialogRequest) {
         let now = timer::ticks();
         self.start_menu.close(now);
-        let _ = self.calendar_popup.close();
-        let _ = self.quick_settings.close();
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
         let _ = self.dock_preview.dismiss(now);
-        let _ = self.context_menu.close();
-        self.hovered_panel = PanelHit::Outside;
+        let _ = self.context_menu.close(now);
+        let _ = self.panel.clear_hover(now);
         let _ = self.wm.clear_hover();
         let _ = self.surface.clear_hover();
         self.dialog.open(req);
@@ -301,13 +299,13 @@ impl ArtanDesktop {
     fn dismiss_transient_overlays(&mut self) {
         let now = timer::ticks();
         self.start_menu.close(now);
-        let _ = self.calendar_popup.close();
-        let _ = self.quick_settings.close();
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
         let _ = self.dock_preview.dismiss(now);
-        let _ = self.context_menu.close();
+        let _ = self.context_menu.close(now);
         let _ = self.task_switcher.cancel(now);
         let _ = self.panel.cancel_dock_drag();
-        self.hovered_panel = PanelHit::Outside;
+        let _ = self.panel.clear_hover(now);
         let _ = self.wm.clear_hover();
         let _ = self.surface.clear_hover();
     }
@@ -360,14 +358,13 @@ impl ArtanDesktop {
         let user = security::active_user();
         let safe_mode = crate::recovery::is_safe_mode();
         let next_cfg = if safe_mode {
-            effects::set_blur_radius(0);
-            effects::set_window_alpha(240);
             DesktopConfig::safe_defaults()
         } else {
             DesktopConfig::load_for_user(&user.username)
         };
 
         self.config = next_cfg.clone();
+        effects::apply_config(self.config.effects);
         self.theme = ArtanTheme::for_mode(self.config.theme_mode);
         crate::ui::ipc::publish_theme(&self.theme, true);
 
@@ -539,8 +536,9 @@ impl ArtanDesktop {
     pub fn toggle_start_menu(&mut self) {
         let now = timer::ticks();
         let _ = self.dock_preview.dismiss(now);
-        self.calendar_popup.close();
-        self.quick_settings.close();
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
+        let _ = self.context_menu.close(now);
         self.start_menu.toggle(now);
     }
 
@@ -549,8 +547,9 @@ impl ArtanDesktop {
         let now = timer::ticks();
         if open {
             let _ = self.dock_preview.dismiss(now);
-            self.calendar_popup.close();
-            self.quick_settings.close();
+            let _ = self.calendar_popup.close(now);
+            let _ = self.quick_settings.close(now);
+            let _ = self.context_menu.close(now);
             self.start_menu.open(now);
         } else {
             self.start_menu.close(now);
@@ -580,32 +579,43 @@ impl ArtanDesktop {
         }
     }
 
-    /// Toggles the Artan 1.0 frosted Calendar popup open/closed.
+    /// Toggles the Artan 1.0 frosted Calendar popup open/closed with slide/fade animation.
     pub fn toggle_calendar_popup(&mut self) {
         let now = timer::ticks();
         self.start_menu.close(now);
-        self.quick_settings.close();
+        let _ = self.quick_settings.close(now);
         let _ = self.dock_preview.dismiss(now);
-        let _ = self.context_menu.close();
-        self.calendar_popup.toggle();
+        let _ = self.context_menu.close(now);
+        self.calendar_popup.toggle(now);
     }
 
-    /// Toggles the Artan 1.0 frosted Quick Settings Control Center popup open/closed.
+    /// Toggles the Artan 1.0 frosted Quick Settings Control Center popup open/closed with slide/fade animation.
     pub fn toggle_quick_settings(&mut self) {
         let now = timer::ticks();
         self.start_menu.close(now);
-        self.calendar_popup.close();
+        let _ = self.calendar_popup.close(now);
         let _ = self.dock_preview.dismiss(now);
-        let _ = self.context_menu.close();
-        self.quick_settings.toggle();
+        let _ = self.context_menu.close(now);
+        self.quick_settings.toggle(now);
     }
 
-    /// Returns `true` if any window, ghost, Start Menu, dockbar preview, or Alt+Tab tween is active.
+    /// Returns `true` if any window, popup, menu, morph, or hover animation is currently in flight.
     pub fn has_active_animations(&mut self, now_tick: u64) -> bool {
-        self.start_menu.is_animating(now_tick)
+        if self.lock_screen.is_locked() {
+            return self.lock_screen.is_animating(now_tick);
+        }
+        let dlg_anim = self.dialog.is_animating(now_tick);
+        let wm_anim = self.wm.has_active_animations(now_tick);
+        dlg_anim
+            || wm_anim
+            || self.start_menu.is_animating(now_tick)
+            || self.calendar_popup.is_animating(now_tick)
+            || self.quick_settings.is_animating(now_tick)
+            || self.context_menu.is_animating(now_tick)
             || self.dock_preview.is_animating(now_tick)
             || self.task_switcher.is_animating(now_tick)
-            || self.wm.has_active_animations(now_tick)
+            || self.panel.is_animating(now_tick)
+            || self.surface.is_animating(now_tick)
     }
 
     /// Spawns a desktop window hosting a standalone Ring 3 SHM GUI application (`SYS_WIN_CREATE`).
@@ -950,9 +960,9 @@ impl ArtanDesktop {
         }
 
         if ch == '\x1b' {
-            if self.context_menu.close()
-                || self.calendar_popup.close()
-                || self.quick_settings.close()
+            if self.context_menu.close(now)
+                || self.calendar_popup.close(now)
+                || self.quick_settings.close(now)
             {
                 return true;
             }
@@ -1099,7 +1109,7 @@ impl ArtanDesktop {
         // 0c. Right-click Context Menu (`Layer 4`) when open.
         if self.context_menu.is_open() {
             if just_pressed {
-                match self.context_menu.handle_click(mouse.x, mouse.y) {
+                match self.context_menu.handle_click(mouse.x, mouse.y, tick) {
                     ContextMenuClick::Command(cmd) => {
                         self.run_context_command(cmd);
                         return true;
@@ -1109,9 +1119,9 @@ impl ArtanDesktop {
                 }
             }
             if just_right_pressed {
-                let _ = self.context_menu.close();
+                let _ = self.context_menu.close(tick);
             } else {
-                return self.context_menu.on_mouse_move(mouse.x, mouse.y);
+                return self.context_menu.on_mouse_move(mouse.x, mouse.y, tick);
             }
         }
 
@@ -1270,6 +1280,7 @@ impl ArtanDesktop {
                 self.panel.floating(),
                 self.screen_w,
                 self.screen_h,
+                tick,
             );
             return scrolled || hovered;
         }
@@ -1316,23 +1327,23 @@ impl ArtanDesktop {
 
             if phit == PanelHit::BrandButton {
                 let _ = self.dock_preview.dismiss(tick);
-                let _ = self.calendar_popup.close();
-                let _ = self.quick_settings.close();
+                let _ = self.calendar_popup.close(tick);
+                let _ = self.quick_settings.close(tick);
                 self.start_menu.toggle(tick);
                 return true;
             }
             if phit == PanelHit::Clock {
                 let _ = self.dock_preview.dismiss(tick);
                 self.start_menu.close(tick);
-                let _ = self.quick_settings.close();
-                self.calendar_popup.toggle();
+                let _ = self.quick_settings.close(tick);
+                self.calendar_popup.toggle(tick);
                 return true;
             }
             if phit == PanelHit::QuickTray {
                 let _ = self.dock_preview.dismiss(tick);
                 self.start_menu.close(tick);
-                let _ = self.calendar_popup.close();
-                self.quick_settings.toggle();
+                let _ = self.calendar_popup.close(tick);
+                self.quick_settings.toggle(tick);
                 return true;
             }
 
@@ -1344,6 +1355,7 @@ impl ArtanDesktop {
                     self.panel.floating(),
                     self.screen_w,
                     self.screen_h,
+                    tick,
                 ) {
                     CalendarClick::Consumed => return true,
                     CalendarClick::Outside => menu_closed_dirty = true,
@@ -1363,6 +1375,7 @@ impl ArtanDesktop {
                     self.screen_w,
                     self.screen_h,
                     &self.theme,
+                    tick,
                 ) {
                     QuickSettingsClick::Consumed => return true,
                     QuickSettingsClick::Action {
@@ -1370,7 +1383,7 @@ impl ArtanDesktop {
                         close_popup,
                     } => {
                         if close_popup {
-                            let _ = self.quick_settings.close();
+                            let _ = self.quick_settings.close(tick);
                         }
                         self.process_actions(vec![action]);
                         return true;
@@ -1458,6 +1471,7 @@ impl ArtanDesktop {
                 self.screen_w,
                 self.screen_h,
                 &self.theme,
+                tick,
             );
             return true;
         } else if just_right_pressed {
@@ -1468,7 +1482,7 @@ impl ArtanDesktop {
                 self.start_menu.close(tick);
                 menu_closed_dirty = true;
             }
-            if self.calendar_popup.close() || self.quick_settings.close() {
+            if self.calendar_popup.close(tick) || self.quick_settings.close(tick) {
                 menu_closed_dirty = true;
             }
         } else if !mouse.left {
@@ -1480,33 +1494,72 @@ impl ArtanDesktop {
             // 3a. Layer 4 popups intercept hover when pointer is inside their bounds.
             let mut popup_consumed_hover = false;
             if self.start_menu.is_open() {
-                if self.start_menu.on_mouse_move(mouse.x, mouse.y, pmode, pfloat, self.screen_w, self.screen_h) {
+                if self.start_menu.on_mouse_move(
+                    mouse.x,
+                    mouse.y,
+                    pmode,
+                    pfloat,
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
                     hover_dirty = true;
                 }
-                if self.start_menu.bounds(pmode, pfloat, self.screen_w, self.screen_h).contains(mouse.x, mouse.y) {
+                if self
+                    .start_menu
+                    .bounds(pmode, pfloat, self.screen_w, self.screen_h)
+                    .contains(mouse.x, mouse.y)
+                {
                     popup_consumed_hover = true;
                 }
             }
             if !popup_consumed_hover && self.calendar_popup.is_open() {
-                if self.calendar_popup.on_mouse_move(mouse.x, mouse.y, pmode, pfloat, self.screen_w, self.screen_h) {
+                if self.calendar_popup.on_mouse_move(
+                    mouse.x,
+                    mouse.y,
+                    pmode,
+                    pfloat,
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
                     hover_dirty = true;
                 }
-                if self.calendar_popup.contains(mouse.x, mouse.y, pmode, pfloat, self.screen_w, self.screen_h) {
+                if self
+                    .calendar_popup
+                    .contains(mouse.x, mouse.y, pmode, pfloat, self.screen_w, self.screen_h)
+                {
                     popup_consumed_hover = true;
                 }
             }
             if !popup_consumed_hover && self.quick_settings.is_open() {
                 let tray_anchor = self.panel.tray_rect(self.screen_w, self.screen_h);
-                if self.quick_settings.on_mouse_move(mouse.x, mouse.y, pmode, pfloat, tray_anchor, self.screen_w, self.screen_h) {
+                if self.quick_settings.on_mouse_move(
+                    mouse.x,
+                    mouse.y,
+                    pmode,
+                    pfloat,
+                    tray_anchor,
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
                     hover_dirty = true;
                 }
-                if self.quick_settings.contains(mouse.x, mouse.y, pmode, pfloat, tray_anchor, self.screen_w, self.screen_h) {
+                if self.quick_settings.contains(
+                    mouse.x,
+                    mouse.y,
+                    pmode,
+                    pfloat,
+                    tray_anchor,
+                    self.screen_w,
+                    self.screen_h,
+                ) {
                     popup_consumed_hover = true;
                 }
             }
             if popup_consumed_hover {
-                if self.hovered_panel != PanelHit::Outside {
-                    self.hovered_panel = PanelHit::Outside;
+                if self.panel.clear_hover(tick) {
                     hover_dirty = true;
                 }
                 if self.wm.clear_hover() {
@@ -1520,8 +1573,7 @@ impl ArtanDesktop {
 
             // 3b. Layer 3 panels (`Artan`, Clock, Quick Tray, Mode pill, Pinned icons, Window pills).
             let phit = self.panel.hit_test(mouse.x, mouse.y, self.screen_w, self.screen_h, &entries);
-            if phit != self.hovered_panel {
-                self.hovered_panel = phit;
+            if self.panel.set_hover(phit, tick) {
                 hover_dirty = true;
             }
             if phit != PanelHit::Outside {
@@ -1627,8 +1679,12 @@ impl ArtanDesktop {
             label: crate::i18n::tr("desktop.ctx.about", "About Artan OS"),
             action: ContextMenuCommand::ShowAboutDialog,
         });
+        let now = timer::ticks();
+        let _ = self.panel.clear_hover(now);
+        let _ = self.wm.clear_hover();
+        let _ = self.surface.clear_hover();
         self.context_menu
-            .open_at(mx, my, self.screen_w, self.screen_h, items);
+            .open_at(mx, my, self.screen_w, self.screen_h, items, now);
     }
 
     fn run_context_command(&mut self, cmd: ContextMenuCommand) {
@@ -1679,10 +1735,18 @@ impl ArtanDesktop {
         }
     }
 
+    /// Snapshots live per-surface effects settings into `DesktopConfig` and persists per user.
+    pub fn sync_and_save_effects(&mut self) {
+        let cur = effects::config();
+        if self.config.effects != cur {
+            self.config.effects = cur;
+            let _ = self.config.save();
+        }
+    }
+
     /// Applies lightweight Safe Mode graphics settings live (used when transitioning from Recovery -> Safe Mode).
     pub fn apply_safe_mode_live(&mut self) {
-        effects::set_blur_radius(0);
-        effects::set_window_alpha(240);
+        effects::apply_config(DesktopConfig::safe_defaults().effects);
         self.set_theme_mode(ThemeMode::Dark, false);
         self.pending_wallpaper_sync = Some(None);
     }
@@ -1716,7 +1780,7 @@ impl ArtanDesktop {
                 self.calendar_popup.is_open(),
                 self.quick_settings.is_open(),
                 self.dock_preview.hovered_pill_id(),
-                self.hovered_panel,
+                tick,
             );
 
             let preview_thumb = self
@@ -1734,7 +1798,7 @@ impl ArtanDesktop {
             self.start_menu
                 .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
             self.calendar_popup
-                .render(comp, &self.theme, self.panel.mode(), self.panel.floating());
+                .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
             let tray_anchor = self.panel.tray_rect(self.screen_w, self.screen_h);
             self.quick_settings.render(
                 comp,
@@ -1742,8 +1806,9 @@ impl ArtanDesktop {
                 self.panel.mode(),
                 self.panel.floating(),
                 tray_anchor,
+                tick,
             );
-            self.context_menu.render(comp, &self.theme);
+            self.context_menu.render(comp, &self.theme, tick);
             self.task_switcher.render(
                 comp,
                 &self.theme,

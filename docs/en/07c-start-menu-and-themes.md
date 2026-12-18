@@ -1,50 +1,61 @@
-# Phase 7C — Artan Start Menu, Persistent Wallpaper Manager & Light/Dark Themes
+# Phase 7C — 2-Mode Artan Launcher, Dockbar, Wallpapers & Light/Dark Themes
 
-Phase 7C introduces the `Layer 4` frosted-glass **Artan Start Menu**, the interactive **Wallpaper & Appearance** (`SettingsApp`) personalization window, live system-wide **Light Theme (`Artan UI Light`) / Dark Theme (`Artan UI Dark`)** switching, and clean hardware **ACPI Shutdown / Reboot** controls.
+This document covers the **2-mode Artan Start Menu / Launcher (`start_menu.rs`)**, drag-to-reorder **Dockbar & Panels (`panel.rs`)**, live **Light / Dark Theme** engine (`theme.rs`), standalone **Settings (`apps/artan_settings`)**, and graphical power transition screens.
 
 ## 1. Dual Theme Engine: Light & Dark Modes (`kernel/src/ui/theme.rs`)
 
 - **`ThemeMode::Dark` (*Artan UI Dark*):** Smoked-glass panels and window frames, cobalt accent (`#1F6FEB`), and procedural night-aurora backdrop.
-- **`ThemeMode::Light` (*Artan UI Light*):** Frosted milk-glass panels and window frames, sapphire accent (`#0969DA`), porcelain client canvases (`#FAFCFF`), high-contrast ink typography, and procedural daylight crystal-sky backdrop.
-- **Instant Live Reflow:** Switching themes immediately updates all open windows, panels, the Start Menu, and historical `Artan Terminal` scrollback lines (`adapt_terminal_color`) without restarting apps.
+- **`ThemeMode::Light` (*Artan UI Light*):** Frosted milk-glass panels and window frames, sapphire accent (`#0969DA`), porcelain client canvases (`#FAFCFF`), and high-contrast ink typography.
+- **Instant Live Reflow:** Switching themes immediately updates native surfaces, Ring 3 `.artapp` windows (`WIN_EVENT_THEME_CHANGED`), Lock/Welcome screens, and terminal scrollback without restarting apps.
 
-## 2. Artan Start Menu (`kernel/src/ui/start_menu.rs`)
+## 2. 2-Mode Artan Start Menu / Launcher (`kernel/src/ui/start_menu.rs`)
 
-Anchored dynamically next to the `ARTAN OS` brand button across all three panel layouts (`TopOnly`, `BottomOnly`, `TopAndBottom`):
+Dynamically discovers all built-in and installed `.artapp` packages across `/System/Apps` and `/Artan/Apps`:
 
-- **Brand Header:** Smooth-scaled `/System/ui/Images/logo.png` (`214x64` -> `107x32` RGBA) banner and a one-click **Light / Dark** theme toggle pill.
-- **Application Launchers:**
-  1. `Artan Terminal` (`>_`)
-  2. `Dosya Yoneticisi` (`DY` — File Manager)
-  3. `Sistem Izleyici` (`SI` — System Monitor)
-  4. `Gorunum ve Duvar Kagidi` (`GD` — Appearance & Wallpaper Manager)
-  5. `Artan Notlar` (`/Artan/Apps/note.elf` Ring 3 user application)
-- **Hardware Power Controls (`kernel/src/arch/power.rs`):**
-  - **`Yeniden Baslat` (Reboot):** Runs `onSaveState` across open windows, flushes VFS (`fs::sync`), and resets hardware via `8042` (`0x64 <- 0xFE`), PCI `0xCF9`, and IDT triple-fault fallback.
-  - **`Sistemi Kapat` (Shutdown):** Saves app states, syncs disk, and powers off cleanly via ACPI `PM1a_CNT` (`0x0604`, `0xB004`, `0x4004`).
+- **Two Presentation Modes:**
+  - **Panel Mode (`panel`):** Compact frosted-glass popup anchored to the active panel edge.
+  - **Full-Screen Mode (`fullscreen`):** Full-viewport frosted-glass overlay with multi-column app browsing.
+- **View, Sorting & Icon Sizes:**
+  - **Views:** `List` (`list`) and `Grid` (`grid`).
+  - **Sorting:** `A–Z Alphabet` (`alphabet`, with locale-aware Turkish `'İ'` grouping under `tr-TR`) and `Flat List` (`flat`).
+  - **Icon Sizes:** `Small` (`small`), `Medium` (`medium`), and `Large` (`large`).
+- **Search, Scrolling & Session Footer:** Leading-icon live search box, mouse-wheel/keyboard/scrollbar scrolling clipped via `Compositor::set_clip`, active user session card, and **Lock / Sign Out / Restart / Shut Down** actions.
+- **Power Transition Screens (`kernel/src/arch/power.rs` + `boot_splash.rs`):** Shutdown and Reboot save window states, flush VFS (`fs::sync`), present a minimal full-screen **`Shutting down...`** / **`Restarting...`** spinning-ring screen, and cleanly power off or reset hardware.
 
-## 3. Wallpaper & Appearance Manager (`kernel/src/ui/apps/settings.rs`)
+## 3. Panels, Drag-to-Reorder Dockbar & Settings (`panel.rs`, `apps/artan_settings/`)
 
-Built-in `DesktopApp` providing point-and-click desktop customization:
-1. **System Theme:** `Koyu Tema (Artan Dark)` and `Aydinlik Tema (Light)` selector cards.
-2. **Panel Layout:** `Sadece Ust`, `Sadece Alt`, and `Ust ve Alt` mode buttons.
-3. **Wallpaper Picker:** Dynamically enumerates `/System/ui/Wallpapers/*` (`wallpaper_01..09.jpg`) alongside `Artan Varsayilan`, displaying a live decoded thumbnail and resolution summary on a frosted-glass preview card.
+- **Panel Options:** 3 panel layouts (`top`, `bottom`, `both`), toggleable **Floating Panels (`panel_floating`)**, Dockbar display mode (`icon_only` / `icon_title`), width mode (`full` / `content`), and alignment (`left` / `center` / `right`).
+- **Dockbar Drag-to-Reorder:** Both pinned shortcuts and unpinned running windows can be reordered left/right by dragging (`6 px` click-vs-drag threshold, lifted floating preview, drop-zone slot, and `Esc`/right-click cancel) with per-user `dock_order` persistence across reboots.
+- **Settings (`apps/artan_settings`):** Isolated Ring 3 `.artapp` with 3 tabs (**Appearance**, **Effects FX**, **System**).
 
-## 4. Persistent Appearance Configuration (`DesktopConfig`)
+## 4. Persistent Per-User Profile (`desktop.cfg` & `constants.rs`)
 
-All personalization choices persist to `/Data/System/desktop.cfg` (preserved across image rebuilds) and mirror to `/System/ui/Themes/artan-ui.cfg`:
+All appearance, panel, Dockbar, Launcher, and per-surface effects settings persist per user (`/Artan/Users/<user>/desktop.cfg` or `/Data/System/desktop.cfg`) using canonical keys and values from `kernel/src/ui/constants.rs` (`PANEL.*`, `LAUNCHER.*`, `THEME.*`, `CFG_KEY.*`):
 
 ```ini
 panel_mode=both
-theme_mode=light
-wallpaper=/System/ui/Wallpapers/wallpaper_03.jpg
+panel_floating=true
+dock_mode=icon_only
+dock_width=full
+dock_align=center
+dock_order=artan.filemanager,artan.terminal,artan.settings,artan.devices
+theme_mode=dark
+launcher_mode=panel
+launcher_view=list
+launcher_sort=alphabet
+launcher_icon_size=medium
+fx_panel_blur=8
+fx_panel_alpha=186
+fx_window_blur=10
+fx_window_alpha=220
+fx_launcher_blur=12
+fx_launcher_alpha=210
+wallpaper=/System/ui/Wallpapers/wallpaper_05.jpg
 ```
 
-On cold boot (`ArtanDesktop::new`), Artan OS restores the saved theme, panel mode, and wallpaper before presenting the initial desktop frame.
+## 5. Shell Commands (`kernel/src/shell.rs`)
 
-## 5. New Shell Commands (`kernel/src/shell.rs`)
-
-- `theme [dark | light | toggle]`: Displays or live-switches the active system theme and persists it to disk.
-- `open settings` (`open appearance` / `open gorunum`): Opens the **Wallpaper & Appearance** window.
-- `start` (`menu`): Toggles the Artan Start Menu overlay.
-- `shutdown` (`poweroff`) and `reboot`: Flushes persistent disk state and powers off or resets the machine.
+- `theme [dark | light | toggle]`
+- `panel <top|bottom|both | float [on|off] | dock <icon|title> | dockwidth <full|content> | dockalign <left|center|right>>`
+- `start [open|close | panel|fullscreen | list|grid | alphabet|flat | small|medium|large]`
+- `open settings` | `shutdown` | `reboot`

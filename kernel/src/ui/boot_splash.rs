@@ -1,20 +1,18 @@
-//! # Artan OS Boot Animation, System Update Staging & Welcome Screen (`kernel/src/ui/boot_splash.rs`)
+//! # Artan OS Boot Animation, Welcome, Update & Power Transition Screens (`kernel/src/ui/boot_splash.rs`)
 //!
-//! Renders the pre-desktop boot experience directly onto the UEFI GOP framebuffer
-//! using pure integer math (zero floating-point) and a cached radial-glow backdrop:
-//! - **Stage 1 — Early & Live Boot Animation:** Displays the Artan OS emblem
-//!   (procedural chevron pre-VFS -> smooth-scaled `/System/ui/Images/artan-icon.png`
-//!   post-VFS), an 8-dot orbital spinner, shimmering progress bar, live boot
-//!   milestone captions, Safe Mode banner, and interactive `[F8] Safe Mode` /
-//!   `[F9] Kernel Recovery` hotkeys.
-//! - **Stage 2 — System Update Installation Screen (Future-Ready Hook):**
-//!   Automatically triggers when `/Data/System/pending_update.cfg` is present,
-//!   displaying multi-step update installation progress and persisting
-//!   `/Data/Logs/last_update.log`.
-//! - **Stage 3 — Welcome Greeting Screen:** Smooth Artan 1.0 frosted card with
-//!   glowing user avatar, TrueType `.ttf` localized greeting (`Welcome, {user}` /
-//!   `Hoş Geldiniz, {user}`), Safe Mode badge if active, and live RTC date/time
-//!   before handing off seamlessly to the Artan UI Desktop.
+//! Renders clean, hardware-independent, pure-integer (zero floating-point) fullscreen
+//! lifecycle screens directly onto the UEFI GOP framebuffer:
+//! - **Stage 1 — Pure-Black Boot Animation:** Minimalist `#000000` background with
+//!   the centered Artan OS emblem, buttery-smooth anti-aliased rotating ring spinner,
+//!   Safe Mode indicator if armed, and subtle `[F8]` / `[F9]` hotkey guide.
+//! - **Stage 2 — System Update Installation Screen:** Triggers when
+//!   `/Data/System/pending_update.cfg` is present, showing smooth progress on black.
+//! - **Stage 3 — Minimal Welcome Screen:** Windows-inspired calm screen displaying
+//!   only the smooth spinning circle and clean localized greeting (`Welcome` /
+//!   `Hoş geldiniz`) before entering the desktop.
+//! - **Stage 4 — Power Transition Screens:** Clean matching `Shutting down...` /
+//!   `Kapatılıyor...` and `Restarting...` / `Yeniden başlatılıyor...` screens shown
+//!   gracefully while syncing storage before hardware power-off or reset.
 
 use alloc::format;
 use alloc::string::String;
@@ -31,23 +29,35 @@ use crate::framebuffer::RgbColor;
 use crate::fs;
 use crate::io::inb;
 use crate::recovery::{self, BootMode};
-use crate::security;
 use crate::serial_println;
+use crate::sync::IrqSpinLock;
+use crate::constants::{parse_bool_flag, BOOL, PATH, SYSTEM};
 use crate::ui::image::ImageBuffer;
+use crate::ui::theme::{DesktopConfig, ThemeMode};
 
 /// Staging manifest read at boot when an offline Artan OS system update is queued.
-pub const PENDING_UPDATE_CFG_PATH: &str = "/Data/System/pending_update.cfg";
+pub const PENDING_UPDATE_CFG_PATH: &str = PATH.CFG.PENDING_UPDATE;
 
 /// Persistent record of the most recently applied system update.
-pub const LAST_UPDATE_LOG_PATH: &str = "/Data/Logs/last_update.log";
+pub const LAST_UPDATE_LOG_PATH: &str = PATH.CFG.LAST_UPDATE_LOG;
 
-/// 32-step integer unit circle `(dx, dy)` at radius `16` px for the orbital boot spinner.
-const ORBIT_32: [(i32, i32); 32] = [
-    (16, 0), (16, 3), (15, 6), (13, 9), (11, 11), (9, 13), (6, 15), (3, 16),
-    (0, 16), (-3, 16), (-6, 15), (-9, 13), (-11, 11), (-13, 9), (-15, 6), (-16, 3),
-    (-16, 0), (-16, -3), (-15, -6), (-13, -9), (-11, -11), (-9, -13), (-6, -15), (-3, -16),
-    (0, -16), (3, -16), (6, -15), (9, -13), (11, -11), (13, -9), (15, -6), (16, -3),
-];
+/// Globally registered GOP framebuffer descriptor so Shutdown/Restart transitions
+/// can render cleanly from any caller (`power::shutdown` / `power::reboot`).
+static REGISTERED_FB: IrqSpinLock<Option<FramebufferInfo>> = IrqSpinLock::new(None);
+
+/// Registers the active UEFI GOP framebuffer for boot, welcome, and power screens.
+pub fn register_framebuffer(info: FramebufferInfo) {
+    if info.is_available() {
+        *REGISTERED_FB.lock() = Some(info);
+    }
+}
+
+/// Power transition screen flavor (`Shutting down...` vs `Restarting...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerScreenKind {
+    Shutdown,
+    Reboot,
+}
 
 /// Descriptor for a queued offline Artan OS system update discovered at boot.
 #[derive(Debug, Clone)]
@@ -63,21 +73,20 @@ pub fn check_pending_update() -> Option<PendingUpdate> {
     let mut version = String::from("1.1.0");
     let mut note = String::from("Artan OS Core & UI Update");
     let mut active = false;
+    let uk = &SYSTEM.UPDATE;
     for line in txt.lines() {
         if let Some((k, v)) = line.trim().split_once('=') {
-            match k.trim() {
-                "version" => {
-                    let val = v.trim();
-                    if !val.is_empty() {
-                        version = String::from(val);
-                    }
-                    active = true;
+            let key = k.trim();
+            if key == uk.VERSION {
+                let val = v.trim();
+                if !val.is_empty() {
+                    version = String::from(val);
                 }
-                "note" => note = String::from(v.trim()),
-                "pending" => {
-                    active = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
-                }
-                _ => {}
+                active = true;
+            } else if key == uk.NOTE {
+                note = String::from(v.trim());
+            } else if key == uk.PENDING {
+                active = parse_bool_flag(v).unwrap_or(false);
             }
         }
     }
@@ -88,13 +97,14 @@ pub fn check_pending_update() -> Option<PendingUpdate> {
     }
 }
 
-/// Queues a simulated/staged offline system update in `/Data/System/pending_update.cfg` for next boot.
+/// Queues a staged offline system update in `/Data/System/pending_update.cfg` for next boot.
 pub fn schedule_pending_update(version: &str, note: &str) -> Result<(), &'static str> {
+    let uk = &SYSTEM.UPDATE;
     let _ = fs::create_dir("/Data");
-    let _ = fs::create_dir("/Data/System");
+    let _ = fs::create_dir(PATH.DIR.DATA_SYSTEM);
     let body = format!(
-        "# Artan OS Pending Offline System Update\npending=true\nversion={}\nnote={}\n",
-        version, note
+        "# Artan OS Pending Offline System Update\n{}={}\n{}={}\n{}={}\n",
+        uk.PENDING, BOOL.TRUE, uk.VERSION, version, uk.NOTE, note
     );
     fs::write_file(PENDING_UPDATE_CFG_PATH, body.as_bytes())?;
     let _ = fs::sync();
@@ -106,43 +116,87 @@ pub fn schedule_pending_update(version: &str, note: &str) -> Result<(), &'static
     Ok(())
 }
 
-/// Double-buffered Artan OS Boot Splash & Welcome Screen renderer.
+/// Fast pure-integer square root (`n >= 0`).
+#[inline]
+fn isqrt_i32(n: i32) -> i32 {
+    if n <= 0 {
+        return 0;
+    }
+    let nu = n as u64;
+    let shift = (64 - nu.leading_zeros() + 1) >> 1;
+    let mut x = 1u64 << shift;
+    loop {
+        let y = (x + nu / x) >> 1;
+        if y >= x {
+            return x as i32;
+        }
+        x = y;
+    }
+}
+
+/// Fast pure-integer octant `atan2` returning screen-space degrees `[0, 360)` (`0 = +X`, `90 = +Y`).
+#[inline]
+fn atan2_deg(dy: i32, dx: i32) -> i32 {
+    if dx == 0 && dy == 0 {
+        return 0;
+    }
+    let ax = dx.abs();
+    let ay = dy.abs();
+    let (mn, mx) = if ax <= ay {
+        (ax as i64, ay as i64)
+    } else {
+        (ay as i64, ax as i64)
+    };
+    let t = (mn * 1024) / mx.max(1);
+    let corr = 1024 + (280 * (1024 - t)) / 1024;
+    let deg_oct = ((45 * t * corr + 524_288) / 1_048_576) as i32;
+    let q1 = if ax >= ay { deg_oct } else { 90 - deg_oct };
+    match (dx >= 0, dy >= 0) {
+        (true, true) => q1,
+        (false, true) => 180 - q1,
+        (false, false) => 180 + q1,
+        (true, false) => (360 - q1) % 360,
+    }
+}
+
+/// Double-buffered Artan OS Boot, Welcome, Update & Power Transition renderer.
 pub struct BootSplash {
     info: FramebufferInfo,
     w: i32,
     h: i32,
-    bg_cache: Vec<u32>,
-    bg_is_safe: bool,
     frame: Vec<u32>,
     logo_icon: Option<ImageBuffer>,
     progress_pct: u8,
-    phase_idx: usize,
+    anim_step: u32,
     safe_mode: bool,
     recovery_requested: bool,
     status_text: String,
 }
 
 impl BootSplash {
-    /// Creates and immediately presents the initial early-boot Artan OS splash frame.
-    pub fn begin(info: FramebufferInfo) -> Self {
+    /// Creates an unpresented splash renderer (used for Welcome / Shutdown / Restart without flashing the boot logo).
+    pub fn new_blank(info: FramebufferInfo) -> Self {
+        register_framebuffer(info);
         let w = info.width as i32;
         let h = info.height as i32;
         let len = (w.max(1) as usize) * (h.max(1) as usize);
-        let mut s = Self {
+        Self {
             info,
             w,
             h,
-            bg_cache: vec![0u32; len],
-            bg_is_safe: false,
             frame: vec![0u32; len],
             logo_icon: None,
             progress_pct: 8,
-            phase_idx: 0,
+            anim_step: 0,
             safe_mode: false,
             recovery_requested: false,
             status_text: String::from("Starting Artan OS..."),
-        };
-        s.rebuild_backdrop(false);
+        }
+    }
+
+    /// Creates and immediately presents the initial pure-black Artan OS boot splash frame.
+    pub fn begin(info: FramebufferInfo) -> Self {
+        let mut s = Self::new_blank(info);
         s.render_boot_frame(None, None);
         s
     }
@@ -151,7 +205,7 @@ impl BootSplash {
     pub fn load_brand_assets(&mut self) {
         if self.logo_icon.is_none() {
             if let Ok(raw) = ImageBuffer::load_from_vfs("/System/ui/Images/artan-icon.png") {
-                self.logo_icon = Some(raw.scale_smooth(92, 92));
+                self.logo_icon = Some(raw.scale_smooth(96, 96));
             }
         }
     }
@@ -160,9 +214,6 @@ impl BootSplash {
     pub fn sync_boot_mode(&mut self, mode: BootMode) {
         if mode == BootMode::Safe {
             self.safe_mode = true;
-            if !self.bg_is_safe {
-                self.rebuild_backdrop(true);
-            }
         } else if mode == BootMode::Recovery {
             self.recovery_requested = true;
         }
@@ -182,15 +233,11 @@ impl BootSplash {
 
     /// Polls PS/2 hardware (`F8` / `F9`) non-blockingly so hotkeys respond even before `sti`.
     pub fn poll_boot_hotkeys(&mut self) {
-        // Check interrupt-driven keyboard ring buffer first (active when `sti` is enabled).
         while let Some(ch) = keyboard::pop_char() {
             match ch {
                 KEY_F8 => {
                     self.safe_mode = true;
                     recovery::set_safe_mode(true);
-                    if !self.bg_is_safe {
-                        self.rebuild_backdrop(true);
-                    }
                     serial_println!("[BOOTSPLASH] F8 detected -> Safe Mode armed.");
                 }
                 KEY_F9 => {
@@ -200,7 +247,6 @@ impl BootSplash {
                 _ => {}
             }
         }
-        // Also inspect raw 8042 PS/2 buffer safely when interrupts are still disabled at early boot.
         for _ in 0..8 {
             unsafe {
                 let status = inb(0x64);
@@ -216,9 +262,6 @@ impl BootSplash {
                     0x42 => {
                         self.safe_mode = true;
                         recovery::set_safe_mode(true);
-                        if !self.bg_is_safe {
-                            self.rebuild_backdrop(true);
-                        }
                         serial_println!("[BOOTSPLASH] Early F8 -> Safe Mode armed.");
                     }
                     0x43 => {
@@ -235,19 +278,19 @@ impl BootSplash {
     pub fn set_stage(&mut self, pct: u8, caption: &str) {
         self.progress_pct = pct.min(100);
         self.status_text = String::from(caption);
-        self.phase_idx = (self.phase_idx + 2) % ORBIT_32.len();
+        self.anim_step = self.anim_step.wrapping_add(3);
         self.poll_boot_hotkeys();
         self.render_boot_frame(None, None);
     }
 
-    /// Runs the smooth animated boot completion sequence (~0.9s, interrupt-paced via PIT 100 Hz)
-    /// while listening live for `[F8]` Safe Mode and `[F9]` Kernel Recovery hotkeys!
+    /// Runs the smooth pure-black animated boot sequence (~2.4s @ ~50 FPS) while listening
+    /// live for `[F8]` Safe Mode and `[F9]` Kernel Recovery hotkeys.
     pub fn animate_boot_completion(&mut self, duration_ticks: u64) {
         arch::enable_interrupts();
         let start_tick = timer::ticks();
         let start_pct = self.progress_pct as u64;
         let target_pct = 100u64;
-        let span_ticks = duration_ticks.max(10);
+        let span_ticks = duration_ticks.max(20);
 
         let mut last_frame_tick = start_tick;
         loop {
@@ -258,9 +301,9 @@ impl BootSplash {
                 self.render_boot_frame(None, None);
                 break;
             }
-            if now.saturating_sub(last_frame_tick) >= 3 {
+            if now.saturating_sub(last_frame_tick) >= 2 {
                 last_frame_tick = now;
-                self.phase_idx = (self.phase_idx + 1) % ORBIT_32.len();
+                self.anim_step = self.anim_step.wrapping_add(1);
                 self.progress_pct =
                     (start_pct + ((target_pct - start_pct) * elapsed) / span_ticks).min(100) as u8;
                 self.poll_boot_hotkeys();
@@ -270,7 +313,7 @@ impl BootSplash {
                         "Entering Kernel Recovery Environment...",
                     );
                     self.render_boot_frame(None, None);
-                    self.wait_ticks(20);
+                    self.wait_ticks(24);
                     return;
                 }
                 self.render_boot_frame(None, None);
@@ -280,7 +323,7 @@ impl BootSplash {
         }
     }
 
-    /// Executes the future-ready **Artan OS System Update Installation** animated boot screen.
+    /// Executes the **Artan OS System Update Installation** animated boot screen on pure black.
     pub fn run_update_sequence(&mut self, upd: &PendingUpdate, persist_log: bool) {
         arch::enable_interrupts();
         serial_println!(
@@ -293,19 +336,19 @@ impl BootSplash {
                 "boot.update.stage.verify",
                 "Verifying update package integrity...",
                 34,
-                42,
+                55,
             ),
             (
                 "boot.update.stage.apply",
                 "Applying core system components...",
                 76,
-                54,
+                70,
             ),
             (
                 "boot.update.stage.finish",
                 "Finalizing system configuration...",
                 100,
-                38,
+                45,
             ),
         ];
 
@@ -329,9 +372,9 @@ impl BootSplash {
                     self.render_boot_frame(Some(&title), Some(&upd.note));
                     break;
                 }
-                if now.saturating_sub(last_f) >= 3 {
+                if now.saturating_sub(last_f) >= 2 {
                     last_f = now;
-                    self.phase_idx = (self.phase_idx + 1) % ORBIT_32.len();
+                    self.anim_step = self.anim_step.wrapping_add(1);
                     self.progress_pct =
                         (s_pct + ((target_p as u64 - s_pct) * el) / ticks.max(1)).min(100) as u8;
                     self.render_boot_frame(Some(&title), Some(&upd.note));
@@ -343,7 +386,9 @@ impl BootSplash {
 
         if persist_log {
             let _ = fs::create_dir("/Data");
-            let _ = fs::create_dir("/Data/Logs");
+            let _ = fs::create_dir(PATH.DIR.DATA_ROOT);
+            let _ = fs::create_dir(PATH.DIR.DATA_LOGS);
+            let _ = fs::create_dir(PATH.DIR.SYSTEM_LOGS);
             let dt = rtc::now_local();
             let log_txt = format!(
                 "Artan OS Update Applied\nversion={}\nnote={}\ntimestamp={:04}-{:02}-{:02} {:02}:{:02}:{:02}\n",
@@ -356,58 +401,99 @@ impl BootSplash {
         }
     }
 
-    /// Displays the frosted **Artan OS Welcome Greeting Screen** (`Welcome, {user}` / `Hoş Geldiniz, {user}`)
-    /// with active user avatar, Safe Mode status, RTC clock, and orbital spinner.
-    ///
-    /// Press `Space` or `Enter` to skip immediately; otherwise finishes gracefully after `duration_ticks`.
+    /// Displays the minimal Windows-style **Welcome Screen** (spinning ring + clean `"Welcome"` / `"Hoş geldiniz"`).
+    /// Press `Space`, `Enter`, or `Esc` to continue immediately.
     pub fn show_welcome_screen(&mut self, duration_ticks: u64) {
-        arch::enable_interrupts();
-        while keyboard::pop_char().is_some() {}
-
-        let user = security::active_user();
-        let initial = user
-            .display_name
-            .chars()
-            .next()
-            .or_else(|| user.username.chars().next())
-            .unwrap_or('A')
-            .to_ascii_uppercase();
-        let greeting = crate::i18n::tr_fmt(
-            "welcome.greeting",
-            "Welcome, {user}",
-            &[("user", &user.display_name)],
-        );
-        let subtitle = if self.safe_mode || recovery::is_safe_mode() {
-            crate::i18n::tr(
-                "welcome.subtitle.safe",
-                "Safe Mode active — Autostart & heavy effects disabled",
-            )
+        let primary = crate::i18n::tr("welcome.simple", "Welcome");
+        let safe_sub = if self.safe_mode || recovery::is_safe_mode() {
+            Some(crate::i18n::tr("welcome.safe_mode", "Safe Mode"))
         } else {
-            crate::i18n::tr("welcome.subtitle.normal", "Preparing your Artan OS workspace...")
+            None
         };
-        let hint = crate::i18n::tr("welcome.hint", "Press Space or Enter to continue immediately");
+        self.run_minimal_status_screen(&primary, safe_sub.as_deref(), duration_ticks, true, false);
+    }
 
+    /// Displays the minimal **Shutting down...** or **Restarting...** screen (matching Welcome style)
+    /// and optionally fades cleanly to black before hardware ACPI power-off / reset.
+    pub fn show_power_transition(
+        &mut self,
+        kind: PowerScreenKind,
+        duration_ticks: u64,
+        allow_skip: bool,
+        fade_out_black: bool,
+    ) {
+        let primary = match kind {
+            PowerScreenKind::Shutdown => crate::i18n::tr("power.shutting_down", "Shutting down..."),
+            PowerScreenKind::Reboot => crate::i18n::tr("power.restarting", "Restarting..."),
+        };
+        self.run_minimal_status_screen(&primary, None, duration_ticks, allow_skip, fade_out_black);
+    }
+
+    fn run_minimal_status_screen(
+        &mut self,
+        primary: &str,
+        sub_badge: Option<&str>,
+        duration_ticks: u64,
+        allow_skip: bool,
+        fade_out_black: bool,
+    ) {
+        arch::enable_interrupts();
+        if allow_skip {
+            while keyboard::pop_char().is_some() {}
+        }
+
+        let is_light = DesktopConfig::load().theme_mode == ThemeMode::Light;
         let start_tick = timer::ticks();
         let mut last_f = 0u64;
+        let span = duration_ticks.max(30);
+
         loop {
             let now = timer::ticks();
             let elapsed = now.saturating_sub(start_tick);
-            if elapsed >= duration_ticks {
+            if elapsed >= span {
                 break;
             }
-            while let Some(ch) = keyboard::pop_char() {
-                if ch == ' ' || ch == '\n' || ch == '\r' || ch == '\x1B' {
-                    return;
+            if allow_skip {
+                while let Some(ch) = keyboard::pop_char() {
+                    if ch == ' ' || ch == '\n' || ch == '\r' || ch == '\x1B' {
+                        return;
+                    }
                 }
             }
-            if last_f == 0 || now.saturating_sub(last_f) >= 3 {
+            if last_f == 0 || now.saturating_sub(last_f) >= 2 {
                 last_f = now;
-                self.phase_idx = (self.phase_idx + 1) % ORBIT_32.len();
-                // Gentle fade-in opacity over first 18 ticks (`180 ms`).
-                let fade = ((elapsed.min(18) * 255) / 18) as u8;
-                self.render_welcome_frame(initial, &greeting, &subtitle, &hint, fade);
+                self.anim_step = self.anim_step.wrapping_add(1);
+                let fade = ((elapsed.min(20) * 255) / 20) as u8;
+                self.render_minimal_status_frame(primary, sub_badge, is_light, fade);
             } else {
                 arch::enable_interrupts_and_halt();
+            }
+        }
+
+        if fade_out_black {
+            let f_start = timer::ticks();
+            let mut last_out = 0u64;
+            let fade_span = 16u64;
+            loop {
+                let now = timer::ticks();
+                let el = now.saturating_sub(f_start);
+                if el >= fade_span {
+                    self.fill_solid(RgbColor::new(0, 0, 0));
+                    self.present();
+                    break;
+                }
+                if last_out == 0 || now.saturating_sub(last_out) >= 2 {
+                    last_out = now;
+                    self.anim_step = self.anim_step.wrapping_add(1);
+                    let rem = (((fade_span - el) * 255) / fade_span) as u8;
+                    self.render_minimal_status_frame(primary, sub_badge, is_light, rem);
+                    // Blend the whole frame smoothly toward pure black
+                    let dim_alpha = 255 - rem;
+                    self.darken_frame(dim_alpha);
+                    self.present();
+                } else {
+                    arch::enable_interrupts_and_halt();
+                }
             }
         }
     }
@@ -445,6 +531,35 @@ impl BootSplash {
     }
 
     #[inline]
+    fn fill_solid(&mut self, c: RgbColor) {
+        let encoded = self.encode(c);
+        self.frame.fill(encoded);
+    }
+
+    fn darken_frame(&mut self, black_alpha: u8) {
+        if black_alpha == 0 {
+            return;
+        }
+        let keep = (255 - black_alpha) as u32;
+        let fmt = self.info.pixel_format;
+        for px in &mut self.frame {
+            let (r, g, b) = match fmt {
+                PixelFormat::Rgb => (*px & 0xFF, (*px >> 8) & 0xFF, (*px >> 16) & 0xFF),
+                PixelFormat::Bgr | PixelFormat::Unknown => {
+                    ((*px >> 16) & 0xFF, (*px >> 8) & 0xFF, *px & 0xFF)
+                }
+            };
+            let nr = (r * keep) / 255;
+            let ng = (g * keep) / 255;
+            let nb = (b * keep) / 255;
+            *px = match fmt {
+                PixelFormat::Rgb => (nb << 16) | (ng << 8) | nr,
+                PixelFormat::Bgr | PixelFormat::Unknown => (nr << 16) | (ng << 8) | nb,
+            };
+        }
+    }
+
+    #[inline]
     fn blend_pixel(&mut self, idx: usize, c: RgbColor, alpha: u8) {
         if alpha == 0 {
             return;
@@ -465,51 +580,16 @@ impl BootSplash {
         self.frame[idx] = self.encode(RgbColor::new(nr as u8, ng as u8, nb as u8));
     }
 
-    /// Pre-renders the deep obsidian-to-midnight vertical gradient + centered radial ambient aura once.
-    fn rebuild_backdrop(&mut self, safe_tint: bool) {
-        self.bg_is_safe = safe_tint;
-        let w = self.w;
-        let h = self.h;
-        let cx = w / 2;
-        let cy = h / 2 - 44;
-        let max_r2: i64 = 380 * 380;
-
-        for y in 0..h {
-            let base_r = 6 + ((y * 5) / h.max(1));
-            let base_g = 10 + ((y * 8) / h.max(1));
-            let base_b = 20 + ((y * 12) / h.max(1));
-            let dy = (y - cy) as i64;
-            let dy2 = dy * dy;
-            let row_off = (y as usize) * (w as usize);
-
-            for x in 0..w {
-                let dx = (x - cx) as i64;
-                let d2 = dx * dx + dy2;
-                let (mut r, mut g, mut b) = (base_r, base_g, base_b);
-                if d2 < max_r2 {
-                    // Smooth quadratic radial ambient glow (`0..255`).
-                    let t = ((max_r2 - d2) * 255) / max_r2;
-                    let glow = ((t * t) / 255) as i32;
-                    if safe_tint {
-                        r += (glow * 34) / 255;
-                        g += (glow * 22) / 255;
-                        b += (glow * 6) / 255;
-                    } else {
-                        r += (glow * 8) / 255;
-                        g += (glow * 36) / 255;
-                        b += (glow * 56) / 255;
-                    }
-                }
-                self.bg_cache[row_off + x as usize] = self.encode(RgbColor::new(
-                    r.clamp(0, 255) as u8,
-                    g.clamp(0, 255) as u8,
-                    b.clamp(0, 255) as u8,
-                ));
-            }
-        }
-    }
-
-    fn fill_rounded_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: RgbColor, alpha: u8) {
+    fn fill_rounded_rect_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        r: i32,
+        c: RgbColor,
+        alpha: u8,
+    ) {
         crate::ui::effects::fill_rounded_rect_alpha(
             &mut self.frame,
             self.w as usize,
@@ -524,68 +604,6 @@ impl BootSplash {
             c,
             alpha,
         );
-    }
-
-    fn stroke_rounded_rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: RgbColor, alpha: u8) {
-        crate::ui::effects::stroke_rounded_glass_border(
-            &mut self.frame,
-            self.w as usize,
-            self.w,
-            self.h,
-            self.info.pixel_format,
-            x,
-            y,
-            w,
-            h,
-            r,
-            c,
-            alpha,
-            0,
-        );
-    }
-
-    fn fill_circle_alpha(&mut self, cx: i32, cy: i32, rad: i32, c: RgbColor, alpha: u8) {
-        if rad <= 0 || alpha == 0 {
-            return;
-        }
-        let r2 = rad * rad;
-        let stride = self.w as usize;
-        for dy in -rad..=rad {
-            let py = cy + dy;
-            if py < 0 || py >= self.h {
-                continue;
-            }
-            let row_off = (py as usize) * stride;
-            for dx in -rad..=rad {
-                let px = cx + dx;
-                if px >= 0 && px < self.w && dx * dx + dy * dy <= r2 {
-                    self.blend_pixel(row_off + px as usize, c, alpha);
-                }
-            }
-        }
-    }
-
-    fn stroke_circle_alpha(&mut self, cx: i32, cy: i32, rad: i32, c: RgbColor, alpha: u8) {
-        if rad <= 1 || alpha == 0 {
-            return;
-        }
-        let r_out2 = rad * rad;
-        let r_in2 = (rad - 2).max(0) * (rad - 2).max(0);
-        let stride = self.w as usize;
-        for dy in -rad..=rad {
-            let py = cy + dy;
-            if py < 0 || py >= self.h {
-                continue;
-            }
-            let row_off = (py as usize) * stride;
-            for dx in -rad..=rad {
-                let px = cx + dx;
-                let d2 = dx * dx + dy * dy;
-                if px >= 0 && px < self.w && d2 <= r_out2 && d2 >= r_in2 {
-                    self.blend_pixel(row_off + px as usize, c, alpha);
-                }
-            }
-        }
     }
 
     fn blit_image_alpha(&mut self, img: &ImageBuffer, dst_x: i32, dst_y: i32, opacity: u8) {
@@ -607,7 +625,11 @@ impl BootSplash {
                 let p = img.pixels[src_row + sx as usize];
                 let a = (((p >> 24) & 0xFF) * (opacity as u32) / 255) as u8;
                 if a > 0 {
-                    let col = RgbColor::new(((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8);
+                    let col = RgbColor::new(
+                        ((p >> 16) & 0xFF) as u8,
+                        ((p >> 8) & 0xFF) as u8,
+                        (p & 0xFF) as u8,
+                    );
                     self.blend_pixel(row_off + px as usize, col, a);
                 }
             }
@@ -628,7 +650,6 @@ impl BootSplash {
                 continue;
             }
             let row_off = (py as usize) * stride;
-            // Left and right sloping legs of the iconic Artan `^` chevron.
             let spread = (row * (half - thick / 2)) / size.max(1);
             let lx0 = cx - spread - thick;
             let lx1 = cx - spread;
@@ -644,23 +665,83 @@ impl BootSplash {
         }
     }
 
-    /// Draws an 8-dot orbital loading ring around `(cx, cy)`.
-    fn draw_orbital_spinner(&mut self, cx: i32, cy: i32, accent: RgbColor) {
-        for dot in 0..8usize {
-            let idx = (self.phase_idx + ORBIT_32.len() - dot * 3) % ORBIT_32.len();
-            let (dx, dy) = ORBIT_32[idx];
-            let alpha = match dot {
-                0 => 255,
-                1 => 210,
-                2 => 165,
-                3 => 125,
-                4 => 90,
-                5 => 62,
-                6 => 40,
-                _ => 24,
-            };
-            let rad = if dot <= 1 { 3 } else { 2 };
-            self.fill_circle_alpha(cx + dx, cy + dy, rad, accent, alpha);
+    /// Renders a smooth, Windows 11-inspired anti-aliased rotating circular ring spinner
+    /// (`Q4` SDF ring stroke + breathing sweeping arc) centered at `(cx, cy)`.
+    fn draw_ring_spinner(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        radius: i32,
+        stroke_half_q4: i32,
+        color: RgbColor,
+        opacity: u8,
+    ) {
+        if radius <= 4 || opacity == 0 {
+            return;
+        }
+        // Smooth continuous rotation + gently breathing arc sweep (95° .. 245°).
+        let step = self.anim_step as i32;
+        let head_deg = (step * 7) % 360;
+        let wave_pos = step % 72;
+        let tri = if wave_pos < 36 {
+            wave_pos
+        } else {
+            72 - wave_pos
+        };
+        let arc_deg = 95 + (tri * 150) / 36;
+
+        let r_q4 = radius * 16;
+        let bound = radius + 4;
+        let stride = self.w as usize;
+
+        for dy in -bound..=bound {
+            let py = cy + dy;
+            if py < 0 || py >= self.h {
+                continue;
+            }
+            let dy2 = dy * dy;
+            let row_off = (py as usize) * stride;
+            for dx in -bound..=bound {
+                let px = cx + dx;
+                if px < 0 || px >= self.w {
+                    continue;
+                }
+                let dist_q4 = isqrt_i32((dx * dx + dy2) * 256);
+                let rad_err = (dist_q4 - r_q4).abs();
+                if rad_err >= stroke_half_q4 + 8 {
+                    continue;
+                }
+                let ring_cov = if rad_err <= stroke_half_q4 - 8 {
+                    255u32
+                } else {
+                    (((stroke_half_q4 + 8 - rad_err) as u32) * 255 + 8) / 16
+                };
+                if ring_cov == 0 {
+                    continue;
+                }
+
+                let ang = atan2_deg(dy, dx);
+                let rel = (head_deg - ang).rem_euclid(360);
+                let arc_cov = if rel <= arc_deg {
+                    // Gentle 10-degree anti-aliased fade at both leading & trailing tips
+                    let tip_edge = rel.min(arc_deg - rel);
+                    if tip_edge < 10 {
+                        (((tip_edge + 1) as u32) * 255) / 11
+                    } else {
+                        255u32
+                    }
+                } else {
+                    0u32
+                };
+                if arc_cov == 0 {
+                    continue;
+                }
+
+                let eff = ((ring_cov * arc_cov / 255) * (opacity as u32) / 255) as u8;
+                if eff > 0 {
+                    self.blend_pixel(row_off + px as usize, color, eff);
+                }
+            }
         }
     }
 
@@ -675,8 +756,16 @@ impl BootSplash {
         total
     }
 
-    /// Renders UTF-8 text centered around `center_x` at `y` with TrueType anti-aliasing (or crisp bitmap fallback).
-    fn draw_text_centered(&mut self, center_x: i32, y: i32, text: &str, px_h: i32, col: RgbColor, alpha: u8) {
+    /// Renders UTF-8 text centered around `center_x` at `y` with TrueType anti-aliasing.
+    fn draw_text_centered(
+        &mut self,
+        center_x: i32,
+        y: i32,
+        text: &str,
+        px_h: i32,
+        col: RgbColor,
+        alpha: u8,
+    ) {
         if alpha == 0 {
             return;
         }
@@ -765,233 +854,187 @@ impl BootSplash {
         }
     }
 
-    /// Renders a single frame of the Boot Animation (or System Update screen when `update_title` is `Some`).
+    /// Renders a single frame of the pure-black Boot Animation (or System Update screen).
     fn render_boot_frame(&mut self, update_title: Option<&str>, update_note: Option<&str>) {
-        self.frame.copy_from_slice(&self.bg_cache);
+        // Pure flat black `#000000` background (clean modern UEFI/OEM boot aesthetic)
+        self.fill_solid(RgbColor::new(0, 0, 0));
 
         let cx = self.w / 2;
         let cy = self.h / 2;
         let is_update = update_title.is_some();
-        let accent = if self.safe_mode && !is_update {
-            RgbColor::new(245, 158, 11)
+        let spinner_col = if self.safe_mode && !is_update {
+            RgbColor::new(251, 191, 36)
         } else {
-            RgbColor::new(56, 189, 248)
+            RgbColor::new(241, 245, 249)
         };
         let text_hi = RgbColor::new(241, 245, 249);
-        let text_muted = RgbColor::new(148, 163, 184);
+        let text_muted = RgbColor::new(128, 138, 154);
 
-        // Top mode banner pill (Update / Safe Mode / Recovery armed)
+        // Optional top banner ONLY when Safe Mode or System Update is active
         if is_update {
             let banner = crate::i18n::tr("boot.update.banner", "ARTAN OS SYSTEM UPDATE");
-            let bw = (self.measure_text(&banner, 15) + 36).max(240);
-            self.fill_rounded_rect_alpha(cx - bw / 2, 28, bw, 30, 15, RgbColor::new(14, 52, 86), 220);
-            self.stroke_rounded_rect_alpha(cx - bw / 2, 28, bw, 30, 15, accent, 235);
-            self.draw_text_centered(cx, 35, &banner, 15, accent, 255);
+            let bw = (self.measure_text(&banner, 14) + 32).max(220);
+            self.fill_rounded_rect_alpha(cx - bw / 2, 28, bw, 28, 14, RgbColor::new(16, 40, 64), 220);
+            self.draw_text_centered(cx, 34, &banner, 14, RgbColor::new(56, 189, 248), 255);
         } else if self.safe_mode {
             let banner = crate::i18n::tr(
                 "boot.safe_banner",
                 "SAFE MODE — Minimal graphics, autostart disabled",
             );
-            let bw = (self.measure_text(&banner, 15) + 36).max(320);
-            self.fill_rounded_rect_alpha(cx - bw / 2, 28, bw, 30, 15, RgbColor::new(72, 42, 8), 230);
-            self.stroke_rounded_rect_alpha(cx - bw / 2, 28, bw, 30, 15, accent, 240);
-            self.draw_text_centered(cx, 35, &banner, 15, RgbColor::new(253, 224, 71), 255);
+            let bw = (self.measure_text(&banner, 14) + 32).max(300);
+            self.fill_rounded_rect_alpha(cx - bw / 2, 28, bw, 28, 14, RgbColor::new(66, 38, 8), 230);
+            self.draw_text_centered(cx, 34, &banner, 14, RgbColor::new(253, 224, 71), 255);
         }
 
-        // Centered Artan OS Logo Emblem
-        let logo_y = cy - 128;
+        // Centered Artan OS Logo Emblem on pure black
+        let logo_y = cy - 110;
         if let Some(icon) = self.logo_icon.clone() {
             self.blit_image_alpha(&icon, cx - (icon.width as i32) / 2, logo_y, 255);
         } else {
-            self.draw_procedural_artan_chevron(cx, logo_y + 46, 84);
+            self.draw_procedural_artan_chevron(cx, logo_y + 48, 88);
         }
 
-        // Brand title or Update heading
+        // Smooth Windows-style rotating circular ring spinner directly beneath the logo
+        self.draw_ring_spinner(cx, cy + 54, 19, 24, spinner_col, 250);
+
         if let Some(utitle) = update_title {
-            self.draw_text_centered(cx, cy - 16, utitle, 24, text_hi, 255);
+            let line = format!("{}  ({}%)", utitle, self.progress_pct);
+            self.draw_text_centered(cx, cy + 100, &line, 20, text_hi, 255);
+            self.draw_text_centered(cx, cy + 130, &self.status_text.clone(), 15, text_muted, 235);
             if let Some(note) = update_note {
-                self.draw_text_centered(cx, cy + 16, note, 15, text_muted, 235);
+                self.draw_text_centered(cx, cy + 154, note, 14, text_muted, 190);
             }
-        } else {
-            self.draw_text_centered(cx, cy - 16, "Artan OS", 30, text_hi, 255);
-        }
-
-        // Animated 8-dot orbital spinner
-        self.draw_orbital_spinner(cx, cy + 56, accent);
-
-        // Sleek rounded progress bar (`360x6`) + animated specular shimmer
-        let bar_w = 360;
-        let bar_h = 6;
-        let bar_x = cx - bar_w / 2;
-        let bar_y = cy + 96;
-        self.fill_rounded_rect_alpha(bar_x, bar_y, bar_w, bar_h, 3, RgbColor::new(26, 38, 60), 230);
-        let fill_w = ((bar_w * (self.progress_pct as i32)) / 100).clamp(0, bar_w);
-        if fill_w > 0 {
-            self.fill_rounded_rect_alpha(bar_x, bar_y, fill_w, bar_h, 3, accent, 245);
-            // Traveling highlight pulse inside the filled progress bar
-            if fill_w > 24 {
-                let shim_x = bar_x + (((self.phase_idx as i32) * fill_w) / ORBIT_32.len() as i32);
-                let sw = 24.min(bar_x + fill_w - shim_x);
-                if sw > 2 {
-                    self.fill_rounded_rect_alpha(shim_x, bar_y, sw, bar_h, 3, RgbColor::new(224, 247, 255), 140);
-                }
-            }
-        }
-
-        // Live milestone status caption + percentage
-        let status_line = if is_update {
-            format!("{}  ({}%)", self.status_text, self.progress_pct)
-        } else {
-            self.status_text.clone()
-        };
-        self.draw_text_centered(cx, bar_y + 18, &status_line, 15, text_muted, 245);
-
-        // Bottom strip: Update warning OR interactive F8/F9 hotkey guide
-        let foot_y = self.h - 46;
-        if is_update {
             let warn = crate::i18n::tr(
                 "boot.update.warning",
                 "Please keep your computer powered on during the update.",
             );
-            self.draw_text_centered(cx, foot_y, &warn, 15, RgbColor::new(251, 191, 36), 235);
+            self.draw_text_centered(cx, self.h - 42, &warn, 14, RgbColor::new(251, 191, 36), 220);
         } else {
+            // Clean subtle milestone caption under the spinning circle
+            let caption = self.status_text.clone();
+            self.draw_text_centered(cx, cy + 102, &caption, 15, text_muted, 210);
+
+            // Whisper-quiet F8 / F9 hotkey guide at bottom edge
             let hint = crate::i18n::tr(
                 "boot.hotkey_hint",
                 "[F8] Safe Mode   |   [F9] Kernel Recovery",
             );
-            let hw = (self.measure_text(&hint, 14) + 32).max(280);
-            self.fill_rounded_rect_alpha(cx - hw / 2, foot_y - 6, hw, 28, 14, RgbColor::new(15, 23, 42), 195);
-            self.stroke_rounded_rect_alpha(cx - hw / 2, foot_y - 6, hw, 28, 14, RgbColor::new(51, 65, 85), 165);
-            self.draw_text_centered(cx, foot_y, &hint, 14, text_muted, 230);
+            self.draw_text_centered(cx, self.h - 36, &hint, 13, RgbColor::new(92, 102, 118), 185);
         }
-
-        self.present();
-    }
-
-    /// Renders a single frame of the frosted **Welcome Greeting Screen**.
-    fn render_welcome_frame(
-        &mut self,
-        initial: char,
-        greeting: &str,
-        subtitle: &str,
-        hint: &str,
-        opacity: u8,
-    ) {
-        self.frame.copy_from_slice(&self.bg_cache);
-
-        let cx = self.w / 2;
-        let cy = self.h / 2;
-        let is_safe = self.safe_mode || recovery::is_safe_mode();
-        let accent = if is_safe {
-            RgbColor::new(245, 158, 11)
-        } else {
-            RgbColor::new(56, 189, 248)
-        };
-        let text_hi = RgbColor::new(248, 250, 252);
-        let text_muted = RgbColor::new(148, 163, 184);
-
-        // Frosted Artan 1.0 Welcome Card
-        let card_w = 500;
-        let card_h = 264;
-        let card_x = cx - card_w / 2;
-        let card_y = cy - card_h / 2 - 10;
-
-        let card_alpha = ((208u32 * opacity as u32) / 255) as u8;
-        let border_alpha = ((175u32 * opacity as u32) / 255) as u8;
-        self.fill_rounded_rect_alpha(card_x, card_y, card_w, card_h, 18, RgbColor::new(16, 24, 42), card_alpha);
-        self.stroke_rounded_rect_alpha(card_x, card_y, card_w, card_h, 18, accent, border_alpha);
-
-        // Circular user avatar badge with subtle outer glow ring
-        let av_y = card_y + 58;
-        self.fill_circle_alpha(cx, av_y, 38, accent, ((36u32 * opacity as u32) / 255) as u8);
-        self.fill_circle_alpha(cx, av_y, 32, RgbColor::new(24, 36, 62), ((240u32 * opacity as u32) / 255) as u8);
-        self.stroke_circle_alpha(cx, av_y, 33, accent, ((220u32 * opacity as u32) / 255) as u8);
-
-        let mut ibuf = [0u8; 4];
-        let istr = initial.encode_utf8(&mut ibuf);
-        self.draw_text_centered(cx, av_y - 14, istr, 28, accent, opacity);
-
-        // Large localized Welcome Greeting
-        self.draw_text_centered(cx, card_y + 108, greeting, 24, text_hi, opacity);
-
-        // Subtitle (Safe Mode highlighted in warm amber, normal in soft slate)
-        let sub_col = if is_safe {
-            RgbColor::new(253, 224, 71)
-        } else {
-            text_muted
-        };
-        self.draw_text_centered(cx, card_y + 144, subtitle, 15, sub_col, opacity);
-
-        // Orbital spinner inside the card
-        self.draw_orbital_spinner(cx, card_y + 194, accent);
-
-        // Live RTC Clock + Locale info pill inside card bottom
-        let dt = rtc::now_local();
-        let meta = format!(
-            "{:02}:{:02}  •  {:02}.{:02}.{:04}  •  {}",
-            dt.hour,
-            dt.minute,
-            dt.day,
-            dt.month,
-            dt.year,
-            crate::i18n::active_code()
-        );
-        self.draw_text_centered(cx, card_y + card_h - 32, &meta, 14, text_muted, opacity);
-
-        // Small Safe Mode badge in top-right if active
-        if is_safe {
-            let sb = crate::i18n::tr("recovery.safe_badge", "SAFE MODE");
-            let sw = self.measure_text(&sb, 14) + 28;
-            self.fill_rounded_rect_alpha(self.w - sw - 20, 18, sw, 26, 13, RgbColor::new(72, 42, 8), opacity);
-            self.stroke_rounded_rect_alpha(self.w - sw - 20, 18, sw, 26, 13, accent, opacity);
-            self.draw_text_centered(self.w - sw / 2 - 20, 24, &sb, 14, RgbColor::new(253, 224, 71), opacity);
-        }
-
-        // Bottom skip hint
-        self.draw_text_centered(cx, self.h - 42, hint, 14, text_muted, ((185u32 * opacity as u32) / 255) as u8);
 
         let _ = GLYPH_HEIGHT_16;
         self.present();
     }
+
+    /// Renders a clean, minimalist Windows-style fullscreen status screen
+    /// (used for **Welcome**, **Shutting down...**, and **Restarting...**):
+    /// calm flat surface + centered spinning circular ring + clean centered text.
+    fn render_minimal_status_frame(
+        &mut self,
+        primary: &str,
+        sub_badge: Option<&str>,
+        is_light: bool,
+        opacity: u8,
+    ) {
+        let (bg, fg, spinner_col, muted) = if is_light {
+            (
+                RgbColor::new(238, 243, 250),
+                RgbColor::new(15, 23, 42),
+                RgbColor::new(37, 99, 235),
+                RgbColor::new(100, 116, 139),
+            )
+        } else {
+            (
+                RgbColor::new(10, 14, 24),
+                RgbColor::new(241, 245, 249),
+                RgbColor::new(241, 245, 249),
+                RgbColor::new(148, 163, 184),
+            )
+        };
+
+        self.fill_solid(bg);
+
+        let cx = self.w / 2;
+        let cy = self.h / 2;
+
+        // Smooth rotating circular spinner above the text (classic Windows Welcome / Power style)
+        self.draw_ring_spinner(cx, cy - 26, 20, 24, spinner_col, opacity);
+
+        // Clean primary caption ("Hoş geldiniz" / "Kapatılıyor..." / "Yeniden başlatılıyor...")
+        self.draw_text_centered(cx, cy + 16, primary, 24, fg, opacity);
+
+        if let Some(sub) = sub_badge {
+            let sub_col = if self.safe_mode || recovery::is_safe_mode() {
+                RgbColor::new(245, 158, 11)
+            } else {
+                muted
+            };
+            self.draw_text_centered(cx, cy + 52, sub, 15, sub_col, opacity);
+        }
+
+        self.present();
+    }
 }
 
-/// Live preview helper invoked from `bootscreen preview` / `bootscreen update` shell commands.
+/// Live preview helper invoked from `bootscreen` shell subcommands (`preview`, `update`, `welcome`, `shutdown`, `reboot`).
 pub fn run_live_preview(info: FramebufferInfo, mode: u8) {
-    let mut splash = BootSplash::begin(info);
+    let mut splash = if mode <= 2 {
+        BootSplash::begin(info)
+    } else {
+        BootSplash::new_blank(info)
+    };
     splash.load_brand_assets();
     splash.sync_boot_mode(recovery::active_boot_mode());
     match mode {
         1 => {
-            // Preview Boot Animation + Welcome Screen
+            // Preview Pure-Black Boot Animation + Minimal Welcome Screen
             splash.set_stage(
-                25,
-                &crate::i18n::tr("boot.stage.sys", "Loading fonts & localization..."),
+                20,
+                &crate::i18n::tr("boot.starting", "Starting Artan OS..."),
             );
-            splash.animate_boot_completion(75);
+            splash.animate_boot_completion(210);
             if !splash.recovery_requested() {
                 splash.show_welcome_screen(150);
             }
         }
         2 => {
-            // Preview System Update Screen + Welcome Screen (non-destructive demo)
+            // Preview System Update Screen + Minimal Welcome Screen (non-destructive demo)
             let demo = PendingUpdate {
                 version: String::from("1.1.0"),
                 note: String::from("Artan OS Core, Artan UI & .artloc Language Pack"),
             };
             splash.run_update_sequence(&demo, false);
-            splash.show_welcome_screen(140);
+            splash.show_welcome_screen(130);
+        }
+        4 => {
+            // Non-destructive live preview of "Shutting down..." screen
+            splash.show_power_transition(PowerScreenKind::Shutdown, 130, true, false);
+        }
+        5 => {
+            // Non-destructive live preview of "Restarting..." screen
+            splash.show_power_transition(PowerScreenKind::Reboot, 130, true, false);
         }
         _ => {
-            // Preview Welcome Screen directly
-            splash.show_welcome_screen(160);
+            // Preview Minimal Welcome Screen directly
+            splash.show_welcome_screen(150);
         }
     }
 }
 
-/// Displays the frosted Welcome Greeting Screen for a newly authenticated or switched user session.
+/// Displays the minimal Welcome Screen for a newly authenticated or switched user session.
 pub fn show_session_welcome(info: FramebufferInfo) {
-    let mut splash = BootSplash::begin(info);
-    splash.load_brand_assets();
+    let mut splash = BootSplash::new_blank(info);
     splash.sync_boot_mode(recovery::active_boot_mode());
-    splash.show_welcome_screen(115);
+    splash.show_welcome_screen(135);
+}
+
+/// Displays the animated **Shutting down...** / **Restarting...** transition screen on the
+/// registered GOP framebuffer before ACPI power-off or chipset reset.
+pub fn show_power_screen(kind: PowerScreenKind) {
+    let fb = *REGISTERED_FB.lock();
+    let Some(info) = fb else {
+        return;
+    };
+    let mut splash = BootSplash::new_blank(info);
+    splash.show_power_transition(kind, 125, false, true);
 }

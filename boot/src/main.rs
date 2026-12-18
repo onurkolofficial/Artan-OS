@@ -30,12 +30,13 @@ use artan_shared::{
 };
 
 use crate::uefi::{
-    is_error, EfiBootServices, EfiFileInfoHeader, EfiFileProtocol, EfiGraphicsOutputProtocol,
-    EfiHandle, EfiLoadedImageProtocol, EfiMemoryDescriptor, EfiMemoryType,
-    EfiSimpleFileSystemProtocol, EfiSimpleTextOutputProtocol, EfiStatus, EfiSystemTable,
-    ACPI_10_TABLE_GUID, ACPI_20_TABLE_GUID, ALLOCATE_ANY_PAGES, EFI_FILE_INFO_GUID,
-    EFI_FILE_MODE_READ, EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, EFI_LOADER_DATA,
-    EFI_LOADED_IMAGE_PROTOCOL_GUID, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, EFI_SUCCESS,
+    is_error, EfiBlockIoProtocol, EfiBootServices, EfiFileInfoHeader, EfiFileProtocol,
+    EfiGraphicsOutputProtocol, EfiHandle, EfiLoadedImageProtocol, EfiMemoryDescriptor,
+    EfiMemoryType, EfiSimpleFileSystemProtocol, EfiSimpleTextOutputProtocol, EfiStatus,
+    EfiSystemTable, ACPI_10_TABLE_GUID, ACPI_20_TABLE_GUID, ALLOCATE_ANY_PAGES,
+    EFI_BLOCK_IO_PROTOCOL_GUID, EFI_FILE_INFO_GUID, EFI_FILE_MODE_READ,
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, EFI_LOADER_DATA, EFI_LOADED_IMAGE_PROTOCOL_GUID,
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, EFI_SUCCESS,
 };
 
 /// Maximum number of normalized `MemoryRegion` entries passed to the kernel.
@@ -47,6 +48,16 @@ const KERNEL_PATH_UTF16: &[u16] = &[
     b'e' as u16, b'r' as u16, b'n' as u16, b'e' as u16, b'l' as u16, b'.' as u16, b'e' as u16,
     b'l' as u16, b'f' as u16, 0,
 ];
+
+/// UTF-16 marker file present only inside Live ISO El Torito images (`\Boot\live.flag`).
+const LIVE_FLAG_PATH_UTF16: &[u16] = &[
+    b'\\' as u16, b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'\\' as u16, b'l' as u16,
+    b'i' as u16, b'v' as u16, b'e' as u16, b'.' as u16, b'f' as u16, b'l' as u16, b'a' as u16,
+    b'g' as u16, 0,
+];
+
+/// Maximum Live ISO FAT image size cached into RAM (`96 MiB`).
+const MAX_LIVE_DISK_BYTES: usize = 96 * 1024 * 1024;
 
 /// UTF-16 banner printed to the UEFI console before leaving firmware services.
 const UEFI_BANNER_UTF16: &[u16] = &[
@@ -98,15 +109,32 @@ pub extern "efiapi" fn efi_main(
         fb_info.size_bytes
     );
 
-    // 2. Load `\EFI\ARTAN\kernel.elf` from the boot volume.
-    let kernel_bytes = match unsafe { load_kernel_file(image_handle, bs) } {
-        Ok(bytes) => bytes,
+    // 2. Load `\Boot\kernel.elf` from the boot volume (and detect Live ISO mode).
+    let (kernel_bytes, has_live_flag) = match unsafe { load_kernel_file(image_handle, bs) } {
+        Ok(res) => res,
         Err(msg) => {
             boot_log!("[BOOT] FATAL loading kernel file: {}", msg);
             halt_loop();
         }
     };
-    boot_log!("[BOOT] Read kernel.elf ({} bytes)", kernel_bytes.len());
+    boot_log!(
+        "[BOOT] Read kernel.elf ({} bytes, live_flag={})",
+        kernel_bytes.len(),
+        has_live_flag
+    );
+
+    // 2b. When booting from a Live ISO / read-only optical drive, preload the entire
+    //     El Torito FAT volume into `EFI_LOADER_DATA` RAM so the kernel has a fast
+    //     writable root filesystem even without an initialized SATA hard disk!
+    let (live_disk_phys, live_disk_len) =
+        unsafe { try_load_live_disk(image_handle, bs, has_live_flag) };
+    if live_disk_phys != 0 && live_disk_len > 0 {
+        boot_log!(
+            "[BOOT] Preloaded Live ISO FAT disk: {} KiB at phys=0x{:x}",
+            live_disk_len / 1024,
+            live_disk_phys
+        );
+    }
 
     // 3. Parse ELF64 headers and copy PT_LOAD segments into physical pages.
     let loaded_kernel = match unsafe { elf::load_elf64(kernel_bytes, bs) } {
@@ -190,6 +218,12 @@ pub extern "efiapi" fn efi_main(
             memory_map_len: region_count,
             rsdp_addr,
             hhdm_offset: HHDM_OFFSET,
+            live_disk_addr: if live_disk_phys != 0 && live_disk_len > 0 {
+                HHDM_OFFSET + live_disk_phys
+            } else {
+                0
+            },
+            live_disk_len,
         };
     }
 
@@ -250,9 +284,10 @@ unsafe fn init_framebuffer(bs: &EfiBootServices) -> (u64, FramebufferInfo) {
     let gop = &mut *(gop_ptr as *mut EfiGraphicsOutputProtocol);
     let mode = &*gop.mode;
 
-    // Prefer 1280x720, then 1024x768, with direct RGB/BGR pixel formats.
+    // Prefer 1280x720, then 1280x800, then 1024x768, with direct RGB/BGR pixel formats.
     let mut preferred_mode: Option<u32> = None;
-    let mut fallback_mode: Option<u32> = None;
+    let mut fallback_1280: Option<u32> = None;
+    let mut fallback_1024: Option<u32> = None;
 
     for m in 0..mode.max_mode {
         let mut info_size: usize = 0;
@@ -269,12 +304,15 @@ unsafe fn init_framebuffer(bs: &EfiBootServices) -> (u64, FramebufferInfo) {
             preferred_mode = Some(m);
             break;
         }
+        if info.horizontal_resolution == 1280 && info.vertical_resolution == 800 {
+            fallback_1280 = Some(m);
+        }
         if info.horizontal_resolution == 1024 && info.vertical_resolution == 768 {
-            fallback_mode = Some(m);
+            fallback_1024 = Some(m);
         }
     }
 
-    let chosen = preferred_mode.or(fallback_mode);
+    let chosen = preferred_mode.or(fallback_1280).or(fallback_1024);
     if let Some(target_mode) = chosen {
         if target_mode != mode.mode {
             let _ = (gop.set_mode)(gop, target_mode);
@@ -300,11 +338,12 @@ unsafe fn init_framebuffer(bs: &EfiBootServices) -> (u64, FramebufferInfo) {
     (active_mode.frame_buffer_base, fb_info)
 }
 
-/// Opens and reads `\EFI\ARTAN\kernel.elf` from the boot ESP into UEFI-allocated memory.
+/// Opens and reads `\Boot\kernel.elf` from the boot ESP into UEFI-allocated memory,
+/// and reports whether the Live ISO marker `\Boot\live.flag` is present on this volume.
 unsafe fn load_kernel_file(
     image_handle: EfiHandle,
     bs: &EfiBootServices,
-) -> Result<&'static [u8], &'static str> {
+) -> Result<(&'static [u8], bool), &'static str> {
     let mut loaded_image_ptr: *mut c_void = core::ptr::null_mut();
     let status = (bs.handle_protocol)(
         image_handle,
@@ -390,9 +429,158 @@ unsafe fn load_kernel_file(
     }
 
     let _ = ((*kernel_file).close)(kernel_file);
+
+    // Probe optional Live ISO marker (`\Boot\live.flag`) while the boot volume root is open.
+    let mut flag_file: *mut EfiFileProtocol = core::ptr::null_mut();
+    let flag_status = ((*root_dir).open)(
+        root_dir,
+        &mut flag_file,
+        LIVE_FLAG_PATH_UTF16.as_ptr(),
+        EFI_FILE_MODE_READ,
+        0,
+    );
+    let has_live_flag = !is_error(flag_status) && !flag_file.is_null();
+    if has_live_flag {
+        let _ = ((*flag_file).close)(flag_file);
+    }
+
     let _ = ((*root_dir).close)(root_dir);
 
-    Ok(core::slice::from_raw_parts(buf_ptr, file_size))
+    Ok((core::slice::from_raw_parts(buf_ptr, file_size), has_live_flag))
+}
+
+/// Allocates `pages` 4 KiB pages of `EfiLoaderData` via UEFI Boot Services without zeroing.
+unsafe fn alloc_pages_raw(bs: &EfiBootServices, pages: usize) -> Option<u64> {
+    let mut phys: u64 = 0;
+    let status = (bs.allocate_pages)(ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, &mut phys);
+    if is_error(status) {
+        None
+    } else {
+        Some(phys)
+    }
+}
+
+/// Reads the boot volume's raw FAT partition into `EFI_LOADER_DATA` physical RAM when
+/// booting from a Live ISO (`has_live_flag` or read-only optical media).
+unsafe fn try_load_live_disk(
+    image_handle: EfiHandle,
+    bs: &EfiBootServices,
+    has_live_flag: bool,
+) -> (u64, usize) {
+    let mut loaded_image_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(
+        image_handle,
+        &EFI_LOADED_IMAGE_PROTOCOL_GUID,
+        &mut loaded_image_ptr,
+    );
+    if is_error(status) || loaded_image_ptr.is_null() {
+        return (0, 0);
+    }
+    let loaded_image = &*(loaded_image_ptr as *const EfiLoadedImageProtocol);
+
+    let mut blk_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(
+        loaded_image.device_handle,
+        &EFI_BLOCK_IO_PROTOCOL_GUID,
+        &mut blk_ptr,
+    );
+    if is_error(status) || blk_ptr.is_null() {
+        return (0, 0);
+    }
+
+    let blk = &mut *(blk_ptr as *mut EfiBlockIoProtocol);
+    if blk.media.is_null() {
+        return (0, 0);
+    }
+    let media = &*blk.media;
+    if media.media_present == 0 {
+        return (0, 0);
+    }
+
+    // Only preload into RAM for Live ISO / read-only optical boot media (skip on regular writable SATA disks).
+    if !has_live_flag && media.read_only == 0 {
+        return (0, 0);
+    }
+
+    let block_size = media.block_size as usize;
+    if block_size < 512 || block_size > 4096 || !block_size.is_power_of_two() {
+        return (0, 0);
+    }
+
+    let total_blocks = media.last_block.saturating_add(1);
+    let dev_bytes_u64 = total_blocks.saturating_mul(block_size as u64);
+    if dev_bytes_u64 < 512 {
+        return (0, 0);
+    }
+
+    // Probe block 0 via a 4 KiB-aligned page to read exact FAT BPB total size.
+    let Some(probe_phys) = alloc_pages_raw(bs, 1) else {
+        return (0, 0);
+    };
+    let probe_status = (blk.read_blocks)(
+        blk,
+        media.media_id,
+        0,
+        block_size,
+        probe_phys as *mut c_void,
+    );
+    let mut target_bytes_u64 = dev_bytes_u64;
+    if !is_error(probe_status) {
+        let sec0 = core::slice::from_raw_parts(probe_phys as *const u8, 512);
+        let jmp_ok = sec0[0] == 0xEB || sec0[0] == 0xE9;
+        if jmp_ok && sec0[510] == 0x55 && sec0[511] == 0xAA {
+            let tot16 = u16::from_le_bytes([sec0[19], sec0[20]]) as u64;
+            let tot32 = u32::from_le_bytes([sec0[32], sec0[33], sec0[34], sec0[35]]) as u64;
+            let fat_secs = if tot16 != 0 { tot16 } else { tot32 };
+            if fat_secs >= 4096 {
+                let fat_bytes = fat_secs.saturating_mul(512);
+                if fat_bytes <= dev_bytes_u64 {
+                    target_bytes_u64 = fat_bytes;
+                }
+            }
+        }
+    }
+    let _ = (bs.free_pages)(probe_phys, 1);
+
+    let bs_u64 = block_size as u64;
+    let clamped_u64 = target_bytes_u64.min(MAX_LIVE_DISK_BYTES as u64);
+    let aligned_u64 = ((clamped_u64 + bs_u64 - 1) / bs_u64) * bs_u64;
+    let read_bytes = aligned_u64.min(dev_bytes_u64) as usize;
+    if read_bytes < 512 {
+        return (0, 0);
+    }
+
+    let pages = (read_bytes + 4095) / 4096;
+    let Some(buf_phys) = alloc_pages_raw(bs, pages) else {
+        boot_log!("[BOOT] Warning: Insufficient RAM to preload {} KiB Live ISO disk", read_bytes / 1024);
+        return (0, 0);
+    };
+
+    let blocks_to_read = (read_bytes / block_size) as u64;
+    let max_chunk_blocks = ((256 * 1024) / block_size).max(1) as u64;
+    let mut lba = 0u64;
+    let mut dst_off = 0usize;
+
+    while lba < blocks_to_read {
+        let chunk_blocks = (blocks_to_read - lba).min(max_chunk_blocks);
+        let chunk_bytes = (chunk_blocks as usize) * block_size;
+        let status = (blk.read_blocks)(
+            blk,
+            media.media_id,
+            lba,
+            chunk_bytes,
+            (buf_phys as *mut u8).add(dst_off) as *mut c_void,
+        );
+        if is_error(status) {
+            boot_log!("[BOOT] Warning: BlockIo ReadBlocks failed at LBA {} (0x{:x})", lba, status);
+            let _ = (bs.free_pages)(buf_phys, pages);
+            return (0, 0);
+        }
+        lba += chunk_blocks;
+        dst_off += chunk_bytes;
+    }
+
+    (buf_phys, read_bytes)
 }
 
 /// Searches the UEFI Configuration Table for the ACPI 2.0 (or fallback 1.0) RSDP pointer.

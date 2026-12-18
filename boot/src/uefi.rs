@@ -72,6 +72,14 @@ pub const EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: EfiGuid = EfiGuid {
     data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 };
 
+/// GUID for `EFI_BLOCK_IO_PROTOCOL` (raw block read access to El Torito / ESP boot volumes).
+pub const EFI_BLOCK_IO_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x964e_5b21,
+    data2: 0x6459,
+    data3: 0x11d2,
+    data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
 /// GUID for `EFI_FILE_INFO` queried via `EfiFileProtocol::get_info`.
 pub const EFI_FILE_INFO_GUID: EfiGuid = EfiGuid {
     data1: 0x0957_6e92,
@@ -364,4 +372,37 @@ pub struct EfiFileInfoHeader {
     pub last_access_time: [u8; 16],
     pub modification_time: [u8; 16],
     pub attribute: u64,
+}
+
+/// Media geometry descriptor referenced by [`EfiBlockIoProtocol`].
+#[repr(C)]
+pub struct EfiBlockIoMedia {
+    pub media_id: u32,
+    pub removable_media: u8,
+    pub media_present: u8,
+    pub logical_partition: u8,
+    pub read_only: u8,
+    pub write_caching: u8,
+    pub _pad0: [u8; 3],
+    pub block_size: u32,
+    pub io_align: u32,
+    pub _pad1: u32,
+    pub last_block: u64,
+}
+
+/// UEFI Block I/O Protocol (`EFI_BLOCK_IO_PROTOCOL`) for reading sectors from the boot volume.
+#[repr(C)]
+pub struct EfiBlockIoProtocol {
+    pub revision: u64,
+    pub media: *const EfiBlockIoMedia,
+    pub reset: extern "efiapi" fn(this: *mut Self, extended_verification: bool) -> EfiStatus,
+    pub read_blocks: extern "efiapi" fn(
+        this: *mut Self,
+        media_id: u32,
+        lba: u64,
+        buffer_size: usize,
+        buffer: *mut c_void,
+    ) -> EfiStatus,
+    pub write_blocks: *const c_void,
+    pub flush_blocks: *const c_void,
 }

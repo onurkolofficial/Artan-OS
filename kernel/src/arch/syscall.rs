@@ -787,18 +787,27 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let dwidth = crate::ui::panel::current_dock_width();
             let dalign = crate::ui::panel::current_dock_align();
             let user = crate::security::active_user();
+            let pwr = crate::drivers::battery::snapshot();
             let out = format!(
-                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\nshadow={}\nradius={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
+                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\npower_profile={}\npower_saver={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 pmode.as_cfg_str(),
                 pfloat,
                 dmode.as_cfg_str(),
                 dwidth.as_cfg_str(),
                 dalign.as_cfg_str(),
-                fx.blur_radius,
+                fx.window_blur,
                 fx.window_alpha,
+                fx.panel_blur,
+                fx.panel_alpha,
+                fx.window_blur,
+                fx.window_alpha,
+                fx.launcher_blur,
+                fx.launcher_alpha,
                 fx.shadow_spread,
                 fx.corner_radius,
+                pwr.profile.slug(),
+                pwr.profile == crate::drivers::battery::PowerProfile::PowerSaver,
                 crate::i18n::active_code(),
                 crate::i18n::active_name(),
                 crate::drivers::keyboard::layout().display_name(),

@@ -8,9 +8,11 @@ use crate::fs;
 use crate::io::{inb, io_wait, outb, outw};
 use crate::serial_println;
 
-/// Flushes dirty disk sectors and powers off the machine cleanly (`S5` soft-off).
+/// Displays the minimal "Shutting down..." transition, flushes dirty disk sectors, and powers off cleanly (`S5` soft-off).
 pub fn shutdown() -> ! {
-    serial_println!("[POWER] Flushing VFS cache before system shutdown...");
+    serial_println!("[POWER] Flushing VFS cache and displaying Shutting down screen...");
+    let _ = fs::sync();
+    crate::ui::boot_splash::show_power_screen(crate::ui::boot_splash::PowerScreenKind::Shutdown);
     let _ = fs::sync();
     serial_println!("[POWER] Initiating hardware ACPI power-off.");
     shutdown_immediate();
@@ -42,9 +44,11 @@ pub fn shutdown_immediate() -> ! {
     }
 }
 
-/// Flushes dirty disk sectors and resets the CPU / chipset (`8042` pulse -> PCI `0xCF9` -> IDT triple-fault).
+/// Displays the minimal "Restarting..." transition, flushes dirty disk sectors, and resets the CPU / chipset.
 pub fn reboot() -> ! {
-    serial_println!("[POWER] Flushing VFS cache before system reboot...");
+    serial_println!("[POWER] Flushing VFS cache and displaying Restarting screen...");
+    let _ = fs::sync();
+    crate::ui::boot_splash::show_power_screen(crate::ui::boot_splash::PowerScreenKind::Reboot);
     let _ = fs::sync();
     serial_println!("[POWER] Initiating hardware system reset...");
     reboot_immediate();

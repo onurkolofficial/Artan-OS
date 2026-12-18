@@ -49,13 +49,22 @@ impl BootSerial {
         }
     }
 
-    /// Blocks until the UART transmit holding register is empty and sends one byte.
+    /// Blocks briefly until the UART transmit holding register is empty and sends one byte.
+    ///
+    /// Bounded against missing/disabled COM1 ports (e.g. default VirtualBox VMs) so boot never hangs.
     pub fn write_byte(byte: u8) {
         unsafe {
-            while (inb(COM1_PORT + 5) & 0x20) == 0 {
+            let lsr = inb(COM1_PORT + 5);
+            if lsr == 0xFF {
+                return;
+            }
+            for _ in 0..10_000 {
+                if (inb(COM1_PORT + 5) & 0x20) != 0 {
+                    outb(COM1_PORT, byte);
+                    return;
+                }
                 core::hint::spin_loop();
             }
-            outb(COM1_PORT, byte);
         }
     }
 }

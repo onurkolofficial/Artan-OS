@@ -198,6 +198,13 @@ align.left=Sol
 align.center=Orta
 align.right=Sağ
 fx.section=Artan UI Buzlu Cam Efekt Motoru:
+fx.power_saver=Güç Tasarrufu (Bulanıklık, Saydamlık ve Gölgeyi Kapat)
+fx.power_saver_active=Güç tasarrufu açık — bulanıklık, saydamlık ve gölgeler kapalı
+fx.panels=Paneller
+fx.windows=Uygulama Pencereleri
+fx.launcher=Başlatıcı ve Başlat Menüsü
+fx.blur_row=Bulanıklık : {val} px
+fx.alpha_row=Saydamlık : %{pct} ({val})
 fx.blur=Arka Plan Bulanıklık : {val} px
 fx.alpha=Pencere Cam Saydamlık : {val} / 255
 fx.reset=Varsayılanlara Sıfırla
@@ -308,7 +315,7 @@ menu.4.desc=Kurulu tüm .artapp (CRC32) ve .artloc dosyaları.
 menu.5.title=[5] Arayüz Ayarlarını ve Başlangıcı Sıfırla
 menu.5.desc=Tema/efekt/başlangıcı sıfırlar; /Artan/Users kalır.
 menu.6.title=[6] Kayıtlı Çökme Günlüklerini İncele
-menu.6.desc=/Data/Logs/crashes altındaki kayıtları listele.
+menu.6.desc=/Data/Logs/System altındaki çökme kayıtlarını (crash*) listele.
 menu.7.title=[7] Varsayılan Yönetici Hesabını Geri Yükle
 menu.7.desc='artan' (Yönetici / artan) ve 'guest' hesapları.
 menu.8.title=[8] Çekirdek Kurtarma Kabuğunu Aç (CLI)
@@ -334,7 +341,13 @@ update.stage.finish=Sistem yapılandırması tamamlanıyor...
 update.warning=Güncelleme tamamlanana kadar bilgisayarınızı kapatmayın.
 
 [welcome]
+simple=Hoş geldiniz
+safe_mode=Güvenli Kip
 greeting=Hoş Geldiniz, {user}
 subtitle.normal=Artan OS çalışma alanınız hazırlanıyor...
 subtitle.safe=Güvenli Kip etkin — Otomatik başlatma ve ağır efektler kapalı
 hint=Hemen geçmek için Boşluk veya Enter tuşuna basın
+
+[power]
+shutting_down=Kapatılıyor...
+restarting=Yeniden başlatılıyor...

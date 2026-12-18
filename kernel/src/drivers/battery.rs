@@ -7,10 +7,11 @@
 use alloc::format;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use crate::constants::{matches_any, DRIVER, PATH};
 use crate::io::inb;
 use crate::{fs, serial_println};
 
-pub const POWER_CFG_PATH: &str = "/Data/System/power.cfg";
+pub const POWER_CFG_PATH: &str = PATH.CFG.POWER;
 
 /// ACPI Embedded Controller Status/Command port.
 const ACPI_EC_STATUS_PORT: u16 = 0x66;
@@ -27,26 +28,29 @@ pub enum PowerProfile {
 impl PowerProfile {
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::Performance => "performance",
-            Self::Balanced => "balanced",
-            Self::PowerSaver => "powersaver",
+            Self::Performance => DRIVER.POWER.PROFILE.PERFORMANCE,
+            Self::Balanced => DRIVER.POWER.PROFILE.BALANCED,
+            Self::PowerSaver => DRIVER.POWER.PROFILE.POWER_SAVER,
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Performance => "Performance",
-            Self::Balanced => "Balanced",
-            Self::PowerSaver => "Power Saver",
+            Self::Performance => DRIVER.POWER.PROFILE.PERFORMANCE_LABEL,
+            Self::Balanced => DRIVER.POWER.PROFILE.BALANCED_LABEL,
+            Self::PowerSaver => DRIVER.POWER.PROFILE.POWER_SAVER_LABEL,
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim() {
-            "performance" | "perf" | "0" => Some(Self::Performance),
-            "balanced" | "bal" | "1" => Some(Self::Balanced),
-            "powersaver" | "save" | "2" => Some(Self::PowerSaver),
-            _ => None,
+        if matches_any(s, DRIVER.POWER.PROFILE.PERFORMANCE_ALIASES) {
+            Some(Self::Performance)
+        } else if matches_any(s, DRIVER.POWER.PROFILE.BALANCED_ALIASES) {
+            Some(Self::Balanced)
+        } else if matches_any(s, DRIVER.POWER.PROFILE.POWER_SAVER_ALIASES) {
+            Some(Self::PowerSaver)
+        } else {
+            None
         }
     }
 
@@ -100,7 +104,7 @@ pub fn load_config() {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    if k.trim() == "profile" {
+                    if k.trim() == DRIVER.POWER.KEY.PROFILE {
                         if let Some(p) = PowerProfile::from_str(v) {
                             POWER_PROFILE.store(p as u8, Ordering::Relaxed);
                         }
@@ -113,9 +117,20 @@ pub fn load_config() {
 
 pub fn set_profile(p: PowerProfile) {
     POWER_PROFILE.store(p as u8, Ordering::Relaxed);
-    let body = format!("# Artan OS Power Management (Phase 13D)\nprofile={}\n", p.slug());
+    let body = format!(
+        "# Artan OS Power Management (Phase 13D)\n{}={}\n",
+        DRIVER.POWER.KEY.PROFILE,
+        p.slug()
+    );
     let _ = fs::write_file(POWER_CFG_PATH, body.as_bytes());
+    crate::ui::request_redraw();
     serial_println!("[POWER] Profile switched -> {}", p.label());
+}
+
+/// Lock-free check returning `true` when Power Saver mode is currently active.
+#[inline]
+pub fn is_power_saver() -> bool {
+    POWER_PROFILE.load(Ordering::Relaxed) == PowerProfile::PowerSaver as u8
 }
 
 pub fn snapshot() -> BatterySnapshot {

@@ -17,6 +17,7 @@ param(
     [switch]$Run,
     [switch]$ResetDisk,
     [switch]$BootOnly,
+    [switch]$Iso,
     [switch]$SoftwareTcg,
     [string]$Memory = "4G",
     [int]$Cpus = 6
@@ -37,6 +38,7 @@ if ((Test-Path $QemuDir) -and ($env:Path -notlike "*$QemuDir*")) {
 }
 
 $DiskImgPath = Join-Path $RootDir "build\artan-disk.img"
+$IsoImgPath  = Join-Path $RootDir "build\artan-os.iso"
 
 if (-not $BootOnly) {
     $ProfileDir = if ($Release) { "release" } else { "debug" }
@@ -107,9 +109,17 @@ if (-not $BootOnly) {
         "EFI\BOOT",
         "Boot",
         "Artan\Users",
+        "Artan\Users\artan\Desktop",
+        "Artan\Users\artan\Documents",
+        "Artan\Users\artan\Downloads",
+        "Artan\Users\artan\Pictures",
+        "Artan\Users\guest\Desktop",
+        "Artan\Users\guest\Documents",
+        "Artan\Users\guest\Downloads",
+        "Artan\Users\guest\Pictures",
         "Artan\Apps",
-        "Data\Artan",
-        "Data\Logs\crashes",
+        "Data\Apps",
+        "Data\Logs\System",
         "Data\System",
         "Data\Temp",
         "System\ui\Themes",
@@ -128,11 +138,25 @@ if (-not $BootOnly) {
         New-Item -ItemType Directory -Force -Path (Join-Path $EspRoot $rel) | Out-Null
     }
 
-    # Compile C# disk image & .artapp packager helpers (content-hashed class name avoids stale types in long-lived PowerShell sessions).
-    if (-not ("FatDiskBuilder" -as [type])) {
-        $csPath = Join-Path $PSScriptRoot "FatDiskBuilder.cs"
-        Add-Type -TypeDefinition ([System.IO.File]::ReadAllText($csPath))
+    # Compile C# disk image, ISO9660 El Torito & .artapp packager helpers (content-hashed names avoid stale types in long-lived PowerShell sessions).
+    $csPath = Join-Path $PSScriptRoot "FatDiskBuilder.cs"
+    $fbHash = (Get-FileHash -Path $csPath -Algorithm SHA256).Hash.Substring(0, 8)
+    $FatBuilderTypeName = "FatDiskBuilder_$fbHash"
+    if (-not ($FatBuilderTypeName -as [type])) {
+        $fbSrc = [System.IO.File]::ReadAllText($csPath) -replace "public static class FatDiskBuilder\b", "public static class $FatBuilderTypeName"
+        Add-Type -TypeDefinition $fbSrc
     }
+    $FatBuilderType = $FatBuilderTypeName -as [type]
+
+    $isoCsPath = Join-Path $PSScriptRoot "IsoImageBuilder.cs"
+    $isoHash = (Get-FileHash -Path $isoCsPath -Algorithm SHA256).Hash.Substring(0, 8)
+    $IsoBuilderTypeName = "IsoImageBuilder_$isoHash"
+    if (-not ($IsoBuilderTypeName -as [type])) {
+        $isoSrc = [System.IO.File]::ReadAllText($isoCsPath) -replace "public static class IsoImageBuilder\b", "public static class $IsoBuilderTypeName"
+        Add-Type -TypeDefinition $isoSrc
+    }
+    $IsoBuilderType = $IsoBuilderTypeName -as [type]
+
     $apPath = Join-Path $PSScriptRoot "ArtAppPacker.cs"
     $apHash = (Get-FileHash -Path $apPath -Algorithm SHA256).Hash.Substring(0, 8)
     $PackerTypeName = "ArtAppPacker_$apHash"
@@ -145,11 +169,117 @@ if (-not $BootOnly) {
     # Preserve persistent user/data files from existing `artan-disk.img` unless `-ResetDisk` is requested.
     $PreservedCount = 0
     if ((Test-Path $DiskImgPath) -and (-not $ResetDisk)) {
-        $PreservedCount = [FatDiskBuilder]::PreserveSubtrees(
+        $PreservedCount = $FatBuilderType::PreserveSubtrees(
             $DiskImgPath,
             $EspRoot,
-            @("Artan/Users", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
+            @("Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
         )
+    }
+
+    # Migrate legacy directory layouts cleanly into the canonical hierarchy:
+    #   - `/Data/Apps/{app.id}/*` (app settings, history, state, locales)
+    #   - `/Data/Logs/System/crash*` & `/Data/Logs/{app.id}/log.txt`
+    #   - `/Artan/Users/<user>/{Desktop,Documents,Downloads,Pictures}` + English default accounts
+    $LegacyArtanData = Join-Path $EspRoot "Data\Artan"
+    if (Test-Path $LegacyArtanData) {
+        $LegacyAppsDir = Join-Path $LegacyArtanData "apps"
+        if (Test-Path $LegacyAppsDir) {
+            Get-ChildItem -Path $LegacyAppsDir -File | ForEach-Object {
+                if ($_.Extension -ieq ".cfg") {
+                    $appId = $_.BaseName
+                    $dstDir = Join-Path $EspRoot "Data\Apps\$appId"
+                    New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+                    $dstFile = Join-Path $dstDir "settings.cfg"
+                    if (-not (Test-Path $dstFile)) { Copy-Item -Force $_.FullName $dstFile }
+                } elseif ($_.Name -ieq "calculator.history") {
+                    $dstDir = Join-Path $EspRoot "Data\Apps\artan.calculator"
+                    New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+                    $dstFile = Join-Path $dstDir "history.dat"
+                    if (-not (Test-Path $dstFile)) { Copy-Item -Force $_.FullName $dstFile }
+                }
+            }
+        }
+        Get-ChildItem -Path $LegacyArtanData -File -Filter "*.state" | ForEach-Object {
+            $stem = $_.BaseName.ToLowerInvariant()
+            if ($stem -ne "explorer") {
+                $targetAppId = if ($stem -eq "filemanager") { "artan.filemanager" }
+                               elseif ($stem -eq "terminal") { "artan.terminal" }
+                               elseif ($stem.StartsWith("artan.")) { $stem }
+                               else { "artan.$stem" }
+                $dstDir = Join-Path $EspRoot "Data\Apps\$targetAppId"
+                New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+                $dstFile = Join-Path $dstDir $_.Name
+                if (-not (Test-Path $dstFile)) { Copy-Item -Force $_.FullName $dstFile }
+            }
+        }
+        $LegacyDesktopIcons = Join-Path $LegacyArtanData "desktop_icons.cfg"
+        $NewDesktopIcons = Join-Path $EspRoot "Data\System\desktop_icons.cfg"
+        if ((Test-Path $LegacyDesktopIcons) -and (-not (Test-Path $NewDesktopIcons))) {
+            Copy-Item -Force $LegacyDesktopIcons $NewDesktopIcons
+        }
+        Remove-Item -Recurse -Force $LegacyArtanData -ErrorAction SilentlyContinue
+    }
+
+    $LegacyCrashesDir = Join-Path $EspRoot "Data\Logs\crashes"
+    $SystemLogsDir = Join-Path $EspRoot "Data\Logs\System"
+    New-Item -ItemType Directory -Force -Path $SystemLogsDir | Out-Null
+    if (Test-Path $LegacyCrashesDir) {
+        Get-ChildItem -Path $LegacyCrashesDir -File | ForEach-Object {
+            $dst = Join-Path $SystemLogsDir $_.Name
+            if (-not (Test-Path $dst)) { Move-Item -Force $_.FullName $dst }
+        }
+        Remove-Item -Recurse -Force $LegacyCrashesDir -ErrorAction SilentlyContinue
+    }
+    $LegacyUpdateLog = Join-Path $EspRoot "Data\Logs\last_update.log"
+    if (Test-Path $LegacyUpdateLog) {
+        $dst = Join-Path $SystemLogsDir "last_update.log"
+        if (-not (Test-Path $dst)) { Move-Item -Force $LegacyUpdateLog $dst } else { Remove-Item -Force $LegacyUpdateLog }
+    }
+
+    $LegacyGuestDir = Join-Path $EspRoot "Artan\Users\misafir"
+    $GuestDir = Join-Path $EspRoot "Artan\Users\guest"
+    if (Test-Path $LegacyGuestDir) {
+        New-Item -ItemType Directory -Force -Path $GuestDir | Out-Null
+        Get-ChildItem -Path $LegacyGuestDir -Force | ForEach-Object {
+            $dst = Join-Path $GuestDir $_.Name
+            if (-not (Test-Path $dst)) { Move-Item -Force $_.FullName $dst }
+        }
+        Remove-Item -Recurse -Force $LegacyGuestDir -ErrorAction SilentlyContinue
+    }
+    Get-ChildItem -Path (Join-Path $EspRoot "Artan\Users") -Directory | ForEach-Object {
+        foreach ($sub in @("Desktop", "Documents", "Downloads", "Pictures")) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $_.FullName $sub) | Out-Null
+        }
+    }
+    $UsersCfgFile = Join-Path $EspRoot "Data\System\users.cfg"
+    if (Test-Path $UsersCfgFile) {
+        $uLines = Get-Content -Path $UsersCfgFile -Encoding UTF8
+        $newLines = New-Object System.Collections.Generic.List[string]
+        $seenUsers = @{}
+        foreach ($ln in $uLines) {
+            $t = $ln.Trim()
+            if ($t -eq "") { continue }
+            $parts = $t.Split(":")
+            if ($parts.Length -eq 4) {
+                $un = $parts[0]
+                $dn = $parts[1]
+                if ($un -ieq "artan" -and ($dn -ieq "Artan Yonetici" -or $dn -eq "Artan Yönetici")) {
+                    $dn = "Artan Admin"
+                } elseif ($un -ieq "misafir") {
+                    $un = "guest"
+                    $dn = "Guest User"
+                } elseif ($dn -ieq "Misafir Kullanici" -or $dn -eq "Misafir Kullanıcı") {
+                    $dn = "Guest User"
+                }
+                if (-not $seenUsers.ContainsKey($un.ToLowerInvariant())) {
+                    $seenUsers[$un.ToLowerInvariant()] = $true
+                    $newLines.Add("$un`:$dn`:$($parts[2]):$($parts[3])")
+                }
+            }
+        }
+        if ($newLines.Count -gt 0) {
+            [System.IO.File]::WriteAllText($UsersCfgFile, (($newLines -join "`n") + "`n"))
+        }
     }
 
     # Stage UEFI hardware bootstrap binary and `/Boot/kernel.elf`.
@@ -183,7 +313,6 @@ if (-not $BootOnly) {
 
     # Pack CLI & diagnostic Ring 3 utilities from `apps/artan_cli` into native `.artapp` containers.
     $CliPackages = @(
-        @{ Bin = "hello";     Dest = "Artan\Apps\hello.artapp";     Icon = "" },
         @{ Bin = "note";      Dest = "Artan\Apps\note.artapp";      Icon = "apps\artan_cli\assets\note.png" },
         @{ Bin = "crashtest"; Dest = "Artan\Apps\crashtest.artapp"; Icon = "" },
         @{ Bin = "sysinfo";   Dest = "System\Apps\sysinfo.artapp";  Icon = "" },
@@ -254,12 +383,10 @@ if (-not $BootOnly) {
         "kernel=/Boot/kernel.elf`ngfx_mode=1280x720`nroot_layout=ArtanNative`npersistent_fat=true`n"
     )
     $UserReadme = Join-Path $EspRoot "Artan\Users\ReadMe.txt"
-    if (-not (Test-Path $UserReadme)) {
-        [System.IO.File]::WriteAllText(
-            $UserReadme,
-            "Artan OS Persistent User Home (/Artan/Users)`nFiles written here or under /Data/Artan survive reboots on artan-disk.img.`n"
-        )
-    }
+    [System.IO.File]::WriteAllText(
+        $UserReadme,
+        "Artan OS Persistent Storage Layout`n- User Homes  : /Artan/Users/<user>/{Desktop,Documents,Downloads,Pictures}`n- App Data    : /Data/Apps/<app.id>/*`n- App Logs    : /Data/Logs/<app.id>/log.txt`n- System Logs : /Data/Logs/System/crash*`n"
+    )
     $AutostartCfg = Join-Path $EspRoot "Data\System\autostart.cfg"
     if (-not (Test-Path $AutostartCfg)) {
         [System.IO.File]::WriteAllText(
@@ -307,14 +434,32 @@ if (-not $BootOnly) {
         Write-Host "[Artan OS] Staged $($langFiles.Count) system .artloc language packs into /System/Languages" -ForegroundColor Cyan
     }
 
-    [FatDiskBuilder]::BuildFromDirectory($EspRoot, $DiskImgPath)
+    $FatBuilderType::BuildFromDirectory($EspRoot, $DiskImgPath)
     Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+
+    if ($Iso) {
+        $LiveFlagPath = Join-Path $EspRoot "Boot\live.flag"
+        [System.IO.File]::WriteAllText($LiveFlagPath, "ARTAN_LIVE_ISO=1`n")
+        try {
+            $stagedBytes = (Get-ChildItem -Path $EspRoot -Recurse -File | Measure-Object -Property Length -Sum).Sum
+            # Use 30 MiB (61440 sectors <= u16::MAX) for universal El Torito UEFI compatibility when staged content fits;
+            # automatically expand to 63 MiB (SectorCount=0 per UEFI Spec 13.3.2.1) if content grows beyond 27.5 MiB.
+            $isoFatSectors = if ($stagedBytes -le (27.5 * 1MB)) { 61440 } else { 129024 }
+            $efiPartBytes = $FatBuilderType::BuildRawFat16Partition($EspRoot, $isoFatSectors, "ARTAN_LIVE")
+            $isoTotalBytes = $IsoBuilderType::BuildUefiIso($efiPartBytes, $IsoImgPath)
+            $isoMiB = [Math]::Round($isoTotalBytes / 1MB, 2)
+            Write-Host "[Artan OS] Built bootable UEFI Live ISO at build\artan-os.iso ($isoMiB MiB, VirtualBox/QEMU/VMware ready)" -ForegroundColor Cyan
+        } finally {
+            Remove-Item -Force $LiveFlagPath -ErrorAction SilentlyContinue
+        }
+    }
 }
 
-# 3. Optionally boot inside QEMU using OVMF UEFI firmware and persistent `artan-disk.img`.
+# 3. Optionally boot inside QEMU using OVMF UEFI firmware (`artan-disk.img` or `-Iso` CD-ROM).
 if ($Run -or $BootOnly) {
-    if (-not (Test-Path $DiskImgPath)) {
-        throw "Disk image not found at $DiskImgPath. Run .\scripts\build.ps1 first."
+    $bootTarget = if ($Iso) { $IsoImgPath } else { $DiskImgPath }
+    if (-not (Test-Path $bootTarget)) {
+        throw "Boot image not found at $bootTarget. Run .\scripts\build.ps1 first."
     }
 
     $QemuExe = Get-Command "qemu-system-x86_64" -ErrorAction SilentlyContinue
@@ -337,7 +482,13 @@ if ($Run -or $BootOnly) {
         @("-accel", "whpx,kernel-irqchip=off", "-cpu", "qemu64")
     }
 
-    Write-Host "[Artan OS] Launching QEMU ($Cpus vCPUs, $Memory RAM, Accel=$($AccelArgs[1]))..." -ForegroundColor Cyan
+    $MediaArgs = if ($Iso) {
+        @("-cdrom", $IsoImgPath)
+    } else {
+        @("-drive", "format=raw,file=$DiskImgPath")
+    }
+
+    Write-Host "[Artan OS] Launching QEMU ($Cpus vCPUs, $Memory RAM, Accel=$($AccelArgs[1]), Media=$(Split-Path -Leaf $bootTarget))..." -ForegroundColor Cyan
     & $QemuExe.Source `
         @AccelArgs `
         -smp $Cpus `
@@ -349,7 +500,7 @@ if ($Run -or $BootOnly) {
         -device ich9-intel-hda `
         -device qemu-xhci `
         -drive if=pflash,format=raw,readonly=on,file="$OvmfPath" `
-        -drive format=raw,file="$DiskImgPath" `
+        @MediaArgs `
         -serial stdio `
         -no-reboot
 }

@@ -13,11 +13,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::drivers::keyboard::{KEY_DOWN, KEY_UP};
+use crate::drivers::timer;
 use crate::framebuffer::RgbColor;
 use crate::security;
 use crate::serial_println;
-use crate::ui::animation::{modulate_alpha, Easing, ScalarTween};
+use crate::ui::animation::{
+    blend_rgb, blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, ScalarTween,
+};
 use crate::ui::compositor::Compositor;
+use crate::ui::constants::{matches_any, APPS, LAUNCHER};
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons::{self, AppIcon, IconId};
 use crate::ui::kit::{TextBox, UiContext, WidgetEvent, WidgetId};
@@ -45,13 +49,9 @@ pub enum LauncherDisplayMode {
 
 impl LauncherDisplayMode {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("panel") || s.eq_ignore_ascii_case("compact") {
+        if matches_any(raw, LAUNCHER.MODE.PANEL_ALIASES) {
             Some(Self::Panel)
-        } else if s.eq_ignore_ascii_case("fullscreen")
-            || s.eq_ignore_ascii_case("full")
-            || s.eq_ignore_ascii_case("tamekran")
-        {
+        } else if matches_any(raw, LAUNCHER.MODE.FULLSCREEN_ALIASES) {
             Some(Self::FullScreen)
         } else {
             None
@@ -60,8 +60,8 @@ impl LauncherDisplayMode {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::Panel => "panel",
-            Self::FullScreen => "fullscreen",
+            Self::Panel => LAUNCHER.MODE.PANEL,
+            Self::FullScreen => LAUNCHER.MODE.FULLSCREEN,
         }
     }
 
@@ -82,10 +82,9 @@ pub enum LauncherViewMode {
 
 impl LauncherViewMode {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("list") || s.eq_ignore_ascii_case("liste") {
+        if matches_any(raw, LAUNCHER.VIEW.LIST_ALIASES) {
             Some(Self::List)
-        } else if s.eq_ignore_ascii_case("grid") || s.eq_ignore_ascii_case("izgara") {
+        } else if matches_any(raw, LAUNCHER.VIEW.GRID_ALIASES) {
             Some(Self::Grid)
         } else {
             None
@@ -94,8 +93,8 @@ impl LauncherViewMode {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::List => "list",
-            Self::Grid => "grid",
+            Self::List => LAUNCHER.VIEW.LIST,
+            Self::Grid => LAUNCHER.VIEW.GRID,
         }
     }
 
@@ -116,14 +115,9 @@ pub enum LauncherSortMode {
 
 impl LauncherSortMode {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("alphabet")
-            || s.eq_ignore_ascii_case("alpha")
-            || s.eq_ignore_ascii_case("az")
-            || s.eq_ignore_ascii_case("alfabetik")
-        {
+        if matches_any(raw, LAUNCHER.SORT.ALPHABET_ALIASES) {
             Some(Self::Alphabet)
-        } else if s.eq_ignore_ascii_case("flat") || s.eq_ignore_ascii_case("duz") {
+        } else if matches_any(raw, LAUNCHER.SORT.FLAT_ALIASES) {
             Some(Self::Flat)
         } else {
             None
@@ -132,8 +126,8 @@ impl LauncherSortMode {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::Alphabet => "alphabet",
-            Self::Flat => "flat",
+            Self::Alphabet => LAUNCHER.SORT.ALPHABET,
+            Self::Flat => LAUNCHER.SORT.FLAT,
         }
     }
 
@@ -155,12 +149,11 @@ pub enum LauncherIconSize {
 
 impl LauncherIconSize {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("small") || s.eq_ignore_ascii_case("sm") || s.eq_ignore_ascii_case("kucuk") {
+        if matches_any(raw, LAUNCHER.ICON_SIZE.SMALL_ALIASES) {
             Some(Self::Small)
-        } else if s.eq_ignore_ascii_case("medium") || s.eq_ignore_ascii_case("md") || s.eq_ignore_ascii_case("orta") {
+        } else if matches_any(raw, LAUNCHER.ICON_SIZE.MEDIUM_ALIASES) {
             Some(Self::Medium)
-        } else if s.eq_ignore_ascii_case("large") || s.eq_ignore_ascii_case("lg") || s.eq_ignore_ascii_case("buyuk") {
+        } else if matches_any(raw, LAUNCHER.ICON_SIZE.LARGE_ALIASES) {
             Some(Self::Large)
         } else {
             None
@@ -169,9 +162,9 @@ impl LauncherIconSize {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::Small => "small",
-            Self::Medium => "medium",
-            Self::Large => "large",
+            Self::Small => LAUNCHER.ICON_SIZE.SMALL,
+            Self::Medium => LAUNCHER.ICON_SIZE.MEDIUM,
+            Self::Large => LAUNCHER.ICON_SIZE.LARGE,
         }
     }
 
@@ -241,7 +234,6 @@ pub enum StartMenuClick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StartHover {
-    None,
     Search,
     BtnMode,
     BtnSort,
@@ -254,6 +246,15 @@ enum StartHover {
     Lock,
     Reboot,
     Power,
+}
+
+impl StartHover {
+    const fn is_footer_tooltip(self) -> bool {
+        matches!(
+            self,
+            Self::SwitchUser | Self::SignOut | Self::Lock | Self::Reboot | Self::Power
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -284,9 +285,13 @@ pub struct StartMenu {
     open: bool,
     config: LauncherConfig,
     reveal: ScalarTween,
+    /// `0` = Panel Mode, `256` = Full-Screen Mode (smoothly morphs container, padding & veil).
+    mode_tween: ScalarTween,
     search: TextBox,
     search_ui: UiContext,
-    hovered: StartHover,
+    hover: HoverTransition<StartHover>,
+    tooltip_tween: ScalarTween,
+    last_tooltip_hover: Option<StartHover>,
     scroll_y: i32,
     scrollbar_dragging: bool,
     scrollbar_drag_offset: i32,
@@ -305,13 +310,21 @@ impl StartMenu {
             48,
         );
         search.leading_icon = Some("search");
+        let init_mode = if initial.display == LauncherDisplayMode::FullScreen {
+            256
+        } else {
+            0
+        };
         Self {
             open: false,
             config: initial,
             reveal: ScalarTween::settled(0),
+            mode_tween: ScalarTween::settled(init_mode),
             search,
             search_ui,
-            hovered: StartHover::None,
+            hover: HoverTransition::new(8, 11),
+            tooltip_tween: ScalarTween::settled(0),
+            last_tooltip_hover: None,
             scroll_y: 0,
             scrollbar_dragging: false,
             scrollbar_drag_offset: 0,
@@ -323,12 +336,32 @@ impl StartMenu {
         self.config
     }
 
-    /// Applies an updated [`LauncherConfig`] (e.g. loaded per user or via shell command) and resets scroll.
+    /// Applies an updated [`LauncherConfig`] (e.g. loaded per user or via shell command).
+    /// Smoothly morphs Panel <-> Full-Screen whenever the display mode toggles while open.
     pub fn set_config(&mut self, cfg: LauncherConfig) {
+        let now = timer::ticks();
+        let display_changed = self.config.display != cfg.display;
+        let layout_changed = self.config != cfg;
         self.config = cfg;
-        self.scroll_y = 0;
-        self.scrollbar_dragging = false;
-        self.hovered = StartHover::None;
+        if layout_changed {
+            self.scroll_y = 0;
+            self.scrollbar_dragging = false;
+            let _ = self.hover.clear(now);
+            self.tooltip_tween.retarget(0, now, 7, Easing::CubicOut);
+        }
+        if display_changed {
+            let target = if cfg.display == LauncherDisplayMode::FullScreen {
+                256
+            } else {
+                0
+            };
+            if self.open {
+                self.mode_tween
+                    .retarget(target, now, 20, Easing::QuartOut);
+            } else {
+                self.mode_tween = ScalarTween::settled(target);
+            }
+        }
     }
 
     #[inline]
@@ -341,10 +374,10 @@ impl StartMenu {
         self.open && (self.search_ui.is_pressed(ID_START_SEARCH) || self.scrollbar_dragging)
     }
 
-    pub fn clear_hover(&mut self) -> bool {
-        let mut dirty = false;
-        if self.hovered != StartHover::None {
-            self.hovered = StartHover::None;
+    pub fn clear_hover(&mut self, now_tick: u64) -> bool {
+        let mut dirty = self.hover.clear(now_tick);
+        if self.last_tooltip_hover.is_some() && self.tooltip_tween.value(now_tick) > 0 {
+            self.tooltip_tween.retarget(0, now_tick, 7, Easing::CubicOut);
             dirty = true;
         }
         if self.search_ui.hovered.take().is_some() {
@@ -361,11 +394,23 @@ impl StartMenu {
     #[inline]
     pub fn is_animating(&self, now_tick: u64) -> bool {
         self.reveal.is_active(now_tick)
+            || self.mode_tween.is_active(now_tick)
+            || self.hover.is_active(now_tick)
+            || self.tooltip_tween.is_active(now_tick)
+            || self.search_ui.is_animating(now_tick)
     }
 
     pub fn open(&mut self, now_tick: u64) {
         if self.open {
             return;
+        }
+        let target_mode = if self.config.display == LauncherDisplayMode::FullScreen {
+            256
+        } else {
+            0
+        };
+        if self.reveal.value(now_tick) <= 4 {
+            self.mode_tween = ScalarTween::settled(target_mode);
         }
         self.open = true;
         self.search.clear();
@@ -375,7 +420,9 @@ impl StartMenu {
         );
         self.search_ui.clear_transient();
         self.search_ui.set_focus(Some(ID_START_SEARCH));
-        self.hovered = StartHover::None;
+        self.hover.snap_clear();
+        self.tooltip_tween = ScalarTween::settled(0);
+        self.last_tooltip_hover = None;
         self.scroll_y = 0;
         self.scrollbar_dragging = false;
         self.reveal.retarget(255, now_tick, 14, Easing::CubicOut);
@@ -401,7 +448,8 @@ impl StartMenu {
             self.open = false;
             self.search.clear();
             self.search_ui.clear_transient();
-            self.hovered = StartHover::None;
+            let _ = self.hover.clear(now_tick);
+            self.tooltip_tween.retarget(0, now_tick, 6, Easing::CubicOut);
             self.scroll_y = 0;
             self.scrollbar_dragging = false;
             self.reveal.retarget(0, now_tick, 10, Easing::CubicIn);
@@ -515,19 +563,19 @@ impl StartMenu {
         let installed = crate::task::artapp::installed_apps();
 
         for pkg in &installed {
-            if pkg.manifest.category.eq_ignore_ascii_case("Diagnostic")
-                || pkg.manifest.category.eq_ignore_ascii_case("CLI")
-                || pkg.manifest.id == "artan.installer"
+            if pkg.manifest.category.eq_ignore_ascii_case(APPS.CATEGORY.DIAGNOSTIC)
+                || pkg.manifest.category.eq_ignore_ascii_case(APPS.CATEGORY.CLI)
+                || pkg.manifest.id == APPS.ID.INSTALLER
             {
                 continue;
             }
             let cat_disp = match pkg.manifest.category.as_str() {
-                "System" => crate::i18n::tr("startmenu.cat.system", "System"),
-                "Utilities" => crate::i18n::tr("startmenu.cat.utilities", "Utilities"),
-                "Apps" => crate::i18n::tr("startmenu.cat.apps", "Apps"),
-                "Developer" => crate::i18n::tr("startmenu.cat.developer", "Developer"),
-                "Hardware" => crate::i18n::tr("startmenu.cat.hardware", "Hardware"),
-                "Settings" => crate::i18n::tr("startmenu.cat.settings", "Settings"),
+                c if c == APPS.CATEGORY.SYSTEM => crate::i18n::tr("startmenu.cat.system", "System"),
+                c if c == APPS.CATEGORY.UTILITIES => crate::i18n::tr("startmenu.cat.utilities", "Utilities"),
+                c if c == APPS.CATEGORY.APPS => crate::i18n::tr("startmenu.cat.apps", "Apps"),
+                c if c == APPS.CATEGORY.DEVELOPER => crate::i18n::tr("startmenu.cat.developer", "Developer"),
+                c if c == APPS.CATEGORY.HARDWARE => crate::i18n::tr("startmenu.cat.hardware", "Hardware"),
+                c if c == APPS.CATEGORY.SETTINGS => crate::i18n::tr("startmenu.cat.settings", "Settings"),
                 other => String::from(other),
             };
             list.push(StartEntry {
@@ -622,16 +670,12 @@ impl StartMenu {
         38 + Compositor::measure_text_px(label)
     }
 
-    pub fn bounds(
-        &self,
+    fn panel_bounds(
         panel_mode: PanelMode,
         floating: bool,
         screen_w: i32,
         screen_h: i32,
     ) -> Rect {
-        if self.config.display == LauncherDisplayMode::FullScreen {
-            return Rect::new(0, 0, screen_w, screen_h);
-        }
         let x = if floating { PANEL_FLOAT_MARGIN_X } else { 8 };
         let fy = if floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
         let w = ((screen_w * 56) / 100).clamp(480, 660).min(screen_w - x * 2);
@@ -657,27 +701,49 @@ impl StartMenu {
         Rect::new(x, y, w, h)
     }
 
+    pub fn bounds(
+        &self,
+        panel_mode: PanelMode,
+        floating: bool,
+        screen_w: i32,
+        screen_h: i32,
+    ) -> Rect {
+        if self.config.display == LauncherDisplayMode::FullScreen {
+            return Rect::new(0, 0, screen_w, screen_h);
+        }
+        Self::panel_bounds(panel_mode, floating, screen_w, screen_h)
+    }
+
     fn compute_geometry(
         &self,
         outer: Rect,
         screen_w: i32,
     ) -> LauncherGeometry {
-        let inner = if self.config.display == LauncherDisplayMode::FullScreen {
-            let side_pad = (screen_w / 10).clamp(24, 140);
-            Rect::new(
-                outer.x + side_pad,
-                outer.y + 22,
-                (outer.w - side_pad * 2).max(420),
-                (outer.h - 44).max(300),
-            )
+        let morph = if self.config.display == LauncherDisplayMode::FullScreen {
+            256
         } else {
-            Rect::new(
-                outer.x + 16,
-                outer.y + 14,
-                (outer.w - 32).max(320),
-                (outer.h - 28).max(260),
-            )
+            0
         };
+        self.compute_geometry_morphed(outer, screen_w, morph, 0)
+    }
+
+    fn compute_geometry_morphed(
+        &self,
+        outer: Rect,
+        screen_w: i32,
+        morph_256: i32,
+        inner_dy: i32,
+    ) -> LauncherGeometry {
+        let m = morph_256.clamp(0, 256);
+        let fs_side = (screen_w / 10).clamp(24, 140);
+        let side_pad = 16 + (((fs_side - 16) * m + 128) >> 8);
+        let vert_pad = 14 + (((22 - 14) * m + 128) >> 8);
+        let inner = Rect::new(
+            outer.x + side_pad,
+            outer.y + vert_pad + inner_dy,
+            (outer.w - side_pad * 2).max(320),
+            (outer.h - vert_pad * 2).max(260),
+        );
 
         let search = Rect::new(inner.x, inner.y, inner.w, SEARCH_BAR_H);
         let toolbar_y = search.bottom() + 10;
@@ -932,6 +998,7 @@ impl StartMenu {
     }
 
     /// Tracks live pointer hover across search bar, toolbar controls, app items, scrollbar, and footer.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_mouse_move(
         &mut self,
         mx: i32,
@@ -940,9 +1007,10 @@ impl StartMenu {
         floating: bool,
         screen_w: i32,
         screen_h: i32,
+        now_tick: u64,
     ) -> bool {
         if !self.open {
-            return self.clear_hover();
+            return self.clear_hover(now_tick);
         }
         let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
         let geom = self.compute_geometry(outer, screen_w);
@@ -951,42 +1019,52 @@ impl StartMenu {
         let max_scroll = (content_h - geom.viewport.h).max(0);
         self.scroll_y = self.scroll_y.clamp(0, max_scroll);
 
-        let mut next = StartHover::None;
+        let mut next: Option<StartHover> = None;
         if outer.contains(mx, my) {
             if geom.search.contains(mx, my) {
-                next = StartHover::Search;
+                next = Some(StartHover::Search);
             } else if geom.btn_mode.contains(mx, my) {
-                next = StartHover::BtnMode;
+                next = Some(StartHover::BtnMode);
             } else if geom.btn_sort.map_or(false, |r| r.contains(mx, my)) {
-                next = StartHover::BtnSort;
+                next = Some(StartHover::BtnSort);
             } else if geom.btn_size.contains(mx, my) {
-                next = StartHover::BtnSize;
+                next = Some(StartHover::BtnSize);
             } else if geom.btn_view.contains(mx, my) {
-                next = StartHover::BtnView;
+                next = Some(StartHover::BtnView);
             } else if geom.btn_power.contains(mx, my) {
-                next = StartHover::Power;
+                next = Some(StartHover::Power);
             } else if geom.btn_reboot.contains(mx, my) {
-                next = StartHover::Reboot;
+                next = Some(StartHover::Reboot);
             } else if geom.btn_lock.contains(mx, my) {
-                next = StartHover::Lock;
+                next = Some(StartHover::Lock);
             } else if geom.btn_sign_out.contains(mx, my) {
-                next = StartHover::SignOut;
+                next = Some(StartHover::SignOut);
             } else if geom.btn_switch_user.contains(mx, my) {
-                next = StartHover::SwitchUser;
+                next = Some(StartHover::SwitchUser);
             } else if Self::scrollbar_rects(geom.viewport, content_h, self.scroll_y)
                 .map_or(false, |(track, _)| {
                     Rect::new(track.x - 4, track.y, track.w + 8, track.h).contains(mx, my)
                 })
             {
-                next = StartHover::Scrollbar;
+                next = Some(StartHover::Scrollbar);
             } else if let Some(idx) = Self::hit_test_item(&nodes, geom.viewport, self.scroll_y, mx, my) {
-                next = StartHover::Item(idx);
+                next = Some(StartHover::Item(idx));
             }
         }
 
         let mut dirty = false;
-        if next != self.hovered {
-            self.hovered = next;
+        if self.hover.set(next, now_tick) {
+            match next {
+                Some(h) if h.is_footer_tooltip() => {
+                    self.last_tooltip_hover = Some(h);
+                    self.tooltip_tween.retarget(255, now_tick, 9, Easing::CubicOut);
+                }
+                _ => {
+                    if self.last_tooltip_hover.is_some() {
+                        self.tooltip_tween.retarget(0, now_tick, 7, Easing::CubicOut);
+                    }
+                }
+            }
             dirty = true;
         }
         self.search_ui.begin_mouse();
@@ -1109,9 +1187,18 @@ impl StartMenu {
             return StartMenuClick::ConsumedInside;
         }
 
-        // 2. Toolbar Controls (instant live reflow + per-user persistence!)
+        // 2. Toolbar Controls (smooth live morph + per-user persistence!)
         if geom.btn_mode.contains(mx, my) {
+            let now = timer::ticks();
             self.config.display = self.config.display.toggle();
+            let target = if self.config.display == LauncherDisplayMode::FullScreen {
+                256
+            } else {
+                0
+            };
+            self.mode_tween.retarget(target, now, 20, Easing::QuartOut);
+            let _ = self.hover.clear(now);
+            self.tooltip_tween.retarget(0, now, 6, Easing::CubicOut);
             self.scroll_y = 0;
             return StartMenuClick::Action {
                 action: DesktopAction::SetLauncherConfig(self.config),
@@ -1225,25 +1312,25 @@ impl StartMenu {
         rect: Rect,
         icon_name: &str,
         label: &str,
-        hovered: bool,
+        hover_t: u8,
         op: u8,
     ) {
-        if hovered {
-            comp.fill_rounded_rect_alpha(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                8,
-                theme.surface_alt,
-                modulate_alpha(if theme.is_light() { 195 } else { 175 }, op),
-            );
+        if hover_t > 4 {
+            let max_a = if theme.is_light() { 195 } else { 175 };
+            let eff_a = modulate_alpha(lerp_u8(0, max_a, hover_t), op);
+            if eff_a > 0 {
+                comp.fill_rounded_rect_alpha(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    8,
+                    theme.surface_alt,
+                    eff_a,
+                );
+            }
         }
-        let fg = if hovered {
-            theme.text_primary
-        } else {
-            theme.text_muted
-        };
+        let fg = blend_rgb_u8(theme.text_muted, theme.text_primary, hover_t);
         icons::draw_named_icon(
             comp,
             icon_name,
@@ -1300,43 +1387,45 @@ impl StartMenu {
         let op = op_i32 as u8;
         let sw = comp.width();
         let sh = comp.height();
-        let base = self.bounds(panel_mode, floating, sw, sh);
+        let m = self.mode_tween.value(now_tick).clamp(0, 256);
+        let lerp256 = |a: i32, b: i32| -> i32 { a + (((b - a) * m + 128) >> 8) };
 
-        let outer = if self.config.display == LauncherDisplayMode::FullScreen {
-            base
-        } else {
-            let slide_px = ((255 - op_i32) * 14) / 255;
-            let anim_y = match panel_mode {
-                PanelMode::BottomOnly => base.y + slide_px,
-                PanelMode::TopOnly | PanelMode::TopAndBottom => base.y - slide_px,
-            };
-            Rect::new(base.x, anim_y, base.w, base.h)
+        let panel_r = Self::panel_bounds(panel_mode, floating, sw, sh);
+        let fs_r = Rect::new(0, 0, sw, sh);
+        let base = Rect::new(
+            lerp256(panel_r.x, fs_r.x),
+            lerp256(panel_r.y, fs_r.y),
+            lerp256(panel_r.w, fs_r.w),
+            lerp256(panel_r.h, fs_r.h),
+        );
+
+        let panel_slide = (((255 - op_i32) * 14 * (256 - m)) / (255 * 256)).clamp(0, 14);
+        let anim_y = match panel_mode {
+            PanelMode::BottomOnly => base.y + panel_slide,
+            PanelMode::TopOnly | PanelMode::TopAndBottom => base.y - panel_slide,
         };
+        let outer = Rect::new(base.x, anim_y, base.w, base.h);
+        let inner_dy = (((255 - op_i32) * 12 * m) / (255 * 256)).clamp(0, 12);
 
         let fx = effects::config();
-
-        // 0. Container Surface: Full-Screen Frosted Veil vs Floating Panel Card
-        if self.config.display == LauncherDisplayMode::FullScreen {
-            let fs_tint = if theme.is_light() {
-                RgbColor::new(236, 241, 249)
-            } else {
-                RgbColor::new(11, 14, 24)
-            };
-            let fs_glass = GlassStyle {
-                tint: fs_tint,
-                tint_alpha: modulate_alpha(if theme.is_light() { 214 } else { 208 }, op),
-                blur_radius: fx.blur_radius.min(10),
-                blur_passes: 1,
-                border: theme.border_inactive,
-                border_alpha: 0,
-                highlight_alpha: 0,
-                corner_radius: 0,
-            };
-            comp.draw_glass_surface(0, 0, sw, sh, fs_glass);
+        let fs_tint = if theme.is_light() {
+            RgbColor::new(236, 241, 249)
         } else {
+            RgbColor::new(11, 14, 24)
+        };
+
+        // 0. Container Surface: Panel Card <-> Full-Screen Frosted Veil smooth morph!
+        if m >= 256 {
+            let mut fs_glass = GlassStyle::launcher_fullscreen(
+                fs_tint,
+                theme.border_inactive,
+                theme.is_light(),
+            );
+            fs_glass.tint_alpha = modulate_alpha(fs_glass.tint_alpha, op);
+            comp.draw_glass_surface(0, 0, sw, sh, fs_glass);
+        } else if m <= 0 {
             let mut glass =
-                GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
-            glass.corner_radius = 16;
+                GlassStyle::launcher_panel(theme.surface, theme.border_inactive, theme.is_light());
             glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
             glass.border_alpha = modulate_alpha(glass.border_alpha, op);
             glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
@@ -1351,9 +1440,48 @@ impl StartMenu {
                 modulate_alpha(theme.shadow_focused, op),
             );
             comp.draw_glass_surface(outer.x, outer.y, outer.w, outer.h, glass);
+        } else {
+            // Mid-transition morph: ambient full-screen veil cross-fade + expanding/contracting glass container!
+            let ambient_a = modulate_alpha(((m * 116) >> 8).min(255) as u8, op);
+            if ambient_a > 2 {
+                comp.fill_rect_alpha(0, 0, sw, sh, fs_tint, ambient_a);
+            }
+
+            let p_glass =
+                GlassStyle::launcher_panel(theme.surface, theme.border_inactive, theme.is_light());
+            let f_glass =
+                GlassStyle::launcher_fullscreen(fs_tint, theme.border_inactive, theme.is_light());
+            let corner_r = ((16 * (256 - m) + 128) >> 8).max(0);
+            let mut morph_glass = p_glass;
+            morph_glass.tint = blend_rgb(p_glass.tint, f_glass.tint, m);
+            morph_glass.tint_alpha = modulate_alpha(
+                lerp256(p_glass.tint_alpha as i32, f_glass.tint_alpha as i32).clamp(0, 255) as u8,
+                op,
+            );
+            morph_glass.border_alpha =
+                modulate_alpha(((p_glass.border_alpha as i32 * (256 - m)) >> 8) as u8, op);
+            morph_glass.highlight_alpha =
+                modulate_alpha(((p_glass.highlight_alpha as i32 * (256 - m)) >> 8) as u8, op);
+            morph_glass.blur_radius =
+                lerp256(p_glass.blur_radius as i32, f_glass.blur_radius as i32).clamp(0, 24) as u8;
+            morph_glass.corner_radius = corner_r;
+
+            let sh_alpha = modulate_alpha(((theme.shadow_focused as i32 * (256 - m)) >> 8) as u8, op);
+            if sh_alpha > 4 {
+                comp.draw_soft_shadow(
+                    outer.x,
+                    outer.y,
+                    outer.w,
+                    outer.h,
+                    corner_r,
+                    (fx.shadow_spread as i32).max(12),
+                    sh_alpha,
+                );
+            }
+            comp.draw_glass_surface(outer.x, outer.y, outer.w, outer.h, morph_glass);
         }
 
-        let geom = self.compute_geometry(outer, sw);
+        let geom = self.compute_geometry_morphed(outer, sw, m, inner_dy);
 
         // 1. Sleek Top Search Capsule (`leading_icon = "search"`, cyan focus outline)
         if op >= 96 {
@@ -1387,7 +1515,7 @@ impl StartMenu {
             geom.btn_mode,
             mode_ic,
             &mode_lbl,
-            self.hovered == StartHover::BtnMode,
+            self.hover.strength(StartHover::BtnMode, now_tick),
             op,
         );
 
@@ -1399,7 +1527,7 @@ impl StartMenu {
                 sort_rect,
                 sort_ic,
                 &sort_lbl,
-                self.hovered == StartHover::BtnSort,
+                self.hover.strength(StartHover::BtnSort, now_tick),
                 op,
             );
         }
@@ -1411,7 +1539,7 @@ impl StartMenu {
             geom.btn_size,
             size_ic,
             &size_lbl,
-            self.hovered == StartHover::BtnSize,
+            self.hover.strength(StartHover::BtnSize, now_tick),
             op,
         );
 
@@ -1422,7 +1550,7 @@ impl StartMenu {
             geom.btn_view,
             view_ic,
             &view_lbl,
-            self.hovered == StartHover::BtnView,
+            self.hover.strength(StartHover::BtnView, now_tick),
             op,
         );
 
@@ -1481,20 +1609,10 @@ impl StartMenu {
                         let sx = geom.viewport.x + rect.x;
                         let r = Rect::new(sx, sy, rect.w, rect.h);
                         let entry = &entries[entry_idx];
-                        let is_hovered = self.hovered == StartHover::Item(entry_idx);
+                        let h_str = self.hover.strength(StartHover::Item(entry_idx), now_tick);
                         let is_top_match = entry_idx == 0 && has_query;
 
-                        if is_hovered {
-                            comp.fill_rounded_rect_alpha(
-                                r.x,
-                                r.y,
-                                r.w,
-                                r.h,
-                                10,
-                                theme.accent,
-                                modulate_alpha(if theme.is_light() { 38 } else { 48 }, op),
-                            );
-                        } else if is_top_match {
+                        if is_top_match {
                             comp.fill_rounded_rect_alpha(
                                 r.x,
                                 r.y,
@@ -1503,6 +1621,18 @@ impl StartMenu {
                                 10,
                                 theme.surface_alt,
                                 modulate_alpha(150, op),
+                            );
+                        }
+                        if h_str > 4 {
+                            let max_a = if theme.is_light() { 40 } else { 50 };
+                            comp.fill_rounded_rect_alpha(
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                10,
+                                theme.accent,
+                                modulate_alpha(lerp_u8(0, max_a, h_str), op),
                             );
                         }
 
@@ -1558,20 +1688,10 @@ impl StartMenu {
                         let sx = geom.viewport.x + rect.x;
                         let r = Rect::new(sx, sy, rect.w, rect.h);
                         let entry = &entries[entry_idx];
-                        let is_hovered = self.hovered == StartHover::Item(entry_idx);
+                        let h_str = self.hover.strength(StartHover::Item(entry_idx), now_tick);
                         let is_top_match = entry_idx == 0 && has_query;
 
-                        if is_hovered {
-                            comp.fill_rounded_rect_alpha(
-                                r.x,
-                                r.y,
-                                r.w,
-                                r.h,
-                                14,
-                                theme.accent,
-                                modulate_alpha(if theme.is_light() { 38 } else { 52 }, op),
-                            );
-                        } else if is_top_match {
+                        if is_top_match {
                             comp.fill_rounded_rect_alpha(
                                 r.x,
                                 r.y,
@@ -1582,9 +1702,22 @@ impl StartMenu {
                                 modulate_alpha(150, op),
                             );
                         }
+                        if h_str > 4 {
+                            let max_a = if theme.is_light() { 40 } else { 54 };
+                            comp.fill_rounded_rect_alpha(
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                14,
+                                theme.accent,
+                                modulate_alpha(lerp_u8(0, max_a, h_str), op),
+                            );
+                        }
 
                         let content_stack_h = grid_icon_px + 8 + 16;
-                        let icon_y = r.y + ((r.h - content_stack_h) / 2).max(8);
+                        let icon_lift = ((h_str as i32 * 2) + 127) / 255;
+                        let icon_y = r.y + ((r.h - content_stack_h) / 2).max(8) - icon_lift;
                         let icon_x = r.x + (r.w - grid_icon_px) / 2;
                         icons::draw_app_icon(comp, theme, entry.icon, icon_x, icon_y, grid_icon_px, op);
 
@@ -1593,7 +1726,7 @@ impl StartMenu {
                             let fitted = Self::fit_label_ellipsis(&entry.title, max_lbl_w);
                             let tw = Compositor::measure_text_px(&fitted).min(max_lbl_w);
                             let tx = r.x + (r.w - tw) / 2;
-                            let ty = icon_y + grid_icon_px + 8;
+                            let ty = r.y + ((r.h - content_stack_h) / 2).max(8) + grid_icon_px + 8;
                             comp.draw_text_clipped(tx, ty, &fitted, theme.text_primary, max_lbl_w);
                         }
                     }
@@ -1604,13 +1737,13 @@ impl StartMenu {
 
         // Slim Vertical Scrollbar Thumb (shown cleanly when content overflows viewport)
         if let Some((_track, thumb)) = Self::scrollbar_rects(geom.viewport, content_h, eff_scroll) {
-            let active = self.scrollbar_dragging || self.hovered == StartHover::Scrollbar;
-            let thumb_col = if active {
-                theme.accent
+            let sb_t = if self.scrollbar_dragging {
+                255
             } else {
-                theme.text_muted
+                self.hover.strength(StartHover::Scrollbar, now_tick)
             };
-            let thumb_alpha = if active { 215 } else { 115 };
+            let thumb_col = blend_rgb_u8(theme.text_muted, theme.accent, sb_t);
+            let thumb_alpha = lerp_u8(115, 215, sb_t);
             comp.fill_rounded_rect_alpha(
                 thumb.x,
                 thumb.y,
@@ -1679,56 +1812,56 @@ impl StartMenu {
             (geom.btn_reboot, StartHover::Reboot, IconId::Reboot),
         ];
         for (br, hv, ic) in footer_btns {
-            let is_hov = self.hovered == hv;
+            let h_t = self.hover.strength(hv, now_tick);
+            let bg = blend_rgb_u8(theme.surface_alt, theme.accent, (h_t as u16 * 150 / 255) as u8);
+            let a = lerp_u8(195, 228, h_t);
             comp.fill_rounded_rect_alpha(
                 br.x,
                 br.y,
                 br.w,
                 br.h,
                 16,
-                if is_hov { theme.accent } else { theme.surface_alt },
-                modulate_alpha(if is_hov { 76 } else { 195 }, op),
+                bg,
+                modulate_alpha(a, op),
             );
             icons::draw_icon(comp, theme, ic, br.x + 8, br.y + 8, 16, op);
         }
 
         let pwr = geom.btn_power;
-        let pwr_hov = self.hovered == StartHover::Power;
+        let pwr_t = self.hover.strength(StartHover::Power, now_tick);
+        let pwr_bg = blend_rgb_u8(theme.danger_red, RgbColor::new(248, 113, 113), pwr_t);
         comp.fill_rounded_rect_alpha(
             pwr.x,
             pwr.y,
             pwr.w,
             pwr.h,
             16,
-            if pwr_hov {
-                RgbColor::new(248, 113, 113)
-            } else {
-                theme.danger_red
-            },
+            pwr_bg,
             modulate_alpha(245, op),
         );
         icons::draw_icon(comp, theme, IconId::PowerOff, pwr.x + 8, pwr.y + 8, 16, op);
 
-        // Floating localized tooltip pill above hovered footer session/power button
-        if op >= 180 {
-            let tip = match self.hovered {
-                StartHover::SwitchUser => Some((
+        // Smooth fading + rising floating tooltip pill above hovered footer session/power button
+        let tip_op = modulate_alpha(self.tooltip_tween.value(now_tick).clamp(0, 255) as u8, op);
+        if tip_op > 8 {
+            let tip = match self.last_tooltip_hover {
+                Some(StartHover::SwitchUser) => Some((
                     geom.btn_switch_user,
                     crate::i18n::tr("startmenu.switch_user_tooltip", "Switch User"),
                 )),
-                StartHover::SignOut => Some((
+                Some(StartHover::SignOut) => Some((
                     geom.btn_sign_out,
                     crate::i18n::tr("startmenu.sign_out_tooltip", "Sign Out"),
                 )),
-                StartHover::Lock => Some((
+                Some(StartHover::Lock) => Some((
                     geom.btn_lock,
                     crate::i18n::tr("startmenu.lock_tooltip", "Lock Session"),
                 )),
-                StartHover::Reboot => Some((
+                Some(StartHover::Reboot) => Some((
                     geom.btn_reboot,
                     crate::i18n::tr("startmenu.reboot_tooltip", "Restart System"),
                 )),
-                StartHover::Power => Some((
+                Some(StartHover::Power) => Some((
                     geom.btn_power,
                     crate::i18n::tr("startmenu.power_tooltip", "Power Off"),
                 )),
@@ -1737,10 +1870,21 @@ impl StartMenu {
             if let Some((anchor, label)) = tip {
                 let tw = Compositor::measure_text_px(&label) + 18;
                 let tx = (anchor.x + (anchor.w - tw) / 2).clamp(fr.x, fr.right() - tw);
-                let ty = fr.y - 28;
-                comp.draw_soft_shadow(tx, ty, tw, 24, 8, 6, 95);
-                comp.fill_rounded_rect_alpha(tx, ty, tw, 24, 8, theme.surface_recessed, 245);
-                comp.draw_text_clipped(tx + 9, ty + 4, &label, theme.text_primary, tw - 14);
+                let rise = ((255 - tip_op as i32) * 5) / 255;
+                let ty = fr.y - 28 + rise;
+                comp.draw_soft_shadow(tx, ty, tw, 24, 8, 6, modulate_alpha(95, tip_op));
+                comp.fill_rounded_rect_alpha(
+                    tx,
+                    ty,
+                    tw,
+                    24,
+                    8,
+                    theme.surface_recessed,
+                    modulate_alpha(245, tip_op),
+                );
+                if tip_op >= 96 {
+                    comp.draw_text_clipped(tx + 9, ty + 4, &label, theme.text_primary, tw - 14);
+                }
             }
         }
     }

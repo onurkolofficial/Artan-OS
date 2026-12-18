@@ -6,7 +6,9 @@
 
 #![allow(dead_code)]
 
+use crate::drivers::timer;
 use crate::framebuffer::RgbColor;
+use crate::ui::animation::{blend_rgb_u8, lerp_u8, modulate_alpha};
 use crate::ui::compositor::Compositor;
 use crate::ui::kit::{blend_rgb, offset_rect, UiContext, WidgetEvent, WidgetId};
 use crate::ui::lifecycle::AppMouseEvent;
@@ -88,6 +90,24 @@ impl<'a> Button<'a> {
 
     /// Renders this button at screen origin `(ox, oy)` using the active [`ArtanTheme`].
     pub fn render(&self, comp: &mut Compositor, theme: &ArtanTheme, ui: &UiContext, ox: i32, oy: i32) {
+        self.render_animated(comp, theme, ui, ox, oy, 255, timer::ticks());
+    }
+
+    /// Renders this button with smooth hover color/alpha interpolation and overall fade `opacity`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_animated(
+        &self,
+        comp: &mut Compositor,
+        theme: &ArtanTheme,
+        ui: &UiContext,
+        ox: i32,
+        oy: i32,
+        opacity: u8,
+        now_tick: u64,
+    ) {
+        if opacity <= 4 {
+            return;
+        }
         let r = offset_rect(self.rect, ox, oy);
         if r.w <= 0 || r.h <= 0 {
             return;
@@ -95,6 +115,11 @@ impl<'a> Button<'a> {
 
         let hovered = !self.disabled && ui.is_hovered(self.id);
         let pressed = !self.disabled && ui.is_pressed(self.id) && hovered;
+        let hov_t = if self.disabled {
+            0
+        } else {
+            ui.hover_strength(self.id, now_tick)
+        };
 
         let effective_variant = match self.variant {
             ButtonVariant::Toggle { active: true } => ButtonVariant::Primary,
@@ -107,51 +132,63 @@ impl<'a> Button<'a> {
         } else {
             RgbColor::new(10, 16, 26)
         };
-        let (mut bg, mut fg, mut alpha) = match effective_variant {
+        let (base_bg, mut fg, base_alpha) = match effective_variant {
             ButtonVariant::Primary => (theme.accent, primary_fg, 245u8),
             ButtonVariant::Secondary => (
                 theme.surface_alt,
                 theme.text_primary,
                 if theme.is_light() { 218 } else { 200 },
             ),
-            ButtonVariant::Ghost => (
-                theme.surface_alt,
-                theme.text_primary,
-                if hovered || pressed { 172 } else { 0 },
-            ),
-            ButtonVariant::Danger => (theme.danger_red, RgbColor::new(255, 255, 255), 238),
+            ButtonVariant::Ghost => (theme.surface_alt, theme.text_primary, 0u8),
+            ButtonVariant::Danger => (theme.danger_red, RgbColor::new(255, 255, 255), 238u8),
             ButtonVariant::Toggle { .. } => unreachable!(),
         };
 
-        if self.disabled {
-            bg = theme.surface_recessed;
+        let (bg, alpha) = if self.disabled {
             fg = theme.text_muted;
-            alpha = 150;
+            (theme.surface_recessed, 150u8)
         } else if pressed {
-            bg = blend_rgb(bg, RgbColor::new(0, 0, 0), 44);
-        } else if hovered {
-            bg = match effective_variant {
-                ButtonVariant::Primary => blend_rgb(bg, RgbColor::new(255, 255, 255), 42),
-                ButtonVariant::Danger => blend_rgb(bg, RgbColor::new(255, 255, 255), 42),
+            let a = if effective_variant == ButtonVariant::Ghost {
+                188
+            } else {
+                base_alpha.max(225)
+            };
+            (blend_rgb(base_bg, RgbColor::new(0, 0, 0), 44), a)
+        } else if hov_t > 0 {
+            let hov_bg = match effective_variant {
+                ButtonVariant::Primary => blend_rgb(base_bg, RgbColor::new(255, 255, 255), 42),
+                ButtonVariant::Danger => blend_rgb(base_bg, RgbColor::new(255, 255, 255), 42),
                 ButtonVariant::Secondary | ButtonVariant::Ghost => {
                     if theme.is_light() {
-                        blend_rgb(bg, theme.accent, 34)
+                        blend_rgb(base_bg, theme.accent, 34)
                     } else {
-                        blend_rgb(bg, theme.accent, 46)
+                        blend_rgb(base_bg, theme.accent, 46)
                     }
                 }
                 ButtonVariant::Toggle { .. } => unreachable!(),
             };
-            alpha = alpha.max(225);
+            let target_alpha = match effective_variant {
+                ButtonVariant::Ghost => 172,
+                _ => base_alpha.max(225),
+            };
+            (
+                blend_rgb_u8(base_bg, hov_bg, hov_t),
+                lerp_u8(base_alpha, target_alpha, hov_t),
+            )
+        } else {
+            (base_bg, base_alpha)
+        };
+
+        let eff_alpha = modulate_alpha(alpha, opacity);
+        if eff_alpha > 0 {
+            comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 9, bg, eff_alpha);
         }
 
-        if alpha > 0 {
-            comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 9, bg, alpha);
+        if opacity >= 72 {
+            let tw = Compositor::measure_text_px(self.label);
+            let tx = r.x + ((r.w - tw) / 2).max(6);
+            let ty = r.y + ((r.h - 16) / 2).max(2) + if pressed { 1 } else { 0 };
+            comp.draw_text_clipped(tx, ty, self.label, fg, (r.w - 10).max(0));
         }
-
-        let tw = Compositor::measure_text_px(self.label);
-        let tx = r.x + ((r.w - tw) / 2).max(6);
-        let ty = r.y + ((r.h - 16) / 2).max(2) + if pressed { 1 } else { 0 };
-        comp.draw_text_clipped(tx, ty, self.label, fg, (r.w - 10).max(0));
     }
 }

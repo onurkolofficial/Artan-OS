@@ -2,7 +2,7 @@
 //!
 //! Defines:
 //! - Shared 2D rectangle geometry (`Rect`).
-//! - Selectable [`ThemeMode`] (`Dark` = *Koyu Tema*, `Light` = *Aydınlık Tema*).
+//! - Selectable [`ThemeMode`] (`Dark` vs `Light`).
 //! - Semantic [`ArtanTheme`] palette tokens adapting every panel, window, terminal,
 //!   file manager, and popup cleanly between dark smoked glass and bright milk-glass.
 //! - Persistent [`DesktopConfig`] stored in `/Data/System/desktop.cfg` (and mirrored to
@@ -15,6 +15,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::framebuffer::RgbColor;
 use crate::fs;
+use crate::ui::constants::{matches_any, parse_bool_flag, CFG_KEY, THEME};
+use crate::ui::effects::EffectsConfig;
 use crate::ui::lifecycle::BuiltinAppKind;
 use crate::ui::panel::{
     default_dock_order, format_dock_order, parse_dock_order, DockAlignment, DockDisplayMode,
@@ -83,7 +85,7 @@ impl Rect {
     }
 }
 
-/// System-wide color scheme mode (*Koyu Tema* vs *Aydınlık Tema*).
+/// System-wide color scheme mode (`Dark` vs `Light`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Dark = 0,
@@ -91,19 +93,11 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    /// Parses configuration keys or shell arguments (`dark`/`koyu`, `light`/`aydinlik`/`acik`).
+    /// Parses canonical configuration keys or CLI arguments (`dark`, `light`, `Artan UI Dark/Light`).
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("dark")
-            || s.eq_ignore_ascii_case("koyu")
-            || s.eq_ignore_ascii_case("Artan UI Dark")
-        {
+        if matches_any(raw, THEME.MODE.DARK_ALIASES) {
             Some(Self::Dark)
-        } else if s.eq_ignore_ascii_case("light")
-            || s.eq_ignore_ascii_case("aydinlik")
-            || s.eq_ignore_ascii_case("acik")
-            || s.eq_ignore_ascii_case("Artan UI Light")
-        {
+        } else if matches_any(raw, THEME.MODE.LIGHT_ALIASES) {
             Some(Self::Light)
         } else {
             None
@@ -113,8 +107,8 @@ impl ThemeMode {
     /// Canonical key written to `/Data/System/desktop.cfg`.
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::Dark => "dark",
-            Self::Light => "light",
+            Self::Dark => THEME.MODE.DARK,
+            Self::Light => THEME.MODE.LIGHT,
         }
     }
 
@@ -157,6 +151,8 @@ pub struct DesktopConfig {
     pub theme_mode: ThemeMode,
     /// Start Menu / Launcher layout preferences (Panel/FullScreen, List/Grid, A-Z/Flat, icon size).
     pub launcher: LauncherConfig,
+    /// Per-surface frosted-glass blur & opacity settings (Panels, Windows, Launcher).
+    pub effects: EffectsConfig,
     /// `None` = procedural Artan UI backdrop, `Some(path)` = VFS wallpaper image path.
     pub wallpaper_path: Option<String>,
 }
@@ -173,6 +169,17 @@ impl DesktopConfig {
             dock_order: default_dock_order(),
             theme_mode: ThemeMode::Dark,
             launcher: LauncherConfig::default(),
+            effects: EffectsConfig {
+                blur_radius: 0,
+                panel_blur: 0,
+                panel_alpha: 245,
+                window_blur: 0,
+                window_alpha: 245,
+                launcher_blur: 0,
+                launcher_alpha: 245,
+                shadow_spread: 0,
+                corner_radius: 10,
+            },
             wallpaper_path: None,
         }
     }
@@ -195,6 +202,7 @@ impl DesktopConfig {
             dock_order: default_dock_order(),
             theme_mode: ThemeMode::Dark,
             launcher: LauncherConfig::default(),
+            effects: EffectsConfig::default(),
             wallpaper_path: None,
         };
 
@@ -205,67 +213,88 @@ impl DesktopConfig {
                 if let Ok(txt) = core::str::from_utf8(&bytes) {
                     for line in txt.lines() {
                         let t = line.trim();
-                        if let Some(v) = t.strip_prefix("panel_mode=") {
+                        if let Some(v) = t.strip_prefix(CFG_KEY.PANEL_MODE) {
                             if let Some(pm) = PanelMode::from_name(v) {
                                 cfg.panel_mode = pm;
                             }
-                        } else if let Some(v) = t.strip_prefix("panel_floating=") {
-                            let f = v.trim();
-                            if f.eq_ignore_ascii_case("true")
-                                || f == "1"
-                                || f.eq_ignore_ascii_case("on")
-                            {
-                                cfg.panel_floating = true;
-                            } else if f.eq_ignore_ascii_case("false")
-                                || f == "0"
-                                || f.eq_ignore_ascii_case("off")
-                            {
-                                cfg.panel_floating = false;
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.PANEL_FLOATING) {
+                            if let Some(f) = parse_bool_flag(v) {
+                                cfg.panel_floating = f;
                             }
-                        } else if let Some(v) = t.strip_prefix("dock_mode=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.DOCK_MODE) {
                             if let Some(dm) = DockDisplayMode::from_name(v) {
                                 cfg.dock_mode = dm;
                             }
-                        } else if let Some(v) = t.strip_prefix("dock_width=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.DOCK_WIDTH) {
                             if let Some(dw) = DockWidthMode::from_name(v) {
                                 cfg.dock_width = dw;
                             }
-                        } else if let Some(v) = t.strip_prefix("dock_align=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.DOCK_ALIGN) {
                             if let Some(da) = DockAlignment::from_name(v) {
                                 cfg.dock_align = da;
                             }
-                        } else if let Some(v) = t.strip_prefix("dock_order=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.DOCK_ORDER) {
                             cfg.dock_order = parse_dock_order(v);
-                        } else if let Some(v) = t.strip_prefix("theme_mode=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.THEME_MODE) {
                             if let Some(tm) = ThemeMode::from_name(v) {
                                 cfg.theme_mode = tm;
                             }
-                        } else if let Some(v) = t.strip_prefix("theme=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.THEME) {
                             if let Some(tm) = ThemeMode::from_name(v) {
                                 cfg.theme_mode = tm;
                             }
-                        } else if let Some(v) = t.strip_prefix("launcher_mode=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.LAUNCHER_MODE) {
                             if let Some(m) = LauncherDisplayMode::from_name(v) {
                                 cfg.launcher.display = m;
                             }
-                        } else if let Some(v) = t.strip_prefix("launcher_view=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.LAUNCHER_VIEW) {
                             if let Some(vw) = LauncherViewMode::from_name(v) {
                                 cfg.launcher.view = vw;
                             }
-                        } else if let Some(v) = t.strip_prefix("launcher_sort=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.LAUNCHER_SORT) {
                             if let Some(st) = LauncherSortMode::from_name(v) {
                                 cfg.launcher.sort = st;
                             }
-                        } else if let Some(v) = t.strip_prefix("launcher_icon_size=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.LAUNCHER_ICON_SIZE) {
                             if let Some(sz) = LauncherIconSize::from_name(v) {
                                 cfg.launcher.icon_size = sz;
                             }
-                        } else if let Some(v) = t.strip_prefix("wallpaper=") {
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_PANEL_BLUR) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.panel_blur = n.min(16);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_PANEL_ALPHA) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.panel_alpha = n.clamp(96, 255);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_WINDOW_BLUR) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.window_blur = n.min(16);
+                                cfg.effects.blur_radius = cfg.effects.window_blur;
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_WINDOW_ALPHA) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.window_alpha = n.clamp(96, 255);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_LAUNCHER_BLUR) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.launcher_blur = n.min(16);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_LAUNCHER_ALPHA) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.launcher_alpha = n.clamp(96, 255);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_SHADOW) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.shadow_spread = n.min(16);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_RADIUS) {
+                            if let Ok(n) = v.trim().parse::<u8>() {
+                                cfg.effects.corner_radius = n.min(16);
+                            }
+                        } else if let Some(v) = t.strip_prefix(CFG_KEY.WALLPAPER) {
                             let w = v.trim();
-                            if w.is_empty()
-                                || w.eq_ignore_ascii_case("default")
-                                || w.eq_ignore_ascii_case("procedural")
-                            {
+                            if w.is_empty() || matches_any(w, THEME.WALLPAPER.PROCEDURAL_ALIASES) {
                                 cfg.wallpaper_path = None;
                             } else if fs::read_file(w).is_ok() {
                                 cfg.wallpaper_path = Some(String::from(w));
@@ -287,11 +316,12 @@ impl DesktopConfig {
 
     /// Saves `panel_mode`, `theme_mode`, and `wallpaper` for `username` (and system defaults if Admin).
     pub fn save_for_user(&self, username: &str) -> bool {
-        let wp_val = self.wallpaper_path.as_deref().unwrap_or("procedural");
+        let wp_val = self.wallpaper_path.as_deref().unwrap_or(THEME.WALLPAPER.PROCEDURAL);
 
         let dock_order_str = format_dock_order(&self.dock_order);
+        let fx = self.effects;
         let desktop_payload = format!(
-            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nwallpaper={}\n",
+            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nfx_panel_blur={}\nfx_panel_alpha={}\nfx_window_blur={}\nfx_window_alpha={}\nfx_launcher_blur={}\nfx_launcher_alpha={}\nfx_shadow={}\nfx_radius={}\nwallpaper={}\n",
             self.panel_mode.as_cfg_str(),
             self.panel_floating,
             self.dock_mode.as_cfg_str(),
@@ -303,6 +333,14 @@ impl DesktopConfig {
             self.launcher.view.as_cfg_str(),
             self.launcher.sort.as_cfg_str(),
             self.launcher.icon_size.as_cfg_str(),
+            fx.panel_blur,
+            fx.panel_alpha,
+            fx.window_blur,
+            fx.window_alpha,
+            fx.launcher_blur,
+            fx.launcher_alpha,
+            fx.shadow_spread,
+            fx.corner_radius,
             wp_val
         );
 

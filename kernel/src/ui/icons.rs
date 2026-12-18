@@ -93,7 +93,7 @@ pub enum IconId {
 pub enum AppIcon {
     /// Theme-aware built-in icon from the Artan UI Icon Pack.
     Pack(IconId),
-    /// External VFS image asset (`PNG` / `JPEG`), e.g. `"/System/ui/Images/artan-icon.png"`.
+    /// External VFS image asset (`PNG`, `JPEG`, `GIF`, `WebP`, `BMP`, `ICO`, `TGA`, `PNM`).
     /// Falls back cleanly to `fallback` if the image cannot be decoded.
     Image {
         path: &'static str,

@@ -10,7 +10,7 @@
 //! - Virtual-to-physical address translation (`translate`) across 4 KiB and 2 MiB pages.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::memory::pmm;
 use crate::sync::IrqSpinLock;
@@ -48,8 +48,46 @@ static HHDM_BASE: AtomicU64 = AtomicU64::new(0);
 /// Master kernel `PML4` physical frame address cached during `vmm::init`.
 static KERNEL_PML4_PHYS: AtomicU64 = AtomicU64::new(0);
 
+/// Whether hardware `IA32_EFER.NXE` (bit 11) is active on this CPU.
+///
+/// When `false` (e.g. hypervisors/CPUs masking CPUID `NX`), bit 63 (`PAGE_NO_EXECUTE`)
+/// is a reserved PTE bit that triggers `#PF (RSVD)` if set, so VMM strips it cleanly.
+static NX_ENABLED: AtomicBool = AtomicBool::new(false);
+
 /// Serializes page-table mutations across kernel callers.
 static VMM_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
+/// Returns whether hardware `NX` (`IA32_EFER.NXE`) is active for PTE mappings.
+#[inline]
+pub fn is_nx_enabled() -> bool {
+    NX_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Masks out `PAGE_NO_EXECUTE` when `IA32_EFER.NXE` is inactive to prevent `#PF (RSVD)`.
+#[inline]
+fn sanitize_pte_flags(flags: u64) -> u64 {
+    if NX_ENABLED.load(Ordering::Relaxed) {
+        flags
+    } else {
+        flags & !PAGE_NO_EXECUTE
+    }
+}
+
+/// Reads `IA32_EFER` (MSR `0xC000_0080`) and checks bit 11 (`NXE`).
+#[inline]
+unsafe fn detect_efer_nxe() -> bool {
+    let low: u32;
+    let high: u32;
+    core::arch::asm!(
+        "rdmsr",
+        in("ecx") 0xC000_0080u32,
+        out("eax") low,
+        out("edx") high,
+        options(nomem, nostack, preserves_flags)
+    );
+    let _ = high;
+    (low & (1 << 11)) != 0
+}
 
 /// Hardware 512-entry `x86_64` page table (`4 KiB` aligned).
 #[repr(C, align(4096))]
@@ -119,6 +157,7 @@ unsafe fn phys_to_table(phys: u64) -> *mut PageTable {
 /// for future Ring 3 user-space processes.
 pub fn init(hhdm_offset: u64) -> usize {
     HHDM_BASE.store(hhdm_offset, Ordering::Release);
+    NX_ENABLED.store(unsafe { detect_efer_nxe() }, Ordering::Release);
     let _guard = VMM_LOCK.lock();
 
     let pml4_phys = active_pml4_phys();
@@ -178,7 +217,8 @@ pub fn map_page(virt_addr: u64, phys_addr: u64, flags: u64) -> Result<(), &'stat
             return Err("VMM: Virtual page is already mapped");
         }
 
-        pt.entries[pt_idx] = (phys_addr & PTE_ADDR_MASK) | flags | PAGE_PRESENT;
+        let effective_flags = sanitize_pte_flags(flags);
+        pt.entries[pt_idx] = (phys_addr & PTE_ADDR_MASK) | effective_flags | PAGE_PRESENT;
     }
 
     flush_tlb_page(virt_addr);
@@ -431,7 +471,9 @@ pub fn map_user_page_in(
         if (pt.entries[pt_idx] & PAGE_PRESENT) != 0 {
             return Err("VMM: Duplicate user page mapping in ELF segment");
         }
-        pt.entries[pt_idx] = (phys_addr & PTE_ADDR_MASK) | flags | PAGE_PRESENT | PAGE_USER;
+        let effective_flags = sanitize_pte_flags(flags);
+        pt.entries[pt_idx] =
+            (phys_addr & PTE_ADDR_MASK) | effective_flags | PAGE_PRESENT | PAGE_USER;
     }
 
     if active_pml4_phys() == user_pml4_phys {

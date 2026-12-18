@@ -18,6 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::ui::compositor::Compositor;
+use crate::ui::constants::{matches_any, APPS};
 use crate::ui::icons::{AppIcon, IconId};
 use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
 use crate::ui::start_menu::LauncherConfig;
@@ -50,54 +51,19 @@ impl BuiltinAppKind {
         }
     }
 
-    /// Parses a shell or launcher identifier into a [`BuiltinAppKind`].
+    /// Parses a canonical English shell or launcher identifier into a [`BuiltinAppKind`].
     pub fn from_name(name: &str) -> Option<Self> {
-        let s = name.trim();
-        if s.eq_ignore_ascii_case("terminal")
-            || s.eq_ignore_ascii_case("term")
-            || s.eq_ignore_ascii_case("kabuk")
-        {
+        if matches_any(name, APPS.ALIAS.TERMINAL) {
             Some(Self::Terminal)
-        } else if s.eq_ignore_ascii_case("filemanager")
-            || s.eq_ignore_ascii_case("files")
-            || s.eq_ignore_ascii_case("fm")
-            || s.eq_ignore_ascii_case("dosya")
-            || s.eq_ignore_ascii_case("dosyalar")
-            || s.eq_ignore_ascii_case("yonetici")
-            || s.eq_ignore_ascii_case("dosyayoneticisi")
-        {
+        } else if matches_any(name, APPS.ALIAS.FILE_MANAGER) {
             Some(Self::FileManager)
-        } else if s.eq_ignore_ascii_case("monitor")
-            || s.eq_ignore_ascii_case("sysmon")
-            || s.eq_ignore_ascii_case("sistem")
-            || s.eq_ignore_ascii_case("izleyici")
-        {
+        } else if matches_any(name, APPS.ALIAS.MONITOR) {
             Some(Self::SystemMonitor)
-        } else if s.eq_ignore_ascii_case("settings")
-            || s.eq_ignore_ascii_case("appearance")
-            || s.eq_ignore_ascii_case("gorunum")
-            || s.eq_ignore_ascii_case("ayarlar")
-            || s.eq_ignore_ascii_case("wallpaper")
-            || s.eq_ignore_ascii_case("duvarkagidi")
-            || s.eq_ignore_ascii_case("tema")
-        {
+        } else if matches_any(name, APPS.ALIAS.SETTINGS) {
             Some(Self::Appearance)
-        } else if s.eq_ignore_ascii_case("uikit")
-            || s.eq_ignore_ascii_case("ui")
-            || s.eq_ignore_ascii_case("kit")
-            || s.eq_ignore_ascii_case("bilesenler")
-            || s.eq_ignore_ascii_case("components")
-            || s.eq_ignore_ascii_case("demo")
-            || s.eq_ignore_ascii_case("vitrin")
-        {
+        } else if matches_any(name, APPS.ALIAS.UIKIT) {
             Some(Self::UiKitDemo)
-        } else if s.eq_ignore_ascii_case("devices")
-            || s.eq_ignore_ascii_case("donanim")
-            || s.eq_ignore_ascii_case("aygitlar")
-            || s.eq_ignore_ascii_case("hardware")
-            || s.eq_ignore_ascii_case("drivers")
-            || s.eq_ignore_ascii_case("suruculer")
-        {
+        } else if matches_any(name, APPS.ALIAS.DEVICES) {
             Some(Self::DeviceManager)
         } else {
             None

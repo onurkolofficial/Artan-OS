@@ -17,8 +17,10 @@ pub use textbox::TextBox;
 
 use alloc::string::String;
 
+use crate::drivers::timer;
 use crate::framebuffer::RgbColor;
 use crate::sync::IrqSpinLock;
+use crate::ui::animation::HoverTransition;
 use crate::ui::theme::{ArtanTheme, Rect};
 
 /// System-wide Artan UI UTF-8 text clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V`).
@@ -110,14 +112,21 @@ impl WidgetEvent {
 ///
 /// Tracks transitions cleanly so hover motion only marks a window dirty when the
 /// hovered widget actually changes, keeping cursor motion on the `O(1)` fast path.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct UiContext {
     pub hovered: Option<WidgetId>,
     pub pressed: Option<WidgetId>,
     pub focused: Option<WidgetId>,
     pub open_popup: Option<WidgetId>,
+    hover_anim: HoverTransition<WidgetId>,
     frame_dirty: bool,
     seen_hover: Option<WidgetId>,
+}
+
+impl Default for UiContext {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl UiContext {
@@ -128,6 +137,7 @@ impl UiContext {
             pressed: None,
             focused: None,
             open_popup: None,
+            hover_anim: HoverTransition::new(8, 10),
             frame_dirty: false,
             seen_hover: None,
         }
@@ -144,6 +154,7 @@ impl UiContext {
     pub fn end_mouse(&mut self, left_released: bool) -> bool {
         if self.seen_hover != self.hovered {
             self.hovered = self.seen_hover;
+            let _ = self.hover_anim.set(self.seen_hover, timer::ticks());
             self.frame_dirty = true;
         }
         if left_released && self.pressed.is_some() {
@@ -151,6 +162,18 @@ impl UiContext {
             self.frame_dirty = true;
         }
         self.frame_dirty
+    }
+
+    /// Returns the smooth `0..=255` hover fade strength for widget `id` at `now_tick`.
+    #[inline]
+    pub fn hover_strength(&self, id: WidgetId, now_tick: u64) -> u8 {
+        self.hover_anim.strength(id, now_tick)
+    }
+
+    /// Returns `true` if any widget hover transition inside this context is currently in flight.
+    #[inline]
+    pub fn is_animating(&self, now_tick: u64) -> bool {
+        self.hover_anim.is_active(now_tick)
     }
 
     /// Records that widget `id` is currently under the pointer during this mouse pass.
@@ -197,6 +220,7 @@ impl UiContext {
         self.hovered = None;
         self.pressed = None;
         self.open_popup = None;
+        self.hover_anim.snap_clear();
     }
 }
 

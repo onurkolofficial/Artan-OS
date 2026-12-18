@@ -23,6 +23,7 @@ use crate::drivers::{keyboard::KEY_DELETE, mouse::MouseState, timer};
 use crate::framebuffer::RgbColor;
 use crate::fs;
 use crate::serial_println;
+use crate::ui::animation::{lerp_u8, HoverTransition};
 use crate::ui::compositor::Compositor;
 use crate::ui::icons::{self, AppIcon, IconId};
 use crate::ui::lifecycle::{BuiltinAppKind, DesktopAction, WindowId};
@@ -37,8 +38,8 @@ pub const DESKTOP_CELL_H: i32 = 90;
 /// Horizontal & vertical outer margin around the desktop icon grid inside `WorkArea`.
 pub const DESKTOP_GRID_PAD: i32 = 16;
 
-/// Persistent storage file for user desktop shortcut positions.
-const DESKTOP_ICONS_PATH: &str = "/Data/Artan/desktop_icons.cfg";
+/// Persistent storage file for fallback desktop shortcut positions.
+const DESKTOP_ICONS_PATH: &str = crate::constants::PATH.CFG.DESKTOP_ICONS;
 
 const DOUBLE_CLICK_TICKS: u64 = 40;
 
@@ -126,7 +127,7 @@ pub struct DesktopSurface {
     shortcuts: Vec<DesktopShortcut>,
     drag: Option<DesktopDrag>,
     last_click: Option<(usize, u64)>,
-    hovered: Option<usize>,
+    hover: HoverTransition<usize>,
 }
 
 impl DesktopSurface {
@@ -138,15 +139,21 @@ impl DesktopSurface {
             shortcuts: Self::default_shortcuts(),
             drag: None,
             last_click: None,
-            hovered: None,
+            hover: HoverTransition::new(8, 11),
         };
         s.load_positions();
         s
     }
 
-    /// Clears shortcut hover highlight (e.g. when pointer moves onto a window, panel, or popup).
+    /// Clears shortcut hover highlight smoothly (e.g. when pointer moves onto a window, panel, or popup).
     pub fn clear_hover(&mut self) -> bool {
-        self.hovered.take().is_some()
+        self.hover.clear(timer::ticks())
+    }
+
+    /// Returns `true` while any desktop shortcut hover fade/lift tween is active.
+    #[inline]
+    pub fn is_animating(&self, now_tick: u64) -> bool {
+        self.hover.is_active(now_tick)
     }
 
     fn default_shortcuts() -> Vec<DesktopShortcut> {
@@ -307,7 +314,7 @@ impl DesktopSurface {
     pub fn reload_for_active_user(&mut self) {
         self.drag = None;
         self.last_click = None;
-        self.hovered = None;
+        self.hover.snap_clear();
         self.shortcuts = Self::default_shortcuts();
         self.load_positions();
     }
@@ -496,8 +503,7 @@ impl DesktopSurface {
                 } else {
                     None
                 };
-                if next_hov != self.hovered {
-                    self.hovered = next_hov;
+                if self.hover.set(next_hov, timer::ticks()) {
                     return (true, Vec::new());
                 }
                 return (false, Vec::new());
@@ -722,7 +728,7 @@ impl DesktopSurface {
     }
 
     /// Renders `Layer 1` desktop shortcut icons, drag ghosts, and the live Marquee selection box.
-    pub fn onRender(&self, comp: &mut Compositor, theme: &ArtanTheme, _tick: u64) {
+    pub fn onRender(&self, comp: &mut Compositor, theme: &ArtanTheme, tick: u64) {
         for (i, sc) in self.shortcuts.iter().enumerate() {
             let cell = self.cell_rect(sc.col, sc.row).inset(4, 4);
             let being_dragged = matches!(
@@ -730,10 +736,16 @@ impl DesktopSurface {
                 Some(DesktopDrag::MoveIcons { indices, moved: true, .. }) if indices.contains(&i)
             );
             let alpha = if being_dragged { 110 } else { 255 };
+            let hov_t = if being_dragged {
+                0
+            } else {
+                self.hover.strength(i, tick)
+            };
 
             if sc.selected {
                 comp.fill_rounded_rect_alpha(cell.x, cell.y, cell.w, cell.h, 12, theme.accent, 68);
-            } else if self.hovered == Some(i) {
+            } else if hov_t > 4 {
+                let max_a = if theme.is_light() { 112 } else { 118 };
                 comp.fill_rounded_rect_alpha(
                     cell.x,
                     cell.y,
@@ -741,13 +753,14 @@ impl DesktopSurface {
                     cell.h,
                     12,
                     if theme.is_light() { RgbColor::new(255, 255, 255) } else { theme.surface_alt },
-                    if theme.is_light() { 112 } else { 118 },
+                    lerp_u8(0, max_a, hov_t),
                 );
             }
 
             let icon_sz = 36;
+            let icon_lift = ((hov_t as i32 * 2) + 127) / 255;
             let ix = cell.x + (cell.w - icon_sz) / 2;
-            let iy = cell.y + 8;
+            let iy = cell.y + 8 - icon_lift;
             icons::draw_app_icon(comp, theme, sc.icon, ix, iy, icon_sz, alpha);
 
             let label = sc.display_label();

@@ -12,6 +12,9 @@ use alloc::string::String;
 use crate::drivers::battery::{self, PowerProfile};
 use crate::drivers::{audio, bluetooth, display, net};
 use crate::framebuffer::RgbColor;
+use crate::ui::animation::{
+    blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, ScalarTween,
+};
 use crate::ui::compositor::Compositor;
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons::{self, IconId};
@@ -36,7 +39,6 @@ pub enum QuickSettingsClick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuickHover {
-    None,
     Tile(usize),
     VolSlider,
     BrightSlider,
@@ -46,7 +48,8 @@ enum QuickHover {
 pub struct QuickSettingsPopup {
     open: bool,
     dragging_slider: Option<u8>, // Some(0) = audio, Some(1) = brightness
-    hovered: QuickHover,
+    reveal: ScalarTween,
+    hover: HoverTransition<QuickHover>,
 }
 
 impl QuickSettingsPopup {
@@ -54,17 +57,13 @@ impl QuickSettingsPopup {
         Self {
             open: false,
             dragging_slider: None,
-            hovered: QuickHover::None,
+            reveal: ScalarTween::settled(0),
+            hover: HoverTransition::new(8, 11),
         }
     }
 
-    pub fn clear_hover(&mut self) -> bool {
-        if self.hovered != QuickHover::None {
-            self.hovered = QuickHover::None;
-            true
-        } else {
-            false
-        }
+    pub fn clear_hover(&mut self, now_tick: u64) -> bool {
+        self.hover.clear(now_tick)
     }
 
     #[inline]
@@ -72,19 +71,28 @@ impl QuickSettingsPopup {
         self.open
     }
 
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-        if !self.open {
+    #[inline]
+    pub fn is_animating(&self, now_tick: u64) -> bool {
+        self.reveal.is_active(now_tick) || self.hover.is_active(now_tick)
+    }
+
+    pub fn toggle(&mut self, now_tick: u64) {
+        if self.open {
+            let _ = self.close(now_tick);
+        } else {
+            self.open = true;
             self.dragging_slider = None;
-            self.hovered = QuickHover::None;
+            self.hover.snap_clear();
+            self.reveal.retarget(255, now_tick, 14, Easing::CubicOut);
         }
     }
 
-    pub fn close(&mut self) -> bool {
+    pub fn close(&mut self, now_tick: u64) -> bool {
         if self.open {
             self.open = false;
             self.dragging_slider = None;
-            self.hovered = QuickHover::None;
+            let _ = self.hover.clear(now_tick);
+            self.reveal.retarget(0, now_tick, 9, Easing::CubicIn);
             true
         } else {
             false
@@ -101,40 +109,36 @@ impl QuickSettingsPopup {
         anchor_tray: Rect,
         sw: i32,
         sh: i32,
+        now_tick: u64,
     ) -> bool {
         if !self.open {
-            return self.clear_hover();
+            return self.clear_hover(now_tick);
         }
         let r = self.bounds(panel_mode, floating, anchor_tray, sw, sh);
-        let mut next = QuickHover::None;
+        let mut next: Option<QuickHover> = None;
         if r.contains(mx, my) {
             for idx in 0..6 {
                 if Self::tile_rect(r, idx).contains(mx, my) {
-                    next = QuickHover::Tile(idx);
+                    next = Some(QuickHover::Tile(idx));
                     break;
                 }
             }
-            if next == QuickHover::None {
+            if next.is_none() {
                 if Self::vol_track(r).contains(mx, my) {
-                    next = QuickHover::VolSlider;
+                    next = Some(QuickHover::VolSlider);
                 } else if Self::bright_track(r).contains(mx, my) {
-                    next = QuickHover::BrightSlider;
+                    next = Some(QuickHover::BrightSlider);
                 } else {
                     for idx in 0..3 {
                         if Self::footer_btn(r, idx).contains(mx, my) {
-                            next = QuickHover::Footer(idx);
+                            next = Some(QuickHover::Footer(idx));
                             break;
                         }
                     }
                 }
             }
         }
-        if next != self.hovered {
-            self.hovered = next;
-            true
-        } else {
-            false
-        }
+        self.hover.set(next, now_tick)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -218,6 +222,7 @@ impl QuickSettingsPopup {
         sw: i32,
         sh: i32,
         theme: &ArtanTheme,
+        now_tick: u64,
     ) -> QuickSettingsClick {
         if !self.open {
             return QuickSettingsClick::Outside;
@@ -242,8 +247,7 @@ impl QuickSettingsPopup {
         }
 
         if !r.contains(mx, my) {
-            self.open = false;
-            self.dragging_slider = None;
+            let _ = self.close(now_tick);
             return QuickSettingsClick::Outside;
         }
 
@@ -307,21 +311,21 @@ impl QuickSettingsPopup {
 
         // Footer buttons
         if Self::footer_btn(r, 0).contains(mx, my) {
-            self.open = false;
+            let _ = self.close(now_tick);
             return QuickSettingsClick::Action {
                 action: DesktopAction::SpawnApp(BuiltinAppKind::DeviceManager),
                 close_popup: true,
             };
         }
         if Self::footer_btn(r, 1).contains(mx, my) {
-            self.open = false;
+            let _ = self.close(now_tick);
             return QuickSettingsClick::Action {
                 action: DesktopAction::SpawnApp(BuiltinAppKind::Appearance),
                 close_popup: true,
             };
         }
         if Self::footer_btn(r, 2).contains(mx, my) {
-            self.open = false;
+            let _ = self.close(now_tick);
             return QuickSettingsClick::Action {
                 action: DesktopAction::LockSession,
                 close_popup: true,
@@ -338,17 +342,30 @@ impl QuickSettingsPopup {
         panel_mode: PanelMode,
         floating: bool,
         anchor_tray: Rect,
+        now_tick: u64,
     ) {
-        if !self.open {
+        let op_i32 = self.reveal.value(now_tick).clamp(0, 255);
+        if op_i32 <= 4 {
             return;
         }
+        let op = op_i32 as u8;
         let sw = comp.width();
         let sh = comp.height();
-        let r = self.bounds(panel_mode, floating, anchor_tray, sw, sh);
+        let base = self.bounds(panel_mode, floating, anchor_tray, sw, sh);
+        let slide_px = ((255 - op_i32) * 12) / 255;
+        let anim_y = match panel_mode {
+            PanelMode::BottomOnly => base.y + slide_px,
+            PanelMode::TopOnly | PanelMode::TopAndBottom => base.y - slide_px,
+        };
+        let r = Rect::new(base.x, anim_y, base.w, base.h);
 
         let fx = effects::config();
-        let mut glass = GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
+        let mut glass =
+            GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
         glass.corner_radius = 16;
+        glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
+        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
+        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
         comp.draw_soft_shadow(
             r.x,
             r.y,
@@ -356,7 +373,7 @@ impl QuickSettingsPopup {
             r.h,
             16,
             (fx.shadow_spread as i32).max(10),
-            theme.shadow_focused,
+            modulate_alpha(theme.shadow_focused, op),
         );
         comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
 
@@ -424,15 +441,13 @@ impl QuickSettingsPopup {
             let icon = *icon;
             let active = *active;
             let tr = Self::tile_rect(r, idx);
-            let is_hov = self.hovered == QuickHover::Tile(idx);
+            let h_str = self.hover.strength(QuickHover::Tile(idx), now_tick);
             let (bg, alpha, title_fg, sub_fg) = if active {
+                let hov_bg =
+                    crate::ui::kit::blend_rgb(theme.accent, RgbColor::new(255, 255, 255), 42);
                 (
-                    if is_hov {
-                        crate::ui::kit::blend_rgb(theme.accent, RgbColor::new(255, 255, 255), 42)
-                    } else {
-                        theme.accent
-                    },
-                    if is_hov { 248u8 } else { 236u8 },
+                    blend_rgb_u8(theme.accent, hov_bg, h_str),
+                    lerp_u8(236, 248, h_str),
                     if theme.is_light() {
                         RgbColor::new(255, 255, 255)
                     } else {
@@ -444,26 +459,52 @@ impl QuickSettingsPopup {
                         RgbColor::new(24, 42, 62)
                     },
                 )
-            } else if is_hov {
-                (
-                    crate::ui::kit::blend_rgb(theme.surface_alt, theme.accent, 48),
-                    225u8,
-                    theme.text_primary,
-                    theme.text_primary,
-                )
             } else {
-                (theme.surface_alt, 200u8, theme.text_primary, theme.text_muted)
+                let hov_bg = crate::ui::kit::blend_rgb(theme.surface_alt, theme.accent, 48);
+                (
+                    blend_rgb_u8(theme.surface_alt, hov_bg, h_str),
+                    lerp_u8(200, 226, h_str),
+                    theme.text_primary,
+                    blend_rgb_u8(theme.text_muted, theme.text_primary, h_str),
+                )
             };
-            comp.fill_rounded_rect_alpha(tr.x, tr.y, tr.w, tr.h, 12, bg, alpha);
-            icons::draw_icon(comp, theme, icon, tr.x + 10, tr.y + 15, 20, 255);
-            comp.draw_text_clipped(tr.x + 38, tr.y + 8, title, title_fg, tr.w - 44);
-            comp.draw_text_clipped(tr.x + 38, tr.y + 26, sub, sub_fg, tr.w - 44);
+            comp.fill_rounded_rect_alpha(
+                tr.x,
+                tr.y,
+                tr.w,
+                tr.h,
+                12,
+                bg,
+                modulate_alpha(alpha, op),
+            );
+            icons::draw_icon(comp, theme, icon, tr.x + 10, tr.y + 15, 20, op);
+            if op >= 72 {
+                comp.draw_text_clipped(tr.x + 38, tr.y + 8, title, title_fg, tr.w - 44);
+                comp.draw_text_clipped(tr.x + 38, tr.y + 26, sub, sub_fg, tr.w - 44);
+            }
         }
 
         // Divider before sliders
-        comp.fill_rect_alpha(r.x + 14, r.y + 186, r.w - 28, 1, theme.border_inactive, 110);
+        comp.fill_rect_alpha(
+            r.x + 14,
+            r.y + 186,
+            r.w - 28,
+            1,
+            theme.border_inactive,
+            modulate_alpha(110, op),
+        );
 
-        // Live Audio & Brightness Cyan Sliders (exact match to 08-desktop-quicks1.png)
+        // Live Audio & Brightness Cyan Sliders with smooth hover halo bloom
+        let vol_hl = if self.dragging_slider == Some(0) {
+            255
+        } else {
+            self.hover.strength(QuickHover::VolSlider, now_tick)
+        };
+        let bright_hl = if self.dragging_slider == Some(1) {
+            255
+        } else {
+            self.hover.strength(QuickHover::BrightSlider, now_tick)
+        };
         Self::draw_slider_row(
             comp,
             theme,
@@ -473,7 +514,8 @@ impl QuickSettingsPopup {
             audio::volume(),
             0,
             100,
-            self.hovered == QuickHover::VolSlider || self.dragging_slider == Some(0),
+            vol_hl,
+            op,
         );
         Self::draw_slider_row(
             comp,
@@ -484,11 +526,19 @@ impl QuickSettingsPopup {
             display::brightness(),
             40,
             100,
-            self.hovered == QuickHover::BrightSlider || self.dragging_slider == Some(1),
+            bright_hl,
+            op,
         );
 
         // Divider + footer buttons (`Devices`, `Settings`, `Lock`)
-        comp.fill_rect_alpha(r.x + 14, r.bottom() - 52, r.w - 28, 1, theme.border_inactive, 110);
+        comp.fill_rect_alpha(
+            r.x + 14,
+            r.bottom() - 52,
+            r.w - 28,
+            1,
+            theme.border_inactive,
+            modulate_alpha(110, op),
+        );
         let footer_labels = [
             crate::i18n::tr("quicksettings.devices", "Devices"),
             crate::i18n::tr("quicksettings.settings", "Settings"),
@@ -496,24 +546,20 @@ impl QuickSettingsPopup {
         ];
         for (idx, lbl) in footer_labels.iter().enumerate() {
             let br = Self::footer_btn(r, idx);
-            let f_hov = self.hovered == QuickHover::Footer(idx);
-            comp.fill_rounded_rect_alpha(
-                br.x,
-                br.y,
-                br.w,
-                br.h,
-                9,
-                if f_hov { theme.accent } else { theme.surface_alt },
-                if f_hov { 62 } else { 195 },
-            );
-            let lw = Compositor::measure_text_px(lbl);
-            comp.draw_text_clipped(
-                br.x + (br.w - lw) / 2,
-                br.y + 6,
-                lbl,
-                theme.text_primary,
-                br.w - 8,
-            );
+            let h_str = self.hover.strength(QuickHover::Footer(idx), now_tick);
+            let bg = blend_rgb_u8(theme.surface_alt, theme.accent, (h_str as u16 * 140 / 255) as u8);
+            let alpha = modulate_alpha(lerp_u8(195, 224, h_str), op);
+            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, 9, bg, alpha);
+            if op >= 72 {
+                let lw = Compositor::measure_text_px(lbl);
+                comp.draw_text_clipped(
+                    br.x + (br.w - lw) / 2,
+                    br.y + 6,
+                    lbl,
+                    theme.text_primary,
+                    br.w - 8,
+                );
+            }
         }
     }
 
@@ -527,24 +573,52 @@ impl QuickSettingsPopup {
         val: u8,
         min_v: u8,
         max_v: u8,
-        highlighted: bool,
+        highlight_str: u8,
+        op: u8,
     ) {
-        icons::draw_icon(comp, theme, icon, icon_x, track.y + 3, 16, 240);
+        icons::draw_icon(comp, theme, icon, icon_x, track.y + 3, 16, modulate_alpha(240, op));
         let rail_y = track.y + track.h / 2 - 2;
-        comp.fill_rounded_rect_alpha(track.x, rail_y, track.w, 4, 2, theme.surface_alt, 220);
+        comp.fill_rounded_rect_alpha(
+            track.x,
+            rail_y,
+            track.w,
+            4,
+            2,
+            theme.surface_alt,
+            modulate_alpha(220, op),
+        );
 
         let span = (max_v - min_v).max(1) as i32;
         let fill_w = (((val.saturating_sub(min_v) as i32) * track.w) / span).clamp(0, track.w);
         if fill_w > 0 {
-            comp.fill_rounded_rect_alpha(track.x, rail_y, fill_w, 4, 2, theme.accent, 250);
+            comp.fill_rounded_rect_alpha(
+                track.x,
+                rail_y,
+                fill_w,
+                4,
+                2,
+                theme.accent,
+                modulate_alpha(250, op),
+            );
         }
         let knob_x = (track.x + fill_w - 4).clamp(track.x, track.right() - 8);
-        if highlighted {
-            comp.fill_rounded_rect_alpha(knob_x - 4, rail_y - 7, 16, 18, 8, theme.accent, 105);
+        if highlight_str > 4 {
+            let halo_a = modulate_alpha(lerp_u8(0, 110, highlight_str), op);
+            comp.fill_rounded_rect_alpha(knob_x - 4, rail_y - 7, 16, 18, 8, theme.accent, halo_a);
         }
-        comp.fill_rounded_rect_alpha(knob_x, rail_y - 4, 8, 12, 4, RgbColor::new(248, 250, 255), 255);
+        comp.fill_rounded_rect_alpha(
+            knob_x,
+            rail_y - 4,
+            8,
+            12,
+            4,
+            RgbColor::new(248, 250, 255),
+            op,
+        );
 
-        let pct = format!("%{}", val);
-        comp.draw_text_clipped(track.right() + 10, track.y + 3, &pct, theme.text_primary, 42);
+        if op >= 72 {
+            let pct = format!("%{}", val);
+            comp.draw_text_clipped(track.right() + 10, track.y + 3, &pct, theme.text_primary, 42);
+        }
     }
 }

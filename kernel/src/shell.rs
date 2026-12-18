@@ -623,45 +623,23 @@ fn execute_command_internal(
                     SinkWriter(sink),
                     "Usage: panel <top|bottom|both | float [on|off] | dock <icon|title> | dockwidth <full|content> | dockalign <left|center|right>>"
                 );
-            } else if rest.eq_ignore_ascii_case("float")
-                || rest.eq_ignore_ascii_case("yuzen")
-                || rest.eq_ignore_ascii_case("floating")
-            {
+            } else if rest.eq_ignore_ascii_case("float") || rest.eq_ignore_ascii_case("floating") {
                 let next = !ui::panel::is_floating();
                 ui::request_panel_floating(next);
                 sink.set_color(ok_green);
                 let _ = writeln!(
                     SinkWriter(sink),
                     "Floating panel mode -> {}",
-                    if next { "ON (Yuzen)" } else { "OFF (Sabit)" }
+                    if next { "ON (Floating)" } else { "OFF (Docked)" }
                 );
-            } else if let Some(arg) = rest
-                .strip_prefix("float ")
-                .or_else(|| rest.strip_prefix("yuzen "))
-            {
-                let a = arg.trim();
-                let target = if a.eq_ignore_ascii_case("on")
-                    || a.eq_ignore_ascii_case("true")
-                    || a.eq_ignore_ascii_case("ac")
-                    || a == "1"
-                {
-                    Some(true)
-                } else if a.eq_ignore_ascii_case("off")
-                    || a.eq_ignore_ascii_case("false")
-                    || a.eq_ignore_ascii_case("kapat")
-                    || a == "0"
-                {
-                    Some(false)
-                } else {
-                    None
-                };
-                if let Some(fl) = target {
+            } else if let Some(arg) = rest.strip_prefix("float ") {
+                if let Some(fl) = ui::constants::parse_bool_flag(arg) {
                     ui::request_panel_floating(fl);
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
                         "Floating panel mode -> {}",
-                        if fl { "ON (Yuzen)" } else { "OFF (Sabit)" }
+                        if fl { "ON (Floating)" } else { "OFF (Docked)" }
                     );
                 } else {
                     sink.set_color(warn_amber);
@@ -794,7 +772,7 @@ fn execute_command_internal(
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Unknown theme '{}'. Choose: dark (koyu), light (aydinlik), toggle",
+                    "Unknown theme '{}'. Choose: dark, light, toggle",
                     rest
                 );
             }
@@ -815,9 +793,9 @@ fn execute_command_internal(
                 };
                 let mut valid = true;
                 for tok in trimmed.split_whitespace() {
-                    if tok.eq_ignore_ascii_case("open") || tok.eq_ignore_ascii_case("ac") {
+                    if tok.eq_ignore_ascii_case("open") {
                         upd.open = Some(true);
-                    } else if tok.eq_ignore_ascii_case("close") || tok.eq_ignore_ascii_case("kapat") {
+                    } else if tok.eq_ignore_ascii_case("close") {
                         upd.open = Some(false);
                     } else if let Some(d) = ui::start_menu::LauncherDisplayMode::from_name(tok) {
                         upd.display = Some(d);
@@ -1189,14 +1167,12 @@ fn execute_command_internal(
         "shutdown" | "poweroff" | "kapat" => {
             sink.set_color(warn_amber);
             let _ = writeln!(SinkWriter(sink), "Syncing disk and powering off Artan OS...");
-            ui::request_save_all_states();
-            arch::power::shutdown();
+            ui::request_power_shutdown();
         }
         "reboot" | "yenidenbaslat" => {
             sink.set_color(warn_amber);
             let _ = writeln!(SinkWriter(sink), "Syncing disk and rebooting Artan OS...");
-            ui::request_save_all_states();
-            arch::power::reboot();
+            ui::request_power_reboot();
         }
         "wm" | "windows" => {
             let snap = ui::window_snapshot_lines();
@@ -1290,7 +1266,7 @@ fn execute_command_internal(
                 pid
             );
         }
-        "ring3" => match task::artapp::spawn_artapp_from_vfs("/Artan/Apps/hello.artapp", "Ring3Demo") {
+        "ring3" => match task::artapp::spawn_artapp_from_vfs("/System/Apps/sysinfo.artapp", "") {
             Ok((pid, _)) => {
                 if blocking_fg {
                     wait_foreground_process(pid, sink);
@@ -1529,34 +1505,93 @@ fn execute_command_internal(
         "imginfo" => {
             if rest.is_empty() {
                 sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "Usage: imginfo </System/ui/Images/logo.png>");
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: imginfo <path>  (PNG, JPEG, GIF, WebP, BMP, ICO, TGA, PNM)"
+                );
                 return None;
             }
             let target = resolve_path(rest);
             let t0 = timer::ticks();
-            match ui::image::ImageBuffer::load_from_vfs_fit(&target, 320, 180) {
-                Ok(img) => {
-                    let dt_ms = timer::ticks().saturating_sub(t0) * 10;
-                    sink.set_color(ok_green);
-                    let _ = writeln!(
-                        SinkWriter(sink),
-                        "{}: {} {}x{} (alpha={}, decoded in {}ms)",
-                        target,
-                        img.format.as_str(),
-                        img.orig_width,
-                        img.orig_height,
-                        img.has_alpha,
-                        dt_ms
-                    );
-                    serial_println!(
-                        "[IMGINFO] {} -> {} {}x{} alpha={} ({}ms)",
-                        target,
-                        img.format.as_str(),
-                        img.orig_width,
-                        img.orig_height,
-                        img.has_alpha,
-                        dt_ms
-                    );
+            match fs::read_file(&target) {
+                Ok(bytes) => {
+                    let detected = ui::image::ImageFormat::detect(&bytes);
+                    let res = match detected {
+                        Some(ui::image::ImageFormat::Gif | ui::image::ImageFormat::WebP) => {
+                            ui::image::AnimatedImage::decode(&bytes).map(|anim| {
+                                let frames = anim.frames.len();
+                                let dur = anim.total_duration_ms();
+                                let loops = anim.loop_count;
+                                let is_anim = anim.is_animated();
+                                let aw = anim.width;
+                                let ah = anim.height;
+                                let afmt = anim.format;
+                                let mut first = anim.frames.into_iter().next().unwrap().image;
+                                first.orig_width = aw;
+                                first.orig_height = ah;
+                                first.format = afmt;
+                                (first, frames, dur, loops, is_anim)
+                            })
+                        }
+                        _ => ui::image::ImageBuffer::decode_bounded(&bytes, 320, 180)
+                            .map(|img| (img, 1usize, 0u32, 0u16, false)),
+                    };
+                    match res {
+                        Ok((img, frames, dur_ms, loops, is_anim)) => {
+                            let dt_ms = timer::ticks().saturating_sub(t0) * 10;
+                            let sample_px = img.pixels.first().copied().unwrap_or(0);
+                            let mid_px = img
+                                .pixels
+                                .get((img.height as usize / 2) * (img.width as usize) + (img.width as usize / 2))
+                                .copied()
+                                .unwrap_or(0);
+                            sink.set_color(ok_green);
+                            if is_anim {
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "{}: {} {}x{} (alpha={}, frames={}, duration={}ms, loops={}, decoded in {}ms)",
+                                    target,
+                                    img.format.as_str(),
+                                    img.orig_width,
+                                    img.orig_height,
+                                    img.has_alpha,
+                                    frames,
+                                    dur_ms,
+                                    loops,
+                                    dt_ms
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "{}: {} {}x{} (alpha={}, decoded in {}ms)",
+                                    target,
+                                    img.format.as_str(),
+                                    img.orig_width,
+                                    img.orig_height,
+                                    img.has_alpha,
+                                    dt_ms
+                                );
+                            }
+                            serial_println!(
+                                "[IMGINFO] {} -> {} {}x{} alpha={} frames={} dur={}ms p0=0x{:08x} pmid=0x{:08x} ({}ms)",
+                                target,
+                                img.format.as_str(),
+                                img.orig_width,
+                                img.orig_height,
+                                img.has_alpha,
+                                frames,
+                                dur_ms,
+                                sample_px,
+                                mid_px,
+                                dt_ms
+                            );
+                        }
+                        Err(err) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "imginfo error ({}): {}", target, err);
+                            serial_println!("[IMGINFO] ERROR {}: {}", target, err);
+                        }
+                    }
                 }
                 Err(err) => {
                     sink.set_color(warn_amber);
@@ -1568,16 +1603,21 @@ fn execute_command_internal(
         "fx" => {
             if rest.is_empty() {
                 let c = ui::effects::config();
+                let ps = ui::effects::is_power_saver_active();
                 sink.set_color(dir_cyan);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Artan UI FX: blur={}px | alpha={} | panel={} | shadow={}px | radius={}px",
-                    c.blur_radius, c.window_alpha, c.panel_alpha, c.shadow_spread, c.corner_radius
+                    "Artan UI FX (PowerSaver={}):\n  Panels  : blur={}px  alpha={}\n  Windows : blur={}px  alpha={}\n  Launcher: blur={}px  alpha={}\n  Shadow  : {}px  |  Radius: {}px",
+                    if ps { "ON (override)" } else { "off" },
+                    c.panel_blur, c.panel_alpha,
+                    c.window_blur, c.window_alpha,
+                    c.launcher_blur, c.launcher_alpha,
+                    c.shadow_spread, c.corner_radius
                 );
                 sink.set_color(text_primary);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Set: fx blur <0..16> | fx alpha <96..255> | fx shadow <0..16> | fx wp [path]"
+                    "Set: fx panel|window|launcher blur <0..16> | alpha <96..255> | fx shadow <0..16> | fx reset | fx wp [path]"
                 );
                 return None;
             }
@@ -1586,9 +1626,50 @@ fn execute_command_internal(
                 None => (rest, ""),
             };
             match sub {
+                "panel" | "window" | "launcher" => {
+                    let mut it = val_str.split_whitespace();
+                    let prop = it.next().unwrap_or("");
+                    let num = it.next().unwrap_or("");
+                    match (prop, num.parse::<u8>()) {
+                        ("blur", Ok(v)) => {
+                            let c = v.min(16);
+                            match sub {
+                                "panel" => ui::effects::set_panel_blur(c),
+                                "window" => ui::effects::set_window_blur(c),
+                                _ => ui::effects::set_launcher_blur(c),
+                            }
+                            ui::request_save_effects();
+                            ui::request_redraw();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "{} blur -> {}px", sub, c);
+                        }
+                        ("alpha" | "opacity", Ok(v)) => {
+                            let c = v.clamp(96, 255);
+                            match sub {
+                                "panel" => ui::effects::set_panel_alpha(c),
+                                "window" => ui::effects::set_window_alpha(c),
+                                _ => ui::effects::set_launcher_alpha(c),
+                            }
+                            ui::request_save_effects();
+                            ui::request_redraw();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "{} opacity -> {}/255", sub, c);
+                        }
+                        _ => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Usage: fx {} blur <0..16> | fx {} alpha <96..255>",
+                                sub, sub
+                            );
+                        }
+                    }
+                }
                 "blur" => match val_str.parse::<u8>() {
                     Ok(v) => {
                         ui::effects::set_blur_radius(v);
+                        ui::request_save_effects();
+                        ui::request_redraw();
                         sink.set_color(ok_green);
                         let _ = writeln!(SinkWriter(sink), "Frosted blur radius -> {}px", v.min(16));
                     }
@@ -1600,6 +1681,8 @@ fn execute_command_internal(
                 "alpha" => match val_str.parse::<u8>() {
                     Ok(v) => {
                         ui::effects::set_window_alpha(v);
+                        ui::request_save_effects();
+                        ui::request_redraw();
                         sink.set_color(ok_green);
                         let _ = writeln!(
                             SinkWriter(sink),
@@ -1615,6 +1698,8 @@ fn execute_command_internal(
                 "shadow" => match val_str.parse::<u8>() {
                     Ok(v) => {
                         ui::effects::set_shadow_spread(v);
+                        ui::request_save_effects();
+                        ui::request_redraw();
                         sink.set_color(ok_green);
                         let _ = writeln!(SinkWriter(sink), "Ambient shadow spread -> {}px", v.min(16));
                     }
@@ -1626,6 +1711,8 @@ fn execute_command_internal(
                 "radius" => match val_str.parse::<u8>() {
                     Ok(v) => {
                         ui::effects::set_corner_radius(v);
+                        ui::request_save_effects();
+                        ui::request_redraw();
                         sink.set_color(ok_green);
                         let _ = writeln!(SinkWriter(sink), "Window corner radius -> {}px", v.min(16));
                     }
@@ -1634,6 +1721,13 @@ fn execute_command_internal(
                         let _ = writeln!(SinkWriter(sink), "Usage: fx radius <0..16>");
                     }
                 },
+                "reset" => {
+                    ui::effects::reset_defaults();
+                    ui::request_save_effects();
+                    ui::request_redraw();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Restored default Artan UI FX settings.");
+                }
                 "wp" => {
                     if val_str.eq_ignore_ascii_case("default") {
                         ui::request_wallpaper_change(None);
@@ -1659,7 +1753,7 @@ fn execute_command_internal(
                     sink.set_color(warn_amber);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Unknown fx option '{}'. Try: blur, alpha, shadow, radius, wp",
+                        "Unknown fx option '{}'. Try: panel, window, launcher, blur, alpha, shadow, radius, reset, wp",
                         sub
                     );
                 }
@@ -1995,8 +2089,18 @@ fn execute_command_internal(
                 }
                 "welcome" => {
                     sink.set_color(dir_cyan);
-                    let _ = writeln!(SinkWriter(sink), "Launching live Welcome Greeting screen preview...");
+                    let _ = writeln!(SinkWriter(sink), "Launching live Welcome screen preview...");
                     crate::ui::request_bootscreen_preview(3);
+                }
+                "shutdown" | "kapat" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "Launching live Shutting down screen preview...");
+                    crate::ui::request_bootscreen_preview(4);
+                }
+                "reboot" | "restart" | "yenidenbaslat" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "Launching live Restarting screen preview...");
+                    crate::ui::request_bootscreen_preview(5);
                 }
                 "stage-update" | "update-once" => {
                     let ver = if arg.is_empty() { "1.1.0" } else { arg };
@@ -2022,7 +2126,7 @@ fn execute_command_internal(
                     sink.set_color(warn_amber);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Usage: bootscreen <preview|update|welcome|stage-update [ver]>"
+                        "Usage: bootscreen <preview|update|welcome|shutdown|reboot|stage-update [ver]>"
                     );
                 }
             }
@@ -2558,18 +2662,27 @@ fn execute_command_internal(
                 crate::crash::CRASH_LOG_DIR
             );
             match fs::list_dir(crate::crash::CRASH_LOG_DIR) {
-                Ok(entries) if !entries.is_empty() => {
-                    for ent in entries {
-                        sink.set_color(text_primary);
-                        let _ = writeln!(
-                            SinkWriter(sink),
-                            "  {:<32} ({} B)",
-                            ent.name,
-                            ent.size
-                        );
+                Ok(entries) => {
+                    let crash_files: Vec<_> = entries
+                        .into_iter()
+                        .filter(|e| crate::crash::is_crash_log_file(&e.name))
+                        .collect();
+                    if crash_files.is_empty() {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "  (no saved crash logs)");
+                    } else {
+                        for ent in crash_files {
+                            sink.set_color(text_primary);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "  {:<32} ({} B)",
+                                ent.name,
+                                ent.size
+                            );
+                        }
                     }
                 }
-                _ => {
+                Err(_) => {
                     sink.set_color(ok_green);
                     let _ = writeln!(SinkWriter(sink), "  (no saved crash logs)");
                 }

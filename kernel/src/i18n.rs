@@ -25,7 +25,7 @@ use crate::fs::{self, VfsNodeKind};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
-pub const LOCALE_CFG_PATH: &str = "/Data/System/locale.cfg";
+pub const LOCALE_CFG_PATH: &str = crate::constants::PATH.CFG.LOCALE;
 
 /// Metadata descriptor for a discovered system `.artloc` language pack.
 #[derive(Debug, Clone)]
@@ -48,15 +48,15 @@ pub enum Language {
 impl Language {
     pub const fn code(self) -> &'static str {
         match self {
-            Self::Turkish => "tr-TR",
-            Self::English => "en-US",
+            Self::Turkish => crate::constants::SYSTEM.LOCALE.CODE.TR_TR,
+            Self::English => crate::constants::SYSTEM.LOCALE.CODE.EN_US,
         }
     }
 
     pub const fn short_slug(self) -> &'static str {
         match self {
-            Self::Turkish => "tr",
-            Self::English => "en",
+            Self::Turkish => crate::constants::SYSTEM.LOCALE.CODE.TR_SHORT,
+            Self::English => crate::constants::SYSTEM.LOCALE.CODE.EN_SHORT,
         }
     }
 
@@ -68,19 +68,10 @@ impl Language {
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        let t = s.trim();
-        if locale_eq(t, "tr")
-            || locale_eq(t, "tr-TR")
-            || t.eq_ignore_ascii_case("turkce")
-            || t.eq_ignore_ascii_case("turkish")
-            || t == "0"
-        {
+        let lc = &crate::constants::SYSTEM.LOCALE.CODE;
+        if crate::constants::matches_any(s, lc.TR_ALIASES) {
             Some(Self::Turkish)
-        } else if locale_eq(t, "en")
-            || locale_eq(t, "en-US")
-            || t.eq_ignore_ascii_case("english")
-            || t == "1"
-        {
+        } else if crate::constants::matches_any(s, lc.EN_ALIASES) {
             Some(Self::English)
         } else {
             None

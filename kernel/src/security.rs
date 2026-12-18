@@ -18,10 +18,10 @@ use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
 /// Persistent account database stored under `/Data/System`.
-pub const USERS_CFG_PATH: &str = "/Data/System/users.cfg";
+pub const USERS_CFG_PATH: &str = crate::constants::PATH.CFG.USERS;
 
 /// Persistent session manager configuration (`last_user`, `require_login`).
-pub const SESSION_CFG_PATH: &str = "/Data/System/session.cfg";
+pub const SESSION_CFG_PATH: &str = crate::constants::PATH.CFG.SESSION;
 
 /// Active graphical session lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,10 +37,11 @@ pub enum SessionState {
 
 impl SessionState {
     pub const fn as_str(self) -> &'static str {
+        let ss = &crate::constants::SYSTEM.SECURITY.SESSION;
         match self {
-            Self::SignedOut => "signed_out",
-            Self::Active => "active",
-            Self::Locked => "locked",
+            Self::SignedOut => ss.SIGNED_OUT,
+            Self::Active => ss.ACTIVE,
+            Self::Locked => ss.LOCKED,
         }
     }
 
@@ -62,21 +63,23 @@ pub enum UserRole {
 
 impl UserRole {
     pub const fn as_str(&self) -> &'static str {
+        let r = &crate::constants::SYSTEM.SECURITY.ROLE;
         match self {
-            Self::Standard => "standard",
-            Self::Admin => "admin",
+            Self::Standard => r.STANDARD,
+            Self::Admin => r.ADMIN,
         }
     }
 
     pub const fn label(&self) -> &'static str {
+        let r = &crate::constants::SYSTEM.SECURITY.ROLE;
         match self {
-            Self::Standard => "Standard",
-            Self::Admin => "Administrator",
+            Self::Standard => r.STANDARD_LABEL,
+            Self::Admin => r.ADMIN_LABEL,
         }
     }
 
     pub fn from_str(s: &str) -> Self {
-        if s.trim().eq_ignore_ascii_case("admin") || s.trim().eq_ignore_ascii_case("yonetici") {
+        if crate::constants::matches_any(s, crate::constants::SYSTEM.SECURITY.ROLE.ADMIN_ALIASES) {
             Self::Admin
         } else {
             Self::Standard
@@ -126,9 +129,10 @@ pub fn with_system_write<T>(f: impl FnOnce() -> T) -> T {
 }
 
 fn save_session_cfg(last_user: &str, require_login: bool) {
+    let sk = &crate::constants::SYSTEM.SECURITY.KEY;
     let body = format!(
-        "# Artan OS Session Manager Configuration\nlast_user={}\nrequire_login={}\n",
-        last_user, require_login
+        "# Artan OS Session Manager Configuration\n{}={}\n{}={}\n",
+        sk.LAST_USER, last_user, sk.REQUIRE_LOGIN, require_login
     );
     with_system_write(|| {
         let _ = fs::write_file(SESSION_CFG_PATH, body.as_bytes());
@@ -136,6 +140,7 @@ fn save_session_cfg(last_user: &str, require_login: bool) {
 }
 
 fn load_session_cfg() -> (Option<String>, bool) {
+    let sk = &crate::constants::SYSTEM.SECURITY.KEY;
     let mut last_user: Option<String> = None;
     let mut req_login = false;
     if let Ok(bytes) = fs::read_file(SESSION_CFG_PATH) {
@@ -144,12 +149,10 @@ fn load_session_cfg() -> (Option<String>, bool) {
                 if let Some((k, v)) = line.trim().split_once('=') {
                     let key = k.trim();
                     let val = v.trim();
-                    if key == "last_user" && !val.is_empty() {
+                    if key == sk.LAST_USER && !val.is_empty() {
                         last_user = Some(String::from(val));
-                    } else if key == "require_login" {
-                        req_login = val.eq_ignore_ascii_case("true")
-                            || val == "1"
-                            || val.eq_ignore_ascii_case("on");
+                    } else if key == sk.REQUIRE_LOGIN {
+                        req_login = crate::constants::parse_bool_flag(val).unwrap_or(false);
                     }
                 }
             }
@@ -183,20 +186,37 @@ pub fn hash_password(username: &str, password: &str) -> u64 {
     if h == 0 { 1 } else { h }
 }
 
+/// Creates `/Artan/Users/<username>` and standard English subdirectories (`Desktop`, `Documents`, `Downloads`, `Pictures`).
+fn ensure_user_home_tree(home_dir: &str) {
+    let _ = fs::create_dir("/Artan");
+    let _ = fs::create_dir(crate::constants::PATH.DIR.USERS_HOME);
+    if !fs::dir_exists(home_dir) {
+        let _ = fs::create_dir(home_dir);
+    }
+    for sub in crate::constants::SYSTEM.SECURITY.HOME_SUBDIRS {
+        let sub_path = format!("{}/{}", home_dir, sub);
+        if !fs::dir_exists(&sub_path) {
+            let _ = fs::create_dir(&sub_path);
+        }
+    }
+}
+
 fn default_accounts() -> Vec<UserAccount> {
+    let sec = &crate::constants::SYSTEM.SECURITY;
+    let users_root = crate::constants::PATH.DIR.USERS_HOME;
     vec![
         UserAccount {
-            username: String::from("artan"),
-            display_name: String::from("Artan Admin"),
+            username: String::from(sec.DEFAULT_ADMIN_USER),
+            display_name: String::from(sec.DEFAULT_ADMIN_NAME),
             role: UserRole::Admin,
-            home_dir: String::from("/Artan/Users/artan"),
-            pass_hash: hash_password("artan", "artan"),
+            home_dir: format!("{}/{}", users_root, sec.DEFAULT_ADMIN_USER),
+            pass_hash: hash_password(sec.DEFAULT_ADMIN_USER, sec.DEFAULT_ADMIN_USER),
         },
         UserAccount {
-            username: String::from("guest"),
-            display_name: String::from("Guest User"),
+            username: String::from(sec.DEFAULT_GUEST_USER),
+            display_name: String::from(sec.DEFAULT_GUEST_NAME),
             role: UserRole::Standard,
-            home_dir: String::from("/Artan/Users/guest"),
+            home_dir: format!("{}/{}", users_root, sec.DEFAULT_GUEST_USER),
             pass_hash: 0,
         },
     ]
@@ -232,9 +252,7 @@ fn refresh_clearance(st: &SecurityState) {
 pub fn reset_to_defaults() {
     let defaults = default_accounts();
     for u in &defaults {
-        if !fs::dir_exists(&u.home_dir) {
-            let _ = fs::create_dir(&u.home_dir);
-        }
+        ensure_user_home_tree(&u.home_dir);
     }
     {
         let mut st = SECURITY.lock();
@@ -250,18 +268,42 @@ pub fn reset_to_defaults() {
 
 /// Initializes the Artan OS user database from `/Data/System/users.cfg` and ensures user home directories.
 pub fn init() {
+    let sec = &crate::constants::SYSTEM.SECURITY;
+    let users_root = crate::constants::PATH.DIR.USERS_HOME;
     let mut loaded = Vec::new();
+    let mut migrated = false;
     if let Ok(bytes) = fs::read_file(USERS_CFG_PATH) {
         if let Ok(txt) = core::str::from_utf8(&bytes) {
             for line in txt.lines() {
                 let parts: Vec<&str> = line.trim().split(':').collect();
                 if parts.len() == 4 && !parts[0].is_empty() {
                     if let Ok(hash) = u64::from_str_radix(parts[3], 16) {
-                        let uname = String::from(parts[0]);
-                        let home = format!("/Artan/Users/{}", uname);
+                        let mut uname = String::from(parts[0]);
+                        let mut dname = String::from(parts[1]);
+                        // Auto-migrate legacy Turkish default account names to canonical English.
+                        if uname.eq_ignore_ascii_case("artan")
+                            && (dname.eq_ignore_ascii_case("Artan Yonetici") || dname == "Artan Yönetici")
+                        {
+                            dname = String::from(sec.DEFAULT_ADMIN_NAME);
+                            migrated = true;
+                        } else if uname.eq_ignore_ascii_case("misafir") {
+                            uname = String::from(sec.DEFAULT_GUEST_USER);
+                            dname = String::from(sec.DEFAULT_GUEST_NAME);
+                            migrated = true;
+                        } else if dname.eq_ignore_ascii_case("Misafir Kullanici")
+                            || dname == "Misafir Kullanıcı"
+                        {
+                            dname = String::from(sec.DEFAULT_GUEST_NAME);
+                            migrated = true;
+                        }
+                        if loaded.iter().any(|u: &UserAccount| u.username.eq_ignore_ascii_case(&uname)) {
+                            migrated = true;
+                            continue;
+                        }
+                        let home = format!("{}/{}", users_root, uname);
                         loaded.push(UserAccount {
                             username: uname,
-                            display_name: String::from(parts[1]),
+                            display_name: dname,
                             role: UserRole::from_str(parts[2]),
                             home_dir: home,
                             pass_hash: hash,
@@ -272,19 +314,18 @@ pub fn init() {
         }
     }
 
-    let need_save = loaded.is_empty();
+    let need_save = loaded.is_empty() || migrated;
     if loaded.is_empty() {
         loaded = default_accounts();
     }
 
-    // Ensure every user's home directory exists under `/Artan/Users/<username>`.
+    // Ensure every user's home directory & standard English subdirectories exist under `/Artan/Users/<username>`.
     for u in &loaded {
-        if !fs::dir_exists(&u.home_dir) {
-            let _ = fs::create_dir(&u.home_dir);
-        }
+        ensure_user_home_tree(&u.home_dir);
     }
     if need_save {
         save_accounts_locked(&loaded);
+        let _ = fs::sync();
     }
 
     let (saved_last_user, req_login) = load_session_cfg();
@@ -498,7 +539,7 @@ pub fn add_user(
     let snapshot = st.users.clone();
     drop(st);
 
-    let _ = fs::create_dir(&home);
+    ensure_user_home_tree(&home);
     save_accounts_locked(&snapshot);
     serial_println!("[SECURITY] Added user '{}' ({})", clean, role.as_str());
     Ok(())

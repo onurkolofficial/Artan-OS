@@ -60,6 +60,8 @@ pub fn init(boot_info: &BootInfo) {
         pic::PIC2_VECTOR_OFFSET + 7
     );
 
+    ahci::register_live_ram_disk(boot_info.live_disk_addr, boot_info.live_disk_len);
+
     match ahci::init() {
         Ok(disk) => {
             serial_println!(
@@ -76,6 +78,14 @@ pub fn init(boot_info: &BootInfo) {
         }
         Err(err) => {
             serial_println!("[DRV] AHCI warning: {}", err);
+            if let Some(ram) = ahci::activate_live_ram_disk() {
+                serial_println!(
+                    "[DRV] Live ISO RAM Disk active: '{}' sectors={} ({} MiB, writable in-memory).",
+                    ram.model,
+                    ram.total_sectors,
+                    (ram.total_sectors * 512) / (1024 * 1024)
+                );
+            }
         }
     }
 

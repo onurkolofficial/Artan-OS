@@ -10,10 +10,11 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use artan_shared::{FramebufferInfo, PixelFormat};
 
+use crate::constants::{parse_bool_flag, DRIVER, PATH};
 use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
-pub const DISPLAY_CFG_PATH: &str = "/Data/System/display.cfg";
+pub const DISPLAY_CFG_PATH: &str = PATH.CFG.DISPLAY;
 
 #[derive(Debug, Clone)]
 pub struct DisplaySnapshot {
@@ -38,7 +39,7 @@ static DISPLAY_INFO: IrqSpinLock<DisplaySnapshot> = IrqSpinLock::new(DisplaySnap
     stride: 1280,
     bpp: 32,
     refresh_hz: 60,
-    pixel_format: "BGRX8888",
+    pixel_format: DRIVER.DISPLAY.PIXEL_FMT.BGRX8888,
     vram_kib: 0,
     brightness: 100,
     night_light: false,
@@ -47,9 +48,9 @@ static DISPLAY_INFO: IrqSpinLock<DisplaySnapshot> = IrqSpinLock::new(DisplaySnap
 /// Initializes monitor telemetry from the boot UEFI GOP `FramebufferInfo`.
 pub fn init(fb: FramebufferInfo) {
     let fmt_str = match fb.pixel_format {
-        PixelFormat::Rgb => "RGBX8888",
-        PixelFormat::Bgr => "BGRX8888",
-        PixelFormat::Unknown => "Unknown32",
+        PixelFormat::Rgb => DRIVER.DISPLAY.PIXEL_FMT.RGBX8888,
+        PixelFormat::Bgr => DRIVER.DISPLAY.PIXEL_FMT.BGRX8888,
+        PixelFormat::Unknown => DRIVER.DISPLAY.PIXEL_FMT.UNKNOWN32,
     };
     let mut info = DISPLAY_INFO.lock();
     info.monitor_name = format!("UEFI GOP Digital Panel ({}x{})", fb.width, fb.height);
@@ -76,14 +77,15 @@ pub fn load_config() {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    match k.trim() {
-                        "brightness" => {
-                            if let Ok(b) = v.trim().parse::<u8>() {
-                                BRIGHTNESS.store(b.clamp(40, 100), Ordering::Relaxed);
-                            }
+                    let key = k.trim();
+                    if key == DRIVER.DISPLAY.KEY.BRIGHTNESS {
+                        if let Ok(b) = v.trim().parse::<u8>() {
+                            BRIGHTNESS.store(b.clamp(40, 100), Ordering::Relaxed);
                         }
-                        "night_light" => NIGHT_LIGHT.store(v.trim() == "true", Ordering::Relaxed),
-                        _ => {}
+                    } else if key == DRIVER.DISPLAY.KEY.NIGHT_LIGHT {
+                        if let Some(nl) = parse_bool_flag(v) {
+                            NIGHT_LIGHT.store(nl, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -93,8 +95,10 @@ pub fn load_config() {
 
 fn save_config() {
     let body = format!(
-        "# Artan OS Display Settings (Phase 13E)\nbrightness={}\nnight_light={}\n",
+        "# Artan OS Display Settings (Phase 13E)\n{}={}\n{}={}\n",
+        DRIVER.DISPLAY.KEY.BRIGHTNESS,
         brightness(),
+        DRIVER.DISPLAY.KEY.NIGHT_LIGHT,
         night_light()
     );
     let _ = fs::write_file(DISPLAY_CFG_PATH, body.as_bytes());

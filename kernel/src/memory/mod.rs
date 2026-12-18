@@ -49,9 +49,10 @@ pub fn init(boot_info: &BootInfo) -> MemoryInitReport {
     // 2. Initialize Virtual Memory Manager and unmap bootloader low identity mapping.
     let unmapped_low_pml4 = vmm::init(boot_info.hhdm_offset);
     serial_println!(
-        "[MEM] VMM initialized (CR3=0x{:x}, cleared {} low PML4 entries).",
+        "[MEM] VMM initialized (CR3=0x{:x}, cleared {} low PML4 entries, nx={}).",
         vmm::active_pml4_phys(),
-        unmapped_low_pml4
+        unmapped_low_pml4,
+        vmm::is_nx_enabled()
     );
 
     // 3. Map and activate the 1 MiB higher-half kernel heap.

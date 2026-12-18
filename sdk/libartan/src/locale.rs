@@ -171,7 +171,7 @@ impl LocaleCatalog {
     /// Automatically:
     /// - Queries `SYS_GET_EXEC_PATH` and extracts the embedded `section_kind::LOCALES` `.artloc`
     ///   bundle from the running `.artapp` package (if present).
-    /// - Checks `/Data/Artan/locales/<app_id>/` for optional user/developer `.artloc` overrides.
+    /// - Checks `/Data/Apps/<app_id>/locales/` for optional user/developer `.artloc` overrides.
     /// - Resolves shared system keys (`common.*`, `dialog.*`, etc.) automatically via `SYS_TRANSLATE`.
     pub fn for_current_app(app_id: &str) -> Self {
         let pkg = exec_path();
@@ -185,7 +185,7 @@ impl LocaleCatalog {
 
         if !app_id.is_empty() {
             cat.dir_sources
-                .push(format!("/Data/Artan/locales/{}", app_id));
+                .push(format!("/Data/Apps/{}/locales", app_id));
         }
 
         if !pkg_path.is_empty() {
@@ -318,7 +318,7 @@ impl LocaleCatalog {
             }
         }
 
-        // 4. Directory `.artloc` packs (`/Data/Artan/locales/<app_id>/<code>.artloc` & `load_artloc_dir`)
+        // 4. Directory `.artloc` packs (`/Data/Apps/<app_id>/locales/<code>.artloc` & `load_artloc_dir`)
         for dir in &self.dir_sources {
             let active_file = format!("{}/{}{}", dir, active, ARTLOC_EXTENSION);
             if let Some(bytes) = read_file_vec(&active_file) {

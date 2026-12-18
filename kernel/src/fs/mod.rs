@@ -103,7 +103,9 @@ fn is_core_skeleton_dir(rel_path: &str) -> bool {
         "Artan/Users",
         "Artan/Apps",
         "Data",
-        "Data/Artan",
+        "Data/Apps",
+        "Data/Logs",
+        "Data/Logs/System",
         "Data/System",
         "Data/Temp",
         "System",
@@ -127,7 +129,25 @@ fn is_core_skeleton_dir(rel_path: &str) -> bool {
 pub fn init() -> FsInitReport {
     ramfs::init();
 
-    let (fat_mounted, fat_label, fat_kind_str) = match fat::init() {
+    let mount_res = match fat::init() {
+        Ok(info) => Ok(info),
+        Err(err) => {
+            // If an attached physical SATA disk is blank/unformatted (e.g. a fresh VirtualBox VDI)
+            // and the bootloader preloaded a Live ISO FAT image into RAM, seamlessly mount Live ISO!
+            if ahci::has_live_ram_disk() && !ahci::is_live_ram_disk() {
+                serial_println!(
+                    "[VFS] Physical SATA drive has no FAT volume ({}); switching to Live ISO RAM Disk.",
+                    err
+                );
+                let _ = ahci::activate_live_ram_disk();
+                fat::init()
+            } else {
+                Err(err)
+            }
+        }
+    };
+
+    let (fat_mounted, fat_label, fat_kind_str) = match mount_res {
         Ok(info) => {
             let kind_str = match info.fat_type {
                 fat::FatType::Fat12 => "FAT12",
@@ -136,8 +156,14 @@ pub fn init() -> FsInitReport {
             };
             let free_mib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64))
                 / (1024 * 1024);
+            let backing = if ahci::is_live_ram_disk() {
+                "Live ISO RAM-Disk"
+            } else {
+                "persistent AHCI"
+            };
             serial_println!(
-                "[VFS] Root '/' backed by persistent AHCI {} '{}' (LBA={}, cluster={}B, free={}MiB).",
+                "[VFS] Root '/' backed by {} {} '{}' (LBA={}, cluster={}B, free={}MiB).",
+                backing,
                 kind_str,
                 info.volume_label,
                 info.partition_lba,

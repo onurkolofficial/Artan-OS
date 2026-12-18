@@ -1,9 +1,0 @@
-id=artan.cli.hello
-name=Hello Greeting
-version=1.0.0
-category=CLI
-author=Artan OS Team
-description=Ring 3 boot verification and VFS greeting CLI utility
-entry=hello
-min_os_version=1.0
-permissions=storage.read

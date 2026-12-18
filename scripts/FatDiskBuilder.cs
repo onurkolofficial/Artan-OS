@@ -163,57 +163,7 @@ public static class FatDiskBuilder
         img[510] = 0x55;
         img[511] = 0xAA;
 
-        // 2. Write FAT16 Volume Boot Record (BPB) at `PartStartLba`.
-        int vbr = PartStartLba * SectorSize;
-        img[vbr + 0] = 0xEB;
-        img[vbr + 1] = 0x3C;
-        img[vbr + 2] = 0x90;
-        WriteAsciiPadded(img, vbr + 3, "ARTANOS ", 8);
-        WriteU16(img, vbr + 11, SectorSize);
-        img[vbr + 13] = (byte)SectorsPerCluster;
-        WriteU16(img, vbr + 14, (ushort)ReservedSectors);
-        img[vbr + 16] = (byte)NumFats;
-        WriteU16(img, vbr + 17, (ushort)RootEntries);
-        WriteU16(img, vbr + 19, 0); // TotalSectors16 = 0 -> use TotalSectors32
-        img[vbr + 21] = 0xF8;       // Fixed media descriptor
-        WriteU16(img, vbr + 22, (ushort)FatSizeSectors);
-        WriteU16(img, vbr + 24, 63);
-        WriteU16(img, vbr + 26, 255);
-        WriteU32(img, vbr + 28, (uint)PartStartLba);
-        WriteU32(img, vbr + 32, (uint)PartSectors);
-        img[vbr + 36] = 0x80;       // Drive number
-        img[vbr + 37] = 0x00;
-        img[vbr + 38] = 0x29;       // Extended boot signature
-        WriteU32(img, vbr + 39, 0x20260601u);
-        WriteAsciiPadded(img, vbr + 43, "ARTAN_OS", 11);
-        WriteAsciiPadded(img, vbr + 54, "FAT16   ", 8);
-        img[vbr + 510] = 0x55;
-        img[vbr + 511] = 0xAA;
-
-        // 3. Initialize reserved FAT entries 0 and 1.
-        ushort[] fat = new ushort[FatSizeSectors * (SectorSize / 2)];
-        fat[0] = 0xFFF8;
-        fat[1] = 0xFFFF;
-        int nextCluster = 2;
-
-        // 4. Populate root directory and recurse through all staged directories & files.
-        byte[] rootBytes = BuildDirectoryStream(img, fat, ref nextCluster, sourceRoot, 0, true);
-        int rootOff = (PartStartLba + ReservedSectors + NumFats * FatSizeSectors) * SectorSize;
-        int maxRootBytes = RootDirSectors * SectorSize;
-        if (rootBytes.Length > maxRootBytes)
-        {
-            throw new InvalidOperationException("Root directory entry table overflowed 512 slots.");
-        }
-        Buffer.BlockCopy(rootBytes, 0, img, rootOff, rootBytes.Length);
-
-        // 5. Serialize mirrored FAT #0 and FAT #1 tables into `img`.
-        int fat0Off = (PartStartLba + ReservedSectors) * SectorSize;
-        int fat1Off = (PartStartLba + ReservedSectors + FatSizeSectors) * SectorSize;
-        for (int i = 0; i < fat.Length; i++)
-        {
-            WriteU16(img, fat0Off + i * 2, fat[i]);
-            WriteU16(img, fat1Off + i * 2, fat[i]);
-        }
+        WriteFat16PartitionInto(img, PartStartLba, PartSectors, sourceRoot, "ARTAN_OS");
 
         string parentDir = Path.GetDirectoryName(diskPath);
         if (!string.IsNullOrEmpty(parentDir))
@@ -223,8 +173,87 @@ public static class FatDiskBuilder
         File.WriteAllBytes(diskPath, img);
     }
 
+    /// <summary>
+    /// Builds a raw (superfloppy, zero-MBR) FAT16 EFI System Partition image in memory
+    /// for embedding as an El Torito UEFI boot image inside a bootable `.iso`.
+    /// </summary>
+    public static byte[] BuildRawFat16Partition(string sourceRoot, int partSectors, string volumeLabel)
+    {
+        if (partSectors < 8192 || (partSectors % 4) != 0)
+        {
+            throw new ArgumentOutOfRangeException("partSectors", "Must be >= 8192 and a multiple of 4 (2048-byte ISO sector alignment).");
+        }
+        byte[] img = new byte[partSectors * SectorSize];
+        WriteFat16PartitionInto(img, 0, partSectors, sourceRoot, volumeLabel);
+        return img;
+    }
+
+    private static void WriteFat16PartitionInto(
+        byte[] img, int partStartLba, int partSectors, string sourceRoot, string volumeLabel)
+    {
+        // Write FAT16 Volume Boot Record (BPB) at `partStartLba`.
+        int vbr = partStartLba * SectorSize;
+        img[vbr + 0] = 0xEB;
+        img[vbr + 1] = 0x3C;
+        img[vbr + 2] = 0x90;
+        WriteAsciiPadded(img, vbr + 3, "ARTANOS ", 8);
+        WriteU16(img, vbr + 11, SectorSize);
+        img[vbr + 13] = (byte)SectorsPerCluster;
+        WriteU16(img, vbr + 14, (ushort)ReservedSectors);
+        img[vbr + 16] = (byte)NumFats;
+        WriteU16(img, vbr + 17, (ushort)RootEntries);
+        if (partSectors < 65536)
+        {
+            WriteU16(img, vbr + 19, (ushort)partSectors);
+            WriteU32(img, vbr + 32, 0);
+        }
+        else
+        {
+            WriteU16(img, vbr + 19, 0);
+            WriteU32(img, vbr + 32, (uint)partSectors);
+        }
+        img[vbr + 21] = 0xF8;       // Fixed media descriptor
+        WriteU16(img, vbr + 22, (ushort)FatSizeSectors);
+        WriteU16(img, vbr + 24, 63);
+        WriteU16(img, vbr + 26, 255);
+        WriteU32(img, vbr + 28, (uint)partStartLba);
+        img[vbr + 36] = 0x80;       // Drive number
+        img[vbr + 37] = 0x00;
+        img[vbr + 38] = 0x29;       // Extended boot signature
+        WriteU32(img, vbr + 39, 0x20260601u);
+        WriteAsciiPadded(img, vbr + 43, volumeLabel, 11);
+        WriteAsciiPadded(img, vbr + 54, "FAT16   ", 8);
+        img[vbr + 510] = 0x55;
+        img[vbr + 511] = 0xAA;
+
+        // Initialize reserved FAT entries 0 and 1.
+        ushort[] fat = new ushort[FatSizeSectors * (SectorSize / 2)];
+        fat[0] = 0xFFF8;
+        fat[1] = 0xFFFF;
+        int nextCluster = 2;
+
+        // Populate root directory and recurse through all staged directories & files.
+        byte[] rootBytes = BuildDirectoryStream(img, partStartLba, partSectors, fat, ref nextCluster, sourceRoot, 0, true);
+        int rootOff = (partStartLba + ReservedSectors + NumFats * FatSizeSectors) * SectorSize;
+        int maxRootBytes = RootDirSectors * SectorSize;
+        if (rootBytes.Length > maxRootBytes)
+        {
+            throw new InvalidOperationException("Root directory entry table overflowed 512 slots.");
+        }
+        Buffer.BlockCopy(rootBytes, 0, img, rootOff, rootBytes.Length);
+
+        // Serialize mirrored FAT #0 and FAT #1 tables into `img`.
+        int fat0Off = (partStartLba + ReservedSectors) * SectorSize;
+        int fat1Off = (partStartLba + ReservedSectors + FatSizeSectors) * SectorSize;
+        for (int i = 0; i < fat.Length; i++)
+        {
+            WriteU16(img, fat0Off + i * 2, fat[i]);
+            WriteU16(img, fat1Off + i * 2, fat[i]);
+        }
+    }
+
     private static byte[] BuildDirectoryStream(
-        byte[] img, ushort[] fat, ref int nextCluster, string hostDir, int selfCluster, bool isRoot)
+        byte[] img, int partStartLba, int partSectors, ushort[] fat, ref int nextCluster, string hostDir, int selfCluster, bool isRoot)
     {
         List<byte> dirStream = new List<byte>();
         HashSet<string> usedShortNames = new HashSet<string>(StringComparer.Ordinal);
@@ -234,14 +263,14 @@ public static class FatDiskBuilder
             throw new InvalidOperationException("Use BuildSubdirCluster for non-root directories.");
         }
 
-        PopulateDirectoryEntries(img, fat, ref nextCluster, hostDir, 0, dirStream, usedShortNames);
+        PopulateDirectoryEntries(img, partStartLba, partSectors, fat, ref nextCluster, hostDir, 0, dirStream, usedShortNames);
         return dirStream.ToArray();
     }
 
     private static int BuildSubdirCluster(
-        byte[] img, ushort[] fat, ref int nextCluster, string hostDir, int parentCluster)
+        byte[] img, int partStartLba, int partSectors, ushort[] fat, ref int nextCluster, string hostDir, int parentCluster)
     {
-        int myCluster = AllocCluster(fat, ref nextCluster);
+        int myCluster = AllocCluster(partSectors, fat, ref nextCluster);
         List<byte> dirStream = new List<byte>();
         HashSet<string> usedShortNames = new HashSet<string>(StringComparer.Ordinal);
 
@@ -249,13 +278,15 @@ public static class FatDiskBuilder
         dirStream.AddRange(MakeRawShortEntry(".          ", 0x10, (ushort)myCluster, 0));
         dirStream.AddRange(MakeRawShortEntry("..         ", 0x10, (ushort)parentCluster, 0));
 
-        PopulateDirectoryEntries(img, fat, ref nextCluster, hostDir, myCluster, dirStream, usedShortNames);
-        WriteBytesToChainStartingAt(img, fat, ref nextCluster, myCluster, dirStream.ToArray());
+        PopulateDirectoryEntries(img, partStartLba, partSectors, fat, ref nextCluster, hostDir, myCluster, dirStream, usedShortNames);
+        WriteBytesToChainStartingAt(img, partStartLba, partSectors, fat, ref nextCluster, myCluster, dirStream.ToArray());
         return myCluster;
     }
 
     private static void PopulateDirectoryEntries(
         byte[] img,
+        int partStartLba,
+        int partSectors,
         ushort[] fat,
         ref int nextCluster,
         string hostDir,
@@ -268,7 +299,7 @@ public static class FatDiskBuilder
         foreach (string subPath in dirs)
         {
             string name = Path.GetFileName(subPath);
-            int childCluster = BuildSubdirCluster(img, fat, ref nextCluster, subPath, currentDirCluster);
+            int childCluster = BuildSubdirCluster(img, partStartLba, partSectors, fat, ref nextCluster, subPath, currentDirCluster);
             AppendEntryWithOptionalLfn(dirStream, usedShortNames, name, 0x10, (ushort)childCluster, 0);
         }
 
@@ -281,20 +312,20 @@ public static class FatDiskBuilder
             ushort firstCluster = 0;
             if (data.Length > 0)
             {
-                int startCl = AllocCluster(fat, ref nextCluster);
-                WriteBytesToChainStartingAt(img, fat, ref nextCluster, startCl, data);
+                int startCl = AllocCluster(partSectors, fat, ref nextCluster);
+                WriteBytesToChainStartingAt(img, partStartLba, partSectors, fat, ref nextCluster, startCl, data);
                 firstCluster = (ushort)startCl;
             }
             AppendEntryWithOptionalLfn(dirStream, usedShortNames, name, 0x20, firstCluster, (uint)data.Length);
         }
     }
 
-    private static int AllocCluster(ushort[] fat, ref int nextCluster)
+    private static int AllocCluster(int partSectors, ushort[] fat, ref int nextCluster)
     {
-        int totalClusters = (PartSectors - FirstDataSector) / SectorsPerCluster;
+        int totalClusters = (partSectors - FirstDataSector) / SectorsPerCluster;
         if (nextCluster >= totalClusters + 2)
         {
-            throw new InvalidOperationException("64 MiB FAT16 disk image ran out of clusters during staging.");
+            throw new InvalidOperationException("FAT16 image ran out of clusters during staging.");
         }
         int c = nextCluster++;
         fat[c] = 0xFFFF;
@@ -302,7 +333,7 @@ public static class FatDiskBuilder
     }
 
     private static void WriteBytesToChainStartingAt(
-        byte[] img, ushort[] fat, ref int nextCluster, int firstCluster, byte[] data)
+        byte[] img, int partStartLba, int partSectors, ushort[] fat, ref int nextCluster, int firstCluster, byte[] data)
     {
         int totalNeeded = Math.Max(1, (data.Length + ClusterBytes - 1) / ClusterBytes);
         int curr = firstCluster;
@@ -311,11 +342,11 @@ public static class FatDiskBuilder
         {
             if (idx > 0)
             {
-                int next = AllocCluster(fat, ref nextCluster);
+                int next = AllocCluster(partSectors, fat, ref nextCluster);
                 fat[curr] = (ushort)next;
                 curr = next;
             }
-            int diskByteOff = (PartStartLba + FirstDataSector + (curr - 2) * SectorsPerCluster) * SectorSize;
+            int diskByteOff = (partStartLba + FirstDataSector + (curr - 2) * SectorsPerCluster) * SectorSize;
             int srcOff = idx * ClusterBytes;
             int copyLen = Math.Min(ClusterBytes, Math.Max(0, data.Length - srcOff));
             if (copyLen > 0)

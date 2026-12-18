@@ -36,10 +36,19 @@ const ID_DOCK_W_CONTENT: WidgetId = 28;
 const ID_DOCK_A_LEFT: WidgetId = 50;
 const ID_DOCK_A_CENTER: WidgetId = 51;
 const ID_DOCK_A_RIGHT: WidgetId = 52;
-const ID_BLUR_DEC: WidgetId = 30;
-const ID_BLUR_INC: WidgetId = 31;
-const ID_ALPHA_DEC: WidgetId = 32;
-const ID_ALPHA_INC: WidgetId = 33;
+const ID_POWER_SAVER_TOG: WidgetId = 29;
+const ID_PANEL_BLUR_DEC: WidgetId = 30;
+const ID_PANEL_BLUR_INC: WidgetId = 31;
+const ID_PANEL_ALPHA_DEC: WidgetId = 32;
+const ID_PANEL_ALPHA_INC: WidgetId = 33;
+const ID_WIN_BLUR_DEC: WidgetId = 35;
+const ID_WIN_BLUR_INC: WidgetId = 36;
+const ID_WIN_ALPHA_DEC: WidgetId = 37;
+const ID_WIN_ALPHA_INC: WidgetId = 38;
+const ID_LNCH_BLUR_DEC: WidgetId = 70;
+const ID_LNCH_BLUR_INC: WidgetId = 71;
+const ID_LNCH_ALPHA_DEC: WidgetId = 72;
+const ID_LNCH_ALPHA_INC: WidgetId = 73;
 const ID_FX_RESET: WidgetId = 34;
 const ID_LANG_BASE: WidgetId = 60;
 const ID_KBD_TRQ: WidgetId = 40;
@@ -58,6 +67,8 @@ struct SettingsWindow {
     locales: Vec<LocaleInfo>,
     tab: usize,
     cfg: Vec<(String, String)>,
+    raw_cfg: String,
+    last_sync_ms: u64,
     status: String,
     width: i32,
     height: i32,
@@ -73,23 +84,30 @@ impl SettingsWindow {
             locales: available_locales(),
             tab: 0,
             cfg: Vec::new(),
+            raw_cfg: String::new(),
+            last_sync_ms: 0,
             status,
             width: 520,
-            height: 456,
+            height: 486,
         };
         s.reload();
         s
     }
 
-    fn reload(&mut self) {
-        self.cfg.clear();
+    fn reload(&mut self) -> bool {
         let raw = sys_config();
-        for line in raw.lines() {
+        if raw == self.raw_cfg && !self.cfg.is_empty() {
+            return false;
+        }
+        self.raw_cfg = raw;
+        self.cfg.clear();
+        for line in self.raw_cfg.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 self.cfg.push((String::from(k.trim()), String::from(v.trim())));
             }
         }
         self.locales = available_locales();
+        true
     }
 
     fn tab_labels(&self) -> [String; 3] {
@@ -183,23 +201,80 @@ impl SettingsWindow {
                     acted = true;
                 }
             } else if self.tab == 1 {
-                let blur = self.get_i32("blur", 8);
-                let alpha = self.get_i32("alpha", 216);
-                if self.ui.interact(ID_BLUR_DEC, Rect::new(w - 156, 86, 62, 28), ev) {
-                    self.apply(&format!("fx blur {}", (blur - 2).max(0)));
+                if self.ui.interact(ID_POWER_SAVER_TOG, Rect::new(22, 82, w - 44, 28), ev) {
+                    let next = if self.get("power_saver") == "true" {
+                        "power balanced"
+                    } else {
+                        "power powersaver"
+                    };
+                    self.apply(next);
                     acted = true;
-                } else if self.ui.interact(ID_BLUR_INC, Rect::new(w - 86, 86, 62, 28), ev) {
-                    self.apply(&format!("fx blur {}", (blur + 2).min(16)));
-                    acted = true;
-                } else if self.ui.interact(ID_ALPHA_DEC, Rect::new(w - 156, 130, 62, 28), ev) {
-                    self.apply(&format!("fx alpha {}", (alpha - 12).max(96)));
-                    acted = true;
-                } else if self.ui.interact(ID_ALPHA_INC, Rect::new(w - 86, 130, 62, 28), ev) {
-                    self.apply(&format!("fx alpha {}", (alpha + 12).min(255)));
-                    acted = true;
-                } else if self.ui.interact(ID_FX_RESET, Rect::new(22, 188, 184, 30), ev) {
-                    self.apply("fx reset");
-                    acted = true;
+                } else {
+                    let groups: [(&str, &str, &str, i32, i32, i32, WidgetId, WidgetId, WidgetId, WidgetId); 3] = [
+                        (
+                            "panel",
+                            "panel_blur",
+                            "panel_alpha",
+                            8,
+                            198,
+                            136,
+                            ID_PANEL_BLUR_DEC,
+                            ID_PANEL_BLUR_INC,
+                            ID_PANEL_ALPHA_DEC,
+                            ID_PANEL_ALPHA_INC,
+                        ),
+                        (
+                            "window",
+                            "window_blur",
+                            "window_alpha",
+                            8,
+                            216,
+                            223,
+                            ID_WIN_BLUR_DEC,
+                            ID_WIN_BLUR_INC,
+                            ID_WIN_ALPHA_DEC,
+                            ID_WIN_ALPHA_INC,
+                        ),
+                        (
+                            "launcher",
+                            "launcher_blur",
+                            "launcher_alpha",
+                            8,
+                            214,
+                            310,
+                            ID_LNCH_BLUR_DEC,
+                            ID_LNCH_BLUR_INC,
+                            ID_LNCH_ALPHA_DEC,
+                            ID_LNCH_ALPHA_INC,
+                        ),
+                    ];
+                    let mut cmd_to_run: Option<String> = None;
+                    for (surf, bkey, akey, bdef, adef, base_y, b_dec, b_inc, a_dec, a_inc) in groups {
+                        let bv = self.get_i32(bkey, bdef);
+                        let av = self.get_i32(akey, adef);
+                        let by = base_y + 19;
+                        let ay = base_y + 48;
+                        if self.ui.interact(b_dec, Rect::new(w - 154, by, 60, 25), ev) {
+                            cmd_to_run = Some(format!("fx {} blur {}", surf, (bv - 2).max(0)));
+                            break;
+                        } else if self.ui.interact(b_inc, Rect::new(w - 86, by, 60, 25), ev) {
+                            cmd_to_run = Some(format!("fx {} blur {}", surf, (bv + 2).min(16)));
+                            break;
+                        } else if self.ui.interact(a_dec, Rect::new(w - 154, ay, 60, 25), ev) {
+                            cmd_to_run = Some(format!("fx {} alpha {}", surf, (av - 12).max(96)));
+                            break;
+                        } else if self.ui.interact(a_inc, Rect::new(w - 86, ay, 60, 25), ev) {
+                            cmd_to_run = Some(format!("fx {} alpha {}", surf, (av + 12).min(255)));
+                            break;
+                        }
+                    }
+                    if let Some(cmd) = cmd_to_run {
+                        self.apply(&cmd);
+                        acted = true;
+                    } else if self.ui.interact(ID_FX_RESET, Rect::new(22, 400, 196, 30), ev) {
+                        self.apply("fx reset");
+                        acted = true;
+                    }
                 }
             } else {
                 // Dynamic `.artloc` language selector buttons (`y = 86`)
@@ -302,6 +377,14 @@ impl AppHandler for SettingsWindow {
 
     fn onMouseUp(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
         self.dispatch_pointer(PointerEvent::Up { x, y, button })
+    }
+
+    fn onTick(&mut self, _win: &mut ArtanWindow, uptime_ms: u64) -> bool {
+        if uptime_ms.saturating_sub(self.last_sync_ms) >= 400 {
+            self.last_sync_ms = uptime_ms;
+            return self.reload();
+        }
+        false
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
@@ -477,33 +560,123 @@ impl AppHandler for SettingsWindow {
             );
         } else if self.tab == 1 {
             let lbl_fx = self.loc.tr("settings.fx.section", "Artan UI Frosted Glass Engine:");
-            canvas.draw_text(22, 64, &lbl_fx, theme.accent, w - 44);
-            let blur_lbl = self.loc.tr_fmt(
-                "settings.fx.blur",
-                "Backdrop Blur Radius : {val} px",
-                &[("val", self.get("blur"))],
-            );
-            let alpha_lbl = self.loc.tr_fmt(
-                "settings.fx.alpha",
-                "Window Glass Alpha   : {val} / 255",
-                &[("val", self.get("alpha"))],
-            );
-            canvas.draw_text(22, 92, &blur_lbl, theme.text_primary, w - 190);
-            draw_button(canvas, theme, &self.ui, ID_BLUR_DEC, Rect::new(w - 156, 86, 62, 28), "-2", ButtonVariant::Standard, 1);
-            draw_button(canvas, theme, &self.ui, ID_BLUR_INC, Rect::new(w - 86, 86, 62, 28), "+2", ButtonVariant::Operator, 1);
+            canvas.draw_text(22, 60, &lbl_fx, theme.accent, w - 44);
 
-            canvas.draw_text(22, 136, &alpha_lbl, theme.text_primary, w - 190);
-            draw_button(canvas, theme, &self.ui, ID_ALPHA_DEC, Rect::new(w - 156, 130, 62, 28), "-12", ButtonVariant::Standard, 1);
-            draw_button(canvas, theme, &self.ui, ID_ALPHA_INC, Rect::new(w - 86, 130, 62, 28), "+12", ButtonVariant::Operator, 1);
+            let power_saver = self.get("power_saver") == "true";
+            let lbl_ps = self.loc.tr(
+                "settings.fx.power_saver",
+                "Power Saver (Disable Blur, Transparency & Shadows)",
+            );
+            draw_toggle(
+                canvas,
+                theme,
+                &self.ui,
+                ID_POWER_SAVER_TOG,
+                Rect::new(22, 82, w - 44, 28),
+                &lbl_ps,
+                power_saver,
+            );
+            if power_saver {
+                let lbl_warn = self.loc.tr(
+                    "settings.fx.power_saver_active",
+                    "Power Saver active — blur, transparency & shadows paused",
+                );
+                canvas.draw_text(22, 114, &lbl_warn, theme.warn_amber, w - 44);
+            } else {
+                draw_divider(canvas, theme, 22, 122, w - 44);
+            }
 
-            draw_divider(canvas, theme, 22, 174, w - 44);
+            let surf_groups: [(&str, &str, &str, &str, i32, i32, i32, WidgetId, WidgetId, WidgetId, WidgetId); 3] = [
+                (
+                    "settings.fx.panels",
+                    "Panels",
+                    "panel_blur",
+                    "panel_alpha",
+                    8,
+                    198,
+                    136,
+                    ID_PANEL_BLUR_DEC,
+                    ID_PANEL_BLUR_INC,
+                    ID_PANEL_ALPHA_DEC,
+                    ID_PANEL_ALPHA_INC,
+                ),
+                (
+                    "settings.fx.windows",
+                    "Application Windows",
+                    "window_blur",
+                    "window_alpha",
+                    8,
+                    216,
+                    223,
+                    ID_WIN_BLUR_DEC,
+                    ID_WIN_BLUR_INC,
+                    ID_WIN_ALPHA_DEC,
+                    ID_WIN_ALPHA_INC,
+                ),
+                (
+                    "settings.fx.launcher",
+                    "Launcher & Start Menu",
+                    "launcher_blur",
+                    "launcher_alpha",
+                    8,
+                    214,
+                    310,
+                    ID_LNCH_BLUR_DEC,
+                    ID_LNCH_BLUR_INC,
+                    ID_LNCH_ALPHA_DEC,
+                    ID_LNCH_ALPHA_INC,
+                ),
+            ];
+            let row_fg = if power_saver {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            for (gi, (tkey, tdef, bkey, akey, bdef, adef, base_y, b_dec, b_inc, a_dec, a_inc)) in
+                surf_groups.iter().enumerate()
+            {
+                if gi > 0 {
+                    draw_divider(canvas, theme, 22, base_y - 8, w - 44);
+                }
+                let heading = self.loc.tr(tkey, tdef);
+                canvas.draw_text(22, *base_y, &heading, theme.accent, w - 44);
+
+                let bv = self.get_i32(bkey, *bdef);
+                let av = self.get_i32(akey, *adef);
+                let b_str = format!("{}", bv);
+                let a_str = format!("{}", av);
+                let pct_str = format!("{}", (av * 100 + 127) / 255);
+
+                let blur_lbl = self.loc.tr_fmt(
+                    "settings.fx.blur_row",
+                    "Blur Radius : {val} px",
+                    &[("val", &b_str)],
+                );
+                let alpha_lbl = self.loc.tr_fmt(
+                    "settings.fx.alpha_row",
+                    "Opacity : {pct}% ({val})",
+                    &[("pct", &pct_str), ("val", &a_str)],
+                );
+
+                let by = base_y + 19;
+                let ay = base_y + 48;
+                canvas.draw_text(28, by + 4, &blur_lbl, row_fg, w - 194);
+                draw_button(canvas, theme, &self.ui, *b_dec, Rect::new(w - 154, by, 60, 25), "-2", ButtonVariant::Standard, 1);
+                draw_button(canvas, theme, &self.ui, *b_inc, Rect::new(w - 86, by, 60, 25), "+2", ButtonVariant::Operator, 1);
+
+                canvas.draw_text(28, ay + 4, &alpha_lbl, row_fg, w - 194);
+                draw_button(canvas, theme, &self.ui, *a_dec, Rect::new(w - 154, ay, 60, 25), "-12", ButtonVariant::Standard, 1);
+                draw_button(canvas, theme, &self.ui, *a_inc, Rect::new(w - 86, ay, 60, 25), "+12", ButtonVariant::Operator, 1);
+            }
+
+            draw_divider(canvas, theme, 22, 390, w - 44);
             let lbl_reset = self.loc.tr("settings.fx.reset", "Reset Defaults");
             draw_button(
                 canvas,
                 theme,
                 &self.ui,
                 ID_FX_RESET,
-                Rect::new(22, 188, 184, 30),
+                Rect::new(22, 400, 196, 30),
                 &lbl_reset,
                 ButtonVariant::Danger,
                 1,
@@ -616,9 +789,9 @@ fn run(_args: &str) -> i32 {
             app_id: "artan.settings",
             title: "Appearance & Settings",
             width: 520,
-            height: 456,
-            min_width: 440,
-            min_height: 438,
+            height: 486,
+            min_width: 460,
+            min_height: 472,
         },
         SettingsWindow::new(),
     )

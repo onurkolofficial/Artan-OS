@@ -20,42 +20,133 @@ use artan_shared::PixelFormat;
 use crate::framebuffer::RgbColor;
 use crate::ui::image::ImageBuffer;
 
-/// Live runtime-tunable parameters of the Artan UI Effects Engine (`fx` command).
-static FX_BLUR_RADIUS: AtomicU8 = AtomicU8::new(8);
-static FX_WINDOW_ALPHA: AtomicU8 = AtomicU8::new(216);
-static FX_PANEL_ALPHA: AtomicU8 = AtomicU8::new(198);
-static FX_SHADOW_SPREAD: AtomicU8 = AtomicU8::new(10);
-static FX_CORNER_RADIUS: AtomicU8 = AtomicU8::new(12);
+/// Default per-surface Artan UI visual effect constants.
+pub const DEFAULT_PANEL_BLUR: u8 = 8;
+pub const DEFAULT_PANEL_ALPHA: u8 = 198;
+pub const DEFAULT_WINDOW_BLUR: u8 = 8;
+pub const DEFAULT_WINDOW_ALPHA: u8 = 216;
+pub const DEFAULT_LAUNCHER_BLUR: u8 = 8;
+pub const DEFAULT_LAUNCHER_ALPHA: u8 = 214;
+pub const DEFAULT_SHADOW_SPREAD: u8 = 10;
+pub const DEFAULT_CORNER_RADIUS: u8 = 12;
 
-/// Snapshot of active global Artan UI visual effect settings.
-#[derive(Debug, Clone, Copy)]
+/// Live runtime-tunable parameters of the Artan UI Effects Engine (`fx` command & Settings).
+static FX_PANEL_BLUR: AtomicU8 = AtomicU8::new(DEFAULT_PANEL_BLUR);
+static FX_PANEL_ALPHA: AtomicU8 = AtomicU8::new(DEFAULT_PANEL_ALPHA);
+static FX_WINDOW_BLUR: AtomicU8 = AtomicU8::new(DEFAULT_WINDOW_BLUR);
+static FX_WINDOW_ALPHA: AtomicU8 = AtomicU8::new(DEFAULT_WINDOW_ALPHA);
+static FX_LAUNCHER_BLUR: AtomicU8 = AtomicU8::new(DEFAULT_LAUNCHER_BLUR);
+static FX_LAUNCHER_ALPHA: AtomicU8 = AtomicU8::new(DEFAULT_LAUNCHER_ALPHA);
+static FX_SHADOW_SPREAD: AtomicU8 = AtomicU8::new(DEFAULT_SHADOW_SPREAD);
+static FX_CORNER_RADIUS: AtomicU8 = AtomicU8::new(DEFAULT_CORNER_RADIUS);
+
+/// Snapshot of active global and per-surface Artan UI visual effect settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectsConfig {
+    /// Legacy alias mirroring `window_blur` for existing callers.
     pub blur_radius: u8,
-    pub window_alpha: u8,
+    pub panel_blur: u8,
     pub panel_alpha: u8,
+    pub window_blur: u8,
+    pub window_alpha: u8,
+    pub launcher_blur: u8,
+    pub launcher_alpha: u8,
     pub shadow_spread: u8,
     pub corner_radius: u8,
 }
 
-/// Returns the current runtime Artan UI effects configuration.
+impl Default for EffectsConfig {
+    fn default() -> Self {
+        Self {
+            blur_radius: DEFAULT_WINDOW_BLUR,
+            panel_blur: DEFAULT_PANEL_BLUR,
+            panel_alpha: DEFAULT_PANEL_ALPHA,
+            window_blur: DEFAULT_WINDOW_BLUR,
+            window_alpha: DEFAULT_WINDOW_ALPHA,
+            launcher_blur: DEFAULT_LAUNCHER_BLUR,
+            launcher_alpha: DEFAULT_LAUNCHER_ALPHA,
+            shadow_spread: DEFAULT_SHADOW_SPREAD,
+            corner_radius: DEFAULT_CORNER_RADIUS,
+        }
+    }
+}
+
+/// Returns `true` when system Power Saver mode is active and temporarily disables
+/// backdrop blur, surface transparency, and ambient drop shadows.
+#[inline]
+pub fn is_power_saver_active() -> bool {
+    crate::drivers::battery::is_power_saver()
+}
+
+/// Returns the user's configured Artan UI effects parameters (preserved even while Power Saver is on).
 pub fn config() -> EffectsConfig {
+    let window_blur = FX_WINDOW_BLUR.load(Ordering::Relaxed);
     EffectsConfig {
-        blur_radius: FX_BLUR_RADIUS.load(Ordering::Relaxed),
-        window_alpha: FX_WINDOW_ALPHA.load(Ordering::Relaxed),
+        blur_radius: window_blur,
+        panel_blur: FX_PANEL_BLUR.load(Ordering::Relaxed),
         panel_alpha: FX_PANEL_ALPHA.load(Ordering::Relaxed),
+        window_blur,
+        window_alpha: FX_WINDOW_ALPHA.load(Ordering::Relaxed),
+        launcher_blur: FX_LAUNCHER_BLUR.load(Ordering::Relaxed),
+        launcher_alpha: FX_LAUNCHER_ALPHA.load(Ordering::Relaxed),
         shadow_spread: FX_SHADOW_SPREAD.load(Ordering::Relaxed),
         corner_radius: FX_CORNER_RADIUS.load(Ordering::Relaxed),
     }
 }
 
-/// Updates the global frosted backdrop blur radius (`0..=16`, `0` disables blur).
-pub fn set_blur_radius(radius: u8) {
-    FX_BLUR_RADIUS.store(radius.min(16), Ordering::Relaxed);
+/// Applies a complete persisted [`EffectsConfig`] snapshot atomically.
+pub fn apply_config(cfg: EffectsConfig) {
+    FX_PANEL_BLUR.store(cfg.panel_blur.min(16), Ordering::Relaxed);
+    FX_PANEL_ALPHA.store(cfg.panel_alpha.clamp(96, 255), Ordering::Relaxed);
+    FX_WINDOW_BLUR.store(cfg.window_blur.min(16), Ordering::Relaxed);
+    FX_WINDOW_ALPHA.store(cfg.window_alpha.clamp(96, 255), Ordering::Relaxed);
+    FX_LAUNCHER_BLUR.store(cfg.launcher_blur.min(16), Ordering::Relaxed);
+    FX_LAUNCHER_ALPHA.store(cfg.launcher_alpha.clamp(96, 255), Ordering::Relaxed);
+    FX_SHADOW_SPREAD.store(cfg.shadow_spread.min(16), Ordering::Relaxed);
+    FX_CORNER_RADIUS.store(cfg.corner_radius.min(16), Ordering::Relaxed);
 }
 
-/// Updates the global window surface translucency (`96..=255`).
+/// Restores all per-surface blur, opacity, shadow, and corner settings to Artan UI defaults.
+pub fn reset_defaults() {
+    apply_config(EffectsConfig::default());
+}
+
+/// Updates backdrop blur radius (`0..=16`) across all surfaces (panels, windows, and launcher).
+pub fn set_blur_radius(radius: u8) {
+    let r = radius.min(16);
+    FX_PANEL_BLUR.store(r, Ordering::Relaxed);
+    FX_WINDOW_BLUR.store(r, Ordering::Relaxed);
+    FX_LAUNCHER_BLUR.store(r, Ordering::Relaxed);
+}
+
+/// Updates panel frosted backdrop blur radius (`0..=16`, `0` disables blur).
+pub fn set_panel_blur(radius: u8) {
+    FX_PANEL_BLUR.store(radius.min(16), Ordering::Relaxed);
+}
+
+/// Updates panel surface opacity (`96..=255`, `255` = opaque).
+pub fn set_panel_alpha(alpha: u8) {
+    FX_PANEL_ALPHA.store(alpha.clamp(96, 255), Ordering::Relaxed);
+}
+
+/// Updates application window backdrop blur radius (`0..=16`, `0` disables blur).
+pub fn set_window_blur(radius: u8) {
+    FX_WINDOW_BLUR.store(radius.min(16), Ordering::Relaxed);
+}
+
+/// Updates application window surface opacity (`96..=255`, `255` = opaque).
 pub fn set_window_alpha(alpha: u8) {
     FX_WINDOW_ALPHA.store(alpha.clamp(96, 255), Ordering::Relaxed);
+}
+
+/// Updates launcher & system popup backdrop blur radius (`0..=16`, `0` disables blur).
+pub fn set_launcher_blur(radius: u8) {
+    FX_LAUNCHER_BLUR.store(radius.min(16), Ordering::Relaxed);
+}
+
+/// Updates launcher & system popup surface opacity (`96..=255`, `255` = opaque).
+pub fn set_launcher_alpha(alpha: u8) {
+    FX_LAUNCHER_ALPHA.store(alpha.clamp(96, 255), Ordering::Relaxed);
 }
 
 /// Updates the global ambient shadow spread (`0..=16` pixels).
@@ -85,24 +176,32 @@ impl GlassStyle {
     /// Frosted glass style used by desktop top/bottom panels (docked or floating) in Dark and Light themes.
     pub fn panel_bar(tint: RgbColor, border: RgbColor, is_light: bool, floating: bool) -> Self {
         let cfg = config();
+        let power_saver = is_power_saver_active();
+        let tint_alpha = if power_saver {
+            255
+        } else if is_light {
+            cfg.panel_alpha.saturating_add(16).min(255)
+        } else {
+            cfg.panel_alpha
+        };
         Self {
-            blur_radius: cfg.blur_radius,
-            blur_passes: 2,
+            blur_radius: if power_saver { 0 } else { cfg.panel_blur },
+            blur_passes: if power_saver { 0 } else { 2 },
             tint,
-            tint_alpha: if is_light {
-                cfg.panel_alpha.saturating_add(24).min(232)
-            } else {
-                cfg.panel_alpha
-            },
+            tint_alpha,
             border,
-            border_alpha: if floating {
+            border_alpha: if power_saver {
+                if is_light { 120 } else { 96 }
+            } else if floating {
                 if is_light { 86 } else { 70 }
             } else if is_light {
                 64
             } else {
                 44
             },
-            highlight_alpha: if floating {
+            highlight_alpha: if power_saver {
+                0
+            } else if floating {
                 if is_light { 110 } else { 32 }
             } else if is_light {
                 90
@@ -116,38 +215,136 @@ impl GlassStyle {
     /// Frosted glass style used by floating Artan UI desktop windows.
     pub fn window_frame(surface: RgbColor, border: RgbColor, is_focused: bool, is_light: bool) -> Self {
         let cfg = config();
-        let base_alpha = if is_light {
-            cfg.window_alpha.saturating_add(16).min(238)
+        let power_saver = is_power_saver_active();
+        let base_alpha = if power_saver {
+            255
+        } else if is_light {
+            cfg.window_alpha.saturating_add(12).min(255)
         } else {
             cfg.window_alpha
         };
+        let tint_alpha = if power_saver || base_alpha == 255 {
+            255
+        } else if is_focused {
+            base_alpha
+        } else {
+            base_alpha.saturating_sub(14).max(96)
+        };
         Self {
-            blur_radius: cfg.blur_radius,
-            blur_passes: 2,
+            blur_radius: if power_saver { 0 } else { cfg.window_blur },
+            blur_passes: if power_saver { 0 } else { 2 },
             tint: surface,
-            tint_alpha: if is_focused {
-                base_alpha
-            } else {
-                base_alpha.saturating_sub(14).max(110)
-            },
+            tint_alpha,
             border,
-            border_alpha: if is_focused { 132 } else { 58 },
-            highlight_alpha: if is_light { 105 } else if is_focused { 36 } else { 18 },
+            border_alpha: if power_saver {
+                if is_focused { 175 } else { 110 }
+            } else if is_focused {
+                132
+            } else {
+                58
+            },
+            highlight_alpha: if power_saver {
+                0
+            } else if is_light {
+                105
+            } else if is_focused {
+                36
+            } else {
+                18
+            },
             corner_radius: cfg.corner_radius as i32,
         }
     }
 
-    /// Elevated frosted glass overlay used by the Artan Start Menu (`Layer 4`).
+    /// Frosted glass overlay used by the Artan Start Menu in Panel Mode (`Layer 4`).
+    pub fn launcher_panel(surface: RgbColor, border: RgbColor, is_light: bool) -> Self {
+        let cfg = config();
+        let power_saver = is_power_saver_active();
+        let tint_alpha = if power_saver {
+            255
+        } else if is_light {
+            cfg.launcher_alpha.saturating_add(12).min(255)
+        } else {
+            cfg.launcher_alpha
+        };
+        Self {
+            blur_radius: if power_saver { 0 } else { cfg.launcher_blur },
+            blur_passes: if power_saver { 0 } else { 2 },
+            tint: surface,
+            tint_alpha,
+            border,
+            border_alpha: if power_saver {
+                if is_light { 128 } else { 104 }
+            } else if is_light {
+                84
+            } else {
+                68
+            },
+            highlight_alpha: if power_saver {
+                0
+            } else if is_light {
+                112
+            } else {
+                34
+            },
+            corner_radius: 16,
+        }
+    }
+
+    /// Full-screen frosted veil used by the Artan Start Menu in Full-Screen Mode (`Layer 4`).
+    pub fn launcher_fullscreen(tint: RgbColor, border: RgbColor, is_light: bool) -> Self {
+        let cfg = config();
+        let power_saver = is_power_saver_active();
+        let tint_alpha = if power_saver {
+            255
+        } else if is_light {
+            cfg.launcher_alpha.saturating_add(8).min(255)
+        } else {
+            cfg.launcher_alpha
+        };
+        Self {
+            blur_radius: if power_saver { 0 } else { cfg.launcher_blur.min(12) },
+            blur_passes: if power_saver { 0 } else { 1 },
+            tint,
+            tint_alpha,
+            border,
+            border_alpha: 0,
+            highlight_alpha: 0,
+            corner_radius: 0,
+        }
+    }
+
+    /// Elevated frosted glass overlay used by system popups (Quick Settings, Calendar, Dialogs, etc.).
     pub fn popup_menu(surface: RgbColor, border: RgbColor, is_light: bool) -> Self {
         let cfg = config();
+        let power_saver = is_power_saver_active();
+        let tint_alpha = if power_saver {
+            255
+        } else if is_light {
+            cfg.launcher_alpha.saturating_add(12).min(255)
+        } else {
+            cfg.launcher_alpha
+        };
         Self {
-            blur_radius: cfg.blur_radius.max(6),
-            blur_passes: 2,
+            blur_radius: if power_saver { 0 } else { cfg.launcher_blur },
+            blur_passes: if power_saver { 0 } else { 2 },
             tint: surface,
-            tint_alpha: if is_light { 226 } else { 214 },
+            tint_alpha,
             border,
-            border_alpha: if is_light { 84 } else { 68 },
-            highlight_alpha: if is_light { 112 } else { 34 },
+            border_alpha: if power_saver {
+                if is_light { 128 } else { 104 }
+            } else if is_light {
+                84
+            } else {
+                68
+            },
+            highlight_alpha: if power_saver {
+                0
+            } else if is_light {
+                112
+            } else {
+                34
+            },
             corner_radius: (cfg.corner_radius as i32).max(12),
         }
     }
@@ -156,11 +353,18 @@ impl GlassStyle {
     #[allow(dead_code)]
     pub fn frosted_card(tint: RgbColor, border: RgbColor, is_light: bool) -> Self {
         let cfg = config();
+        let power_saver = is_power_saver_active();
         Self {
-            blur_radius: cfg.blur_radius.max(4),
-            blur_passes: 2,
+            blur_radius: if power_saver { 0 } else { cfg.window_blur },
+            blur_passes: if power_saver { 0 } else { 2 },
             tint,
-            tint_alpha: if is_light { 186 } else { 148 },
+            tint_alpha: if power_saver {
+                255
+            } else if is_light {
+                186
+            } else {
+                148
+            },
             border,
             border_alpha: 0,
             highlight_alpha: 0,

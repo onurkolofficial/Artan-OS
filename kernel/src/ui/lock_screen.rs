@@ -18,9 +18,12 @@ use alloc::vec::Vec;
 
 use crate::drivers::keyboard::{self, KEY_DOWN, KEY_UP};
 use crate::drivers::rtc::{self, TimeFormat};
-use crate::drivers::{audio, battery, net};
+use crate::drivers::{audio, battery, net, timer};
 use crate::framebuffer::RgbColor;
 use crate::security::{self, UserAccount, UserRole};
+use crate::ui::animation::{
+    blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, ScalarTween,
+};
 use crate::ui::compositor::Compositor;
 use crate::ui::effects::GlassStyle;
 use crate::ui::icons::{self, IconId};
@@ -69,7 +72,6 @@ pub enum LockScreenEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CornerHover {
-    None,
     LangBtn,
     KbdBtn,
     ThemeBtn,
@@ -91,7 +93,8 @@ pub struct LockScreen {
     pass_input: TextBox,
     error_msg: String,
     ui: UiContext,
-    corner_hover: CornerHover,
+    reveal: ScalarTween,
+    corner_hover: HoverTransition<CornerHover>,
 }
 
 impl LockScreen {
@@ -109,13 +112,22 @@ impl LockScreen {
             pass_input: pass,
             error_msg: String::new(),
             ui: UiContext::new(),
-            corner_hover: CornerHover::None,
+            reveal: ScalarTween::settled(0),
+            corner_hover: HoverTransition::new(8, 11),
         }
     }
 
     #[inline]
     pub const fn is_locked(&self) -> bool {
         self.active
+    }
+
+    #[inline]
+    pub fn is_animating(&self, now_tick: u64) -> bool {
+        self.active
+            && (self.reveal.is_active(now_tick)
+                || self.corner_hover.is_active(now_tick)
+                || self.ui.is_animating(now_tick))
     }
 
     #[inline]
@@ -142,7 +154,8 @@ impl LockScreen {
         self.error_msg.clear();
         self.ui = UiContext::new();
         self.ui.set_focus(Some(ID_PASS_BOX));
-        self.corner_hover = CornerHover::None;
+        self.corner_hover.snap_clear();
+        self.reveal = ScalarTween::animate(0, 255, timer::ticks(), 16, Easing::CubicOut);
         self.active = true;
     }
 
@@ -393,55 +406,51 @@ impl LockScreen {
         let upod = self.user_pod_rect(sw, sh);
 
         // 1. Update live hover state for all corner widgets
-        let mut next_hover = CornerHover::None;
+        let mut next_hover: Option<CornerHover> = None;
         if Self::tr_lang_rect(tr).contains(mx, my) {
-            next_hover = CornerHover::LangBtn;
+            next_hover = Some(CornerHover::LangBtn);
         } else if Self::tr_kbd_rect(tr).contains(mx, my) {
-            next_hover = CornerHover::KbdBtn;
+            next_hover = Some(CornerHover::KbdBtn);
         } else if Self::tr_theme_rect(tr).contains(mx, my) {
-            next_hover = CornerHover::ThemeBtn;
+            next_hover = Some(CornerHover::ThemeBtn);
         } else if Self::power_reboot_rect(pod_p).contains(mx, my) {
-            next_hover = CornerHover::RebootBtn;
+            next_hover = Some(CornerHover::RebootBtn);
         } else if Self::power_shutdown_rect(pod_p).contains(mx, my) {
-            next_hover = CornerHover::PowerBtn;
+            next_hover = Some(CornerHover::PowerBtn);
         } else if upod.contains(mx, my) {
             let count = self.users.len().min(MAX_VISIBLE_USERS);
             for i in 0..count {
                 if Self::user_row_rect(upod, i).contains(mx, my) {
-                    next_hover = CornerHover::UserItem(i);
+                    next_hover = Some(CornerHover::UserItem(i));
                     break;
                 }
             }
         }
-        let mut dirty = false;
-        if next_hover != self.corner_hover {
-            self.corner_hover = next_hover;
-            dirty = true;
-        }
+        let mut dirty = self.corner_hover.set(next_hover, timer::ticks());
 
         // 2. Corner widget click dispatch
         if left_pressed {
             match next_hover {
-                CornerHover::LangBtn => {
+                Some(CornerHover::LangBtn) => {
                     return (true, LockScreenEvent::CycleLanguage);
                 }
-                CornerHover::KbdBtn => {
+                Some(CornerHover::KbdBtn) => {
                     return (true, LockScreenEvent::CycleKeyboard);
                 }
-                CornerHover::ThemeBtn => {
+                Some(CornerHover::ThemeBtn) => {
                     return (true, LockScreenEvent::ToggleTheme);
                 }
-                CornerHover::UserItem(idx) => {
+                Some(CornerHover::UserItem(idx)) => {
                     self.select_user_index(idx);
                     return (true, LockScreenEvent::None);
                 }
-                CornerHover::RebootBtn => {
+                Some(CornerHover::RebootBtn) => {
                     return (true, LockScreenEvent::PowerReboot);
                 }
-                CornerHover::PowerBtn => {
+                Some(CornerHover::PowerBtn) => {
                     return (true, LockScreenEvent::PowerShutdown);
                 }
-                CornerHover::None => {}
+                None => {}
             }
         }
 
@@ -526,12 +535,22 @@ impl LockScreen {
         }
     }
 
-    fn draw_corner_glass(comp: &mut Compositor, theme: &ArtanTheme, r: Rect, radius: i32) {
+    fn draw_corner_glass(comp: &mut Compositor, theme: &ArtanTheme, r: Rect, radius: i32, op: u8) {
         let mut glass =
             GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
         glass.corner_radius = radius;
-        glass.tint_alpha = if theme.is_light() { 205 } else { 196 };
-        comp.draw_soft_shadow(r.x, r.y, r.w, r.h, radius, 10, theme.shadow_focused);
+        glass.tint_alpha = modulate_alpha(if theme.is_light() { 205 } else { 196 }, op);
+        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
+        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
+        comp.draw_soft_shadow(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            radius,
+            10,
+            modulate_alpha(theme.shadow_focused, op),
+        );
         comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
     }
 
@@ -546,6 +565,11 @@ impl LockScreen {
         if !self.active {
             return;
         }
+        let op_i32 = self.reveal.value(tick).clamp(0, 255);
+        if op_i32 <= 4 {
+            return;
+        }
+        let op = op_i32 as u8;
         let sw = comp.width();
         let sh = comp.height();
         let m = Self::margin(sw);
@@ -556,8 +580,16 @@ impl LockScreen {
         } else {
             RgbColor::new(4, 8, 16)
         };
-        comp.fill_vertical_gradient_alpha(0, 0, sw, 104, scrim, 92, 0);
-        comp.fill_vertical_gradient_alpha(0, (sh - 168).max(0), sw, 168, scrim, 0, 128);
+        comp.fill_vertical_gradient_alpha(0, 0, sw, 104, scrim, modulate_alpha(92, op), 0);
+        comp.fill_vertical_gradient_alpha(
+            0,
+            (sh - 168).max(0),
+            sw,
+            168,
+            scrim,
+            0,
+            modulate_alpha(128, op),
+        );
 
         // ===================================================================
         // 1. TOP-LEFT CORNER WIDGET — Artan OS Brand & Session Status Pill
@@ -575,14 +607,16 @@ impl LockScreen {
         let sw_badge = Compositor::measure_text_px(&status_badge) + 18;
         let tl_w = (44 + bw_text + 14 + sw_badge + 12).min((sw / 2) - m);
         let tl = Rect::new(m, 20, tl_w, 40);
-        Self::draw_corner_glass(comp, theme, tl, 12);
+        Self::draw_corner_glass(comp, theme, tl, 12, op);
 
         if let Some(img) = brand_icon {
-            comp.blit_image(img, tl.x + 12, tl.y + 10, 255);
+            comp.blit_image(img, tl.x + 12, tl.y + 10, op);
         } else {
-            icons::draw_icon(comp, theme, IconId::ArtanLogo, tl.x + 12, tl.y + 10, 20, 255);
+            icons::draw_icon(comp, theme, IconId::ArtanLogo, tl.x + 12, tl.y + 10, 20, op);
         }
-        comp.draw_text_clipped(tl.x + 38, tl.y + 12, brand_txt, theme.text_primary, bw_text + 4);
+        if op >= 72 {
+            comp.draw_text_clipped(tl.x + 38, tl.y + 12, brand_txt, theme.text_primary, bw_text + 4);
+        }
 
         let badge_x = tl.x + 44 + bw_text + 6;
         let badge_y = tl.y + 8;
@@ -591,70 +625,100 @@ impl LockScreen {
         } else {
             (theme.surface_alt, theme.accent)
         };
-        comp.fill_rounded_rect_alpha(badge_x, badge_y, sw_badge, 24, 12, b_bg, 210);
-        let b_tw = Compositor::measure_text_px(&status_badge);
-        comp.draw_text_clipped(
-            badge_x + (sw_badge - b_tw) / 2,
-            badge_y + 4,
-            &status_badge,
-            b_fg,
-            sw_badge - 8,
+        comp.fill_rounded_rect_alpha(
+            badge_x,
+            badge_y,
+            sw_badge,
+            24,
+            12,
+            b_bg,
+            modulate_alpha(210, op),
         );
+        if op >= 72 {
+            let b_tw = Compositor::measure_text_px(&status_badge);
+            comp.draw_text_clipped(
+                badge_x + (sw_badge - b_tw) / 2,
+                badge_y + 4,
+                &status_badge,
+                b_fg,
+                sw_badge - 8,
+            );
+        }
 
         // ===================================================================
         // 2. TOP-RIGHT CORNER WIDGET — Interactive Language, Keyboard, Theme & Hardware Status
         // ===================================================================
         let tr = Self::top_right_pill_rect(sw);
-        Self::draw_corner_glass(comp, theme, tr, 12);
+        Self::draw_corner_glass(comp, theme, tr, 12, op);
 
         // 2a. Language switcher button
         let r_lang = Self::tr_lang_rect(tr);
-        let hov_lang = self.corner_hover == CornerHover::LangBtn;
+        let lang_t = self.corner_hover.strength(CornerHover::LangBtn, tick);
         comp.fill_rounded_rect_alpha(
             r_lang.x,
             r_lang.y,
             r_lang.w,
             r_lang.h,
             9,
-            if hov_lang { theme.accent } else { theme.surface_alt },
-            if hov_lang { 70 } else { 175 },
+            blend_rgb_u8(theme.surface_alt, theme.accent, (lang_t as u16 * 135 / 255) as u8),
+            modulate_alpha(lerp_u8(175, 222, lang_t), op),
         );
-        icons::draw_icon(comp, theme, IconId::Globe, r_lang.x + 6, r_lang.y + 6, 16, 245);
-        let lang_code = Self::short_lang_badge();
-        comp.draw_text_clipped(r_lang.x + 26, r_lang.y + 6, &lang_code, theme.text_primary, 24);
+        icons::draw_icon(
+            comp,
+            theme,
+            IconId::Globe,
+            r_lang.x + 6,
+            r_lang.y + 6,
+            16,
+            modulate_alpha(245, op),
+        );
+        if op >= 72 {
+            let lang_code = Self::short_lang_badge();
+            comp.draw_text_clipped(r_lang.x + 26, r_lang.y + 6, &lang_code, theme.text_primary, 24);
+        }
 
         // 2b. Keyboard layout switcher button
         let r_kbd = Self::tr_kbd_rect(tr);
-        let hov_kbd = self.corner_hover == CornerHover::KbdBtn;
+        let kbd_t = self.corner_hover.strength(CornerHover::KbdBtn, tick);
         comp.fill_rounded_rect_alpha(
             r_kbd.x,
             r_kbd.y,
             r_kbd.w,
             r_kbd.h,
             9,
-            if hov_kbd { theme.accent } else { theme.surface_alt },
-            if hov_kbd { 70 } else { 175 },
+            blend_rgb_u8(theme.surface_alt, theme.accent, (kbd_t as u16 * 135 / 255) as u8),
+            modulate_alpha(lerp_u8(175, 222, kbd_t), op),
         );
-        icons::draw_icon(comp, theme, IconId::Keyboard, r_kbd.x + 5, r_kbd.y + 6, 16, 245);
-        comp.draw_text_clipped(
-            r_kbd.x + 24,
+        icons::draw_icon(
+            comp,
+            theme,
+            IconId::Keyboard,
+            r_kbd.x + 5,
             r_kbd.y + 6,
-            keyboard::layout().short_badge(),
-            theme.text_primary,
-            34,
+            16,
+            modulate_alpha(245, op),
         );
+        if op >= 72 {
+            comp.draw_text_clipped(
+                r_kbd.x + 24,
+                r_kbd.y + 6,
+                keyboard::layout().short_badge(),
+                theme.text_primary,
+                34,
+            );
+        }
 
         // 2c. Theme Light/Dark toggle button
         let r_thm = Self::tr_theme_rect(tr);
-        let hov_thm = self.corner_hover == CornerHover::ThemeBtn;
+        let thm_t = self.corner_hover.strength(CornerHover::ThemeBtn, tick);
         comp.fill_rounded_rect_alpha(
             r_thm.x,
             r_thm.y,
             r_thm.w,
             r_thm.h,
             9,
-            if hov_thm { theme.accent } else { theme.surface_alt },
-            if hov_thm { 70 } else { 175 },
+            blend_rgb_u8(theme.surface_alt, theme.accent, (thm_t as u16 * 135 / 255) as u8),
+            modulate_alpha(lerp_u8(175, 222, thm_t), op),
         );
         icons::draw_icon(
             comp,
@@ -663,11 +727,18 @@ impl LockScreen {
             r_thm.x + 7,
             r_thm.y + 6,
             16,
-            245,
+            modulate_alpha(245, op),
         );
 
         // Vertical divider before hardware status icons
-        comp.fill_rect_alpha(tr.x + 171, tr.y + 9, 1, 22, theme.border_inactive, 140);
+        comp.fill_rect_alpha(
+            tr.x + 171,
+            tr.y + 9,
+            1,
+            22,
+            theme.border_inactive,
+            modulate_alpha(140, op),
+        );
 
         // 2d. Compact Wi-Fi, Audio & Battery telemetry
         let ns = net::snapshot();
@@ -679,7 +750,7 @@ impl LockScreen {
             tr.x + 180,
             tr.y + 12,
             16,
-            235,
+            modulate_alpha(235, op),
         );
         icons::draw_icon(
             comp,
@@ -688,7 +759,7 @@ impl LockScreen {
             tr.x + 202,
             tr.y + 12,
             16,
-            235,
+            modulate_alpha(235, op),
         );
         icons::draw_icon(
             comp,
@@ -697,84 +768,90 @@ impl LockScreen {
             tr.x + 224,
             tr.y + 12,
             16,
-            235,
+            modulate_alpha(235, op),
         );
-        let bat_txt = format!("{}%", bat.percent);
-        comp.draw_text_clipped(tr.x + 244, tr.y + 12, &bat_txt, theme.text_muted, 38);
+        if op >= 72 {
+            let bat_txt = format!("{}%", bat.percent);
+            comp.draw_text_clipped(tr.x + 244, tr.y + 12, &bat_txt, theme.text_muted, 38);
+        }
 
         // ===================================================================
         // 3. BOTTOM-LEFT CORNER WIDGET — Large Clock, Localized Date & Privacy Hint
         // ===================================================================
         let bl = Self::bottom_left_clock_rect(sw, sh);
-        Self::draw_corner_glass(comp, theme, bl, 16);
+        Self::draw_corner_glass(comp, theme, bl, 16, op);
 
         let dt = rtc::now_local();
-        let (hhmm, ampm) = match rtc::time_format() {
-            TimeFormat::Hour24 => (format!("{:02}:{:02}", dt.hour, dt.minute), ""),
-            TimeFormat::Hour12 => {
-                let pm = dt.hour >= 12;
-                let h12 = match dt.hour % 12 {
-                    0 => 12,
-                    h => h,
-                };
-                (
-                    format!("{:02}:{:02}", h12, dt.minute),
-                    if pm { "PM" } else { "AM" },
-                )
-            }
-        };
-        let sec_str = format!(":{:02}", dt.second);
-        let hhmm_w = Compositor::measure_text_at_px(&hhmm, 44);
-        comp.draw_text_at_px(bl.x + 18, bl.y + 10, &hhmm, theme.text_primary, 44, bl.w - 84);
-        comp.draw_text_at_px(
-            bl.x + 18 + hhmm_w + 4,
-            bl.y + 28,
-            &sec_str,
-            theme.accent,
-            20,
-            48,
-        );
-        if !ampm.is_empty() {
-            comp.draw_text_clipped(
-                bl.x + 18 + hhmm_w + 6,
-                bl.y + 14,
-                ampm,
-                theme.text_muted,
-                32,
+        if op >= 72 {
+            let (hhmm, ampm) = match rtc::time_format() {
+                TimeFormat::Hour24 => (format!("{:02}:{:02}", dt.hour, dt.minute), ""),
+                TimeFormat::Hour12 => {
+                    let pm = dt.hour >= 12;
+                    let h12 = match dt.hour % 12 {
+                        0 => 12,
+                        h => h,
+                    };
+                    (
+                        format!("{:02}:{:02}", h12, dt.minute),
+                        if pm { "PM" } else { "AM" },
+                    )
+                }
+            };
+            let sec_str = format!(":{:02}", dt.second);
+            let hhmm_w = Compositor::measure_text_at_px(&hhmm, 44);
+            comp.draw_text_at_px(bl.x + 18, bl.y + 10, &hhmm, theme.text_primary, 44, bl.w - 84);
+            comp.draw_text_at_px(
+                bl.x + 18 + hhmm_w + 4,
+                bl.y + 28,
+                &sec_str,
+                theme.accent,
+                20,
+                48,
             );
+            if !ampm.is_empty() {
+                comp.draw_text_clipped(
+                    bl.x + 18 + hhmm_w + 6,
+                    bl.y + 14,
+                    ampm,
+                    theme.text_muted,
+                    32,
+                );
+            }
+
+            let date_full = format!(
+                "{}, {} {} {}",
+                Self::localized_weekday(dt.weekday),
+                dt.day,
+                Self::localized_month(dt.month),
+                dt.year
+            );
+            comp.draw_text_clipped(bl.x + 18, bl.y + 64, &date_full, theme.text_primary, bl.w - 32);
+
+            let privacy_note = if self.mode == LockScreenMode::Locked {
+                crate::i18n::tr("lock.privacy_note", "Session locked — open apps hidden")
+            } else {
+                crate::i18n::tr("lock.signin_note", "Select an account to start a session")
+            };
+            comp.draw_text_clipped(bl.x + 18, bl.y + 86, &privacy_note, theme.text_muted, bl.w - 32);
         }
-
-        let date_full = format!(
-            "{}, {} {} {}",
-            Self::localized_weekday(dt.weekday),
-            dt.day,
-            Self::localized_month(dt.month),
-            dt.year
-        );
-        comp.draw_text_clipped(bl.x + 18, bl.y + 64, &date_full, theme.text_primary, bl.w - 32);
-
-        let privacy_note = if self.mode == LockScreenMode::Locked {
-            crate::i18n::tr("lock.privacy_note", "Session locked — open apps hidden")
-        } else {
-            crate::i18n::tr("lock.signin_note", "Select an account to start a session")
-        };
-        comp.draw_text_clipped(bl.x + 18, bl.y + 86, &privacy_note, theme.text_muted, bl.w - 32);
 
         // ===================================================================
         // 4. BOTTOM-RIGHT CORNER WIDGETS — User Account Switcher + Power Controls
         // ===================================================================
         let upod = self.user_pod_rect(sw, sh);
-        Self::draw_corner_glass(comp, theme, upod, 16);
+        Self::draw_corner_glass(comp, theme, upod, 16, op);
 
-        let hdr_users = crate::i18n::tr("lock.accounts_header", "Accounts");
-        comp.draw_text_clipped(upod.x + 12, upod.y + 7, &hdr_users, theme.text_muted, upod.w - 24);
+        if op >= 72 {
+            let hdr_users = crate::i18n::tr("lock.accounts_header", "Accounts");
+            comp.draw_text_clipped(upod.x + 12, upod.y + 7, &hdr_users, theme.text_muted, upod.w - 24);
+        }
 
         let visible_users = self.users.len().min(MAX_VISIBLE_USERS);
         for i in 0..visible_users {
             let u = &self.users[i];
             let ur = Self::user_row_rect(upod, i);
             let is_sel = i == self.selected_idx;
-            let is_hov = self.corner_hover == CornerHover::UserItem(i);
+            let u_t = self.corner_hover.strength(CornerHover::UserItem(i), tick);
             let is_owner = self
                 .locked_owner
                 .as_deref()
@@ -782,13 +859,23 @@ impl LockScreen {
                 .unwrap_or(false);
 
             let (bg, alpha) = if is_sel {
-                (theme.accent, if theme.is_light() { 58 } else { 68 })
-            } else if is_hov {
-                (blend_rgb(theme.surface_alt, theme.accent, 36), 195)
+                (theme.accent, if theme.is_light() { 58u8 } else { 68u8 })
             } else {
-                (theme.surface_alt, 115)
+                let hov_bg = blend_rgb(theme.surface_alt, theme.accent, 36);
+                (
+                    blend_rgb_u8(theme.surface_alt, hov_bg, u_t),
+                    lerp_u8(115, 198, u_t),
+                )
             };
-            comp.fill_rounded_rect_alpha(ur.x, ur.y, ur.w, ur.h, 10, bg, alpha);
+            comp.fill_rounded_rect_alpha(
+                ur.x,
+                ur.y,
+                ur.w,
+                ur.h,
+                10,
+                bg,
+                modulate_alpha(alpha, op),
+            );
 
             // Mini circular initial avatar
             comp.fill_rounded_rect_alpha(
@@ -798,26 +885,36 @@ impl LockScreen {
                 24,
                 12,
                 if is_sel { theme.accent } else { theme.surface_recessed },
-                if is_sel { 225 } else { 220 },
+                modulate_alpha(if is_sel { 225 } else { 220 }, op),
             );
-            let ch = u.display_name.chars().next().unwrap_or('A').to_ascii_uppercase();
-            let mut buf = [0u8; 4];
-            let s = ch.encode_utf8(&mut buf);
-            let iw = Compositor::measure_text_px(s);
-            let ifg = if is_sel && !theme.is_light() {
-                RgbColor::new(10, 16, 28)
-            } else if is_sel {
-                RgbColor::new(255, 255, 255)
-            } else {
-                theme.accent
-            };
-            comp.draw_text_clipped(ur.x + 6 + (24 - iw) / 2, ur.y + 9, s, ifg, 18);
+            if op >= 72 {
+                let ch = u.display_name.chars().next().unwrap_or('A').to_ascii_uppercase();
+                let mut buf = [0u8; 4];
+                let s = ch.encode_utf8(&mut buf);
+                let iw = Compositor::measure_text_px(s);
+                let ifg = if is_sel && !theme.is_light() {
+                    RgbColor::new(10, 16, 28)
+                } else if is_sel {
+                    RgbColor::new(255, 255, 255)
+                } else {
+                    theme.accent
+                };
+                comp.draw_text_clipped(ur.x + 6 + (24 - iw) / 2, ur.y + 9, s, ifg, 18);
 
-            // Display name + active-session indicator dot
-            let name_w = ur.w - 64;
-            comp.draw_text_clipped(ur.x + 36, ur.y + 9, &u.display_name, theme.text_primary, name_w);
+                // Display name + active-session indicator dot
+                let name_w = ur.w - 64;
+                comp.draw_text_clipped(ur.x + 36, ur.y + 9, &u.display_name, theme.text_primary, name_w);
+            }
             if is_owner {
-                comp.fill_rounded_rect_alpha(ur.right() - 28, ur.y + 13, 8, 8, 4, theme.ok_green, 250);
+                comp.fill_rounded_rect_alpha(
+                    ur.right() - 28,
+                    ur.y + 13,
+                    8,
+                    8,
+                    4,
+                    theme.ok_green,
+                    modulate_alpha(250, op),
+                );
             }
             icons::draw_icon(
                 comp,
@@ -830,49 +927,51 @@ impl LockScreen {
                 ur.right() - 18,
                 ur.y + 10,
                 14,
-                215,
+                modulate_alpha(215, op),
             );
         }
 
         // Power pod directly beneath Account Switcher
         let pod_p = Self::power_pod_rect(sw, sh);
-        Self::draw_corner_glass(comp, theme, pod_p, 14);
+        Self::draw_corner_glass(comp, theme, pod_p, 14, op);
 
         let r_reb = Self::power_reboot_rect(pod_p);
-        let hov_reb = self.corner_hover == CornerHover::RebootBtn;
+        let reb_t = self.corner_hover.strength(CornerHover::RebootBtn, tick);
         comp.fill_rounded_rect_alpha(
             r_reb.x,
             r_reb.y,
             r_reb.w,
             r_reb.h,
             10,
-            if hov_reb { theme.accent } else { theme.surface_alt },
-            if hov_reb { 70 } else { 175 },
+            blend_rgb_u8(theme.surface_alt, theme.accent, (reb_t as u16 * 135 / 255) as u8),
+            modulate_alpha(lerp_u8(175, 222, reb_t), op),
         );
-        icons::draw_icon(comp, theme, IconId::Reboot, r_reb.x + 10, r_reb.y + 8, 16, 245);
-        let lbl_reb = crate::i18n::tr("lock.power.reboot", "Restart");
-        comp.draw_text_clipped(r_reb.x + 30, r_reb.y + 8, &lbl_reb, theme.text_primary, r_reb.w - 34);
+        icons::draw_icon(
+            comp,
+            theme,
+            IconId::Reboot,
+            r_reb.x + 10,
+            r_reb.y + 8,
+            16,
+            modulate_alpha(245, op),
+        );
+        if op >= 72 {
+            let lbl_reb = crate::i18n::tr("lock.power.reboot", "Restart");
+            comp.draw_text_clipped(r_reb.x + 30, r_reb.y + 8, &lbl_reb, theme.text_primary, r_reb.w - 34);
+        }
 
         let r_pwr = Self::power_shutdown_rect(pod_p);
-        let hov_pwr = self.corner_hover == CornerHover::PowerBtn;
+        let pwr_t = self.corner_hover.strength(CornerHover::PowerBtn, tick);
         comp.fill_rounded_rect_alpha(
             r_pwr.x,
             r_pwr.y,
             r_pwr.w,
             r_pwr.h,
             10,
-            if hov_pwr {
-                theme.danger_red
-            } else {
-                theme.surface_alt
-            },
-            if hov_pwr { 225 } else { 175 },
+            blend_rgb_u8(theme.surface_alt, theme.danger_red, pwr_t),
+            modulate_alpha(lerp_u8(175, 228, pwr_t), op),
         );
-        let pwr_icon_tint = if hov_pwr {
-            RgbColor::new(255, 255, 255)
-        } else {
-            theme.danger_red
-        };
+        let pwr_icon_tint = blend_rgb_u8(theme.danger_red, RgbColor::new(255, 255, 255), pwr_t);
         if !icons::draw_named_icon(
             comp,
             "power",
@@ -880,27 +979,45 @@ impl LockScreen {
             r_pwr.y + 8,
             16,
             Some(pwr_icon_tint),
-            245,
+            modulate_alpha(245, op),
         ) {
-            icons::draw_icon(comp, theme, IconId::PowerOff, r_pwr.x + 10, r_pwr.y + 8, 16, 245);
+            icons::draw_icon(
+                comp,
+                theme,
+                IconId::PowerOff,
+                r_pwr.x + 10,
+                r_pwr.y + 8,
+                16,
+                modulate_alpha(245, op),
+            );
         }
-        let lbl_pwr = crate::i18n::tr("lock.power.shutdown", "Shut Down");
-        let pwr_fg = if hov_pwr {
-            RgbColor::new(255, 255, 255)
-        } else {
-            theme.text_primary
-        };
-        comp.draw_text_clipped(r_pwr.x + 30, r_pwr.y + 8, &lbl_pwr, pwr_fg, r_pwr.w - 34);
+        if op >= 72 {
+            let lbl_pwr = crate::i18n::tr("lock.power.shutdown", "Shut Down");
+            let pwr_fg = blend_rgb_u8(theme.text_primary, RgbColor::new(255, 255, 255), pwr_t);
+            comp.draw_text_clipped(r_pwr.x + 30, r_pwr.y + 8, &lbl_pwr, pwr_fg, r_pwr.w - 34);
+        }
 
         // ===================================================================
         // 5. CENTER FLOATING AUTHENTICATION CARD
         // ===================================================================
-        let c = Self::card_rect(sw, sh);
+        let base_c = Self::card_rect(sw, sh);
+        let card_slide = ((255 - op_i32) * 14) / 255;
+        let c = Rect::new(base_c.x, base_c.y + card_slide, base_c.w, base_c.h);
         let mut glass =
             GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
         glass.corner_radius = 18;
-        glass.tint_alpha = if theme.is_light() { 214 } else { 202 };
-        comp.draw_soft_shadow(c.x, c.y, c.w, c.h, 18, 16, theme.shadow_focused);
+        glass.tint_alpha = modulate_alpha(if theme.is_light() { 214 } else { 202 }, op);
+        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
+        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
+        comp.draw_soft_shadow(
+            c.x,
+            c.y,
+            c.w,
+            c.h,
+            18,
+            16,
+            modulate_alpha(theme.shadow_focused, op),
+        );
         comp.draw_glass_surface(c.x, c.y, c.w, c.h, glass);
 
         let cur = self.selected_user();
@@ -919,89 +1036,141 @@ impl LockScreen {
         } else {
             theme.accent
         };
-        comp.fill_rounded_rect_alpha(av_x - 3, av_y - 3, av_sz + 6, av_sz + 6, 36, ring_col, 68);
-        comp.fill_rounded_rect_alpha(av_x, av_y, av_sz, av_sz, 33, theme.surface_recessed, 240);
-        comp.stroke_rounded_rect_alpha(av_x, av_y, av_sz, av_sz, 33, ring_col, 245);
+        comp.fill_rounded_rect_alpha(
+            av_x - 3,
+            av_y - 3,
+            av_sz + 6,
+            av_sz + 6,
+            36,
+            ring_col,
+            modulate_alpha(68, op),
+        );
+        comp.fill_rounded_rect_alpha(
+            av_x,
+            av_y,
+            av_sz,
+            av_sz,
+            33,
+            theme.surface_recessed,
+            modulate_alpha(240, op),
+        );
+        comp.stroke_rounded_rect_alpha(
+            av_x,
+            av_y,
+            av_sz,
+            av_sz,
+            33,
+            ring_col,
+            modulate_alpha(245, op),
+        );
 
-        let init = disp_name.chars().next().unwrap_or('A').to_ascii_uppercase();
-        let mut ibuf = [0u8; 4];
-        let istr = init.encode_utf8(&mut ibuf);
-        let iw = Compositor::measure_text_at_px(istr, 28);
-        comp.draw_text_at_px(av_x + (av_sz - iw) / 2, av_y + 18, istr, ring_col, 28, av_sz);
+        if op >= 72 {
+            let init = disp_name.chars().next().unwrap_or('A').to_ascii_uppercase();
+            let mut ibuf = [0u8; 4];
+            let istr = init.encode_utf8(&mut ibuf);
+            let iw = Compositor::measure_text_at_px(istr, 28);
+            comp.draw_text_at_px(av_x + (av_sz - iw) / 2, av_y + 18, istr, ring_col, 28, av_sz);
+        }
 
         // Mini Admin shield badge on avatar bottom-right
         if is_admin {
-            comp.fill_rounded_rect_alpha(av_x + av_sz - 18, av_y + av_sz - 18, 20, 20, 10, theme.surface, 245);
-            comp.stroke_rounded_rect_alpha(av_x + av_sz - 18, av_y + av_sz - 18, 20, 20, 10, ring_col, 220);
-            icons::draw_icon(comp, theme, IconId::ShieldAdmin, av_x + av_sz - 15, av_y + av_sz - 15, 14, 255);
+            comp.fill_rounded_rect_alpha(
+                av_x + av_sz - 18,
+                av_y + av_sz - 18,
+                20,
+                20,
+                10,
+                theme.surface,
+                modulate_alpha(245, op),
+            );
+            comp.stroke_rounded_rect_alpha(
+                av_x + av_sz - 18,
+                av_y + av_sz - 18,
+                20,
+                20,
+                10,
+                ring_col,
+                modulate_alpha(220, op),
+            );
+            icons::draw_icon(
+                comp,
+                theme,
+                IconId::ShieldAdmin,
+                av_x + av_sz - 15,
+                av_y + av_sz - 15,
+                14,
+                op,
+            );
         }
 
-        // Large centered display name
-        let dw = Compositor::measure_text_at_px(disp_name, 22);
-        comp.draw_text_at_px(
-            c.x + ((c.w - dw) / 2).max(16),
-            c.y + 96,
-            disp_name,
-            theme.text_primary,
-            22,
-            c.w - 32,
-        );
+        if op >= 72 {
+            // Large centered display name
+            let dw = Compositor::measure_text_at_px(disp_name, 22);
+            comp.draw_text_at_px(
+                c.x + ((c.w - dw) / 2).max(16),
+                c.y + 96,
+                disp_name,
+                theme.text_primary,
+                22,
+                c.w - 32,
+            );
 
-        // Subtitle: `@username • Role`
-        let role_lbl = if is_admin {
-            crate::i18n::tr("user.role.admin", "Administrator")
-        } else {
-            crate::i18n::tr("user.role.standard", "Standard User")
-        };
-        let sub_line = format!("@{}  •  {}", uname, role_lbl);
-        let sw_sub = Compositor::measure_text_px(&sub_line);
-        comp.draw_text_clipped(
-            c.x + ((c.w - sw_sub) / 2).max(16),
-            c.y + 123,
-            &sub_line,
-            theme.text_muted,
-            c.w - 32,
-        );
-
-        // Contextual status badge (Unlock vs Switch User vs Signed Out)
-        let (ctx_txt, ctx_col) = if self.mode == LockScreenMode::Locked && !self.is_unlocking_same_owner() {
-            (
-                crate::i18n::tr("lock.switch_warning", "Switch user (ends active session)"),
-                theme.warn_amber,
-            )
-        } else if let Some(nk) = self.notice_key {
-            let def = if nk == "lock.notice.signed_out" {
-                "Session signed out cleanly"
+            // Subtitle: `@username • Role`
+            let role_lbl = if is_admin {
+                crate::i18n::tr("user.role.admin", "Administrator")
             } else {
-                "Select an account to switch"
+                crate::i18n::tr("user.role.standard", "Standard User")
             };
-            (crate::i18n::tr(nk, def), theme.accent)
-        } else if self.is_unlocking_same_owner() {
-            (
-                crate::i18n::tr("lock.unlock_resume", "Unlock to resume your session"),
-                theme.accent,
-            )
-        } else {
-            (
-                crate::i18n::tr("lock.session_title", "Artan OS Session"),
+            let sub_line = format!("@{}  •  {}", uname, role_lbl);
+            let sw_sub = Compositor::measure_text_px(&sub_line);
+            comp.draw_text_clipped(
+                c.x + ((c.w - sw_sub) / 2).max(16),
+                c.y + 123,
+                &sub_line,
                 theme.text_muted,
-            )
-        };
-        let cw_txt = Compositor::measure_text_px(&ctx_txt);
-        comp.draw_text_clipped(
-            c.x + ((c.w - cw_txt) / 2).max(16),
-            c.y + 148,
-            &ctx_txt,
-            ctx_col,
-            c.w - 32,
-        );
+                c.w - 32,
+            );
 
-        // Password input box
-        let in_r = Self::pass_local_rect(c);
-        self.pass_input
-            .render(comp, theme, &self.ui, in_r, c.x, c.y, true, tick);
+            // Contextual status badge (Unlock vs Switch User vs Signed Out)
+            let (ctx_txt, ctx_col) = if self.mode == LockScreenMode::Locked && !self.is_unlocking_same_owner() {
+                (
+                    crate::i18n::tr("lock.switch_warning", "Switch user (ends active session)"),
+                    theme.warn_amber,
+                )
+            } else if let Some(nk) = self.notice_key {
+                let def = if nk == "lock.notice.signed_out" {
+                    "Session signed out cleanly"
+                } else {
+                    "Select an account to switch"
+                };
+                (crate::i18n::tr(nk, def), theme.accent)
+            } else if self.is_unlocking_same_owner() {
+                (
+                    crate::i18n::tr("lock.unlock_resume", "Unlock to resume your session"),
+                    theme.accent,
+                )
+            } else {
+                (
+                    crate::i18n::tr("lock.session_title", "Artan OS Session"),
+                    theme.text_muted,
+                )
+            };
+            let cw_txt = Compositor::measure_text_px(&ctx_txt);
+            comp.draw_text_clipped(
+                c.x + ((c.w - cw_txt) / 2).max(16),
+                c.y + 148,
+                &ctx_txt,
+                ctx_col,
+                c.w - 32,
+            );
 
-        // Primary Unlock / Sign In button
+            // Password input box
+            let in_r = Self::pass_local_rect(c);
+            self.pass_input
+                .render(comp, theme, &self.ui, in_r, c.x, c.y, true, tick);
+        }
+
+        // Primary Unlock / Sign In button (with smooth hover & reveal opacity!)
         let btn_r = Self::unlock_local_rect(c);
         let lbl_btn = if self.is_unlocking_same_owner() {
             crate::i18n::tr("lock.unlock_btn", "Unlock")
@@ -1009,31 +1178,33 @@ impl LockScreen {
             crate::i18n::tr("lock.sign_in", "Sign In")
         };
         Button::new(ID_BTN_UNLOCK, btn_r, &lbl_btn, ButtonVariant::Primary)
-            .render(comp, theme, &self.ui, c.x, c.y);
+            .render_animated(comp, theme, &self.ui, c.x, c.y, op, tick);
 
-        // Error message or subtle hint at bottom of card
-        if !self.error_msg.is_empty() {
-            let ew = Compositor::measure_text_px(&self.error_msg);
-            comp.draw_text_clipped(
-                c.x + ((c.w - ew) / 2).max(16),
-                c.y + 260,
-                &self.error_msg,
-                theme.danger_red,
-                c.w - 32,
-            );
-        } else {
-            let hint = crate::i18n::tr(
-                "lock.default_hint",
-                "Default: artan / artan  |  guest / (empty)",
-            );
-            let hw = Compositor::measure_text_px(&hint);
-            comp.draw_text_clipped(
-                c.x + ((c.w - hw) / 2).max(16),
-                c.y + 260,
-                &hint,
-                theme.text_muted,
-                c.w - 32,
-            );
+        if op >= 72 {
+            // Error message or subtle hint at bottom of card
+            if !self.error_msg.is_empty() {
+                let ew = Compositor::measure_text_px(&self.error_msg);
+                comp.draw_text_clipped(
+                    c.x + ((c.w - ew) / 2).max(16),
+                    c.y + 260,
+                    &self.error_msg,
+                    theme.danger_red,
+                    c.w - 32,
+                );
+            } else {
+                let hint = crate::i18n::tr(
+                    "lock.default_hint",
+                    "Default: artan / artan  |  guest / (empty)",
+                );
+                let hw = Compositor::measure_text_px(&hint);
+                comp.draw_text_clipped(
+                    c.x + ((c.w - hw) / 2).max(16),
+                    c.y + 260,
+                    &hint,
+                    theme.text_muted,
+                    c.w - 32,
+                );
+            }
         }
     }
 }

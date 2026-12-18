@@ -198,6 +198,13 @@ align.left=Left
 align.center=Center
 align.right=Right
 fx.section=Artan UI Frosted Glass Engine:
+fx.power_saver=Power Saver (Disable Blur, Transparency & Shadows)
+fx.power_saver_active=Power Saver active — blur, transparency & shadows paused
+fx.panels=Panels
+fx.windows=Application Windows
+fx.launcher=Launcher & Start Menu
+fx.blur_row=Blur Radius : {val} px
+fx.alpha_row=Opacity : {pct}% ({val})
 fx.blur=Backdrop Blur Radius : {val} px
 fx.alpha=Window Glass Alpha   : {val} / 255
 fx.reset=Reset Defaults
@@ -308,7 +315,7 @@ menu.4.desc=CRC32-validate every installed .artapp package and .artloc catalog.
 menu.5.title=[5] Reset UI Configs & Disable Autostart
 menu.5.desc=Restore factory desktop/theme/font settings; keeps /Artan/Users safe.
 menu.6.title=[6] Inspect Saved Crash Logs
-menu.6.desc=Display Ring 3 crash dumps recorded in /Data/Logs/crashes.
+menu.6.desc=Display system and app crash dumps recorded in /Data/Logs/System.
 menu.7.title=[7] Restore Default Admin Account
 menu.7.desc=Reset 'artan' (Admin / password: artan) and 'guest' user accounts.
 menu.8.title=[8] Open Kernel Recovery Shell (CLI)
@@ -334,7 +341,13 @@ update.stage.finish=Finalizing system configuration...
 update.warning=Please keep your computer powered on during the update.
 
 [welcome]
+simple=Welcome
+safe_mode=Safe Mode
 greeting=Welcome, {user}
 subtitle.normal=Preparing your Artan OS workspace...
 subtitle.safe=Safe Mode active — Autostart & heavy effects disabled
 hint=Press Space or Enter to continue immediately
+
+[power]
+shutting_down=Shutting down...
+restarting=Restarting...

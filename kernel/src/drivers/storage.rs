@@ -35,37 +35,51 @@ pub fn init() {
     let mut out = Vec::new();
 
     // 1. Primary AHCI SATA drive + live GPT/MBR partition header inspection
+    let st_const = &crate::constants::DRIVER.STORAGE;
     if let Some(disk) = ahci::disk_info() {
-        let mut scheme = String::from("RAW/Superfloppy (FAT)");
+        let mut scheme = String::from(st_const.SCHEME.RAW_FAT);
         let mut s0 = [0u8; 512];
         let mut s1 = [0u8; 512];
         if ahci::read_sectors(0, 1, &mut s0).is_ok() {
             if ahci::read_sectors(1, 1, &mut s1).is_ok() && &s1[0..8] == b"EFI PART" {
                 let parts = u32::from_le_bytes([s1[80], s1[81], s1[82], s1[83]]);
-                scheme = format!("GPT ({} bolum slotu)", parts);
+                scheme = format!("GPT ({} partition entries)", parts);
             } else if s0[510] == 0x55 && s0[511] == 0xAA {
                 if &s0[82..87] == b"FAT32" || &s0[54..59] == b"FAT16" {
-                    scheme = String::from("FAT (Artan Kalici Disk)");
+                    scheme = String::from(st_const.SCHEME.FAT_PERSISTENT);
                 } else {
-                    scheme = String::from("MBR Bolum Tablosu");
+                    scheme = String::from(st_const.SCHEME.MBR);
                 }
             }
         }
 
         let cap_mib = (disk.total_sectors * 512) / (1024 * 1024);
+        let is_live = ahci::is_live_ram_disk();
         let rec = StorageDeviceInfo {
-            kind: "AHCI SATA",
+            kind: if is_live {
+                "Live RAM Disk"
+            } else {
+                st_const.KIND.AHCI_SATA
+            },
             name: disk.model.clone(),
-            pci_addr: format!(
-                "{:02x}:{:02x}.{}",
-                disk.pci.bus, disk.pci.device, disk.pci.function
-            ),
+            pci_addr: if is_live {
+                String::from("UEFI-ISO")
+            } else {
+                format!(
+                    "{:02x}:{:02x}.{}",
+                    disk.pci.bus, disk.pci.device, disk.pci.function
+                )
+            },
             capacity_mib: cap_mib,
             partition_scheme: scheme.clone(),
-            detail: format!(
-                "Port {} | {} sektor | LBA48={}",
-                disk.port_index, disk.total_sectors, disk.lba48
-            ),
+            detail: if is_live {
+                format!("Live ISO Image | {} sectors | In-Memory R/W", disk.total_sectors)
+            } else {
+                format!(
+                    "Port {} | {} sectors | LBA48={}",
+                    disk.port_index, disk.total_sectors, disk.lba48
+                )
+            },
         };
         serial_println!(
             "[STORAGE] AHCI '{}' {} MiB scheme='{}'",
@@ -98,11 +112,11 @@ pub fn init() {
                 }
             }
             let rec = StorageDeviceInfo {
-                kind: "NVMe PCIe",
+                kind: st_const.KIND.NVME_PCIE,
                 name: format!("{} NVMe Controller ({:04x}:{:04x})", dev.vendor_name(), dev.vendor_id, dev.device_id),
                 pci_addr: format!("{:02x}:{:02x}.{}", dev.bus, dev.device, dev.function),
                 capacity_mib: 0,
-                partition_scheme: String::from("NVMe Namespace"),
+                partition_scheme: String::from(st_const.SCHEME.NVME_NAMESPACE),
                 detail,
             };
             serial_println!("[STORAGE] NVMe {} -> {}", rec.pci_addr, rec.detail);

@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use artan_shared::HHDM_OFFSET;
 
+use crate::constants::{parse_bool_flag, DRIVER, PATH};
 use crate::drivers::pci::{self, PCI_CLASS_MULTIMEDIA};
 use crate::drivers::timer;
 use crate::io::{inb, outb};
@@ -21,7 +22,7 @@ use crate::memory::vmm;
 use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
-pub const AUDIO_CFG_PATH: &str = "/Data/System/audio.cfg";
+pub const AUDIO_CFG_PATH: &str = PATH.CFG.AUDIO;
 
 #[derive(Debug, Clone)]
 pub struct AudioSnapshot {
@@ -48,7 +49,7 @@ static AUDIO_INFO: IrqSpinLock<AudioSnapshot> = IrqSpinLock::new(AudioSnapshot {
 pub fn init() {
     let devs = pci::enumerate_all();
     let mut info = AUDIO_INFO.lock();
-    info.controller_name = String::from("PC Speaker (8254 PIT Ch2)");
+    info.controller_name = String::from(DRIVER.AUDIO.FALLBACK_DEVICE);
 
     for dev in devs {
         if dev.class_code != PCI_CLASS_MULTIMEDIA {
@@ -116,14 +117,15 @@ pub fn load_config() {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    match k.trim() {
-                        "volume" => {
-                            if let Ok(vol) = v.trim().parse::<u8>() {
-                                MASTER_VOLUME.store(vol.min(100), Ordering::Relaxed);
-                            }
+                    let key = k.trim();
+                    if key == DRIVER.AUDIO.KEY.VOLUME {
+                        if let Ok(vol) = v.trim().parse::<u8>() {
+                            MASTER_VOLUME.store(vol.min(100), Ordering::Relaxed);
                         }
-                        "muted" => MUTED.store(v.trim() == "true", Ordering::Relaxed),
-                        _ => {}
+                    } else if key == DRIVER.AUDIO.KEY.MUTED {
+                        if let Some(m) = parse_bool_flag(v) {
+                            MUTED.store(m, Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -133,8 +135,10 @@ pub fn load_config() {
 
 fn save_config() {
     let body = format!(
-        "# Artan OS Audio Mixer (Phase 13B)\nvolume={}\nmuted={}\n",
+        "# Artan OS Audio Mixer (Phase 13B)\n{}={}\n{}={}\n",
+        DRIVER.AUDIO.KEY.VOLUME,
         volume(),
+        DRIVER.AUDIO.KEY.MUTED,
         is_muted()
     );
     let _ = fs::write_file(AUDIO_CFG_PATH, body.as_bytes());

@@ -7,11 +7,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::constants::{parse_bool_flag, DRIVER, PATH};
 use crate::drivers::pci::{self, PCI_CLASS_WIRELESS};
 use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
-pub const BT_CFG_PATH: &str = "/Data/System/bluetooth.cfg";
+pub const BT_CFG_PATH: &str = PATH.CFG.BLUETOOTH;
 
 #[derive(Debug, Clone)]
 pub struct BluetoothDevice {
@@ -42,7 +43,7 @@ static BT: IrqSpinLock<BluetoothSnapshot> = IrqSpinLock::new(BluetoothSnapshot {
 pub fn init() {
     let devs = pci::enumerate_all();
     let mut bt = BT.lock();
-    bt.controller_name = String::from("Artan Virtual HCI 5.2 (USB/PCI)");
+    bt.controller_name = String::from(DRIVER.BLUETOOTH.VIRTUAL_CONTROLLER);
 
     for dev in devs {
         if dev.class_code == PCI_CLASS_WIRELESS && dev.subclass == 0x11 {
@@ -72,23 +73,27 @@ pub fn load_config() {
             bt.devices.clear();
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    match k.trim() {
-                        "powered" => bt.powered = v.trim() == "true",
-                        "discoverable" => bt.discoverable = v.trim() == "true",
-                        "device" => {
-                            let mut parts = v.split('|');
-                            if let (Some(name), Some(addr), Some(kind), Some(conn)) =
-                                (parts.next(), parts.next(), parts.next(), parts.next())
-                            {
-                                bt.devices.push(BluetoothDevice {
-                                    name: String::from(name.trim()),
-                                    address: String::from(addr.trim()),
-                                    kind: String::from(kind.trim()),
-                                    connected: conn.trim() == "true",
-                                });
-                            }
+                    let key = k.trim();
+                    if key == DRIVER.BLUETOOTH.KEY.POWERED {
+                        if let Some(p) = parse_bool_flag(v) {
+                            bt.powered = p;
                         }
-                        _ => {}
+                    } else if key == DRIVER.BLUETOOTH.KEY.DISCOVERABLE {
+                        if let Some(d) = parse_bool_flag(v) {
+                            bt.discoverable = d;
+                        }
+                    } else if key == DRIVER.BLUETOOTH.KEY.DEVICE {
+                        let mut parts = v.split('|');
+                        if let (Some(name), Some(addr), Some(kind), Some(conn)) =
+                            (parts.next(), parts.next(), parts.next(), parts.next())
+                        {
+                            bt.devices.push(BluetoothDevice {
+                                name: String::from(name.trim()),
+                                address: String::from(addr.trim()),
+                                kind: String::from(kind.trim()),
+                                connected: parse_bool_flag(conn).unwrap_or(false),
+                            });
+                        }
                     }
                 }
             }
@@ -98,13 +103,13 @@ pub fn load_config() {
 
 fn save_locked(bt: &BluetoothSnapshot) {
     let mut out = format!(
-        "# Artan OS Bluetooth HCI (Phase 13C)\npowered={}\ndiscoverable={}\n",
-        bt.powered, bt.discoverable
+        "# Artan OS Bluetooth HCI (Phase 13C)\n{}={}\n{}={}\n",
+        DRIVER.BLUETOOTH.KEY.POWERED, bt.powered, DRIVER.BLUETOOTH.KEY.DISCOVERABLE, bt.discoverable
     );
     for d in &bt.devices {
         out.push_str(&format!(
-            "device={}|{}|{}|{}\n",
-            d.name, d.address, d.kind, d.connected
+            "{}={}|{}|{}|{}\n",
+            DRIVER.BLUETOOTH.KEY.DEVICE, d.name, d.address, d.kind, d.connected
         ));
     }
     let _ = fs::write_file(BT_CFG_PATH, out.as_bytes());

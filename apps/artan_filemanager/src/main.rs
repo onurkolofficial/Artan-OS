@@ -299,6 +299,20 @@ impl AppHandler for FileManagerWindow {
                 ("[SET]", theme.ok_green)
             } else if low.ends_with(".artapp") {
                 ("[APP]", theme.accent)
+            } else if low.ends_with(".png")
+                || low.ends_with(".jpg")
+                || low.ends_with(".jpeg")
+                || low.ends_with(".gif")
+                || low.ends_with(".webp")
+                || low.ends_with(".bmp")
+                || low.ends_with(".ico")
+                || low.ends_with(".tga")
+                || low.ends_with(".ppm")
+                || low.ends_with(".pgm")
+                || low.ends_with(".pbm")
+                || low.ends_with(".pnm")
+            {
+                ("[IMG]", theme.ok_green)
             } else {
                 ("[FIL]", theme.text_primary)
             };

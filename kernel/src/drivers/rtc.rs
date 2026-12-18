@@ -45,44 +45,48 @@ const RTC_REG_CENTURY: u8 = 0x32;
 pub const DEFAULT_TZ_OFFSET_MINS: i16 = 180;
 
 /// Persistent clock / regional formatting config file.
-pub const CLOCK_CFG_PATH: &str = "/Data/System/clock.cfg";
+pub const CLOCK_CFG_PATH: &str = crate::constants::PATH.CFG.CLOCK;
 
 /// Selectable calendar date formatting styles (Phase 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DateFormat {
-    /// `GG.AA.YYYY` (e.g. `13.12.2026`, standard Turkish/European).
+    /// `DD.MM.YYYY` (e.g. `13.12.2026`, standard European/Turkish).
     DdMmYyyyDot = 0,
-    /// `YYYY-AA-GG` (ISO-8601, e.g. `2026-12-13`).
+    /// `YYYY-MM-DD` (ISO-8601, e.g. `2026-12-13`).
     YyyyMmDdDash = 1,
-    /// `AA/GG/YYYY` (US format, e.g. `12/13/2026`).
+    /// `MM/DD/YYYY` (US format, e.g. `12/13/2026`).
     MmDdYyyySlash = 2,
 }
 
 impl DateFormat {
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::DdMmYyyyDot => "dmy",
-            Self::YyyyMmDdDash => "ymd",
-            Self::MmDdYyyySlash => "mdy",
+            Self::DdMmYyyyDot => crate::constants::DRIVER.CLOCK.DATE_FMT.DMY,
+            Self::YyyyMmDdDash => crate::constants::DRIVER.CLOCK.DATE_FMT.YMD,
+            Self::MmDdYyyySlash => crate::constants::DRIVER.CLOCK.DATE_FMT.MDY,
         }
     }
 
     #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::DdMmYyyyDot => "GG.AA.YYYY",
-            Self::YyyyMmDdDash => "YYYY-AA-GG",
-            Self::MmDdYyyySlash => "AA/GG/YYYY",
+            Self::DdMmYyyyDot => crate::constants::DRIVER.CLOCK.DATE_FMT.DMY_LABEL,
+            Self::YyyyMmDdDash => crate::constants::DRIVER.CLOCK.DATE_FMT.YMD_LABEL,
+            Self::MmDdYyyySlash => crate::constants::DRIVER.CLOCK.DATE_FMT.MDY_LABEL,
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim() {
-            "dmy" | "dot" | "0" => Some(Self::DdMmYyyyDot),
-            "ymd" | "iso" | "1" => Some(Self::YyyyMmDdDash),
-            "mdy" | "us" | "2" => Some(Self::MmDdYyyySlash),
-            _ => None,
+        let df = &crate::constants::DRIVER.CLOCK.DATE_FMT;
+        if crate::constants::matches_any(s, df.DMY_ALIASES) {
+            Some(Self::DdMmYyyyDot)
+        } else if crate::constants::matches_any(s, df.YMD_ALIASES) {
+            Some(Self::YyyyMmDdDash)
+        } else if crate::constants::matches_any(s, df.MDY_ALIASES) {
+            Some(Self::MmDdYyyySlash)
+        } else {
+            None
         }
     }
 
@@ -106,16 +110,19 @@ pub enum TimeFormat {
 impl TimeFormat {
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::Hour24 => "24h",
-            Self::Hour12 => "12h",
+            Self::Hour24 => crate::constants::DRIVER.CLOCK.TIME_FMT.H24,
+            Self::Hour12 => crate::constants::DRIVER.CLOCK.TIME_FMT.H12,
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim() {
-            "24h" | "24" | "0" => Some(Self::Hour24),
-            "12h" | "12" | "1" => Some(Self::Hour12),
-            _ => None,
+        let tf = &crate::constants::DRIVER.CLOCK.TIME_FMT;
+        if crate::constants::matches_any(s, tf.H24_ALIASES) {
+            Some(Self::Hour24)
+        } else if crate::constants::matches_any(s, tf.H12_ALIASES) {
+            Some(Self::Hour12)
+        } else {
+            None
         }
     }
 
@@ -138,7 +145,7 @@ pub struct TimezonePreset {
 #[allow(dead_code)]
 pub const TIMEZONE_PRESETS: [TimezonePreset; 7] = [
     TimezonePreset {
-        label: "İstanbul (UTC+03:00)",
+        label: "Istanbul (UTC+03:00)",
         offset_mins: 180,
     },
     TimezonePreset {
@@ -146,11 +153,11 @@ pub const TIMEZONE_PRESETS: [TimezonePreset; 7] = [
         offset_mins: 0,
     },
     TimezonePreset {
-        label: "Berlin / Avrupa (UTC+01:00)",
+        label: "Berlin / Europe (UTC+01:00)",
         offset_mins: 60,
     },
     TimezonePreset {
-        label: "Bakü / Kafkasya (UTC+04:00)",
+        label: "Baku / Caucasus (UTC+04:00)",
         offset_mins: 240,
     },
     TimezonePreset {
@@ -326,27 +333,24 @@ pub fn set_time_format(fmt: TimeFormat) {
 
 /// Loads persisted timezone, date format, and 12h/24h preferences from `/Data/System/clock.cfg`.
 pub fn load_config() {
+    let ck = &crate::constants::DRIVER.CLOCK.KEY;
     if let Ok(bytes) = fs::read_file(CLOCK_CFG_PATH) {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    match k.trim() {
-                        "tz_offset_mins" => {
-                            if let Ok(mins) = v.trim().parse::<i16>() {
-                                set_timezone_offset_mins(mins);
-                            }
+                    let key = k.trim();
+                    if key == ck.TZ_OFFSET_MINS {
+                        if let Ok(mins) = v.trim().parse::<i16>() {
+                            set_timezone_offset_mins(mins);
                         }
-                        "date_format" => {
-                            if let Some(df) = DateFormat::from_str(v) {
-                                DATE_FORMAT.store(df as u8, Ordering::Relaxed);
-                            }
+                    } else if key == ck.DATE_FORMAT {
+                        if let Some(df) = DateFormat::from_str(v) {
+                            DATE_FORMAT.store(df as u8, Ordering::Relaxed);
                         }
-                        "time_format" => {
-                            if let Some(tf) = TimeFormat::from_str(v) {
-                                TIME_FORMAT.store(tf as u8, Ordering::Relaxed);
-                            }
+                    } else if key == ck.TIME_FORMAT {
+                        if let Some(tf) = TimeFormat::from_str(v) {
+                            TIME_FORMAT.store(tf as u8, Ordering::Relaxed);
                         }
-                        _ => {}
                     }
                 }
             }
@@ -362,10 +366,14 @@ pub fn load_config() {
 
 /// Saves current timezone, date format, and time format to `/Data/System/clock.cfg`.
 pub fn save_config() {
+    let ck = &crate::constants::DRIVER.CLOCK.KEY;
     let body = format!(
-        "tz_offset_mins={}\ndate_format={}\ntime_format={}\n",
+        "{}={}\n{}={}\n{}={}\n",
+        ck.TZ_OFFSET_MINS,
         timezone_offset_mins(),
+        ck.DATE_FORMAT,
         date_format().slug(),
+        ck.TIME_FORMAT,
         time_format().slug()
     );
     let _ = fs::write_file(CLOCK_CFG_PATH, body.as_bytes());

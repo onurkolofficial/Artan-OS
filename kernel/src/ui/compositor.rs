@@ -342,11 +342,20 @@ impl Compositor {
     }
 
     /// Renders a complete frosted-glass panel `(x, y, w, h)` (backdrop blur + translucent tint + specular border).
+    /// When system Power Saver mode is active, backdrop blur and translucency are bypassed cleanly for solid opaque rendering.
     pub fn draw_glass_surface(&mut self, x: i32, y: i32, w: i32, h: i32, style: GlassStyle) {
         let stride = self.width as usize;
         let fmt = self.info.pixel_format;
+        let power_saver = effects::is_power_saver_active();
+        let eff_alpha = if power_saver && style.tint_alpha > 0 {
+            255
+        } else {
+            style.tint_alpha
+        };
+        let eff_blur = if power_saver { 0 } else { style.blur_radius };
+        let eff_highlight = if power_saver { 0 } else { style.highlight_alpha };
 
-        if style.blur_radius > 0 && style.tint_alpha < 255 {
+        if eff_blur > 0 && eff_alpha < 255 && style.blur_passes > 0 {
             effects::blur_rounded_rect(
                 &mut self.backbuffer,
                 stride,
@@ -359,7 +368,7 @@ impl Compositor {
                 w,
                 h,
                 style.corner_radius,
-                style.blur_radius,
+                eff_blur,
                 style.blur_passes,
             );
         }
@@ -376,7 +385,7 @@ impl Compositor {
             h,
             style.corner_radius,
             style.tint,
-            style.tint_alpha,
+            eff_alpha,
         );
 
         effects::stroke_rounded_glass_border(
@@ -392,11 +401,12 @@ impl Compositor {
             style.corner_radius,
             style.border,
             style.border_alpha,
-            style.highlight_alpha,
+            eff_highlight,
         );
     }
 
     /// Draws a feathered multi-ring ambient drop shadow behind `(x, y, w, h)`.
+    /// Automatically skipped when Power Saver mode is active.
     pub fn draw_soft_shadow(
         &mut self,
         x: i32,
@@ -407,6 +417,9 @@ impl Compositor {
         spread: i32,
         max_alpha: u8,
     ) {
+        if effects::is_power_saver_active() || spread <= 0 || max_alpha == 0 {
+            return;
+        }
         effects::draw_soft_shadow(
             &mut self.backbuffer,
             self.width as usize,

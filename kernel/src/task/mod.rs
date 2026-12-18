@@ -167,7 +167,7 @@ static CURRENT_PID: AtomicU64 = AtomicU64::new(0);
 static BG_HEARTBEATS: AtomicU64 = AtomicU64::new(0);
 
 /// Initializes the scheduler with `PID 0` (`kernel-shell`), `PID 1` (`bg-heartbeat`),
-/// scans installed `.artapp` packages, and boots `/Artan/Apps/hello.artapp` from VFS.
+/// and scans installed `.artapp` packages across `/Artan/Apps` and `/System/Apps`.
 pub fn init() {
     let kern_cr3 = vmm::kernel_pml4_phys();
     {
@@ -199,30 +199,6 @@ pub fn init() {
     // Discover installed `.artapp` application packages across `/Artan/Apps` and `/System/Apps`.
     let artapp_count = artapp::scan_installed_apps();
     serial_println!("[TASK] Indexed {} installed .artapp package(s).", artapp_count);
-
-    // Boot-time Ring 3 `.artapp` verification: skipped in Safe Mode / Recovery Mode to guarantee a clean Ring 0 start.
-    if crate::recovery::active_boot_mode() == crate::recovery::BootMode::Normal {
-        match artapp::spawn_artapp_from_vfs("/Artan/Apps/hello.artapp", "ArtanOS") {
-            Ok((pid, entry)) => {
-                serial_println!(
-                    "[TASK] Loaded Ring 3 package '/Artan/Apps/hello.artapp' (PID={}, entry=0x{:x}).",
-                    pid,
-                    entry
-                );
-            }
-            Err(err) => {
-                serial_println!(
-                    "[TASK] Note: boot verification package '/Artan/Apps/hello.artapp' not launched ({}).",
-                    err
-                );
-            }
-        }
-    } else {
-        serial_println!(
-            "[TASK] Boot mode '{}' active: skipping Ring 3 boot probe.",
-            crate::recovery::active_boot_mode().as_str()
-        );
-    }
 }
 
 /// Allocates a 16-byte-aligned kernel stack and writes `initial_frame` at its top.

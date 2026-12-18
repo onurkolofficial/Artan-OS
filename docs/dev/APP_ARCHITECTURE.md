@@ -11,7 +11,7 @@ All Artan OS user and system applications run as **isolated Ring 3 (`CPL = 3`) p
 2. **Tier 2 — Ring 3 Application Fault Isolation & Feedback:**
    - Any hardware fault (`#PF`, `#GP`, `#DE`, `#UD`, etc.) or Rust `panic!` (`SYS_REPORT_CRASH`) in a Ring 3 `.artapp` terminates **only** that process.
    - Its `CR3`, heap pages, SHM framebuffer, and desktop window are automatically reclaimed with zero leaks.
-   - A structured crash report is persisted to `/Data/Logs/crashes/crash_pid<N>_<ticks>.log`.
+   - A structured crash report is persisted to `/Data/Logs/System/crash_pid<N>_<ticks>.log` and mirrored into `/Data/Logs/{app.id}/log.txt`.
    - The Artan 1.0 **Crash Feedback Dialog** presents the cause, faulting address/message, log path, and one-click **Restart** or **Close**.
 
 Verify crash isolation live anytime with:
@@ -19,7 +19,7 @@ Verify crash isolation live anytime with:
 crashtest pf       # Hardware #PF Page Fault at 0xDEADBEE0
 crashtest div0     # Hardware #DE Divide Error
 crashtest panic    # Rust panic! reported via SYS_REPORT_CRASH
-crashes            # List saved crash reports in /Data/Logs/crashes
+crashes            # List saved crash* reports in /Data/Logs/System
 ```
 
 ---
@@ -46,7 +46,7 @@ apps/artan_<name>/
     ├── controllers/          # Mediates Views <-> Core <-> Data
     ├── views/                # Modular UI views rendered on Canvas
     ├── layouts/              # Responsive geometry for arbitrary window sizes
-    └── data/                 # Persistent app storage under /Data/Artan/apps/
+    └── data/                 # Persistent app storage under /Data/Apps/{app.id}/ (logs in /Data/Logs/{app.id}/log.txt)
 ```
 
 ---

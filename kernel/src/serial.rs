@@ -27,13 +27,22 @@ impl SerialPort {
         }
     }
 
-    /// Waits for the UART transmit buffer to be empty and emits a single byte.
+    /// Waits briefly for the UART transmit buffer to be empty and emits a single byte.
+    ///
+    /// Bounded against disabled/absent COM1 hardware (e.g. default VirtualBox VMs).
     pub fn write_byte(byte: u8) {
         unsafe {
-            while (inb(COM1_PORT + 5) & 0x20) == 0 {
+            let lsr = inb(COM1_PORT + 5);
+            if lsr == 0xFF {
+                return;
+            }
+            for _ in 0..10_000 {
+                if (inb(COM1_PORT + 5) & 0x20) != 0 {
+                    outb(COM1_PORT, byte);
+                    return;
+                }
                 core::hint::spin_loop();
             }
-            outb(COM1_PORT, byte);
         }
     }
 }

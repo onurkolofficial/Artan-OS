@@ -23,7 +23,7 @@ use crate::fs;
 use crate::serial_println;
 
 /// Persistent autostart registry path on the Artan OS FAT16 system disk.
-pub const AUTOSTART_CFG_PATH: &str = "/Data/System/autostart.cfg";
+pub const AUTOSTART_CFG_PATH: &str = crate::constants::PATH.CFG.AUTOSTART;
 
 /// Single registered startup application entry.
 #[derive(Debug, Clone)]
@@ -35,22 +35,23 @@ pub struct AutostartEntry {
 }
 
 fn default_entries() -> Vec<AutostartEntry> {
+    let app = &crate::constants::PATH.APP;
     vec![
         AutostartEntry {
             enabled: false,
-            path: String::from("/System/Apps/terminal.artapp"),
+            path: String::from(app.TERMINAL),
             args: String::new(),
             label: String::from("Artan Terminal"),
         },
         AutostartEntry {
             enabled: false,
-            path: String::from("/System/Apps/monitor.artapp"),
+            path: String::from(app.MONITOR),
             args: String::new(),
             label: String::from("System Monitor"),
         },
         AutostartEntry {
             enabled: false,
-            path: String::from("/System/Apps/filemanager.artapp"),
+            path: String::from(app.FILE_MANAGER),
             args: String::new(),
             label: String::from("File Manager"),
         },
@@ -102,9 +103,10 @@ pub fn load_entries() -> Vec<AutostartEntry> {
         if path.is_empty() {
             continue;
         }
-        let enabled = state_s.trim().eq_ignore_ascii_case("enabled")
-            || state_s.trim().eq_ignore_ascii_case("true")
-            || state_s.trim() == "1";
+        let enabled = state_s
+            .trim()
+            .eq_ignore_ascii_case(crate::constants::SYSTEM.AUTOSTART.ENABLED)
+            || crate::constants::parse_bool_flag(state_s).unwrap_or(false);
 
         let label = if label_s.trim().is_empty() {
             let fname = path.rsplit('/').next().unwrap_or(path);
@@ -129,8 +131,9 @@ pub fn save_entries(entries: &[AutostartEntry]) -> bool {
         "# Artan OS Autostart Applications Configuration\n\
          # Format: enabled|disabled ; <package_path> ; <optional_args> ; <label>\n",
     );
+    let st_c = &crate::constants::SYSTEM.AUTOSTART;
     for e in entries {
-        let st = if e.enabled { "enabled" } else { "disabled" };
+        let st = if e.enabled { st_c.ENABLED } else { st_c.DISABLED };
         out.push_str(&format!("{};{};{};{}\n", st, e.path, e.args, e.label));
     }
     let _ = fs::create_dir("/Data");

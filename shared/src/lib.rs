@@ -18,7 +18,7 @@ pub const BOOT_INFO_MAGIC: u32 = 0x4E54_5241;
 
 /// Current version of the `BootInfo` ABI structure.
 /// Increment whenever fields or layouts change incompatibly.
-pub const BOOT_INFO_VERSION: u32 = 2;
+pub const BOOT_INFO_VERSION: u32 = 3;
 
 /// Higher-half direct map (HHDM) base virtual address where physical RAM is mapped.
 /// Physical address `p` is accessible in the kernel at virtual address `HHDM_OFFSET + p`.
@@ -123,6 +123,10 @@ pub struct BootInfo {
     pub rsdp_addr: u64,
     /// Virtual base address of the higher-half direct physical memory mapping (HHDM).
     pub hhdm_offset: u64,
+    /// Virtual address (via HHDM) of a bootloader-loaded Live ISO FAT disk image, or `0`.
+    pub live_disk_addr: u64,
+    /// Byte length of the bootloader-loaded Live ISO FAT disk image (multiple of 512), or `0`.
+    pub live_disk_len: usize,
 }
 
 impl BootInfo {

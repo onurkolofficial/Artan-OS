@@ -1,7 +1,9 @@
-//! # Persistent Application Settings Store (`sdk/libartan/src/settings.rs`)
+//! # Persistent Application Data & Settings Store (`sdk/libartan/src/settings.rs`)
 //!
-//! Lightweight `key=value` persistent settings store modeled on Artan OS's
-//! modular app standard. Persists under `/Data/Artan/apps/<app_id>.cfg`.
+//! Lightweight `key=value` persistent settings store following Artan OS's unified
+//! application data layout:
+//! - Application data directory: `/Data/Apps/{app.id}/`
+//! - Application settings file : `/Data/Apps/{app.id}/settings.cfg`
 
 use alloc::format;
 use alloc::string::String;
@@ -9,19 +11,40 @@ use alloc::vec::Vec;
 
 use crate::{create_dir, read_file_vec, sync, write_file};
 
+/// Root directory storing all system and user application data folders (`/Data/Apps/{app.id}/*`).
+pub const APPS_DATA_ROOT: &str = "/Data/Apps";
+
+/// Returns the canonical persistent data directory for `app_id` (`/Data/Apps/{app_id}`).
+pub fn app_data_dir(app_id: &str) -> String {
+    format!("{}/{}", APPS_DATA_ROOT, app_id)
+}
+
+/// Ensures `/Data/Apps/{app_id}` exists on the VFS and returns its canonical path.
+pub fn ensure_app_data_dir(app_id: &str) -> String {
+    let dir = app_data_dir(app_id);
+    let _ = create_dir("/Data");
+    let _ = create_dir(APPS_DATA_ROOT);
+    let _ = create_dir(&dir);
+    dir
+}
+
 /// Persistent key-value settings container for a standalone Artan OS application.
 pub struct AppSettings {
+    dir: String,
     path: String,
     entries: Vec<(String, String)>,
 }
 
 impl AppSettings {
-    /// Loads `/Data/Artan/apps/<app_id>.cfg` from VFS if present, or starts empty.
+    /// Loads `/Data/Apps/{app_id}/settings.cfg` from VFS if present (with legacy fallback), or starts empty.
     pub fn load(app_id: &str) -> Self {
-        let path = format!("/Data/Artan/apps/{}.cfg", app_id);
+        let dir = app_data_dir(app_id);
+        let path = format!("{}/settings.cfg", dir);
         let mut entries = Vec::new();
 
-        if let Some(bytes) = read_file_vec(&path) {
+        let bytes_opt = read_file_vec(&path)
+            .or_else(|| read_file_vec(&format!("/Data/Artan/apps/{}.cfg", app_id)));
+        if let Some(bytes) = bytes_opt {
             if let Ok(text) = core::str::from_utf8(&bytes) {
                 for line in text.lines() {
                     let trimmed = line.trim();
@@ -35,7 +58,12 @@ impl AppSettings {
             }
         }
 
-        Self { path, entries }
+        Self { dir, path, entries }
+    }
+
+    /// Returns the application's persistent data directory (`/Data/Apps/{app_id}`).
+    pub fn data_dir(&self) -> &str {
+        &self.dir
     }
 
     /// Reads the value associated with `key`, if present.
@@ -72,11 +100,11 @@ impl AppSettings {
         }
     }
 
-    /// Persists all settings to `/Data/Artan/apps/<app_id>.cfg` and flushes storage.
+    /// Persists all settings to `/Data/Apps/{app_id}/settings.cfg` and flushes storage.
     pub fn save(&self) -> bool {
         let _ = create_dir("/Data");
-        let _ = create_dir("/Data/Artan");
-        let _ = create_dir("/Data/Artan/apps");
+        let _ = create_dir(APPS_DATA_ROOT);
+        let _ = create_dir(&self.dir);
 
         let mut buf = String::from("# Artan OS Application Settings\n");
         for (k, v) in &self.entries {

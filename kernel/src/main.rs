@@ -14,7 +14,7 @@
 //! 5. **Filesystem (`fs`):** Mount the unified Artan OS `/` Overlay VFS
 //!    (`/Boot`, `/Artan`, `/Data`, `/System`).
 //! 6. **Multitasking (`task`):** Start the preemptive Round-Robin scheduler
-//!    with per-process `CR3` isolation and launch `/Artan/Apps/hello.elf`.
+//!    with per-process `CR3` isolation and `.artapp` package discovery.
 //! 7. **Artan UI Desktop (`ui`):** Enter the double-buffered Artan UI Window Manager.
 
 #![no_std]
@@ -23,6 +23,7 @@
 extern crate alloc;
 
 mod arch;
+pub mod constants;
 mod crash;
 mod drivers;
 mod font;
@@ -67,8 +68,9 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         halt_forever();
     }
 
-    // Register GOP framebuffer immediately for Tier 1 zero-alloc Kernel Recovery Screen.
+    // Register GOP framebuffer immediately for Tier 1 zero-alloc Kernel Recovery Screen & power transitions.
     crash::register_framebuffer(info.framebuffer);
+    ui::boot_splash::register_framebuffer(info.framebuffer);
 
     // 1. CPU Descriptor Tables & System Call MSRs.
     let _bp_count = arch::init();
@@ -129,23 +131,22 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         &i18n::tr("boot.stage.ready", "Preparing Artan UI Desktop..."),
     );
 
-    // 7. Complete animated Boot Splash (listening live for F8 Safe Mode / F9 Recovery),
+    // 7. Complete animated pure-black Boot Splash (~2.4s, listening live for F8 Safe Mode / F9 Recovery),
     //    run offline System Update screen if queued, or jump straight to Ring 0 Recovery!
     if boot_mode != recovery::BootMode::Recovery && !splash.recovery_requested() {
-        splash.animate_boot_completion(75);
+        splash.animate_boot_completion(240);
     }
 
     if boot_mode == recovery::BootMode::Recovery || splash.recovery_requested() {
         drop(splash);
         let outcome = recovery::run_environment(info.framebuffer);
-        let mut welcome = ui::boot_splash::BootSplash::begin(info.framebuffer);
-        welcome.load_brand_assets();
+        let mut welcome = ui::boot_splash::BootSplash::new_blank(info.framebuffer);
         welcome.sync_boot_mode(if outcome == recovery::RecoveryOutcome::SafeDesktop {
             recovery::BootMode::Safe
         } else {
             recovery::BootMode::Normal
         });
-        welcome.show_welcome_screen(135);
+        welcome.show_welcome_screen(150);
         drop(welcome);
     } else {
         if splash.safe_mode_requested() {
@@ -155,7 +156,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
             splash.run_update_sequence(&upd, true);
         }
         if !security::require_login_on_boot() {
-            splash.show_welcome_screen(140);
+            splash.show_welcome_screen(155);
         }
         drop(splash);
     }

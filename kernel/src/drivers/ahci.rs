@@ -108,7 +108,7 @@ pub struct AhciIoStats {
     pub flushes: u64,
 }
 
-/// Active AHCI SATA port state protected by [`AHCI_DRIVE`].
+/// Active AHCI SATA (or Live ISO RAM-Disk fallback) block driver protected by [`AHCI_DRIVE`].
 struct AhciPortDriver {
     initialized: bool,
     port_mmio_virt: u64,
@@ -116,6 +116,9 @@ struct AhciPortDriver {
     cmd_table_virt: u64,
     dma_bounce_phys: u64,
     dma_bounce_virt: u64,
+    ram_disk_virt: u64,
+    ram_disk_sectors: u64,
+    ram_disk_active: bool,
     sectors_read: u64,
     sectors_written: u64,
     flushes: u64,
@@ -131,6 +134,9 @@ impl AhciPortDriver {
             cmd_table_virt: 0,
             dma_bounce_phys: 0,
             dma_bounce_virt: 0,
+            ram_disk_virt: 0,
+            ram_disk_sectors: 0,
+            ram_disk_active: false,
             sectors_read: 0,
             sectors_written: 0,
             flushes: 0,
@@ -288,6 +294,21 @@ impl AhciPortDriver {
         if out_buf.len() < remaining_sectors * SECTOR_SIZE {
             return Err("AHCI: Destination buffer smaller than requested sector count");
         }
+        if remaining_sectors == 0 {
+            return Ok(());
+        }
+
+        if self.ram_disk_active {
+            if start_lba.saturating_add(remaining_sectors as u64) > self.ram_disk_sectors {
+                return Err("RAMDisk: Read LBA range exceeds Live ISO image size");
+            }
+            let byte_len = remaining_sectors * SECTOR_SIZE;
+            let src_ptr = (self.ram_disk_virt + start_lba * (SECTOR_SIZE as u64)) as *const u8;
+            let src = core::slice::from_raw_parts(src_ptr, byte_len);
+            out_buf[..byte_len].copy_from_slice(src);
+            self.sectors_read += remaining_sectors as u64;
+            return Ok(());
+        }
 
         let lba48 = self.info.as_ref().map(|d| d.lba48).unwrap_or(true);
         let mut dst_offset = 0usize;
@@ -346,6 +367,18 @@ impl AhciPortDriver {
             return Err("AHCI: Source buffer smaller than requested sector count");
         }
 
+        if self.ram_disk_active {
+            if start_lba.saturating_add(remaining_sectors as u64) > self.ram_disk_sectors {
+                return Err("RAMDisk: Write LBA range exceeds Live ISO image size");
+            }
+            let byte_len = remaining_sectors * SECTOR_SIZE;
+            let dst_ptr = (self.ram_disk_virt + start_lba * (SECTOR_SIZE as u64)) as *mut u8;
+            let dst = core::slice::from_raw_parts_mut(dst_ptr, byte_len);
+            dst.copy_from_slice(&in_buf[..byte_len]);
+            self.sectors_written += remaining_sectors as u64;
+            return Ok(());
+        }
+
         let (lba48, total_sectors) = self
             .info
             .as_ref()
@@ -399,6 +432,10 @@ impl AhciPortDriver {
         if !self.initialized {
             return Err("AHCI: No SATA disk initialized");
         }
+        if self.ram_disk_active {
+            self.flushes += 1;
+            return Ok(());
+        }
         let lba48 = self.info.as_ref().map(|d| d.lba48).unwrap_or(true);
         if lba48 {
             self.exec_ata_command(ATA_CMD_FLUSH_CACHE_EXT, 0, 0, 0, 1 << 6, false)?;
@@ -411,6 +448,56 @@ impl AhciPortDriver {
 }
 
 static AHCI_DRIVE: IrqSpinLock<AhciPortDriver> = IrqSpinLock::new(AhciPortDriver::empty());
+
+/// Registers the bootloader-preloaded Live ISO FAT disk buffer (HHDM virtual address + byte size)
+/// as an automatic writable RAM-Disk fallback when no formatted AHCI SATA disk is attached.
+pub fn register_live_ram_disk(base_virt: u64, byte_len: usize) {
+    if base_virt == 0 || byte_len < SECTOR_SIZE {
+        return;
+    }
+    let mut drv = AHCI_DRIVE.lock();
+    drv.ram_disk_virt = base_virt;
+    drv.ram_disk_sectors = (byte_len / SECTOR_SIZE) as u64;
+}
+
+/// Returns `true` if the UEFI bootloader preloaded a Live ISO FAT disk into RAM.
+#[inline]
+pub fn has_live_ram_disk() -> bool {
+    let drv = AHCI_DRIVE.lock();
+    drv.ram_disk_virt != 0 && drv.ram_disk_sectors > 0
+}
+
+/// Returns `true` if block I/O is currently backed by the in-memory Live ISO RAM Disk.
+#[inline]
+pub fn is_live_ram_disk() -> bool {
+    AHCI_DRIVE.lock().ram_disk_active
+}
+
+/// Activates the preloaded Live ISO RAM Disk as the active block device for `fs::fat`.
+pub fn activate_live_ram_disk() -> Option<AhciDiskInfo> {
+    let mut drv = AHCI_DRIVE.lock();
+    if drv.ram_disk_virt == 0 || drv.ram_disk_sectors == 0 {
+        return None;
+    }
+    let info = AhciDiskInfo {
+        pci: PciDeviceInfo {
+            bus: 0,
+            device: 0,
+            function: 0,
+            vendor_id: 0,
+            device_id: 0,
+            bar5_phys: 0,
+        },
+        port_index: 0,
+        model: String::from("Artan Live ISO RAM Disk"),
+        total_sectors: drv.ram_disk_sectors,
+        lba48: true,
+    };
+    drv.ram_disk_active = true;
+    drv.initialized = true;
+    drv.info = Some(info.clone());
+    Some(info)
+}
 
 /// Probes PCI for an AHCI controller, rebases the first active SATA port, and identifies the drive.
 pub fn init() -> Result<AhciDiskInfo, &'static str> {

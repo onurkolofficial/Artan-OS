@@ -18,6 +18,7 @@ extern crate alloc;
 
 pub mod alloc_heap;
 pub mod locale;
+pub mod logger;
 pub mod settings;
 
 use alloc::vec;

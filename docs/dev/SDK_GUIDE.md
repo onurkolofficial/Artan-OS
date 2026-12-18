@@ -10,8 +10,9 @@ Build standalone Ring 3 Artan OS GUI applications in pure `#![no_std]` + `alloc`
   - ELF64 `_start` receiving command-line `args: &str`,
   - Coalescing `#[global_allocator]` backed by `SYS_BRK` (`Vec`, `String`, `Box`, `format!`),
   - Automatic `#[panic_handler]` reporting panics via `SYS_REPORT_CRASH` before exiting cleanly.
-- **Settings Persistence:** `libartan::settings::AppSettings::load("com.example.myapp")` saves `key=value` pairs to `/Data/Artan/apps/<app_id>.cfg`.
-- **Localization (`.artloc` v1):** `libartan::locale` gives apps seamless access to Artan OS system keys (`/System/Languages/*.artloc`), bundled per-app `locales/*.artloc` files inside `.artapp`, external `.artloc` overrides, and inline custom keys (`LocaleCatalog::for_current_app`, `tr_sys`, `tr_sys_fmt`, `set_for`, `load_artloc_file`).
+- **App Data & Settings Persistence:** `libartan::settings::AppSettings::load("com.example.myapp")` persists `key=value` pairs to `/Data/Apps/{app.id}/settings.cfg` (`app_data_dir` / `ensure_app_data_dir` expose `/Data/Apps/{app.id}/` for custom app data/state files).
+- **Per-App Persistent Logging:** `libartan::logger::AppLogger::new("com.example.myapp")` (`log_info`, `log_warn`, `log_error`) writes timestamped entries to `/Data/Logs/{app.id}/log.txt` (automatically invoked by `ArtanApp::run` on start/close; system crash dumps live in `/Data/Logs/System/crash*`).
+- **Localization (`.artloc` v1):** `libartan::locale` gives apps seamless access to Artan OS system keys (`/System/Languages/*.artloc`), bundled per-app `locales/*.artloc` files inside `.artapp`, external `/Data/Apps/{app.id}/locales/*.artloc` overrides, and inline custom keys (`LocaleCatalog::for_current_app`, `tr_sys`, `tr_sys_fmt`, `set_for`, `load_artloc_file`).
 - **Syscalls:**
   - Process & Console: `getpid`, `uptime_ms`, `sleep_ms`, `yield_now`, `print!`, `println!`, `report_crash`, `exit`, `exec_path`
   - Storage & Time: `read_file`, `read_file_vec`, `write_file`, `list_dir`, `create_dir`, `remove`, `sync`, `datetime`

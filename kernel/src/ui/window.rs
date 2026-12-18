@@ -19,7 +19,8 @@ use crate::drivers::{mouse::MouseState, timer};
 use crate::framebuffer::RgbColor;
 use crate::serial_println;
 use crate::ui::animation::{
-    blend_rgb, modulate_alpha, scaled_centered_rect, Easing, RectTween, ScalarTween,
+    blend_rgb, blend_rgb_u8, lerp_u8, modulate_alpha, scaled_centered_rect, Easing,
+    HoverTransition, RectTween, ScalarTween,
 };
 use crate::ui::compositor::{Compositor, CursorShape};
 use crate::ui::effects::{self, GlassStyle};
@@ -315,7 +316,7 @@ pub struct WindowManager {
     drag_op: Option<DragOperation>,
     client_capture: Option<WindowId>,
     last_title_click: Option<(WindowId, u64)>,
-    hovered_title_btn: Option<(WindowId, TitleButton)>,
+    title_hover: HoverTransition<(WindowId, TitleButton)>,
     hovered_client_win: Option<WindowId>,
 }
 
@@ -332,14 +333,14 @@ impl WindowManager {
             drag_op: None,
             client_capture: None,
             last_title_click: None,
-            hovered_title_btn: None,
+            title_hover: HoverTransition::new(7, 10),
             hovered_client_win: None,
         }
     }
 
     /// Clears all titlebar and client-area hover states (e.g. when pointer moves onto a panel or popup).
     pub fn clear_hover(&mut self) -> bool {
-        let mut dirty = self.hovered_title_btn.take().is_some();
+        let mut dirty = self.title_hover.clear(timer::ticks());
         if let Some(prev_wid) = self.hovered_client_win.take() {
             if let Some(idx) = self.idx_of(prev_wid) {
                 let win = &mut self.windows[idx];
@@ -379,11 +380,11 @@ impl WindowManager {
             .map(|&(_, r)| r)
     }
 
-    /// Reaps finished exit ghosts and returns `true` if any window or ghost animation is active.
+    /// Reaps finished exit ghosts and returns `true` if any window, ghost, or title-button hover animation is active.
     pub fn has_active_animations(&mut self, now_tick: u64) -> bool {
         self.ghosts
             .retain(|g| g.rect_tween.is_active(now_tick) || g.opacity_tween.is_active(now_tick));
-        if !self.ghosts.is_empty() {
+        if !self.ghosts.is_empty() || self.title_hover.is_active(now_tick) {
             return true;
         }
         for w in &self.windows {
@@ -871,7 +872,7 @@ impl WindowManager {
         self.drag_op = None;
         self.client_capture = None;
         self.last_title_click = None;
-        self.hovered_title_btn = None;
+        self.title_hover.snap_clear();
         self.hovered_client_win = None;
         serial_println!(
             "[LIFECYCLE] Closed {} desktop window(s) for session transition.",
@@ -1251,8 +1252,7 @@ impl WindowManager {
                     .hit_title_button(mouse.x, mouse.y)
                     .map(|btn| (wid, btn))
             });
-            if new_title_hover != self.hovered_title_btn {
-                self.hovered_title_btn = new_title_hover;
+            if self.title_hover.set(new_title_hover, tick) {
                 dirty = true;
             }
 
@@ -1646,15 +1646,18 @@ impl WindowManager {
                 (r.w - 140).max(24),
             );
 
-            // 5. Minimalist Artan 1.0 borderless vector window controls (`—`, `□`, `×`).
+            // 5. Minimalist Artan 1.0 borderless vector window controls (`—`, `□`, `×`) with smooth hover fade.
             let ctl_fg = blend_rgb(theme.text_muted, theme.text_primary, f_blend);
-            let hovered_btn = self
-                .hovered_title_btn
-                .and_then(|(wid, btn)| if wid == win.id { Some(btn) } else { None });
+            let hov_fg_std = if theme.is_light() {
+                theme.accent
+            } else {
+                RgbColor::new(255, 255, 255)
+            };
+            let btn_hov_max_a = if theme.is_light() { 210u8 } else { 195u8 };
 
             let min_r = Window::min_btn_for(r);
-            let min_hov = hovered_btn == Some(TitleButton::Minimize);
-            if min_hov {
+            let min_t = self.title_hover.strength((win.id, TitleButton::Minimize), tick);
+            if min_t > 4 {
                 comp.fill_rounded_rect_alpha(
                     min_r.x,
                     min_r.y,
@@ -1662,19 +1665,17 @@ impl WindowManager {
                     min_r.h,
                     8,
                     theme.surface_alt,
-                    modulate_alpha(if theme.is_light() { 210 } else { 195 }, op),
+                    modulate_alpha(lerp_u8(0, btn_hov_max_a, min_t), op),
                 );
             }
-            let min_fg = if min_hov {
-                if theme.is_light() { theme.accent } else { RgbColor::new(255, 255, 255) }
-            } else {
-                ctl_fg
-            };
-            comp.fill_rect(min_r.x + 7, min_r.y + 12, 10, if min_hov { 2 } else { 1 }, min_fg);
+            let min_fg = blend_rgb_u8(ctl_fg, hov_fg_std, min_t);
+            comp.fill_rect(min_r.x + 7, min_r.y + 12, 10, if min_t >= 128 { 2 } else { 1 }, min_fg);
 
             let max_r = Window::max_btn_for(r);
-            let max_hov = hovered_btn == Some(TitleButton::MaximizeRestore);
-            if max_hov {
+            let max_t = self
+                .title_hover
+                .strength((win.id, TitleButton::MaximizeRestore), tick);
+            if max_t > 4 {
                 comp.fill_rounded_rect_alpha(
                     max_r.x,
                     max_r.y,
@@ -1682,14 +1683,10 @@ impl WindowManager {
                     max_r.h,
                     8,
                     theme.surface_alt,
-                    modulate_alpha(if theme.is_light() { 210 } else { 195 }, op),
+                    modulate_alpha(lerp_u8(0, btn_hov_max_a, max_t), op),
                 );
             }
-            let max_fg = if max_hov {
-                if theme.is_light() { theme.accent } else { RgbColor::new(255, 255, 255) }
-            } else {
-                ctl_fg
-            };
+            let max_fg = blend_rgb_u8(ctl_fg, hov_fg_std, max_t);
             if win.win_state.is_maximized() {
                 comp.stroke_rect(max_r.x + 8, max_r.y + 6, 8, 8, theme.accent);
                 comp.stroke_rect(max_r.x + 6, max_r.y + 8, 8, 8, max_fg);
@@ -1698,8 +1695,8 @@ impl WindowManager {
             }
 
             let cls_r = Window::close_btn_for(r);
-            let cls_hov = hovered_btn == Some(TitleButton::Close);
-            if cls_hov {
+            let cls_t = self.title_hover.strength((win.id, TitleButton::Close), tick);
+            if cls_t > 4 {
                 comp.fill_rounded_rect_alpha(
                     cls_r.x,
                     cls_r.y,
@@ -1707,14 +1704,11 @@ impl WindowManager {
                     cls_r.h,
                     8,
                     theme.danger_red,
-                    modulate_alpha(232, op),
+                    modulate_alpha(lerp_u8(0, 232, cls_t), op),
                 );
             }
-            let close_fg = if cls_hov {
-                RgbColor::new(255, 255, 255)
-            } else {
-                blend_rgb(ctl_fg, RgbColor::new(248, 113, 113), f_blend / 3)
-            };
+            let base_close_fg = blend_rgb(ctl_fg, RgbColor::new(248, 113, 113), f_blend / 3);
+            let close_fg = blend_rgb_u8(base_close_fg, RgbColor::new(255, 255, 255), cls_t);
             for i in 0..8 {
                 comp.fill_rect(cls_r.x + 8 + i, cls_r.y + 8 + i, 1, 2, close_fg);
                 comp.fill_rect(cls_r.x + 15 - i, cls_r.y + 8 + i, 1, 2, close_fg);

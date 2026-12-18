@@ -31,8 +31,14 @@ use crate::io::inb;
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
-/// Directory where Ring 3 crash dumps are persisted on SATA/FAT storage.
-pub const CRASH_LOG_DIR: &str = "/Data/Logs/crashes";
+/// Directory where system & Ring 3 crash dumps (`crash*`) are persisted on SATA/FAT storage.
+pub const CRASH_LOG_DIR: &str = crate::constants::PATH.DIR.SYSTEM_LOGS;
+
+/// Returns `true` when `filename` matches the canonical `crash*` crash dump naming convention.
+#[inline]
+pub fn is_crash_log_file(filename: &str) -> bool {
+    filename.len() >= 5 && filename[..5].eq_ignore_ascii_case("crash")
+}
 
 /// Maximum queued Ring 3 crash reports waiting for UI display.
 const MAX_PENDING_CRASHES: usize = 8;
@@ -242,10 +248,75 @@ pub fn poll_pending_crash() -> Option<CrashReport> {
     Some(report)
 }
 
-/// Writes a structured crash report file to `/Data/Logs/crashes/crash_pid<N>_<ticks>.log`.
+/// Derives a clean `{app.id}` folder name for `/Data/Logs/{app.id}/log.txt` from a crash report.
+fn resolve_crash_app_id(report: &CrashReport) -> Option<String> {
+    if !report.exec_path.is_empty() {
+        if let Some(pkg) = crate::task::artapp::installed_apps()
+            .into_iter()
+            .find(|p| p.path.eq_ignore_ascii_case(&report.exec_path))
+        {
+            if !pkg.manifest.id.is_empty() {
+                return Some(pkg.manifest.id);
+            }
+        }
+        let fname = report.exec_path.rsplit('/').next().unwrap_or("");
+        let stem = fname
+            .strip_suffix(".artapp")
+            .or_else(|| fname.strip_suffix(".ARTAPP"))
+            .or_else(|| fname.strip_suffix(".elf"))
+            .or_else(|| fname.strip_suffix(".ELF"))
+            .unwrap_or(fname);
+        if !stem.is_empty() {
+            return Some(format!("artan.{}", stem.to_ascii_lowercase()));
+        }
+    }
+    None
+}
+
+/// Appends a single timestamped crash entry to `/Data/Logs/{app.id}/log.txt`.
+fn append_app_crash_log(app_id: &str, dt: &rtc::RtcDateTime, report: &CrashReport, sys_log_path: &str) {
+    let logs_root = crate::constants::PATH.DIR.DATA_LOGS;
+    let app_log_dir = format!("{}/{}", logs_root, app_id);
+    let app_log_path = format!("{}/log.txt", app_log_dir);
+    let _ = fs::create_dir(crate::constants::PATH.DIR.DATA_ROOT);
+    let _ = fs::create_dir(logs_root);
+    let _ = fs::create_dir(&app_log_dir);
+
+    let mut content = fs::read_file(&app_log_path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default();
+    if content.len() > 24 * 1024 {
+        let trim_at = content.len() - 16 * 1024;
+        if let Some(nl) = content[trim_at..].find('\n') {
+            content = String::from(&content[trim_at + nl + 1..]);
+        } else {
+            content.clear();
+        }
+    }
+    let _ = writeln!(
+        content,
+        "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}] [CRASH] PID={} {} — {} ({}) [dump: {}]",
+        dt.year,
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.minute,
+        dt.second,
+        report.pid,
+        report.kind.as_str(),
+        report.reason,
+        report.detail,
+        sys_log_path
+    );
+    let _ = fs::write_file(&app_log_path, content.as_bytes());
+}
+
+/// Writes a structured crash report file to `/Data/Logs/System/crash_pid<N>_<ticks>.log`
+/// and appends a summary line to `/Data/Logs/{app.id}/log.txt`.
 fn persist_crash_log(report: &CrashReport) -> Option<String> {
-    let _ = fs::create_dir("/Data");
-    let _ = fs::create_dir("/Data/Logs");
+    let _ = fs::create_dir(crate::constants::PATH.DIR.DATA_ROOT);
+    let _ = fs::create_dir(crate::constants::PATH.DIR.DATA_LOGS);
     let _ = fs::create_dir(CRASH_LOG_DIR);
 
     let dt = rtc::now_local();
@@ -281,6 +352,9 @@ fn persist_crash_log(report: &CrashReport) -> Option<String> {
 
     match fs::write_file(&filename, body.as_bytes()) {
         Ok(()) => {
+            if let Some(app_id) = resolve_crash_app_id(report) {
+                append_app_crash_log(&app_id, &dt, report, &filename);
+            }
             let _ = fs::sync();
             Some(filename)
         }

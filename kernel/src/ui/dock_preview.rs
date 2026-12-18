@@ -13,7 +13,7 @@
 
 use crate::framebuffer::RgbColor;
 use crate::serial_println;
-use crate::ui::animation::{modulate_alpha, Easing, ScalarTween};
+use crate::ui::animation::{blend_rgb_u8, lerp_u8, modulate_alpha, Easing, ScalarTween};
 use crate::ui::compositor::Compositor;
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons;
@@ -54,6 +54,8 @@ pub struct DockPreview {
     card_x_tween: ScalarTween,
     hover_close: bool,
     hover_thumb: bool,
+    close_hover_tween: ScalarTween,
+    thumb_hover_tween: ScalarTween,
     last_mouse: (i32, i32),
 }
 
@@ -69,6 +71,8 @@ impl DockPreview {
             card_x_tween: ScalarTween::settled(0),
             hover_close: false,
             hover_thumb: false,
+            close_hover_tween: ScalarTween::settled(0),
+            thumb_hover_tween: ScalarTween::settled(0),
             last_mouse: (-10_000, -10_000),
         }
     }
@@ -100,9 +104,12 @@ impl DockPreview {
         None
     }
 
-    /// Returns `true` when open/close opacity or horizontal slide tweens are actively animating.
+    /// Returns `true` when open/close opacity, horizontal slide, or hover tweens are actively animating.
     pub fn is_animating(&self, now_tick: u64) -> bool {
-        self.reveal.is_active(now_tick) || self.card_x_tween.is_active(now_tick)
+        self.reveal.is_active(now_tick)
+            || self.card_x_tween.is_active(now_tick)
+            || self.close_hover_tween.is_active(now_tick)
+            || self.thumb_hover_tween.is_active(now_tick)
     }
 
     /// Immediately begins fading out and clears any pending dwell timer.
@@ -111,6 +118,10 @@ impl DockPreview {
         self.pending_pill = None;
         self.hover_close = false;
         self.hover_thumb = false;
+        self.close_hover_tween
+            .retarget(0, now_tick, 8, Easing::CubicOut);
+        self.thumb_hover_tween
+            .retarget(0, now_tick, 8, Easing::CubicOut);
         if self.is_visible {
             self.is_visible = false;
             self.reveal.retarget(0, now_tick, 10, Easing::CubicIn);
@@ -252,8 +263,24 @@ impl DockPreview {
                 let new_close = Self::close_btn_rect(card).contains(mx, my);
                 let new_thumb = !new_close && card.contains(mx, my);
                 if new_close != self.hover_close || new_thumb != self.hover_thumb {
-                    self.hover_close = new_close;
-                    self.hover_thumb = new_thumb;
+                    if new_close != self.hover_close {
+                        self.hover_close = new_close;
+                        self.close_hover_tween.retarget(
+                            if new_close { 255 } else { 0 },
+                            now_tick,
+                            8,
+                            Easing::CubicOut,
+                        );
+                    }
+                    if new_thumb != self.hover_thumb {
+                        self.hover_thumb = new_thumb;
+                        self.thumb_hover_tween.retarget(
+                            if new_thumb { 255 } else { 0 },
+                            now_tick,
+                            8,
+                            Easing::CubicOut,
+                        );
+                    }
                     return true;
                 }
                 return false;
@@ -375,11 +402,8 @@ impl DockPreview {
         let card = Rect::new(base.x, anim_y, base.w, base.h);
 
         let fx = effects::config();
-        let border = if self.hover_thumb {
-            theme.accent
-        } else {
-            theme.border_active
-        };
+        let thumb_t = self.thumb_hover_tween.value(now_tick).clamp(0, 255) as u8;
+        let border = blend_rgb_u8(theme.border_active, theme.accent, thumb_t);
         let mut glass = GlassStyle::popup_menu(theme.surface, border, theme.is_light());
         glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
         glass.border_alpha = modulate_alpha(glass.border_alpha, op);
@@ -416,11 +440,8 @@ impl DockPreview {
         icons::draw_app_icon(comp, theme, entry.icon, card.x + 8, card.y + 7, 16, op);
 
         let cbtn = Self::close_btn_rect(card);
-        let cbtn_bg = if self.hover_close {
-            theme.danger_red
-        } else {
-            theme.surface_alt
-        };
+        let close_t = self.close_hover_tween.value(now_tick).clamp(0, 255) as u8;
+        let cbtn_bg = blend_rgb_u8(theme.surface_alt, theme.danger_red, close_t);
         comp.fill_rounded_rect_alpha(
             cbtn.x,
             cbtn.y,
@@ -428,7 +449,7 @@ impl DockPreview {
             cbtn.h,
             4,
             cbtn_bg,
-            modulate_alpha(if self.hover_close { 242 } else { 196 }, op),
+            modulate_alpha(lerp_u8(196, 242, close_t), op),
         );
 
         if op >= 96 {
@@ -443,11 +464,7 @@ impl DockPreview {
                 cbtn.x + 6,
                 cbtn.y + 2,
                 'x',
-                if self.hover_close {
-                    RgbColor::new(255, 255, 255)
-                } else {
-                    theme.text_muted
-                },
+                blend_rgb_u8(theme.text_muted, RgbColor::new(255, 255, 255), close_t),
             );
         }
 

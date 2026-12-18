@@ -1,6 +1,6 @@
 # Artan OS — Mimari ve Klasör Yapısı
 
-Bu belge, **Artan OS** deposunun klasör düzenini, bileşenler arası sorumluluk sınırlarını ve bootloader–çekirdek devir (handoff) sözleşmesini açıklar.
+Bu belge, **Artan OS** deposunun klasör düzenini, bileşenler arası sorumluluk sınırlarını, çekirdek geneli sabit mimarisini ve bootloader–çekirdek devir (handoff) sözleşmesini açıklar.
 
 ## Klasör Yapısı
 
@@ -8,7 +8,6 @@ Bu belge, **Artan OS** deposunun klasör düzenini, bileşenler arası sorumlulu
 Artan OS Core/
 ├── Cargo.toml              # Workspace tanımı (shared, boot, kernel)
 ├── rust-toolchain.toml     # Sabitlenen Rust sürümü ve hedef mimariler
-├── .cargo/config.toml      # Çekirdek için statik bağlayıcı (linker) ayarları
 ├── boot/                   # Özel UEFI bootloader (x86_64-unknown-uefi)
 │   └── src/
 │       ├── main.rs         # UEFI giriş noktası ve boot akışı
@@ -19,79 +18,90 @@ Artan OS Core/
 ├── kernel/                 # 64-bit Artan OS çekirdeği (x86_64-unknown-none)
 │   ├── linker.ld           # Higher-half bellek düzeni (0xFFFFFFFF80000000)
 │   └── src/
-│       ├── main.rs         # Çekirdek giriş noktası ve kesme tabanlı kabuk döngüsü
-│       ├── io.rs           # x86 port G/Ç yardımcıları (inb, outb, io_wait)
-│       ├── sync.rs         # Kesme güvenli spinlock (IrqSpinLock)
-│       ├── serial.rs       # Çekirdek COM1 UART sürücüsü
-│       ├── font.rs         # Dahili 8x8 ASCII bitmap yazı tipi
+│       ├── main.rs         # Çekirdek giriş noktası ve önyükleme hattı
+│       ├── constants.rs    # Çekirdek geneli merkezi sabit ad alanları (BOOL, PATH, DRIVER, SYSTEM)
+│       ├── crash.rs        # Çökme koruması, Ring 0 Panik/Kurtarma ekranı ve çökme günlükleri
+│       ├── recovery.rs     # Bağımsız Ring 0 Kurtarma Ortamı, fsck ve Güvenli Kip
+│       ├── security.rs     # Çok kullanıcılı hesaplar, yetki yükseltme ve oturum yaşam döngüsü
+│       ├── i18n.rs         # Canlı .artloc yerelleştirme motoru (/System/Languages/*.artloc)
+│       ├── font.rs         # TrueType (.ttf) + 8x16 Türkçe UTF-8 tipografi motoru
+│       ├── ttf.rs          # Sıfırdan saf tam sayılı TrueType glif rasterleştirici
 │       ├── framebuffer.rs  # GOP doğrusal framebuffer konsolu ve çizim
-│       ├── shell.rs        # Tanılama kabuğu (help, mem, heaptest, uptime, clear)
-│       ├── arch/           # İşlemci mimarisi tabloları ve sistem çağrıları
-│       │   ├── mod.rs
-│       │   ├── gdt.rs
-│       │   ├── idt.rs
-│       │   └── syscall.rs
-│       ├── task/           # Zamanlayıcı, süreç CR3 ve Ring 3 ELF64 yükleyici
-│       │   ├── mod.rs
-│       │   ├── elf_loader.rs
-│       │   └── user.rs
-│       ├── memory/         # Bellek yönetimi (PMM, 4-seviyeli VMM, Kernel Heap)
-│       │   ├── mod.rs
-│       │   ├── pmm.rs
-│       │   ├── vmm.rs
-│       │   └── heap.rs
-│       ├── fs/             # Birleşik Artan OS Overlay VFS (FAT + RamFS)
-│       │   ├── mod.rs
-│       │   ├── fat.rs
-│       │   └── ramfs.rs
-│       ├── ui/             # Artan UI Masaüstü, Bileşen Kütüphanesi, Efekt Motoru ve Görsel Çözücü
-│       │   ├── mod.rs
-│       │   ├── compositor.rs
-│       │   ├── effects.rs
-│       │   ├── animation.rs
-│       │   ├── desktop.rs
-│       │   ├── kit/        # Artan UI Sistem Bileşen Kütüphanesi (Button, TextBox, Slider, ListView...)
-│       │   ├── apps/       # Yerleşik Masaüstü Uygulamaları (Terminal, FileManager, Monitor, Settings, UiKit)
-│       │   └── image/      # Sıfırdan PNG (Zlib/DEFLATE) ve JPEG (SOF0/SOF2) çözücüleri
-│       │       ├── mod.rs
-│       │       ├── png.rs
-│       │       └── jpeg.rs
-│       └── drivers/        # Donanım sürücüleri (PIC, PIT, RTC, PS/2 Klavye+Fare, PCI, AHCI)
-│           ├── mod.rs
-│           ├── pic.rs
-│           ├── timer.rs
-│           ├── rtc.rs
-│           ├── keyboard.rs
-│           ├── mouse.rs
-│           ├── pci.rs
-│           └── ahci.rs
-├── user/                   # Ring 3 kullanıcı alanı SDK (libartan) ve ELF64 uygulamaları
-│   ├── linker.ld           # Kullanıcı alanı bellek düzeni (0x0000000000400000)
-│   └── src/
-│       ├── lib.rs          # Sistem çağrısı sarmalayıcıları ve _start
-│       └── bin/
-│           ├── hello.rs    # /Artan/Apps/hello.elf
-│           ├── note.rs     # /Artan/Apps/note.elf (kalıcı not uygulaması)
-│           ├── sysinfo.rs  # /System/Apps/sysinfo.elf
-│           └── listdir.rs  # /System/Apps/listdir.elf
-├── assets/                 # Sistem logosu, simgesi ve duvar kağıtları
-│   ├── Images/             # -> /System/ui/Images (logo.png, artan-icon.png)
-│   └── Wallpapers/         # -> /System/ui/Wallpapers (wallpaper_01..09.jpg, lisanslar)
-├── shared/                 # Bootloader ve çekirdek arası ortak ABI tipleri
-│   └── src/lib.rs
-├── scripts/                # Windows derleme, FAT16 disk imajı ve QEMU betikleri
-│   ├── build.ps1
-│   └── FatDiskBuilder.cs
-└── docs/                   # Türkçe (tr/) ve İngilizce (en/) dokümantasyon
+│       ├── shell.rs        # Sistem tanılama ve yönetim kabuğu
+│       ├── arch/           # GDT, TSS, IDT, SYSCALL/SYSRETQ ve ACPI güç yönetimi (power.rs)
+│       ├── task/           # Zamanlayıcı, süreç CR3, ELF64/.artapp yükleyici ve autostart
+│       ├── memory/         # Bellek yönetimi (PMM, 4-seviyeli VMM, 96 MiB Kernel Heap, SHM)
+│       ├── fs/             # Birleşik Artan OS Overlay VFS (yazılabilir FAT16/32 + RamFS)
+│       ├── ui/             # Artan UI Masaüstü, Pencere Sunucusu, Efekt Motoru ve Görsel Çözücüler
+│       │   ├── constants.rs    # UI sabit ad alanları (PANEL, LAUNCHER, THEME, APPS, CFG_KEY)
+│       │   ├── compositor.rs   # Çift tamponlu birleştirici ve kırpma (scissor clip)
+│       │   ├── effects.rs      # Yüzey başına bulanıklık/saydamlık, gölgeler, Güç Tasarrufu geçersiz kılması
+│       │   ├── animation.rs    # 100 Hz Q16 animasyon motoru
+│       │   ├── boot_splash.rs  # Saf siyah Önyükleme, Hoş Geldiniz, Güncelleme ve Kapatma/Yeniden Başlatma ekranları
+│       │   ├── lock_screen.rs  # Tam ekran köşe-widget Kilit ve Oturum Açma ekranı
+│       │   ├── start_menu.rs   # 2 kipli (Panel / Tam Ekran) Başlatıcı (Izgara/Liste, A-Z/Düz, S/M/L)
+│       │   ├── panel.rs        # 3 konumlu yüzen/sabit paneller ve sürükle-bırak sıralamalı Dockbar
+│       │   ├── desktop.rs      # Masaüstü orkestratörü, pencere sunucusu ve IPC olay döngüsü
+│       │   ├── kit/            # Artan UI bileşen kütüphanesi (Layout, Card, Button, TextBox, Slider...)
+│       │   ├── apps/           # Ring 3 paylaşımlı bellekli pencere köprüsü (remote_window.rs)
+│       │   └── image/          # Sıfırdan 8 formatlı saf tam sayılı görsel çözücü paketi
+│       │       ├── mod.rs      # Birleşik ImageBuffer, AnimatedImage ve Catmull-Rom ölçekleyici
+│       │       ├── png.rs      # PNG (RFC 1950 Zlib / RFC 1951 DEFLATE)
+│       │       ├── jpeg.rs     # Baseline (SOF0) & Progressive (SOF2) JPEG
+│       │       ├── gif.rs      # GIF87a/89a LZW + çok kareli animasyon
+│       │       ├── bmp.rs      # BMP / DIB (1..32-bpp, RLE8/RLE4, Bitfields)
+│       │       ├── ico.rs      # Windows ICO / CUR (gömülü PNG veya DIB + AND maskesi)
+│       │       ├── tga.rs      # Truevision TGA (ham & RLE)
+│       │       ├── pnm.rs      # Netpbm P1–P6 (PBM / PGM / PPM)
+│       │       └── webp/       # WebP (VP8L RFC 9649 + VP8 RFC 6386 + VP8X/ALPH/ANMF)
+│       └── drivers/        # Donanım sürücüleri (PIC, PIT, RTC, PS/2, PCI, AHCI, NVMe, e1000, HDA, BT, ACPI, GPU, CPU, xHCI)
+├── shared/                 # Bootloader, çekirdek ve Ring 3 SDK ortak ABI, .artapp ve .artloc tanımları
+├── sdk/                    # Bağımsız Ring 3 uygulama geliştirme kütüphaneleri (libartan, libartan-ui)
+├── apps/                   # Bağımsız Ring 3 .artapp uygulamaları (calculator, settings, filemanager, terminal, monitor, devices, uikit, installer, cli)
+├── tools/artapp-pack/      # Komut satırı .artapp paketleme aracı
+├── assets/                 # Simgeler (Icons/), yazı tipleri (Fonts/), dil paketleri (Languages/*.artloc), görseller ve duvar kağıtları
+├── scripts/                # Windows derleme, FAT16 disk imajı, .artapp paketleme ve QEMU betikleri
+└── docs/                   # Türkçe (tr/), İngilizce (en/) ve Geliştirici (dev/) dokümantasyonu
 ```
+
+## Kalıcı Disk ve VFS Klasör Hiyerarşisi (`/`)
+
+```text
+/
+├── Boot/                     # UEFI kernel.elf ve boot.cfg
+├── Artan/
+│   ├── Apps/                 # Kullanıcı tarafından yüklenen .artapp uygulamaları
+│   └── Users/                # Kullanıcı ev dizinleri (/Artan/Users/<user>/{Desktop,Documents,Downloads,Pictures})
+├── Data/
+│   ├── Apps/{app.id}/        # Sistem ve kullanıcı uygulamalarının kalıcı verileri (settings.cfg, *.state, ...)
+│   ├── Logs/{app.id}/log.txt # Uygulama bazlı zaman damgalı günlük dosyaları
+│   ├── Logs/System/crash*    # Çekirdek & sistem çökme raporları ve last_update.log
+│   ├── System/               # İşletim sistemi yapılandırmaları (users.cfg, session.cfg, clock.cfg, ...)
+│   └── Temp/                 # Geçici RAM tabanlı çalışma alanı
+└── System/                   # Salt okunur sistem uygulamaları, sürücüler, yazı tipleri, .artloc dil paketleri ve arayüz varlıkları
+```
+
+## Merkezi Çekirdek Sabit Mimarisi (`kernel/src/constants.rs`)
+
+Çekirdek genelinde dağınık metin sabitlerini ve yerelleştirilmiş takma adları ortadan kaldırmak için tüm yapılandırma yolları, anahtarlar, seçenek değerleri, donanım/PCI tanımlayıcıları ve komut takma adları hiyerarşik, sıfır çalışma zamanı maliyetli `const` ad alanlarında toplanmıştır:
+
+- **`kernel/src/constants.rs`:**
+  - `BOOL`: Standart boolean sabitleri (`TRUE`, `FALSE`, `ON`, `OFF`) ve ortak `matches_any` / `parse_bool_flag` yardımcıları.
+  - `PATH`: Tüm VFS yapılandırma dosyaları (`PATH.CFG.*`), sistem dizinleri (`PATH.DIR.*`) ve yerleşik `.artapp` paket yolları (`PATH.APP.*`).
+  - `DRIVER`: Tüm sürücü yapılandırma anahtarları, değerleri ve İngilizce donanım tanımlayıcıları (`DRIVER.POWER.*`, `DRIVER.KEYBOARD.*`, `DRIVER.CLOCK.*`, `DRIVER.AUDIO.*`, `DRIVER.DISPLAY.*`, `DRIVER.BLUETOOTH.*`, `DRIVER.NET.*`, `DRIVER.STORAGE.*`, `DRIVER.PCI.CLASS.*`).
+  - `SYSTEM`: Çekirdek alt sistem sabitleri (`SYSTEM.BOOT.*`, `SYSTEM.SECURITY.*`, `SYSTEM.LOCALE.*`, `SYSTEM.FONT.*`, `SYSTEM.AUTOSTART.*`, `SYSTEM.UPDATE.*`, `SYSTEM.IMAGE.*`).
+- **`kernel/src/ui/constants.rs` (`constants::ui`):**
+  - `PANEL` (`SIZE`, `ALIGN`, `DOCK`, `LAYOUT`), `LAUNCHER` (`MODE`, `VIEW`, `SORT`, `ICON_SIZE`), `THEME` (`MODE`, `NAME`, `WALLPAPER`), `APPS` (`ID`, `ALIAS`, `CATEGORY`) ve `CFG_KEY`.
+- Tüm çekirdek kodları, yapılandırma dosyaları ve seri günlükler %100 İngilizce tutulur; son kullanıcı dil metinleri yalnızca `/System/Languages/*.artloc` kataloglarında yaşar.
 
 ## Bileşen Sorumlulukları
 
 | Bileşen | Hedef (Target) | Sorumluluk |
 | :--- | :--- | :--- |
-| `artan-shared` | Ortak (`#![no_std]`) | `#[repr(C)]` uyumlu `BootInfo`, `FramebufferInfo` ve `MemoryRegion` yapılarını tanımlar. |
+| `artan-shared` | Ortak (`#![no_std]`) | `BootInfo`, sistem çağrısı numaraları, `.artapp` konteyner ve `.artloc` dil paketi sözleşmelerini tanımlar. |
 | `artan-boot` | `x86_64-unknown-uefi` | UEFI ortamında çalışır; donanım bilgisini toplar, `kernel.elf` dosyasını yükler, sayfalama kurar ve çekirdeğe geçer. |
-| `artan-kernel` | `x86_64-unknown-none` | `0xFFFFFFFF80000000` adresinde çalışan asıl 64-bit çekirdektir. |
+| `artan-kernel` | `x86_64-unknown-none` | `0xFFFFFFFF80000000` adresinde çalışan asıl 64-bit çekirdek, sürücüler ve Artan UI pencere sunucusudur. |
+| `sdk/` + `apps/` | `x86_64-unknown-none` | İzole `Ring 3` (`0x400000`) sanal adres alanında çalışan bağımsız `.artapp` masaüstü ve CLI uygulamalarıdır. |
 
 ## Boot Devir Sözleşmesi (Handoff Contract)
 

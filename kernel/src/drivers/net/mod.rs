@@ -20,7 +20,7 @@ use crate::drivers::timer;
 use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
-pub const NET_CFG_PATH: &str = "/Data/System/network.cfg";
+pub const NET_CFG_PATH: &str = crate::constants::PATH.CFG.NETWORK;
 
 const ETH_TYPE_IPV4: u16 = 0x0800;
 const ETH_TYPE_ARP: u16 = 0x0806;
@@ -162,37 +162,38 @@ pub fn init() {
     }
 
     if st.adapter_name.is_empty() {
-        st.adapter_name = String::from("Sanal Geri Dongu (NIC Yok)");
+        st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
         serial_println!("[NET] No PCI NIC detected; virtual loopback profile ready.");
     }
 }
 
 /// Loads persisted network & Wi-Fi preferences from `/Data/System/network.cfg`.
 pub fn load_config() {
+    let nk = &crate::constants::DRIVER.NET.KEY;
     if let Ok(bytes) = fs::read_file(NET_CFG_PATH) {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             let mut st = NET.lock();
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    match k.trim() {
-                        "ip" => {
-                            if let Some(ip) = parse_ipv4(v) {
-                                st.ip = ip;
-                            }
+                    let key = k.trim();
+                    if key == nk.IP {
+                        if let Some(ip) = parse_ipv4(v) {
+                            st.ip = ip;
                         }
-                        "gateway" => {
-                            if let Some(gw) = parse_ipv4(v) {
-                                st.gateway = gw;
-                            }
+                    } else if key == nk.GATEWAY {
+                        if let Some(gw) = parse_ipv4(v) {
+                            st.gateway = gw;
                         }
-                        "dns" => {
-                            if let Some(d) = parse_ipv4(v) {
-                                st.dns = d;
-                            }
+                    } else if key == nk.DNS {
+                        if let Some(d) = parse_ipv4(v) {
+                            st.dns = d;
                         }
-                        "wifi_enabled" => st.wifi_enabled = v.trim() == "true",
-                        "wifi_ssid" => st.wifi_ssid = String::from(v.trim()),
-                        _ => {}
+                    } else if key == nk.WIFI_ENABLED {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.wifi_enabled = on;
+                        }
+                    } else if key == nk.WIFI_SSID {
+                        st.wifi_ssid = String::from(v.trim());
                     }
                 }
             }
@@ -201,12 +202,18 @@ pub fn load_config() {
 }
 
 fn save_config_locked(st: &NetState) {
+    let nk = &crate::constants::DRIVER.NET.KEY;
     let body = format!(
-        "# Artan OS Network Configuration (Phase 13A)\nip={}\ngateway={}\ndns={}\nwifi_enabled={}\nwifi_ssid={}\n",
+        "# Artan OS Network Configuration (Phase 13A)\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
+        nk.IP,
         fmt_ip(st.ip),
+        nk.GATEWAY,
         fmt_ip(st.gateway),
+        nk.DNS,
         fmt_ip(st.dns),
+        nk.WIFI_ENABLED,
         st.wifi_enabled,
+        nk.WIFI_SSID,
         st.wifi_ssid
     );
     let _ = fs::write_file(NET_CFG_PATH, body.as_bytes());
@@ -444,7 +451,7 @@ pub fn run_dhcp() -> Result<String, &'static str> {
     {
         let mut st = NET.lock();
         if st.e1000.is_none() {
-            return Err("Ag karti (e1000) bulunamadi");
+            return Err("Network adapter (e1000) not found");
         }
         let mac = st.mac();
         let mut dhcp = vec![0u8; 260];
@@ -495,7 +502,7 @@ pub fn run_dhcp() -> Result<String, &'static str> {
     }
     let snap = snapshot();
     Ok(format!(
-        "Statik profil aktif: IP={} GW={}",
+        "Static profile active: IP={} GW={}",
         fmt_ip(snap.ip),
         fmt_ip(snap.gateway)
     ))
@@ -541,7 +548,7 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
     let next_hop = {
         let st = NET.lock();
         if st.e1000.is_none() {
-            return Err("Ag karti (e1000) bulunamadi");
+            return Err("Network adapter (e1000) not found");
         }
         let same_subnet = (0..4).all(|i| (target_ip[i] & st.netmask[i]) == (st.ip[i] & st.netmask[i]));
         if same_subnet { target_ip } else { st.gateway }
@@ -564,7 +571,7 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
             core::hint::spin_loop();
         }
     }
-    let dst_mac = dst_mac.ok_or("ARP zamana asimi (ag gecidine ulasilamadi)")?;
+    let dst_mac = dst_mac.ok_or("ARP timeout (gateway unreachable)")?;
 
     // 3. Build & transmit ICMP Echo Request frame.
     let start_tick = timer::ticks();
@@ -621,7 +628,7 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
         }
         core::hint::spin_loop();
     }
-    Err("ICMP yanit alinamadi (zaman asimi)")
+    Err("ICMP echo timeout")
 }
 
 /// Sends a TCP SYN probe packet to `target_ip:port` to validate TCP header transmission.

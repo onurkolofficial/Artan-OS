@@ -12,6 +12,7 @@
 use alloc::format;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
+use crate::constants::{matches_any, DRIVER, PATH};
 use crate::io::{inb, outb};
 use crate::{fs, serial_println};
 
@@ -22,7 +23,7 @@ const PS2_DATA_PORT: u16 = 0x60;
 const PS2_STATUS_CMD_PORT: u16 = 0x64;
 
 /// Persistent keyboard layout configuration path.
-pub const INPUT_CFG_PATH: &str = "/Data/System/input.cfg";
+pub const INPUT_CFG_PATH: &str = PATH.CFG.INPUT;
 
 /// Extended non-ASCII navigation & shortcut key codes emitted by PS/2 scancodes for Artan UI widgets.
 pub const KEY_CTRL_A: char = '\x01';
@@ -54,34 +55,37 @@ pub enum KeyboardLayout {
 impl KeyboardLayout {
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::Us => "us",
-            Self::TrQ => "trq",
-            Self::TrF => "trf",
+            Self::Us => DRIVER.KEYBOARD.LAYOUT.US,
+            Self::TrQ => DRIVER.KEYBOARD.LAYOUT.TR_Q,
+            Self::TrF => DRIVER.KEYBOARD.LAYOUT.TR_F,
         }
     }
 
     pub const fn short_badge(self) -> &'static str {
         match self {
-            Self::Us => "US",
-            Self::TrQ => "TR-Q",
-            Self::TrF => "TR-F",
+            Self::Us => DRIVER.KEYBOARD.LAYOUT.US_BADGE,
+            Self::TrQ => DRIVER.KEYBOARD.LAYOUT.TR_Q_BADGE,
+            Self::TrF => DRIVER.KEYBOARD.LAYOUT.TR_F_BADGE,
         }
     }
 
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::Us => "US QWERTY",
-            Self::TrQ => "Türkçe Q",
-            Self::TrF => "Türkçe F",
+            Self::Us => DRIVER.KEYBOARD.LAYOUT.US_NAME,
+            Self::TrQ => DRIVER.KEYBOARD.LAYOUT.TR_Q_NAME,
+            Self::TrF => DRIVER.KEYBOARD.LAYOUT.TR_F_NAME,
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim() {
-            "us" | "US" | "en" | "qwerty" | "0" => Some(Self::Us),
-            "trq" | "tr-q" | "TR-Q" | "tr" | "1" => Some(Self::TrQ),
-            "trf" | "tr-f" | "TR-F" | "f" | "2" => Some(Self::TrF),
-            _ => None,
+        if matches_any(s, DRIVER.KEYBOARD.LAYOUT.US_ALIASES) {
+            Some(Self::Us)
+        } else if matches_any(s, DRIVER.KEYBOARD.LAYOUT.TR_Q_ALIASES) {
+            Some(Self::TrQ)
+        } else if matches_any(s, DRIVER.KEYBOARD.LAYOUT.TR_F_ALIASES) {
+            Some(Self::TrF)
+        } else {
+            None
         }
     }
 
@@ -146,7 +150,11 @@ pub fn layout() -> KeyboardLayout {
 /// Sets the active keyboard layout and persists it to `/Data/System/input.cfg`.
 pub fn set_layout(l: KeyboardLayout) {
     ACTIVE_LAYOUT.store(l as u8, Ordering::Relaxed);
-    let body = format!("# Artan OS Keyboard Layout (Phase 12)\nlayout={}\n", l.slug());
+    let body = format!(
+        "# Artan OS Keyboard Layout (Phase 12)\n{}={}\n",
+        DRIVER.KEYBOARD.KEY.LAYOUT,
+        l.slug()
+    );
     let _ = fs::write_file(INPUT_CFG_PATH, body.as_bytes());
     serial_println!("[KBD] Layout switched -> {} ({}).", l.display_name(), l.slug());
 }
@@ -157,7 +165,7 @@ pub fn load_config() {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
-                    if k.trim() == "layout" {
+                    if k.trim() == DRIVER.KEYBOARD.KEY.LAYOUT {
                         if let Some(parsed) = KeyboardLayout::from_str(v) {
                             ACTIVE_LAYOUT.store(parsed as u8, Ordering::Relaxed);
                         }

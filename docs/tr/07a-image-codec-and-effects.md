@@ -1,33 +1,36 @@
-# Artan OS — Faz 7A: Görsel Çözücü (PNG / JPEG) ve Artan UI Efekt Motoru
+# Artan OS — Faz 7A: Birleşik Görsel Çözücü Paketi ve Artan UI Efekt Motoru
 
-Bu belge, **Faz 7A** kapsamında hiçbir harici kütüphane (`crate`) kullanılmadan `#![no_std]` Rust ile sıfırdan geliştirilen **PNG ve Progressive/Baseline JPEG görsel çözücülerini** ve **Artan UI Efekt Motorunu (`effects.rs`)** açıklar.
+Bu belge, hiçbir harici kütüphane (`crate`) ve kayan nokta (`float`) kullanılmadan saf tam sayılı `#![no_std]` Rust ile sıfırdan geliştirilen **8 formatlı Birleşik Görsel Çözücü Paketini (`kernel/src/ui/image/`)** ve **Yüzey Bazlı Artan UI Efekt Motorunu (`kernel/src/ui/effects.rs`)** açıklar.
 
 ## 1. Birleşik Görsel Çözücü ve Ölçekleyici (`kernel/src/ui/image/`)
 
-- **PNG Çözücü (`png.rs`):**
-  - **RFC 1950 Zlib** başlık doğrulaması ve **RFC 1951 DEFLATE** sıkıştırma açıcı (sıkıştırılmamış bloklar, sabit Huffman, dinamik kanonik Huffman + `9-bit` O(1) hızlı arama tablosu ve LZ77 geri referans penceresi).
-  - `IHDR`, çok parçalı `IDAT`, `PLTE`, `tRNS` ve `IEND` yığınları; 5 PNG tarama satırı filtresi (`None`, `Sub`, `Up`, `Average`, `Paeth`) ve `Gray`, `RGB`, `Indexed`, `Gray+Alpha`, `RGBA` renk kipleri.
-- **Baseline & Progressive JPEG Çözücü (`jpeg.rs`):**
-  - **ITU-T T.81** uyumlu `DQT`, `DHT` (`9-bit` hızlı Huffman tablosu), `DRI`/`RST0..RST7` yeniden başlatma işaretçileri.
-  - Hem tek taramalı **Baseline (`SOF0`)** hem çok taramalı **Progressive (`SOF2`)** spektral seçim ve ardışık yaklaşıklama (`DC First/Refine`, `AC First/Refine`, `EOBRUN`, `ZRL`) desteği.
-  - Sabit noktalı 2B ayrılabilir Ters Ayrık Kosinüs Dönüşümü (**IDCT**), `4:4:4` / `4:2:2` / `4:2:0` kroma örnekleme ve bellek dostu şerit tabanlı `YCbCr -> RGB` dönüşümü.
-- **Pürüzsüz Ölçekleme (`mod.rs`):**
-  - Küçültmelerde *alfa ağırlıklı alan ortalaması* (`scale_smooth` — simge kenarlarında kararma/tırtıklanmayı önler), büyütmelerde çift doğrusal (*bilinear*) enterpolasyon ve en-boy oranını koruyan `scale_cover`.
+`ImageBuffer::decode_bounded` ve `AnimatedImage::decode` dosya başlık imzasından (*magic bytes*) formatı otomatik algılar:
 
-## 2. Artan UI Efekt Motoru (`kernel/src/ui/effects.rs`)
+- **PNG (`png.rs`):** RFC 1950 Zlib + RFC 1951 DEFLATE (`9-bit` hızlı Huffman tablosu + LZ77), çok parçalı `IDAT`, `PLTE`/`tRNS`, 5 PNG tarama satırı filtresi ve `Gray`, `RGB`, `Indexed`, `Gray+Alpha`, `RGBA`.
+- **JPEG (`jpeg.rs`):** ITU-T T.81 **Baseline (`SOF0`)** ve çok taramalı **Progressive (`SOF2`)**, `DQT`/`DHT`/`DRI`/`RST`, sabit noktalı ortonormal 2B IDCT ve `4:4:4`/`4:2:2`/`4:2:0` kroma örnekleme.
+- **GIF (`gif.rs`):** `GIF87a` ve `GIF89a`, Global/Local renk tabloları, `2..=12` bit değişken genişlikli LZW (Clear/EOI, KwKwK, ertelenmiş Clear), 4 geçişli geçmeli (*interlaced*) tarama, saydamlık, 4 temizleme kipi (*disposal*), `NETSCAPE2.0` döngü sayısı ve çok kareli `AnimatedImage` birleştirici.
+- **WebP (`webp/`):**
+  - **Kayıpsız `VP8L` (`vp8l.rs`, RFC 9649):** Basit/normal kanonik Huffman, Meta-Prefix karo grupları, Color Cache (`1..=11` bit), 2B uzamsal mesafe haritalı LZ77 ve 4 ters dönüşüm (*Predictor 0..13, Cross-Color, Subtract Green, Color Indexing + 1/2/4/8-bit paketleme*).
+  - **Kayıplı `VP8 ` (`vp8.rs`, `vp8_tables.rs`, RFC 6386):** Boolean aritmetik çözücü, segmentasyon, 4×4 ters Walsh-Hadamard & ters DCT, tüm 16×16 / 8×8 / 10× 4×4 yönlü öngörü modları, normal & basit deblocking döngü filtresi ve sabit nokta BT.601 YUV420→ARGB dönüşümü.
+  - **Genişletilmiş `VP8X` (`webp/mod.rs`):** Ham ve `VP8L`-sıkıştırmalı `ALPH` alfa kanalı (4 filtre) ile `ANIM` + `ANMF` animasyonlu WebP birleştirme.
+- **BMP (`bmp.rs`):** `BITMAPCOREHEADER`–`BITMAPV5HEADER`, bottom-up/top-down, 1/4/8/16/24/32-bpp, `BI_RGB`, `BI_RLE8`, `BI_RLE4`, `BI_BITFIELDS` / `BI_ALPHABITFIELDS` ve akıllı 32-bpp BGRA/BGRX alfa algılama.
+- **ICO / CUR (`ico.rs`):** En yüksek çözünürlük/renk derinliğine sahip girdiyi seçer; gömülü PNG veya DIB + 1-bpp AND maskesini çözer.
+- **TGA (`tga.rs`):** Sıkıştırılmamış ve RLE TrueColor (15/16/24/32-bpp), Grayscale ve paletli TGA.
+- **PNM (`pnm.rs`):** `P1`–`P6` ASCII ve ikili `.pbm`, `.pgm`, `.ppm`.
+- **Pürüzsüz & Bikübik Ölçekleme (`mod.rs`):** Simge küçültmeleri için alfa ağırlıklı alan ortalaması (`scale_smooth`), duvar kağıtları için tek geçişli 2-aşamalı ayrılabilir **Catmull-Rom Bikübik** (`scale_cover` / `load_from_vfs_cover`) ve 4×4 Bayer titreşimli bantlama önleyici.
 
+## 2. Yüzey Bazlı Artan UI Efekt Motoru (`kernel/src/ui/effects.rs`)
+
+- **Bağımsız Yüzey Bulanıklık ve Saydamlık Profilleri:**
+  - **Paneller (`panel_blur`, `panel_alpha`)**, **Uygulama Pencereleri (`window_blur`, `window_alpha`)** ve **Başlatıcı / Başlat Menüsü (`launcher_blur`, `launcher_alpha`)** ayrı bulanıklık (`0..16 px`) ve saydamlık (`96..255`) değerleriyle ayarlanabilir ve kullanıcı profiline (`desktop.cfg`) kalıcı olarak kaydedilir.
 - **Buzlu Cam Arka Plan Bulanıklığı (`blur_rounded_rect`):**
-  - Yatay + dikey ayrılabilir kayan pencereli (*sliding-window*) toplayıcı ve `16-bit` sabit noktalı çarpan ile yarıçaptan bağımsız **piksel başına O(1)** karmaşıklıkta çalışır.
-  - `Compositor` içindeki yeniden kullanılabilir `blur_scratch` tamponu sayesinde kare başına **sıfır dinamik bellek tahsisi** yapar ve yuvarlatılmış pencere köşelerinin dışına taşmaz.
-- **Saydamlık, Gradyan ve Cam Yansımaları (`GlassStyle`):**
-  - Düz alfa harmanlama (`fill_rounded_rect_alpha`), üst köşeleri yuvarlatılmış dikey başlık çubuğu gradyanları (`fill_top_rounded_gradient`) ve `1px` iç üst cam parlaması (*specular highlight*, `stroke_rounded_glass_border`).
-- **Çok Katmanlı Yumuşak Ortam Gölgesi (`draw_soft_shadow`):**
-  - Pencerelerin arkasına karesel sönümlü eşmerkezli yarı saydam gölge halkaları çizer.
+  - Yatay + dikey ayrılabilir kayan pencereli (*sliding-window*) toplayıcı ile yarıçaptan bağımsız **piksel başına O(1)** karmaşıklıkta ve kare başına sıfır heap tahsisiyle (`Compositor::blur_scratch`) çalışır.
+- **Güç Tasarrufu Otomatik Geçersiz Kılması (`PowerProfile::PowerSaver`):**
+  - Güç Tasarrufu kipi etkinleştirildiğinde kullanıcının kayıtlı özel değerleri silinmeden sistem genelinde bulanıklık (`0 px`), saydamlık (`255` opak) ve tüm pencere/panel gölgeleri (`draw_soft_shadow`) otomatik devre dışı bırakılır; kip kapatıldığında kayıtlı ayarlar anında geri gelir.
+- **Çok Katmanlı Yumuşak Ortam Gölgesi (`draw_soft_shadow`):** Karesel sönümlü yumuşak gölge halkaları ve köşe yuvarlatma (`corner_radius`).
 
-## 3. Masaüstü Entegrasyonu ve Canlı Komutlar
+## 3. Masaüstü Entegrasyonu ve Kabuk Komutları
 
-- **Üst Panel Logosu:** Açılışta `/System/ui/Images/artan-icon.png` (`512x512` RGBA PNG) çözülerek üst sol **ARTAN OS** rozetine pürüzsüz `20x20` alfa harmanlamalı simge olarak yerleştirilir.
-- **Dosya Yöneticisi Görsel Önizleme Kartı:** Herhangi bir `.png` veya `.jpg` dosyasına tıklandığında buzlu cam kart üzerinde şeffaflık damalı zeminiyle birlikte canlı küçük resim, çözünürlük ve çözme süresi (`ms`) gösterilir.
-- **Kabuk Komutları:**
-  - `imginfo <yol>`: Görselin biçimini, boyutunu, alfa kanalını ve çözme süresini raporlar.
-  - `fx`: Canlı efekt parametrelerini (`fx blur <0..16>`, `fx alpha <96..255>`, `fx shadow <0..16>`, `fx radius <0..16>`, `fx wp [yol|default]`) anlık olarak değiştirir.
+- **Evrensel Görsel Kullanımı:** Duvar kağıtları (`fx wp`), uygulama simgeleri (`AppIcon::Image`), önyükleme logosu ve Dosya Yöneticisi (`[IMG]` etiketi) desteklenen 8 formatın tamamıyla şeffaf biçimde çalışır.
+- **`imginfo <yol>`:** Desteklenen tüm görsellerin biçimini, boyutunu, alfa durumunu, çözme süresini ve animasyonlu GIF/WebP dosyalarında kare sayısı + toplam süreyi raporlar.
+- **`fx`:** `fx panel|window|launcher blur <0..16>`, `fx panel|window|launcher alpha <96..255>`, `fx shadow <0..16>`, `fx radius <0..16>`, `fx reset` ve `fx wp [yol|default]`.

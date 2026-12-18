@@ -12,9 +12,12 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+use crate::drivers::timer;
 use crate::framebuffer::RgbColor;
 use crate::serial_println;
-use crate::ui::animation::{modulate_alpha, Easing, ScalarTween};
+use crate::ui::animation::{
+    blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, ScalarTween,
+};
 use crate::ui::compositor::{Compositor, UI_CHAR_W};
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons;
@@ -55,6 +58,7 @@ pub struct TaskSwitcher {
     selected_idx: usize,
     hovered_idx: Option<usize>,
     reveal: ScalarTween,
+    sel_anim: HoverTransition<usize>,
 }
 
 impl TaskSwitcher {
@@ -66,6 +70,7 @@ impl TaskSwitcher {
             selected_idx: 0,
             hovered_idx: None,
             reveal: ScalarTween::settled(0),
+            sel_anim: HoverTransition::new(8, 10),
         }
     }
 
@@ -75,10 +80,10 @@ impl TaskSwitcher {
         self.open
     }
 
-    /// Returns `true` while open/close opacity transitions are animating.
+    /// Returns `true` while open/close opacity or card selection transitions are animating.
     #[inline]
     pub fn is_animating(&self, now_tick: u64) -> bool {
-        self.reveal.is_active(now_tick)
+        self.reveal.is_active(now_tick) || self.sel_anim.is_active(now_tick)
     }
 
     /// Returns the currently highlighted `WindowId` while the switcher is open.
@@ -112,6 +117,8 @@ impl TaskSwitcher {
                 1
             };
             self.hovered_idx = None;
+            self.sel_anim.snap_clear();
+            let _ = self.sel_anim.set(Some(self.selected_idx), now_tick);
             self.open = true;
             self.reveal.retarget(255, now_tick, 12, Easing::CubicOut);
             serial_println!(
@@ -138,6 +145,7 @@ impl TaskSwitcher {
             self.selected_idx = (self.selected_idx + 1) % count;
         }
         self.hovered_idx = None;
+        let _ = self.sel_anim.set(Some(self.selected_idx), now_tick);
         true
     }
 
@@ -171,6 +179,7 @@ impl TaskSwitcher {
         if next != self.selected_idx {
             self.selected_idx = next;
             self.hovered_idx = None;
+            let _ = self.sel_anim.set(Some(next), timer::ticks());
             return true;
         }
         false
@@ -254,6 +263,7 @@ impl TaskSwitcher {
             self.hovered_idx = found;
             if let Some(h) = found {
                 self.selected_idx = h;
+                let _ = self.sel_anim.set(Some(h), timer::ticks());
             }
             return true;
         }
@@ -366,16 +376,12 @@ impl TaskSwitcher {
             }
         }
 
-        // 4. Live Preview Window Cards
+        // 4. Live Preview Window Cards (with smooth selection/hover cross-fade!)
         for (idx, entry) in self.entries.iter().enumerate() {
             let c = self.card_rect(panel, cols, idx);
-            let is_sel = idx == self.selected_idx;
+            let sel_t = self.sel_anim.strength(idx, now_tick);
 
-            let card_bg = if is_sel {
-                theme.surface_alt
-            } else {
-                theme.surface_recessed
-            };
+            let card_bg = blend_rgb_u8(theme.surface_recessed, theme.surface_alt, sel_t);
             comp.fill_rounded_rect_alpha(
                 c.x,
                 c.y,
@@ -383,12 +389,13 @@ impl TaskSwitcher {
                 c.h,
                 10,
                 card_bg,
-                modulate_alpha(if is_sel { 238 } else { 192 }, op),
+                modulate_alpha(lerp_u8(192, 238, sel_t), op),
             );
 
-            if is_sel && op >= 100 {
-                // Clean single hairline accent ring on the selected Alt+Tab window
-                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.accent, modulate_alpha(185, op));
+            if sel_t > 6 && op >= 100 {
+                // Smoothly cross-fading hairline accent ring on active Alt+Tab card
+                let ring_a = modulate_alpha(lerp_u8(0, 185, sel_t), op);
+                comp.stroke_rounded_rect_alpha(c.x, c.y, c.w, c.h, 10, theme.accent, ring_a);
             }
 
             // Card header: AppIcon + Window Title
@@ -405,11 +412,7 @@ impl TaskSwitcher {
                     c.x + 28,
                     c.y + 7,
                     &entry.title,
-                    if is_sel {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
+                    blend_rgb_u8(theme.text_muted, theme.text_primary, sel_t),
                     c.w - 36,
                 );
             }
@@ -447,11 +450,7 @@ impl TaskSwitcher {
                     tbox.y,
                     tbox.w,
                     tbox.h,
-                    if is_sel {
-                        theme.border_active
-                    } else {
-                        theme.border_inactive
-                    },
+                    blend_rgb_u8(theme.border_inactive, theme.border_active, sel_t),
                 );
             }
 

@@ -45,7 +45,7 @@ use crate::memory;
 use crate::serial_println;
 
 /// Persistent boot mode configuration path (`mode=normal|safe|recovery`, `once=true|false`).
-pub const BOOT_MODE_CFG_PATH: &str = "/Data/System/boot_mode.cfg";
+pub const BOOT_MODE_CFG_PATH: &str = crate::constants::PATH.CFG.BOOT_MODE;
 
 /// Diagnostic output line tone constants (`0=normal`, `1=accent`, `2=ok`, `3=warn`, `4=error`).
 pub const TONE_TEXT: u8 = 0;
@@ -66,26 +66,30 @@ pub enum BootMode {
 impl BootMode {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Normal => "normal",
-            Self::Safe => "safe",
-            Self::Recovery => "recovery",
+            Self::Normal => crate::constants::SYSTEM.BOOT.MODE.NORMAL,
+            Self::Safe => crate::constants::SYSTEM.BOOT.MODE.SAFE,
+            Self::Recovery => crate::constants::SYSTEM.BOOT.MODE.RECOVERY,
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Normal => "Normal",
-            Self::Safe => "Safe Mode",
-            Self::Recovery => "Recovery",
+            Self::Normal => crate::constants::SYSTEM.BOOT.MODE.NORMAL_LABEL,
+            Self::Safe => crate::constants::SYSTEM.BOOT.MODE.SAFE_LABEL,
+            Self::Recovery => crate::constants::SYSTEM.BOOT.MODE.RECOVERY_LABEL,
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "normal" | "default" | "0" => Some(Self::Normal),
-            "safe" | "safemode" | "safe_mode" | "1" => Some(Self::Safe),
-            "recovery" | "rescue" | "2" => Some(Self::Recovery),
-            _ => None,
+        let bm = &crate::constants::SYSTEM.BOOT.MODE;
+        if crate::constants::matches_any(s, bm.NORMAL_ALIASES) {
+            Some(Self::Normal)
+        } else if crate::constants::matches_any(s, bm.SAFE_ALIASES) {
+            Some(Self::Safe)
+        } else if crate::constants::matches_any(s, bm.RECOVERY_ALIASES) {
+            Some(Self::Recovery)
+        } else {
+            None
         }
     }
 
@@ -135,22 +139,20 @@ pub fn active_boot_mode() -> BootMode {
 
 /// Reads `/Data/System/boot_mode.cfg` and returns `(mode, once)`.
 pub fn read_boot_mode_cfg() -> (BootMode, bool) {
+    let bk = &crate::constants::SYSTEM.BOOT.KEY;
     let mut mode = BootMode::Normal;
     let mut once = false;
     if let Ok(bytes) = fs::read_file(BOOT_MODE_CFG_PATH) {
         if let Ok(txt) = core::str::from_utf8(&bytes) {
             for line in txt.lines() {
                 if let Some((k, v)) = line.trim().split_once('=') {
-                    match k.trim() {
-                        "mode" => {
-                            if let Some(m) = BootMode::from_str(v) {
-                                mode = m;
-                            }
+                    let key = k.trim();
+                    if key == bk.MODE {
+                        if let Some(m) = BootMode::from_str(v) {
+                            mode = m;
                         }
-                        "once" => {
-                            once = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
-                        }
-                        _ => {}
+                    } else if key == bk.ONCE {
+                        once = crate::constants::parse_bool_flag(v).unwrap_or(false);
                     }
                 }
             }
@@ -161,12 +163,15 @@ pub fn read_boot_mode_cfg() -> (BootMode, bool) {
 
 /// Persists next boot mode (`normal`, `safe`, or `recovery`) and one-shot flag to `/Data/System/boot_mode.cfg`.
 pub fn set_boot_mode_cfg(mode: BootMode, once: bool) -> Result<(), &'static str> {
+    let bk = &crate::constants::SYSTEM.BOOT.KEY;
     let _ = fs::create_dir("/Data");
-    let _ = fs::create_dir("/Data/System");
+    let _ = fs::create_dir(crate::constants::PATH.DIR.DATA_SYSTEM);
     let body = format!(
-        "# Artan OS Boot Mode Configuration (Phase 15A)\nmode={}\nonce={}\n",
+        "# Artan OS Boot Mode Configuration (Phase 15A)\n{}={}\n{}={}\n",
+        bk.MODE,
         mode.as_str(),
-        if once { "true" } else { "false" }
+        bk.ONCE,
+        if once { crate::constants::BOOL.TRUE } else { crate::constants::BOOL.FALSE }
     );
     fs::write_file(BOOT_MODE_CFG_PATH, body.as_bytes())?;
     let _ = fs::sync();
@@ -515,18 +520,18 @@ pub fn disable_all_autostart() -> usize {
     count
 }
 
-/// Lists all saved Ring 3 crash dumps in `/Data/Logs/crashes` with sizes and summary headers.
+/// Lists all saved crash dumps (`crash*`) in `/Data/Logs/System` with sizes and summary headers.
 pub fn list_crash_logs() -> Vec<(u8, String)> {
     let mut out = Vec::new();
     out.push((
         TONE_ACCENT,
-        format!("=== Crash Logs ({}) ===", CRASH_LOG_DIR),
+        format!("=== Crash Logs ({}/crash*) ===", CRASH_LOG_DIR),
     ));
     match fs::list_dir(CRASH_LOG_DIR) {
         Ok(entries) => {
             let files: Vec<_> = entries
                 .into_iter()
-                .filter(|e| e.kind == VfsNodeKind::File)
+                .filter(|e| e.kind == VfsNodeKind::File && crate::crash::is_crash_log_file(&e.name))
                 .collect();
             if files.is_empty() {
                 out.push((TONE_OK, String::from("  No crash logs recorded — system is clean!")));
@@ -565,12 +570,12 @@ pub fn list_crash_logs() -> Vec<(u8, String)> {
     out
 }
 
-/// Deletes all crash dump files under `/Data/Logs/crashes` and returns how many were removed.
+/// Deletes all `crash*` dump files under `/Data/Logs/System` and returns how many were removed.
 pub fn clear_crash_logs() -> usize {
     let mut removed = 0usize;
     if let Ok(entries) = fs::list_dir(CRASH_LOG_DIR) {
         for ent in entries {
-            if ent.kind == VfsNodeKind::File {
+            if ent.kind == VfsNodeKind::File && crate::crash::is_crash_log_file(&ent.name) {
                 let path = format!("{}/{}", CRASH_LOG_DIR, ent.name);
                 if fs::remove(&path).is_ok() {
                     removed += 1;
@@ -647,7 +652,11 @@ pub fn health_summary_lines() -> Vec<(u8, String)> {
     let pkgs = crate::task::artapp::installed_apps().len();
     let locs = crate::i18n::available_locales().len();
     let crashes = fs::list_dir(CRASH_LOG_DIR)
-        .map(|v| v.iter().filter(|e| e.kind == VfsNodeKind::File).count())
+        .map(|v| {
+            v.iter()
+                .filter(|e| e.kind == VfsNodeKind::File && crate::crash::is_crash_log_file(&e.name))
+                .count()
+        })
         .unwrap_or(0);
     let autostart_on = crate::task::autostart::load_entries()
         .iter()
@@ -888,7 +897,7 @@ fn menu_entry_labels(idx: usize) -> (String, String) {
             crate::i18n::tr("recovery.menu.6.title", "[6] Inspect Saved Crash Logs"),
             crate::i18n::tr(
                 "recovery.menu.6.desc",
-                "Display Ring 3 crash dumps recorded in /Data/Logs/crashes.",
+                "Display system and app crash dumps recorded in /Data/Logs/System.",
             ),
         ),
         6 => (
@@ -949,7 +958,7 @@ fn execute_recovery_shell_cmd(
                     (TONE_TEXT, String::from("  status | health            - Show RAM, heap, storage, packages & crashes")),
                     (TONE_TEXT, String::from("  fsck [repair]              - FAT16/32 & VFS integrity audit (or repair)")),
                     (TONE_TEXT, String::from("  verify                     - CRC32 verify all .artapp & .artloc files")),
-                    (TONE_TEXT, String::from("  crashes                    - List crash logs under /Data/Logs/crashes")),
+                    (TONE_TEXT, String::from("  crashes                    - List crash* logs under /Data/Logs/System")),
                     (TONE_TEXT, String::from("  crash-cat <file>           - Print contents of a crash dump file")),
                     (TONE_TEXT, String::from("  crash-clear                - Delete all saved crash logs")),
                     (TONE_TEXT, String::from("  reset-ui                   - Reset desktop/FX/font configs & autostart")),

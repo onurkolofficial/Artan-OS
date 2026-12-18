@@ -17,7 +17,9 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::drivers::{audio, battery, bluetooth, keyboard, net, rtc};
 use crate::fs;
 use crate::serial_println;
+use crate::ui::animation::{blend_rgb_u8, lerp_u8, HoverTransition};
 use crate::ui::compositor::Compositor;
+use crate::ui::constants::{matches_any, parse_bool_flag, APPS, CFG_KEY, PANEL};
 use crate::ui::effects::GlassStyle;
 use crate::ui::icons::{self, AppIcon, IconId};
 use crate::ui::image::ImageBuffer;
@@ -38,7 +40,7 @@ pub const PANEL_FLOAT_MARGIN_X: i32 = 12;
 pub const PANEL_FLOAT_MARGIN_Y: i32 = 8;
 
 /// Persistent desktop layout configuration path on the FAT16 system disk.
-pub const DESKTOP_CFG_PATH: &str = "/Data/System/desktop.cfg";
+pub const DESKTOP_CFG_PATH: &str = crate::constants::PATH.CFG.DESKTOP;
 
 static ACTIVE_PANEL_MODE: AtomicU8 = AtomicU8::new(2);
 static PANEL_FLOATING: AtomicBool = AtomicBool::new(true);
@@ -56,19 +58,9 @@ pub enum DockWidthMode {
 
 impl DockWidthMode {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("full")
-            || s.eq_ignore_ascii_case("full_width")
-            || s.eq_ignore_ascii_case("fullwidth")
-            || s.eq_ignore_ascii_case("tam")
-        {
+        if matches_any(raw, PANEL.SIZE.FULL_ALIASES) {
             Some(Self::FullWidth)
-        } else if s.eq_ignore_ascii_case("content")
-            || s.eq_ignore_ascii_case("content_width")
-            || s.eq_ignore_ascii_case("fit")
-            || s.eq_ignore_ascii_case("compact")
-            || s.eq_ignore_ascii_case("icerik")
-        {
+        } else if matches_any(raw, PANEL.SIZE.CONTENT_ALIASES) {
             Some(Self::ContentWidth)
         } else {
             None
@@ -77,8 +69,8 @@ impl DockWidthMode {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::FullWidth => "full",
-            Self::ContentWidth => "content",
+            Self::FullWidth => PANEL.SIZE.FULL,
+            Self::ContentWidth => PANEL.SIZE.CONTENT,
         }
     }
 
@@ -111,15 +103,11 @@ pub enum DockAlignment {
 
 impl DockAlignment {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("left") || s.eq_ignore_ascii_case("sol") {
+        if matches_any(raw, PANEL.ALIGN.LEFT_ALIASES) {
             Some(Self::Left)
-        } else if s.eq_ignore_ascii_case("center")
-            || s.eq_ignore_ascii_case("middle")
-            || s.eq_ignore_ascii_case("orta")
-        {
+        } else if matches_any(raw, PANEL.ALIGN.CENTER_ALIASES) {
             Some(Self::Center)
-        } else if s.eq_ignore_ascii_case("right") || s.eq_ignore_ascii_case("sag") {
+        } else if matches_any(raw, PANEL.ALIGN.RIGHT_ALIASES) {
             Some(Self::Right)
         } else {
             None
@@ -128,9 +116,9 @@ impl DockAlignment {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::Left => "left",
-            Self::Center => "center",
-            Self::Right => "right",
+            Self::Left => PANEL.ALIGN.LEFT,
+            Self::Center => PANEL.ALIGN.CENTER,
+            Self::Right => PANEL.ALIGN.RIGHT,
         }
     }
 
@@ -162,19 +150,9 @@ pub enum DockDisplayMode {
 
 impl DockDisplayMode {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("icon")
-            || s.eq_ignore_ascii_case("icons")
-            || s.eq_ignore_ascii_case("icon_only")
-            || s.eq_ignore_ascii_case("icononly")
-            || s.eq_ignore_ascii_case("simge")
-        {
+        if matches_any(raw, PANEL.DOCK.ICON_ONLY_ALIASES) {
             Some(Self::IconOnly)
-        } else if s.eq_ignore_ascii_case("title")
-            || s.eq_ignore_ascii_case("icon_title")
-            || s.eq_ignore_ascii_case("iconandtitle")
-            || s.eq_ignore_ascii_case("baslik")
-        {
+        } else if matches_any(raw, PANEL.DOCK.ICON_TITLE_ALIASES) {
             Some(Self::IconAndTitle)
         } else {
             None
@@ -183,8 +161,8 @@ impl DockDisplayMode {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::IconAndTitle => "icon_title",
-            Self::IconOnly => "icon_only",
+            Self::IconAndTitle => PANEL.DOCK.ICON_TITLE,
+            Self::IconOnly => PANEL.DOCK.ICON_ONLY,
         }
     }
 
@@ -214,22 +192,11 @@ pub enum PanelMode {
 
 impl PanelMode {
     pub fn from_name(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case("top")
-            || s.eq_ignore_ascii_case("ust")
-            || s.eq_ignore_ascii_case("top_only")
-        {
+        if matches_any(raw, PANEL.LAYOUT.TOP_ALIASES) {
             Some(Self::TopOnly)
-        } else if s.eq_ignore_ascii_case("bottom")
-            || s.eq_ignore_ascii_case("alt")
-            || s.eq_ignore_ascii_case("bottom_only")
-        {
+        } else if matches_any(raw, PANEL.LAYOUT.BOTTOM_ALIASES) {
             Some(Self::BottomOnly)
-        } else if s.eq_ignore_ascii_case("both")
-            || s.eq_ignore_ascii_case("ust_alt")
-            || s.eq_ignore_ascii_case("top_and_bottom")
-            || s.eq_ignore_ascii_case("dual")
-        {
+        } else if matches_any(raw, PANEL.LAYOUT.BOTH_ALIASES) {
             Some(Self::TopAndBottom)
         } else {
             None
@@ -238,9 +205,9 @@ impl PanelMode {
 
     pub const fn as_cfg_str(&self) -> &'static str {
         match self {
-            Self::TopOnly => "top",
-            Self::BottomOnly => "bottom",
-            Self::TopAndBottom => "both",
+            Self::TopOnly => PANEL.LAYOUT.TOP,
+            Self::BottomOnly => PANEL.LAYOUT.BOTTOM,
+            Self::TopAndBottom => PANEL.LAYOUT.BOTH,
         }
     }
 
@@ -314,10 +281,10 @@ const DEFAULT_PINNED_APPS: [BuiltinAppKind; 4] = [
 /// Returns canonical `(app_id, icon)` metadata for a dockbar-pinned built-in application.
 pub const fn pinned_app_meta(kind: BuiltinAppKind) -> Option<(&'static str, IconId)> {
     match kind {
-        BuiltinAppKind::FileManager => Some(("artan.filemanager", IconId::FileManager)),
-        BuiltinAppKind::Terminal => Some(("artan.terminal", IconId::Terminal)),
-        BuiltinAppKind::Appearance => Some(("artan.settings", IconId::Settings)),
-        BuiltinAppKind::DeviceManager => Some(("artan.devices", IconId::DeviceManager)),
+        BuiltinAppKind::FileManager => Some((APPS.ID.FILE_MANAGER, IconId::FileManager)),
+        BuiltinAppKind::Terminal => Some((APPS.ID.TERMINAL, IconId::Terminal)),
+        BuiltinAppKind::Appearance => Some((APPS.ID.SETTINGS, IconId::Settings)),
+        BuiltinAppKind::DeviceManager => Some((APPS.ID.DEVICES, IconId::DeviceManager)),
         _ => None,
     }
 }
@@ -347,15 +314,10 @@ pub fn normalize_dock_order(order: &[BuiltinAppKind]) -> Vec<BuiltinAppKind> {
 pub fn parse_dock_order(raw: &str) -> Vec<BuiltinAppKind> {
     let mut parsed = Vec::new();
     for tok in raw.split(',') {
-        let s = tok.trim();
-        if s.eq_ignore_ascii_case("artan.filemanager") || s.eq_ignore_ascii_case("filemanager") {
-            parsed.push(BuiltinAppKind::FileManager);
-        } else if s.eq_ignore_ascii_case("artan.terminal") || s.eq_ignore_ascii_case("terminal") {
-            parsed.push(BuiltinAppKind::Terminal);
-        } else if s.eq_ignore_ascii_case("artan.settings") || s.eq_ignore_ascii_case("settings") {
-            parsed.push(BuiltinAppKind::Appearance);
-        } else if s.eq_ignore_ascii_case("artan.devices") || s.eq_ignore_ascii_case("devices") {
-            parsed.push(BuiltinAppKind::DeviceManager);
+        if let Some(kind) = BuiltinAppKind::from_name(tok) {
+            if pinned_app_meta(kind).is_some() {
+                parsed.push(kind);
+            }
         }
     }
     normalize_dock_order(&parsed)
@@ -437,6 +399,7 @@ pub struct PanelManager {
     drag: Option<DockDragState>,
     drag_backup_pinned: Vec<BuiltinAppKind>,
     drag_backup_unpinned: Vec<WindowId>,
+    hover: HoverTransition<PanelHit>,
 }
 
 impl PanelManager {
@@ -457,30 +420,27 @@ impl PanelManager {
             if let Ok(txt) = core::str::from_utf8(&bytes) {
                 for line in txt.lines() {
                     let t = line.trim();
-                    if let Some(val) = t.strip_prefix("panel_mode=") {
+                    if let Some(val) = t.strip_prefix(CFG_KEY.PANEL_MODE) {
                         if let Some(parsed) = PanelMode::from_name(val) {
                             mode = parsed;
                         }
-                    } else if let Some(val) = t.strip_prefix("panel_floating=") {
-                        let f = val.trim();
-                        if f.eq_ignore_ascii_case("true") || f == "1" {
-                            floating = true;
-                        } else if f.eq_ignore_ascii_case("false") || f == "0" {
-                            floating = false;
+                    } else if let Some(val) = t.strip_prefix(CFG_KEY.PANEL_FLOATING) {
+                        if let Some(f) = parse_bool_flag(val) {
+                            floating = f;
                         }
-                    } else if let Some(val) = t.strip_prefix("dock_mode=") {
+                    } else if let Some(val) = t.strip_prefix(CFG_KEY.DOCK_MODE) {
                         if let Some(dm) = DockDisplayMode::from_name(val) {
                             dock_mode = dm;
                         }
-                    } else if let Some(val) = t.strip_prefix("dock_width=") {
+                    } else if let Some(val) = t.strip_prefix(CFG_KEY.DOCK_WIDTH) {
                         if let Some(dw) = DockWidthMode::from_name(val) {
                             dock_width = dw;
                         }
-                    } else if let Some(val) = t.strip_prefix("dock_align=") {
+                    } else if let Some(val) = t.strip_prefix(CFG_KEY.DOCK_ALIGN) {
                         if let Some(da) = DockAlignment::from_name(val) {
                             dock_align = da;
                         }
-                    } else if let Some(val) = t.strip_prefix("dock_order=") {
+                    } else if let Some(val) = t.strip_prefix(CFG_KEY.DOCK_ORDER) {
                         if initial_pinned_order.is_empty() {
                             pinned_order = parse_dock_order(val);
                         }
@@ -513,7 +473,28 @@ impl PanelManager {
             drag: None,
             drag_backup_pinned: Vec::new(),
             drag_backup_unpinned: Vec::new(),
+            hover: HoverTransition::new(8, 11),
         }
+    }
+
+    /// Updates smooth panel/dockbar hover transitions (`true` if hovered target changed).
+    pub fn set_hover(&mut self, hit: PanelHit, now_tick: u64) -> bool {
+        let target = match hit {
+            PanelHit::Outside | PanelHit::PanelBackground => None,
+            other => Some(other),
+        };
+        self.hover.set(target, now_tick)
+    }
+
+    /// Smoothly fades out any active panel or dockbar hover highlight.
+    pub fn clear_hover(&mut self, now_tick: u64) -> bool {
+        self.hover.clear(now_tick)
+    }
+
+    /// Returns `true` while any panel or dockbar hover fade/lift tween is in flight.
+    #[inline]
+    pub fn is_animating(&self, now_tick: u64) -> bool {
+        self.hover.is_active(now_tick)
     }
 
     /// Returns the active pinned Dockbar application order.
@@ -1235,7 +1216,7 @@ impl PanelManager {
         calendar_open: bool,
         quick_open: bool,
         hovered_pill: Option<WindowId>,
-        hovered_hit: PanelHit,
+        now_tick: u64,
     ) {
         let sw = comp.width();
         let sh = comp.height();
@@ -1265,11 +1246,19 @@ impl PanelManager {
 
         // 2. Minimalist borderless `Artan` brand launcher pill
         let br = layout.brand_rect;
-        let brand_hov = hovered_hit == PanelHit::BrandButton;
+        let brand_t = self.hover.strength(PanelHit::BrandButton, now_tick);
         if start_menu_open {
             comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, br.h / 2, theme.accent, 52);
-        } else if brand_hov {
-            comp.fill_rounded_rect_alpha(br.x, br.y, br.w, br.h, br.h / 2, theme.surface_alt, 175);
+        } else if brand_t > 4 {
+            comp.fill_rounded_rect_alpha(
+                br.x,
+                br.y,
+                br.w,
+                br.h,
+                br.h / 2,
+                theme.surface_alt,
+                lerp_u8(0, 178, brand_t),
+            );
         }
         let brand_txt_x = if let Some(icon) = brand_icon {
             let iy = br.y + (br.h - icon.height as i32) / 2;
@@ -1374,7 +1363,7 @@ impl PanelManager {
                 slot.rect,
                 windows,
                 hovered_pill,
-                hovered_hit,
+                now_tick,
                 false,
             );
         }
@@ -1401,23 +1390,31 @@ impl PanelManager {
                 float_rect,
                 windows,
                 None,
-                PanelHit::Outside,
+                now_tick,
                 true,
             );
         }
 
         // 6. Centered/Right borderless Clock Pill
         let cr = layout.clock_rect;
-        let clock_hov = hovered_hit == PanelHit::Clock;
+        let clock_t = self.hover.strength(PanelHit::Clock, now_tick);
         if calendar_open {
             comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, cr.h / 2, theme.accent, 48);
-        } else if clock_hov {
-            comp.fill_rounded_rect_alpha(cr.x, cr.y, cr.w, cr.h, cr.h / 2, theme.surface_alt, 175);
+        } else if clock_t > 4 {
+            comp.fill_rounded_rect_alpha(
+                cr.x,
+                cr.y,
+                cr.w,
+                cr.h,
+                cr.h / 2,
+                theme.surface_alt,
+                lerp_u8(0, 178, clock_t),
+            );
         }
-        let clock_fg = if calendar_open || clock_hov {
+        let clock_fg = if calendar_open {
             theme.accent
         } else {
-            theme.text_primary
+            blend_rgb_u8(theme.text_primary, theme.accent, clock_t)
         };
         let cw = Compositor::measure_text_px(&layout.clock_str);
         comp.draw_text_clipped(
@@ -1430,25 +1427,20 @@ impl PanelManager {
 
         // 7. Sleek Borderless System Tray Capsule (`Net | BT | Audio | Battery %100 | KBD`)
         let tr = layout.tray_rect;
-        let tray_hov = hovered_hit == PanelHit::QuickTray;
+        let tray_t = self.hover.strength(PanelHit::QuickTray, now_tick);
         let tray_r = tr.h / 2;
-        comp.fill_rounded_rect_alpha(
-            tr.x,
-            tr.y,
-            tr.w,
-            tr.h,
-            tray_r,
-            if quick_open || tray_hov { theme.accent } else { theme.surface_alt },
-            if quick_open {
-                54
-            } else if tray_hov {
-                42
-            } else if theme.is_light() {
-                195
-            } else {
-                168
-            },
-        );
+        let tray_idle_a = if theme.is_light() { 195u8 } else { 168u8 };
+        let (tray_col, tray_alpha) = if quick_open {
+            (theme.accent, 54u8)
+        } else if tray_t > 4 {
+            (
+                blend_rgb_u8(theme.surface_alt, theme.accent, (tray_t as u16 * 120 / 255) as u8),
+                lerp_u8(tray_idle_a, 206, tray_t),
+            )
+        } else {
+            (theme.surface_alt, tray_idle_a)
+        };
+        comp.fill_rounded_rect_alpha(tr.x, tr.y, tr.w, tr.h, tray_r, tray_col, tray_alpha);
         let iy = tr.y + (tr.h - 15) / 2;
         let ns = net::snapshot();
         icons::draw_icon(
@@ -1514,16 +1506,10 @@ impl PanelManager {
 
         // 8. Compact borderless Panel Mode switcher capsule
         let mr = layout.mode_btn;
-        let mode_hov = hovered_hit == PanelHit::CyclePanelMode;
-        comp.fill_rounded_rect_alpha(
-            mr.x,
-            mr.y,
-            mr.w,
-            mr.h,
-            mr.h / 2,
-            if mode_hov { theme.accent } else { theme.surface_alt },
-            if mode_hov { 52 } else { 165 },
-        );
+        let mode_t = self.hover.strength(PanelHit::CyclePanelMode, now_tick);
+        let mode_col = blend_rgb_u8(theme.surface_alt, theme.accent, (mode_t as u16 * 125 / 255) as u8);
+        let mode_a = lerp_u8(165, 208, mode_t);
+        comp.fill_rounded_rect_alpha(mr.x, mr.y, mr.w, mr.h, mr.h / 2, mode_col, mode_a);
         let ml = self.mode.short_badge();
         let mlw = Compositor::measure_text_px(ml);
         comp.draw_text_clipped(
@@ -1544,56 +1530,51 @@ impl PanelManager {
         prect: Rect,
         windows: &[PanelWindowEntry],
         hovered_pill: Option<WindowId>,
-        hovered_hit: PanelHit,
+        now_tick: u64,
         is_floating_drag: bool,
     ) {
+        let lift_sign = if self.mode == PanelMode::TopOnly { 1 } else { -1 };
+
         if let Some(idx) = slot.win_idx {
             let Some(win) = windows.get(idx) else {
                 return;
             };
-            let is_hovered =
-                !is_floating_drag && (hovered_pill == Some(win.id) || hovered_hit == PanelHit::WindowPill(win.id));
+            let hov_t = if is_floating_drag {
+                0
+            } else {
+                let base_t = self.hover.strength(PanelHit::WindowPill(win.id), now_tick);
+                if hovered_pill == Some(win.id) {
+                    base_t.max(196)
+                } else {
+                    base_t
+                }
+            };
+            let icon_lift = (((hov_t as i32 * 2) + 127) / 255) * lift_sign;
+
             if is_floating_drag {
                 comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.surface_alt, 238);
                 comp.stroke_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.accent, 170);
-            } else if win.is_focused || is_hovered {
-                comp.fill_rounded_rect_alpha(
-                    prect.x,
-                    prect.y,
-                    prect.w,
-                    prect.h,
-                    11,
-                    if is_hovered && !win.is_focused {
-                        theme.accent
-                    } else {
-                        theme.surface_alt
-                    },
-                    if win.is_focused {
-                        if is_hovered { 232 } else { 202 }
-                    } else {
-                        48
-                    },
+            } else if win.is_focused {
+                let bg = blend_rgb_u8(
+                    theme.surface_alt,
+                    theme.accent,
+                    (hov_t as u16 * 56 / 255) as u8,
                 );
-            } else if self.dock_mode == DockDisplayMode::IconAndTitle {
-                comp.fill_rounded_rect_alpha(
-                    prect.x,
-                    prect.y,
-                    prect.w,
-                    prect.h,
-                    11,
-                    theme.surface_recessed,
-                    145,
-                );
+                let a = lerp_u8(202, 234, hov_t);
+                comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, bg, a);
             } else {
-                comp.fill_rounded_rect_alpha(
-                    prect.x,
-                    prect.y,
-                    prect.w,
-                    prect.h,
-                    11,
+                let base_a = if self.dock_mode == DockDisplayMode::IconAndTitle {
+                    145u8
+                } else {
+                    95u8
+                };
+                let bg = blend_rgb_u8(
                     theme.surface_recessed,
-                    95,
+                    theme.accent,
+                    (hov_t as u16 * 110 / 255) as u8,
                 );
+                let a = lerp_u8(base_a, 198, hov_t);
+                comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, bg, a);
             }
 
             // Glowing active pill / subtle dot neatly underneath running app slot
@@ -1604,7 +1585,11 @@ impl PanelManager {
             } else {
                 theme.text_muted
             };
-            let dot_w = if win.is_focused { 18 } else { 6 };
+            let dot_w = if win.is_focused {
+                18
+            } else {
+                6 + ((hov_t as i32 * 6 + 127) / 255)
+            };
             let dot_y = if self.mode == PanelMode::TopAndBottom {
                 prect.bottom() + 2
             } else {
@@ -1623,7 +1608,7 @@ impl PanelManager {
             if self.dock_mode == DockDisplayMode::IconOnly {
                 let isz = (prect.h - 12).clamp(20, 26);
                 let ix = prect.x + (prect.w - isz) / 2;
-                let iy = prect.y + (prect.h - isz) / 2;
+                let iy = prect.y + (prect.h - isz) / 2 + icon_lift;
                 icons::draw_app_icon(
                     comp,
                     theme,
@@ -1636,7 +1621,7 @@ impl PanelManager {
             } else {
                 let isz = 18;
                 let ix = prect.x + 10;
-                let iy = prect.y + (prect.h - isz) / 2;
+                let iy = prect.y + (prect.h - isz) / 2 + icon_lift / 2;
                 icons::draw_app_icon(
                     comp,
                     theme,
@@ -1660,15 +1645,29 @@ impl PanelManager {
                 );
             }
         } else if let Some((kind, ic)) = slot.pinned {
+            let hov_t = if is_floating_drag {
+                0
+            } else {
+                self.hover.strength(PanelHit::QuickLaunch(kind), now_tick)
+            };
+            let icon_lift = (((hov_t as i32 * 2) + 127) / 255) * lift_sign;
             if is_floating_drag {
                 comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.surface_alt, 238);
                 comp.stroke_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.accent, 170);
-            } else if hovered_hit == PanelHit::QuickLaunch(kind) {
-                comp.fill_rounded_rect_alpha(prect.x, prect.y, prect.w, prect.h, 11, theme.surface_alt, 178);
+            } else if hov_t > 4 {
+                comp.fill_rounded_rect_alpha(
+                    prect.x,
+                    prect.y,
+                    prect.w,
+                    prect.h,
+                    11,
+                    theme.surface_alt,
+                    lerp_u8(0, 178, hov_t),
+                );
             }
             let isz = (prect.h - 12).clamp(20, 26);
             let ix = prect.x + (prect.w - isz) / 2;
-            let iy = prect.y + (prect.h - isz) / 2;
+            let iy = prect.y + (prect.h - isz) / 2 + icon_lift;
             icons::draw_icon(comp, theme, ic, ix, iy, isz, 255);
         }
     }

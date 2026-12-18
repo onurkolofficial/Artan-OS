@@ -1,16 +1,19 @@
 //! # Persistent Calculation History Store (`data/history_store.rs`)
 //!
-//! Persists the most recent calculations to `/Data/Artan/apps/calculator.history`
+//! Persists the most recent calculations to `/Data/Apps/artan.calculator/history.dat`
 //! so history survives application restarts and system reboots.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use libartan::{create_dir, read_file_vec, sync, write_file};
+use libartan::settings::ensure_app_data_dir;
+use libartan::{read_file_vec, sync, write_file};
 
 use crate::core::engine::CalcRecord;
 
-const HISTORY_PATH: &str = "/Data/Artan/apps/calculator.history";
+const APP_ID: &str = "artan.calculator";
+const HISTORY_PATH: &str = "/Data/Apps/artan.calculator/history.dat";
+const LEGACY_HISTORY_PATH: &str = "/Data/Artan/apps/calculator.history";
 const MAX_HISTORY_ITEMS: usize = 24;
 
 pub struct HistoryStore {
@@ -20,7 +23,8 @@ pub struct HistoryStore {
 impl HistoryStore {
     pub fn load() -> Self {
         let mut items = Vec::new();
-        if let Some(bytes) = read_file_vec(HISTORY_PATH) {
+        let bytes_opt = read_file_vec(HISTORY_PATH).or_else(|| read_file_vec(LEGACY_HISTORY_PATH));
+        if let Some(bytes) = bytes_opt {
             if let Ok(text) = core::str::from_utf8(&bytes) {
                 for line in text.lines() {
                     if let Some((expr, res)) = line.split_once('|') {
@@ -53,9 +57,7 @@ impl HistoryStore {
     }
 
     fn save(&self) {
-        let _ = create_dir("/Data");
-        let _ = create_dir("/Data/Artan");
-        let _ = create_dir("/Data/Artan/apps");
+        let _ = ensure_app_data_dir(APP_ID);
 
         let mut buf = String::new();
         for item in &self.items {

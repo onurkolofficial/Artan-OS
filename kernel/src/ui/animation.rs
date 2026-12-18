@@ -344,6 +344,40 @@ pub fn blend_rgb(a: RgbColor, b: RgbColor, t_256: i32) -> RgbColor {
     RgbColor::new(r, g, bl)
 }
 
+/// Linearly blends two `RgbColor` values using an `u8` strength `t` in `0..=255` (`0` = `a`, `255` = `b`).
+#[inline]
+pub fn blend_rgb_u8(a: RgbColor, b: RgbColor, t: u8) -> RgbColor {
+    let t_256 = (t as i32) + ((t as i32) >> 7);
+    blend_rgb(a, b, t_256)
+}
+
+/// Linearly interpolates between two `u8` values using strength `t` in `0..=255`.
+#[inline]
+pub const fn lerp_u8(a: u8, b: u8, t: u8) -> u8 {
+    if t == 0 {
+        a
+    } else if t == 255 {
+        b
+    } else {
+        let ai = a as i32;
+        let bi = b as i32;
+        (ai + (((bi - ai) * (t as i32) + 127) / 255)) as u8
+    }
+}
+
+/// Linearly interpolates between two `i32` values using strength `t` in `0..=255`.
+#[allow(dead_code)]
+#[inline]
+pub const fn lerp_i32(a: i32, b: i32, t: u8) -> i32 {
+    if t == 0 {
+        a
+    } else if t == 255 {
+        b
+    } else {
+        a + ((((b - a) as i64) * (t as i64) + 127) / 255) as i32
+    }
+}
+
 /// Scales an `u8` alpha value (`0..=255`) by an opacity factor (`0..=255`).
 #[inline]
 pub const fn modulate_alpha(alpha: u8, opacity: u8) -> u8 {
@@ -351,5 +385,132 @@ pub const fn modulate_alpha(alpha: u8, opacity: u8) -> u8 {
         alpha
     } else {
         (((alpha as u32) * (opacity as u32) + 127) / 255) as u8
+    }
+}
+
+/// Smooth pure-integer per-target hover transition tracker (`0..=255`).
+///
+/// Tracks both the active hovered target (fading in `0 -> 255`) and the previously hovered
+/// target (fading out `cur -> 0`) simultaneously with zero heap allocations. Automatically
+/// respects global [`is_enabled`] and [`speed_percent`] and returns `is_active == false`
+/// as soon as both tweens settle so `PID 0` returns cleanly to `0%` idle CPU.
+#[derive(Debug, Clone, Copy)]
+pub struct HoverTransition<T: Copy + PartialEq> {
+    current: Option<T>,
+    cur_tween: ScalarTween,
+    previous: Option<T>,
+    prev_tween: ScalarTween,
+    enter_ticks: u64,
+    exit_ticks: u64,
+}
+
+impl<T: Copy + PartialEq> HoverTransition<T> {
+    /// Creates an idle hover tracker with custom enter/exit durations in `10 ms` ticks.
+    pub const fn new(enter_ticks: u64, exit_ticks: u64) -> Self {
+        Self {
+            current: None,
+            cur_tween: ScalarTween::settled(0),
+            previous: None,
+            prev_tween: ScalarTween::settled(0),
+            enter_ticks,
+            exit_ticks,
+        }
+    }
+
+    /// Returns the logically hovered target, if any.
+    #[allow(dead_code)]
+    #[inline]
+    pub const fn current(&self) -> Option<T> {
+        self.current
+    }
+
+    /// Transitions hover target to `next` at `now_tick`. Returns `true` if the target changed.
+    pub fn set(&mut self, next: Option<T>, now_tick: u64) -> bool {
+        if self.current == next {
+            return false;
+        }
+        let old_cur = self.current;
+        let old_cur_val = self.cur_tween.value(now_tick).clamp(0, 255);
+        let old_prev = self.previous;
+        let old_prev_val = self.prev_tween.value(now_tick).clamp(0, 255);
+
+        match next {
+            Some(target) => {
+                // Re-entering a target that is still fading out continues smoothly from its live level.
+                let start_val = if old_prev == Some(target) {
+                    old_prev_val
+                } else {
+                    0
+                };
+                if let Some(prev_t) = old_cur {
+                    self.previous = Some(prev_t);
+                    self.prev_tween = ScalarTween::animate(
+                        old_cur_val,
+                        0,
+                        now_tick,
+                        self.exit_ticks,
+                        Easing::CubicOut,
+                    );
+                } else {
+                    self.previous = None;
+                    self.prev_tween = ScalarTween::settled(0);
+                }
+                self.current = Some(target);
+                self.cur_tween = ScalarTween::animate(
+                    start_val,
+                    255,
+                    now_tick,
+                    self.enter_ticks,
+                    Easing::CubicOut,
+                );
+            }
+            None => {
+                if let Some(prev_t) = old_cur {
+                    self.previous = Some(prev_t);
+                    self.prev_tween = ScalarTween::animate(
+                        old_cur_val,
+                        0,
+                        now_tick,
+                        self.exit_ticks,
+                        Easing::CubicOut,
+                    );
+                }
+                self.current = None;
+                self.cur_tween = ScalarTween::settled(0);
+            }
+        }
+        true
+    }
+
+    /// Smoothly fades out any active hover highlight at `now_tick`. Returns `true` if one was active.
+    #[inline]
+    pub fn clear(&mut self, now_tick: u64) -> bool {
+        self.set(None, now_tick)
+    }
+
+    /// Immediately resets all hover state with zero fade (used on full-screen session switches).
+    pub fn snap_clear(&mut self) {
+        self.current = None;
+        self.cur_tween = ScalarTween::settled(0);
+        self.previous = None;
+        self.prev_tween = ScalarTween::settled(0);
+    }
+
+    /// Evaluates the smooth `0..=255` hover strength for `target` at `now_tick`.
+    #[inline]
+    pub fn strength(&self, target: T, now_tick: u64) -> u8 {
+        if self.current == Some(target) {
+            self.cur_tween.value(now_tick).clamp(0, 255) as u8
+        } else if self.previous == Some(target) {
+            self.prev_tween.value(now_tick).clamp(0, 255) as u8
+        } else {
+            0
+        }
+    }
+
+    /// Returns `true` while either the active fade-in or previous fade-out tween is in flight.
+    #[inline]
+    pub fn is_active(&self, now_tick: u64) -> bool {
+        self.cur_tween.is_active(now_tick) || self.prev_tween.is_active(now_tick)
     }
 }
