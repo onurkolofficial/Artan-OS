@@ -264,6 +264,7 @@ pub enum PanelHit {
     Outside,
     PanelBackground,
     BrandButton,
+    Workspace(u8),
     QuickLaunch(BuiltinAppKind),
     WindowPill(WindowId),
     CyclePanelMode,
@@ -381,11 +382,28 @@ struct ComputedPanelLayout {
     surfaces: Vec<(Rect, bool)>,
     top_bar: Option<Rect>,
     brand_rect: Rect,
+    ws_pill: Rect,
+    ws_btns: [Rect; 4],
     dock_slots: Vec<DockSlot>,
     mode_btn: Rect,
     tray_rect: Rect,
     clock_rect: Rect,
     clock_str: String,
+}
+
+fn build_workspace_rects(x: i32, bar_y: i32, bar_h: i32) -> (Rect, [Rect; 4]) {
+    let pill_h = 28;
+    let pill_w = 116;
+    let py = bar_y + (bar_h - pill_h) / 2;
+    let pill = Rect::new(x, py, pill_w, pill_h);
+    let btn_w = 26;
+    let btn_h = 22;
+    let by = py + (pill_h - btn_h) / 2;
+    let mut btns = [Rect::new(0, 0, 0, 0); 4];
+    for i in 0..4 {
+        btns[i] = Rect::new(x + 4 + (i as i32) * (btn_w + 1), by, btn_w, btn_h);
+    }
+    (pill, btns)
 }
 
 pub struct PanelManager {
@@ -886,6 +904,21 @@ impl PanelManager {
         self.compute_layout(screen_w, screen_h, &[]).tray_rect
     }
 
+    /// Returns the full horizontal strip containing the live clock panel bar (including floating shadow pad)
+    /// for Phase 16D partial dirty-rect clock repaints.
+    pub fn clock_bar_dirty_rect(&self, screen_w: i32, screen_h: i32) -> Rect {
+        let fy = if self.floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
+        let shadow_pad = if self.floating { 12 } else { 2 };
+        match self.mode {
+            PanelMode::TopOnly => Rect::new(0, 0, screen_w, (TOP_ONLY_BAR_H + fy + shadow_pad).min(screen_h)),
+            PanelMode::TopAndBottom => Rect::new(0, 0, screen_w, (DUAL_TOP_BAR_H + fy + shadow_pad).min(screen_h)),
+            PanelMode::BottomOnly => {
+                let h = (BOTTOM_BAR_H + fy + shadow_pad).min(screen_h);
+                Rect::new(0, (screen_h - h).max(0), screen_w, h)
+            }
+        }
+    }
+
     pub fn work_area(&self, screen_w: i32, screen_h: i32) -> Rect {
         let f_pad = if self.floating { PANEL_FLOAT_MARGIN_Y } else { 0 };
         match self.mode {
@@ -934,6 +967,7 @@ impl PanelManager {
                 let pad_y = top_y + (top_h - ctl_h) / 2;
 
                 let brand_rect = Rect::new(bar_x + 10, pad_y, 90, ctl_h);
+                let (ws_pill, ws_btns) = build_workspace_rects(brand_rect.right() + 8, top_y, top_h);
                 let clock_rect = Rect::new((screen_w - clock_w) / 2, pad_y, clock_w, ctl_h);
 
                 let mode_x = bar_right - mode_w - 10;
@@ -993,6 +1027,8 @@ impl PanelManager {
                     surfaces,
                     top_bar: Some(top_rect),
                     brand_rect,
+                    ws_pill,
+                    ws_btns,
                     dock_slots,
                     mode_btn,
                     tray_rect,
@@ -1012,6 +1048,8 @@ impl PanelManager {
                 match self.dock_width {
                     DockWidthMode::FullWidth => {
                         let brand_rect = Rect::new(bar_x + 10, pill_y, 90, pill_h);
+                        let (ws_pill, ws_btns) =
+                            build_workspace_rects(brand_rect.right() + 8, bar_y, bar_h);
                         let clock_x = (bar_right - clock_w - 10).max(bar_x + 520);
                         let clock_rect = Rect::new(clock_x, pill_y, clock_w, pill_h);
                         let mode_x = clock_x - mode_w - 8;
@@ -1019,7 +1057,7 @@ impl PanelManager {
                         let tray_x = mode_x - tray_w - 8;
                         let tray_rect = Rect::new(tray_x, pill_y, tray_w, pill_h);
 
-                        let zone_l = brand_rect.right() + 14;
+                        let zone_l = ws_pill.right() + 12;
                         let zone_r = (tray_x - 14).max(zone_l);
                         let zone_w = (zone_r - zone_l).max(0);
                         let (mut dock_slots, total_w) = build_dock_slots(
@@ -1053,6 +1091,8 @@ impl PanelManager {
                             surfaces,
                             top_bar: if is_top { Some(full_bar) } else { None },
                             brand_rect,
+                            ws_pill,
+                            ws_btns,
                             dock_slots,
                             mode_btn,
                             tray_rect,
@@ -1061,10 +1101,13 @@ impl PanelManager {
                         }
                     }
                     DockWidthMode::ContentWidth => {
-                        // Sleek 3-island segmented floating dock: [Artan]  [Content-Width Dock]  [Tray|Mode|Clock]
+                        // Sleek 3-island segmented floating dock: [Artan | 1 2 3 4]  [Content-Width Dock]  [Tray|Mode|Clock]
                         let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 10 };
-                        let brand_island = Rect::new(edge_x, bar_y, 90 + 16, bar_h);
                         let brand_rect = Rect::new(edge_x + 8, pill_y, 90, pill_h);
+                        let (ws_pill, ws_btns) =
+                            build_workspace_rects(brand_rect.right() + 6, bar_y, bar_h);
+                        let brand_island =
+                            Rect::new(edge_x, bar_y, (ws_pill.right() - edge_x) + 10, bar_h);
 
                         let status_inner_w = tray_w + 8 + mode_w + 8 + clock_w;
                         let status_island_w = status_inner_w + 18;
@@ -1114,6 +1157,8 @@ impl PanelManager {
                             surfaces,
                             top_bar: None,
                             brand_rect,
+                            ws_pill,
+                            ws_btns,
                             dock_slots,
                             mode_btn,
                             tray_rect,
@@ -1141,6 +1186,11 @@ impl PanelManager {
         }
         if layout.brand_rect.contains(mx, my) {
             return PanelHit::BrandButton;
+        }
+        for (i, r) in layout.ws_btns.iter().enumerate() {
+            if r.contains(mx, my) {
+                return PanelHit::Workspace(i as u8);
+            }
         }
         if layout.clock_rect.contains(mx, my) {
             return PanelHit::Clock;
@@ -1212,18 +1262,90 @@ impl PanelManager {
         theme: &ArtanTheme,
         brand_icon: Option<&ImageBuffer>,
         windows: &[PanelWindowEntry],
+        active_workspace: u8,
+        ws_counts: [u8; 4],
         start_menu_open: bool,
         calendar_open: bool,
         quick_open: bool,
         hovered_pill: Option<WindowId>,
         now_tick: u64,
     ) {
+        self.render_internal(
+            comp,
+            theme,
+            brand_icon,
+            windows,
+            active_workspace,
+            ws_counts,
+            start_menu_open,
+            calendar_open,
+            quick_open,
+            hovered_pill,
+            now_tick,
+            false,
+        );
+    }
+
+    /// Phase 16D fast path: renders ONLY the bar containing the live RTC clock (skipping the separate
+    /// bottom dockbar in `TopAndBottom` mode so partial dirty-rect repaints never double-blur the dock).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_clock_bar_only(
+        &self,
+        comp: &mut Compositor,
+        theme: &ArtanTheme,
+        brand_icon: Option<&ImageBuffer>,
+        windows: &[PanelWindowEntry],
+        active_workspace: u8,
+        ws_counts: [u8; 4],
+        start_menu_open: bool,
+        calendar_open: bool,
+        quick_open: bool,
+        hovered_pill: Option<WindowId>,
+        now_tick: u64,
+    ) {
+        self.render_internal(
+            comp,
+            theme,
+            brand_icon,
+            windows,
+            active_workspace,
+            ws_counts,
+            start_menu_open,
+            calendar_open,
+            quick_open,
+            hovered_pill,
+            now_tick,
+            self.mode == PanelMode::TopAndBottom,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_internal(
+        &self,
+        comp: &mut Compositor,
+        theme: &ArtanTheme,
+        brand_icon: Option<&ImageBuffer>,
+        windows: &[PanelWindowEntry],
+        active_workspace: u8,
+        ws_counts: [u8; 4],
+        start_menu_open: bool,
+        calendar_open: bool,
+        quick_open: bool,
+        hovered_pill: Option<WindowId>,
+        now_tick: u64,
+        top_bar_only: bool,
+    ) {
         let sw = comp.width();
         let sh = comp.height();
         let layout = self.compute_layout(sw, sh, windows);
 
         // 1. Frosted glass panel bar(s) / segmented islands
-        for &(surf, rounded) in &layout.surfaces {
+        let surface_slice = if top_bar_only && !layout.surfaces.is_empty() {
+            &layout.surfaces[..1]
+        } else {
+            &layout.surfaces[..]
+        };
+        for &(surf, rounded) in surface_slice {
             let glass = GlassStyle::panel_bar(
                 theme.panel_tint,
                 theme.border_inactive,
@@ -1275,10 +1397,65 @@ impl PanelManager {
             br.right() - brand_txt_x - 4,
         );
 
+        // 2b. Phase 17C: Artan 1.0 Virtual Workspace Switcher Pill `( (1) 2 3 4 )`
+        let wsp = layout.ws_pill;
+        comp.fill_rounded_rect_alpha(
+            wsp.x,
+            wsp.y,
+            wsp.w,
+            wsp.h,
+            wsp.h / 2,
+            theme.surface_alt,
+            if theme.is_light() { 188 } else { 158 },
+        );
+        for i in 0..4usize {
+            let r = layout.ws_btns[i];
+            let is_active = active_workspace as usize == i;
+            let hov_t = self.hover.strength(PanelHit::Workspace(i as u8), now_tick);
+            if is_active {
+                comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, r.h / 2, theme.accent, 240);
+            } else if hov_t > 4 {
+                comp.fill_rounded_rect_alpha(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    r.h / 2,
+                    theme.surface,
+                    lerp_u8(0, 200, hov_t),
+                );
+            }
+            let digit = match i {
+                0 => "1",
+                1 => "2",
+                2 => "3",
+                _ => "4",
+            };
+            let dw = Compositor::measure_text_px(digit);
+            let fg = if is_active {
+                crate::framebuffer::RgbColor::new(255, 255, 255)
+            } else {
+                blend_rgb_u8(theme.text_muted, theme.text_primary, hov_t)
+            };
+            comp.draw_text_clipped(r.x + (r.w - dw) / 2, r.y + (r.h - 16) / 2, digit, fg, r.w);
+            // Tiny presence dot beneath inactive workspaces containing open windows
+            if !is_active && ws_counts[i] > 0 {
+                comp.fill_rounded_rect_alpha(
+                    r.x + (r.w - 4) / 2,
+                    r.bottom() - 3,
+                    4,
+                    2,
+                    1,
+                    theme.accent,
+                    200,
+                );
+            }
+        }
+
         // 3. In `TopAndBottom` mode, show subtle borderless active app capsule on Top Bar
         if self.mode == PanelMode::TopAndBottom {
             if let Some(top) = layout.top_bar {
-                let badge_x = br.right() + 10;
+                let badge_x = layout.ws_pill.right() + 10;
                 let max_w = (layout.clock_rect.x - badge_x - 16).max(0);
                 if max_w > 60 {
                     let active_txt = windows
@@ -1309,7 +1486,8 @@ impl PanelManager {
             }
         }
 
-        // 4. Unified Pinned + Running Dockbar slots (with live drag-to-reorder placeholder & floating ghost!)
+        // 4. Unified Pinned + Running Dockbar slots (skipped during top-bar-only clock fast path)
+        if !top_bar_only {
         let active_drag = self.drag.filter(|d| d.active);
         let mut floating_drag_slot: Option<(DockSlot, i32, i32)> = None;
 
@@ -1394,6 +1572,7 @@ impl PanelManager {
                 true,
             );
         }
+        } // end !top_bar_only
 
         // 6. Centered/Right borderless Clock Pill
         let cr = layout.clock_rect;

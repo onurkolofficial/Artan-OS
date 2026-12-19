@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use artan_shared::{win_event, SharedThemeInfo, WinEvent};
+use artan_shared::{clipboard_mime, win_event, SharedThemeInfo, WinEvent};
 
 use crate::memory::shm;
 use crate::serial_println;
@@ -31,6 +31,213 @@ const MAX_EVENTS_PER_WINDOW: usize = 128;
 
 /// Maximum concurrent Ring 3 GUI windows.
 const MAX_IPC_WINDOWS: usize = 32;
+
+/// Maximum bytes held by the system clipboard or cross-app drag-and-drop payload (`64 KiB`).
+pub const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
+
+// ============================================================================
+// Phase 17A: Unified System Clipboard & Cross-App Drag-and-Drop IPC
+// ============================================================================
+
+struct SystemClipboard {
+    data: String,
+    mime: u32,
+    revision: u64,
+}
+
+impl SystemClipboard {
+    const fn new() -> Self {
+        Self {
+            data: String::new(),
+            mime: clipboard_mime::TEXT_UTF8,
+            revision: 0,
+        }
+    }
+}
+
+static SYSTEM_CLIPBOARD: IrqSpinLock<SystemClipboard> = IrqSpinLock::new(SystemClipboard::new());
+
+/// Stores `text` with `mime` in the unified Artan OS system clipboard (shared by Ring 0 UI & Ring 3 apps).
+pub fn clipboard_set(text: &str, mime: u32) {
+    {
+        let mut cb = SYSTEM_CLIPBOARD.lock();
+        cb.data.clear();
+        let mut end = text.len().min(MAX_CLIPBOARD_BYTES);
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        cb.data.push_str(&text[..end]);
+        cb.mime = mime;
+        cb.revision = cb.revision.saturating_add(1);
+    }
+    let mut tbl = IPC_WINDOWS.lock();
+    let ev = WinEvent {
+        kind: win_event::CLIPBOARD_CHANGED,
+        a: mime as i32,
+        ..WinEvent::default()
+    };
+    for slot in tbl.slots.iter_mut() {
+        if !slot.closed_by_client && !slot.closed_by_wm && slot.events.len() < MAX_EVENTS_PER_WINDOW
+        {
+            slot.events.push_back(ev);
+        }
+    }
+}
+
+/// Clears the system clipboard.
+pub fn clipboard_clear() {
+    clipboard_set("", clipboard_mime::TEXT_UTF8);
+}
+
+/// Returns `(payload, mime, revision)` from the unified system clipboard.
+pub fn clipboard_get() -> (String, u32, u64) {
+    let cb = SYSTEM_CLIPBOARD.lock();
+    (cb.data.clone(), cb.mime, cb.revision)
+}
+
+struct DndSession {
+    active: bool,
+    source_handle: u64,
+    payload: String,
+    label: String,
+    mime: u32,
+}
+
+impl DndSession {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            source_handle: 0,
+            payload: String::new(),
+            label: String::new(),
+            mime: clipboard_mime::TEXT_UTF8,
+        }
+    }
+}
+
+static ACTIVE_DND: IrqSpinLock<DndSession> = IrqSpinLock::new(DndSession::empty());
+
+/// Starts a cross-app drag-and-drop session from `source_handle` (`0` = kernel DesktopSurface).
+pub fn dnd_begin(source_handle: u64, payload: &str, mime: u32) {
+    if payload.is_empty() {
+        return;
+    }
+    let mut end = payload.len().min(MAX_CLIPBOARD_BYTES);
+    while end > 0 && !payload.is_char_boundary(end) {
+        end -= 1;
+    }
+    let trimmed = &payload[..end];
+    let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
+    let short_name = if mime == clipboard_mime::FILE_PATHS {
+        first_line.rsplit('/').next().unwrap_or(first_line)
+    } else {
+        first_line
+    };
+    let mut label = String::new();
+    for ch in short_name.chars().take(28) {
+        label.push(ch);
+    }
+    if short_name.chars().count() > 28 {
+        label.push_str("...");
+    }
+
+    let mut dnd = ACTIVE_DND.lock();
+    dnd.active = true;
+    dnd.source_handle = source_handle;
+    dnd.payload.clear();
+    dnd.payload.push_str(trimmed);
+    dnd.label = label;
+    dnd.mime = mime;
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+    serial_println!(
+        "[DND] Started drag from handle={} mime={} label='{}'",
+        source_handle,
+        mime,
+        dnd.label
+    );
+}
+
+#[inline]
+pub fn dnd_is_active() -> bool {
+    ACTIVE_DND.lock().active
+}
+
+/// Returns `(label, mime)` for the active drag ghost badge rendered by `ArtanDesktop`.
+pub fn dnd_active_badge() -> Option<(String, u32)> {
+    let dnd = ACTIVE_DND.lock();
+    if dnd.active {
+        Some((dnd.label.clone(), dnd.mime))
+    } else {
+        None
+    }
+}
+
+/// Cancels any active cross-app drag-and-drop session.
+pub fn dnd_cancel() -> bool {
+    let mut dnd = ACTIVE_DND.lock();
+    if !dnd.active {
+        return false;
+    }
+    dnd.active = false;
+    dnd.payload.clear();
+    dnd.label.clear();
+    true
+}
+
+/// Completes the active drag-and-drop session by delivering its payload onto `target_handle`.
+pub fn dnd_deliver_drop(target_handle: u64, local_x: i32, local_y: i32) -> bool {
+    let (payload, mime, source) = {
+        let mut dnd = ACTIVE_DND.lock();
+        if !dnd.active {
+            return false;
+        }
+        dnd.active = false;
+        let p = core::mem::take(&mut dnd.payload);
+        dnd.label.clear();
+        (p, dnd.mime, dnd.source_handle)
+    };
+    if target_handle == 0 || target_handle == source || payload.is_empty() {
+        return false;
+    }
+
+    let mut tbl = IPC_WINDOWS.lock();
+    let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == target_handle) else {
+        return false;
+    };
+    if slot.closed_by_client || slot.closed_by_wm {
+        return false;
+    }
+    let plen = payload.len() as i32;
+    slot.pending_drop = Some((payload, mime));
+    slot.events.push_back(WinEvent {
+        kind: win_event::DND_DROP,
+        a: local_x,
+        b: local_y,
+        c: mime as i32,
+        d: plen,
+        _pad: 0,
+    });
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+    serial_println!(
+        "[DND] Delivered drop ({} B, mime={}) -> handle={} at ({}, {})",
+        plen,
+        mime,
+        target_handle,
+        local_x,
+        local_y
+    );
+    true
+}
+
+/// Consumes the pending dropped payload owned by `owner_pid`'s `handle` (`SYS_DND_TAKE_DROP`).
+pub fn dnd_take_drop(owner_pid: u64, handle: u64) -> Option<(String, u32)> {
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl
+        .slots
+        .iter_mut()
+        .find(|s| s.handle == handle && s.owner_pid == owner_pid)?;
+    slot.pending_drop.take()
+}
 
 /// Metadata handed off to `ArtanDesktop` when a Ring 3 app opens a new window.
 pub struct PendingRemoteSpawn {
@@ -63,6 +270,7 @@ struct RemoteWindowSlot {
     closed_by_client: bool,
     closed_by_wm: bool,
     events: VecDeque<WinEvent>,
+    pending_drop: Option<(String, u32)>,
     custom_icon: Option<ImageBuffer>,
 }
 
@@ -283,6 +491,7 @@ pub fn create_window(
         closed_by_client: false,
         closed_by_wm: false,
         events: VecDeque::new(),
+        pending_drop: None,
         custom_icon,
     });
     Ok(handle)

@@ -11,8 +11,9 @@
 
 use alloc::string::String;
 use libartan::{
-    get_theme, logger::AppLogger, shm_create, shm_map, shm_unmap, sleep_ms, uptime_ms, win_close,
-    win_create, win_event, win_poll_event, win_present, win_set_title, SharedThemeInfo,
+    dnd_begin, dnd_take_drop, get_theme, logger::AppLogger, shm_create, shm_map, shm_unmap,
+    sleep_ms, uptime_ms, win_close, win_create, win_event, win_poll_event, win_present,
+    win_set_title, SharedThemeInfo,
 };
 
 use crate::canvas::{clear_font_cache, Canvas, Color};
@@ -139,6 +140,11 @@ impl ArtanWindow {
         let _ = win_set_title(self.handle, title);
     }
 
+    /// Initiates a cross-app drag-and-drop operation (`Phase 17A`) with `payload` and `mime`.
+    pub fn beginDrag(&self, payload: &str, mime: u32) -> bool {
+        dnd_begin(self.handle, payload, mime)
+    }
+
     pub fn requestClose(&mut self) {
         self.should_close = true;
     }
@@ -201,6 +207,16 @@ pub trait AppHandler {
         false
     }
     fn onKey(&mut self, _win: &mut ArtanWindow, _ch: char) -> bool {
+        false
+    }
+    fn onDrop(
+        &mut self,
+        _win: &mut ArtanWindow,
+        _x: i32,
+        _y: i32,
+        _mime: u32,
+        _payload: &str,
+    ) -> bool {
         false
     }
     fn onThemeChanged(&mut self, _win: &mut ArtanWindow) {}
@@ -303,6 +319,13 @@ impl ArtanApp {
                         win_event::LANG_CHANGED => {
                             handler.onLanguageChanged(&mut win);
                             dirty = true;
+                        }
+                        win_event::DND_DROP => {
+                            if let Some((payload, mime)) = dnd_take_drop(win.handle) {
+                                if handler.onDrop(&mut win, ev.a, ev.b, mime, &payload) {
+                                    dirty = true;
+                                }
+                            }
                         }
                         win_event::CLOSE_REQ => {
                             win.should_close = true;

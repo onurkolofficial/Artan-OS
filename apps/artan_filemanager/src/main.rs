@@ -13,7 +13,10 @@ use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
-use libartan::{list_dir, read_file, spawn_app};
+use libartan::{
+    clipboard_get_with_mime, clipboard_mime, clipboard_set_with_mime, list_dir, read_file,
+    spawn_app, write_file,
+};
 use libartan_ui::{
     draw_button, draw_card, AppHandler, ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color,
     PointerEvent, Rect, Theme, UiState, WidgetId, WindowConfig,
@@ -48,6 +51,8 @@ struct FileManagerWindow {
     settings: AppSettings,
     cwd: String,
     entries: Vec<DirEntry>,
+    selected_idx: Option<usize>,
+    drag_candidate: Option<(String, i32, i32)>,
     preview: String,
     width: i32,
     height: i32,
@@ -63,6 +68,8 @@ impl FileManagerWindow {
             settings,
             cwd: start,
             entries: Vec::new(),
+            selected_idx: None,
+            drag_candidate: None,
             preview: String::from("Click a folder or .artapp to open"),
             width: 500,
             height: 370,
@@ -175,18 +182,20 @@ impl FileManagerWindow {
                 self.refresh();
                 acted = true;
             } else {
-                let mut row_clicked: Option<DirEntry> = None;
                 let max_rows = ((list_r.h - 8) / 21).max(0) as usize;
+                let mut row_clicked: Option<(usize, DirEntry)> = None;
                 for (i, ent) in self.entries.iter().take(max_rows).enumerate() {
                     let r = Rect::new(list_r.x + 4, list_r.y + 4 + (i as i32) * 21, list_r.w - 8, 20);
                     if self.ui.interact(ID_ROW_BASE + i as WidgetId, r, ev) {
-                        row_clicked = Some(ent.clone());
+                        row_clicked = Some((i, ent.clone()));
                     }
                 }
-                if let Some(ent) = row_clicked {
+                if let Some((idx, ent)) = row_clicked {
+                    self.selected_idx = Some(idx);
                     let target = self.join_path(&ent.name);
                     if ent.is_dir {
                         self.cwd = target;
+                        self.selected_idx = None;
                         self.refresh();
                     } else {
                         let low = ent.name.to_ascii_lowercase();
@@ -238,16 +247,84 @@ impl AppHandler for FileManagerWindow {
         self.height = height;
     }
 
-    fn onMouseMove(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
+    fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, left_held: bool) -> bool {
+        if left_held {
+            if let Some((path, sx, sy)) = self.drag_candidate.clone() {
+                if (x - sx).abs() + (y - sy).abs() >= 10 {
+                    self.drag_candidate = None;
+                    let _ = win.beginDrag(&path, clipboard_mime::FILE_PATHS);
+                    self.preview = format!("Dragging: {}", path);
+                    return true;
+                }
+            }
+        } else {
+            self.drag_candidate = None;
+        }
         self.dispatch_pointer(PointerEvent::Move { x, y })
     }
 
     fn onMouseDown(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        if button == 1 {
+            let (_, _, _, list_r, _) = self.layout_rects();
+            if list_r.contains(x, y) {
+                let row = (y - list_r.y - 4) / 21;
+                if row >= 0 && (row as usize) < self.entries.len() {
+                    let idx = row as usize;
+                    self.selected_idx = Some(idx);
+                    let full = self.join_path(&self.entries[idx].name);
+                    self.drag_candidate = Some((full, x, y));
+                }
+            }
+        }
         self.dispatch_pointer(PointerEvent::Down { x, y, button })
     }
 
     fn onMouseUp(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        self.drag_candidate = None;
         self.dispatch_pointer(PointerEvent::Up { x, y, button })
+    }
+
+    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        match ch {
+            '\x03' => {
+                // Ctrl+C: copy selected file/folder full VFS path to the system clipboard.
+                if let Some(idx) = self.selected_idx {
+                    if let Some(ent) = self.entries.get(idx) {
+                        let path = self.join_path(&ent.name);
+                        let _ = clipboard_set_with_mime(&path, clipboard_mime::FILE_PATHS);
+                        self.preview = format!("Copied path: {}", path);
+                        return true;
+                    }
+                }
+                false
+            }
+            '\x05' => {
+                // Ctrl+V: paste/duplicate a clipboard VFS file into the current directory.
+                let (clip, mime) = clipboard_get_with_mime();
+                let src = clip.lines().next().unwrap_or("").trim();
+                if mime == clipboard_mime::FILE_PATHS && src.starts_with('/') {
+                    let mut buf = vec![0u8; 256 * 1024];
+                    if let Some(n) = read_file(src, &mut buf) {
+                        let base = src.rsplit('/').next().unwrap_or("pasted.bin");
+                        let dst = self.join_path(base);
+                        let dst_final = if dst == src {
+                            self.join_path(&format!("copy_{}", base))
+                        } else {
+                            dst
+                        };
+                        if write_file(&dst_final, &buf[..n]).is_some() {
+                            self.refresh();
+                            self.preview = format!("Pasted -> {} ({} B)", dst_final, n);
+                            return true;
+                        }
+                    }
+                    self.preview = format!("Cannot paste: {}", src);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {

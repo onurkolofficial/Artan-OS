@@ -351,3 +351,13 @@ hint=Hemen geçmek için Boşluk veya Enter tuşuna basın
 [power]
 shutting_down=Kapatılıyor...
 restarting=Yeniden başlatılıyor...
+
+[win.ctx]
+snap_left=Sola Yasla
+snap_right=Sağa Yasla
+maximize=Pencereyi Büyüt
+restore=Normal Boyuta Dön
+always_on_top=Her Zaman Üstte
+unpin_top=Üstte Sabitlemeyi Kaldır
+move_ws=Çalışma Alanına Taşı: {n}
+close=Pencereyi Kapat

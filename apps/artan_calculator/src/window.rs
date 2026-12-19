@@ -120,6 +120,30 @@ impl AppHandler for CalculatorWindow {
     }
 
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        if ch == '\x03' {
+            let _ = libartan::clipboard_set(self.ctrl.engine.display_value());
+            return false;
+        }
+        if ch == '\x05' {
+            let clip = libartan::clipboard_get();
+            let mut changed = false;
+            for c in clip.chars().take(32) {
+                let act = match c {
+                    '0'..='9' => Some(CalcAction::Digit(c)),
+                    '.' | ',' => Some(CalcAction::Decimal),
+                    '+' => Some(CalcAction::Op(BinaryOp::Add)),
+                    '-' => Some(CalcAction::Op(BinaryOp::Sub)),
+                    '*' => Some(CalcAction::Op(BinaryOp::Mul)),
+                    '/' => Some(CalcAction::Op(BinaryOp::Div)),
+                    _ => None,
+                };
+                if let Some(a) = act {
+                    self.ctrl.dispatch(a);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
         let action = match ch {
             '0'..='9' => Some(CalcAction::Digit(ch)),
             '.' | ',' => Some(CalcAction::Decimal),

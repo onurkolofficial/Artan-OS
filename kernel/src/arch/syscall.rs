@@ -18,13 +18,14 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_BRK, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
-    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
-    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
-    SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE,
-    SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG,
-    SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_POLL_EVENT,
-    SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYSCALL_ERR, SYS_BRK, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET, SYS_DND_BEGIN, SYS_DND_TAKE_DROP,
+    SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH,
+    SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR,
+    SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
+    SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS,
+    SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE,
+    SYS_WIN_CREATE, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE,
+    SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
     RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot, WinCreateDesc, WinEvent,
@@ -1060,6 +1061,101 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 core::ptr::copy_nonoverlapping(b.as_ptr(), arg0 as *mut u8, n);
             }
             f.rax = n as u64;
+            frame
+        }
+        SYS_CLIPBOARD_SET => {
+            let len = (arg1 as usize).min(crate::ui::ipc::MAX_CLIPBOARD_BYTES);
+            let mime = arg2 as u32;
+            if len > 0 && !vmm::is_user_range_accessible(arg0, len, false) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            if len == 0 {
+                crate::ui::ipc::clipboard_set("", mime);
+                f.rax = 0;
+            } else {
+                let bytes = unsafe { core::slice::from_raw_parts(arg0 as *const u8, len) };
+                if let Ok(text) = core::str::from_utf8(bytes) {
+                    crate::ui::ipc::clipboard_set(text, mime);
+                    f.rax = 0;
+                } else {
+                    f.rax = SYSCALL_ERR;
+                }
+            }
+            frame
+        }
+        SYS_CLIPBOARD_GET => {
+            let cap = (arg1 as usize).min(crate::ui::ipc::MAX_CLIPBOARD_BYTES);
+            if cap > 0 && !vmm::is_user_range_accessible(arg0, cap, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            if arg2 != 0 && !vmm::is_user_range_accessible(arg2, size_of::<u32>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let (data, mime, _) = crate::ui::ipc::clipboard_get();
+            let b = data.as_bytes();
+            let n = b.len().min(cap);
+            if n > 0 {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(b.as_ptr(), arg0 as *mut u8, n);
+                }
+            }
+            if arg2 != 0 {
+                unsafe {
+                    *(arg2 as *mut u32) = mime;
+                }
+            }
+            f.rax = n as u64;
+            frame
+        }
+        SYS_DND_BEGIN => {
+            let handle = arg0;
+            let len = (arg2 as usize).min(crate::ui::ipc::MAX_CLIPBOARD_BYTES);
+            let mime = arg3 as u32;
+            if len == 0 || !vmm::is_user_range_accessible(arg1, len, false) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let bytes = unsafe { core::slice::from_raw_parts(arg1 as *const u8, len) };
+            if let Ok(payload) = core::str::from_utf8(bytes) {
+                crate::ui::ipc::dnd_begin(handle, payload, mime);
+                f.rax = 0;
+            } else {
+                f.rax = SYSCALL_ERR;
+            }
+            frame
+        }
+        SYS_DND_TAKE_DROP => {
+            let pid = crate::task::current_pid();
+            let handle = arg0;
+            let cap = (arg2 as usize).min(crate::ui::ipc::MAX_CLIPBOARD_BYTES);
+            if cap > 0 && !vmm::is_user_range_accessible(arg1, cap, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            if arg3 != 0 && !vmm::is_user_range_accessible(arg3, size_of::<u32>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            if let Some((payload, mime)) = crate::ui::ipc::dnd_take_drop(pid, handle) {
+                let b = payload.as_bytes();
+                let n = b.len().min(cap);
+                if n > 0 {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(b.as_ptr(), arg1 as *mut u8, n);
+                    }
+                }
+                if arg3 != 0 {
+                    unsafe {
+                        *(arg3 as *mut u32) = mime;
+                    }
+                }
+                f.rax = n as u64;
+            } else {
+                f.rax = 0;
+            }
             frame
         }
         SYS_EXIT => {

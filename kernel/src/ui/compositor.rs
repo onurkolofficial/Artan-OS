@@ -13,14 +13,148 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use artan_shared::{FramebufferInfo, PixelFormat};
 
+use crate::drivers::timer;
 use crate::font::{self, glyph_16_for, GLYPH_HEIGHT_16, GLYPH_WIDTH};
 use crate::framebuffer::RgbColor;
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::image::{ImageBuffer, ImageFormat};
 use crate::ui::theme::{Rect, ThemeMode};
+
+/// Maximum number of merged dirty rectangles tracked per frame before promoting to full-screen diff.
+const MAX_DIRTY_RECTS: usize = 16;
+
+/// Global toggle for Phase 16D dirty-rect partial blitting (`perf dirty on|off`).
+static DIRTY_RECT_ENABLED: AtomicBool = AtomicBool::new(true);
+static STAT_FPS: AtomicU32 = AtomicU32::new(0);
+static STAT_TOTAL_FRAMES: AtomicU64 = AtomicU64::new(0);
+static STAT_DIRTY_FRAMES: AtomicU64 = AtomicU64::new(0);
+static STAT_CURSOR_FRAMES: AtomicU64 = AtomicU64::new(0);
+static STAT_LAST_PIXELS: AtomicU32 = AtomicU32::new(0);
+static STAT_LAST_RECTS: AtomicU32 = AtomicU32::new(0);
+
+/// Live Phase 16D compositor telemetry snapshot (inspected via `perf`).
+#[derive(Debug, Clone, Copy)]
+pub struct CompositorStats {
+    pub dirty_rect_enabled: bool,
+    pub fps: u32,
+    pub total_frames: u64,
+    pub dirty_frames: u64,
+    pub cursor_frames: u64,
+    pub last_pixels_blitted: u32,
+    pub last_dirty_rects: u32,
+}
+
+/// Returns the latest compositor performance telemetry snapshot.
+pub fn stats() -> CompositorStats {
+    CompositorStats {
+        dirty_rect_enabled: DIRTY_RECT_ENABLED.load(Ordering::Relaxed),
+        fps: STAT_FPS.load(Ordering::Relaxed),
+        total_frames: STAT_TOTAL_FRAMES.load(Ordering::Relaxed),
+        dirty_frames: STAT_DIRTY_FRAMES.load(Ordering::Relaxed),
+        cursor_frames: STAT_CURSOR_FRAMES.load(Ordering::Relaxed),
+        last_pixels_blitted: STAT_LAST_PIXELS.load(Ordering::Relaxed),
+        last_dirty_rects: STAT_LAST_RECTS.load(Ordering::Relaxed),
+    }
+}
+
+/// Enables or disables Phase 16D dirty-rectangle partial blitting at runtime.
+pub fn set_dirty_rect_enabled(enabled: bool) {
+    DIRTY_RECT_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Zero-allocation dirty-rectangle accumulator with automatic overlap/proximity coalescing.
+#[derive(Clone, Copy)]
+pub struct DirtyRegion {
+    rects: [Rect; MAX_DIRTY_RECTS],
+    count: usize,
+    full_screen: bool,
+}
+
+impl DirtyRegion {
+    pub const fn new() -> Self {
+        Self {
+            rects: [Rect::new(0, 0, 0, 0); MAX_DIRTY_RECTS],
+            count: 0,
+            full_screen: false,
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.count = 0;
+        self.full_screen = false;
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        !self.full_screen && self.count == 0
+    }
+
+    #[inline]
+    pub const fn is_full(&self) -> bool {
+        self.full_screen
+    }
+
+    #[inline]
+    pub fn mark_full(&mut self) {
+        self.full_screen = true;
+        self.count = 0;
+    }
+
+    /// Adds `rect` clipped to `[0..screen_w, 0..screen_h]`, coalescing nearby/overlapping spans.
+    pub fn add(&mut self, rect: Rect, screen_w: i32, screen_h: i32) {
+        if self.full_screen || rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let x0 = rect.x.clamp(0, screen_w);
+        let y0 = rect.y.clamp(0, screen_h);
+        let x1 = rect.right().clamp(0, screen_w);
+        let y1 = rect.bottom().clamp(0, screen_h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let mut cur = Rect::new(x0, y0, x1 - x0, y1 - y0);
+
+        // Coalesce with any existing rectangle that overlaps or sits within a 16 px margin.
+        let mut i = 0;
+        while i < self.count {
+            let r = self.rects[i];
+            let near = cur.x <= r.right() + 16
+                && cur.right() + 16 >= r.x
+                && cur.y <= r.bottom() + 16
+                && cur.bottom() + 16 >= r.y;
+            if near {
+                let nx0 = cur.x.min(r.x);
+                let ny0 = cur.y.min(r.y);
+                let nx1 = cur.right().max(r.right());
+                let ny1 = cur.bottom().max(r.bottom());
+                cur = Rect::new(nx0, ny0, nx1 - nx0, ny1 - ny0);
+                self.count -= 1;
+                self.rects[i] = self.rects[self.count];
+                // Re-scan from start because the merged box may now overlap earlier entries.
+                i = 0;
+            } else {
+                i += 1;
+            }
+        }
+
+        if self.count < MAX_DIRTY_RECTS {
+            self.rects[self.count] = cur;
+            self.count += 1;
+        } else {
+            self.mark_full();
+        }
+    }
+
+    #[inline]
+    pub fn slice(&self) -> &[Rect] {
+        &self.rects[..self.count]
+    }
+}
 
 /// Horizontal character cell advance in pixels for `8x16` UI/Terminal text.
 pub const UI_CHAR_W: i32 = 9;
@@ -167,7 +301,7 @@ static RESIZE_NESW_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 ];
 
-/// Double-buffered surface managing offscreen composition, glass effects, and GOP presentation.
+/// Double-buffered surface managing offscreen composition, glass effects, dirty-rect tracking, and GOP presentation.
 pub struct Compositor {
     info: FramebufferInfo,
     width: i32,
@@ -179,6 +313,9 @@ pub struct Compositor {
     vram_shadow: Vec<u32>,
     blur_scratch: Vec<u32>,
     clip: Option<Rect>,
+    dirty: DirtyRegion,
+    fps_window_start: u64,
+    fps_window_frames: u32,
 }
 
 impl Compositor {
@@ -199,6 +336,9 @@ impl Compositor {
             vram_shadow: vec![u32::MAX; total_pixels],
             blur_scratch: Vec::with_capacity((width as usize) * 64),
             clip: None,
+            dirty: DirtyRegion::new(),
+            fps_window_start: timer::ticks(),
+            fps_window_frames: 0,
         };
         comp.reset_procedural_wallpaper(initial_theme);
         comp
@@ -339,6 +479,43 @@ impl Compositor {
     /// Resets the backbuffer to the cached desktop wallpaper in a single fast slice copy.
     pub fn restore_wallpaper(&mut self) {
         self.backbuffer.copy_from_slice(&self.wallpaper);
+    }
+
+    /// Restores only `rect` from the cached wallpaper into `backbuffer` (used for Phase 16D partial repaints).
+    pub fn restore_wallpaper_rect(&mut self, rect: Rect) {
+        let x0 = rect.x.clamp(0, self.width) as usize;
+        let y0 = rect.y.clamp(0, self.height) as usize;
+        let x1 = rect.right().clamp(0, self.width) as usize;
+        let y1 = rect.bottom().clamp(0, self.height) as usize;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let stride = self.width as usize;
+        for py in y0..y1 {
+            let off = py * stride;
+            self.backbuffer[off + x0..off + x1].copy_from_slice(&self.wallpaper[off + x0..off + x1]);
+        }
+    }
+
+    /// Returns the exact screen bounding rectangle of cursor sprite `shape` placed at `(cx, cy)`.
+    #[inline]
+    pub fn cursor_bounds(cx: i32, cy: i32, shape: CursorShape) -> Rect {
+        let (hx, hy) = shape.hotspot();
+        Rect::new(cx - hx, cy - hy, CURSOR_W as i32, CURSOR_H as i32)
+    }
+
+    /// Marks `rect` dirty for the next [`Self::present_dirty`] blit.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn mark_dirty(&mut self, rect: Rect) {
+        self.dirty.add(rect, self.width, self.height);
+    }
+
+    /// Marks the entire screen dirty for the next [`Self::present_dirty`] blit.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn mark_full_dirty(&mut self) {
+        self.dirty.mark_full();
     }
 
     /// Renders a complete frosted-glass panel `(x, y, w, h)` (backdrop blur + translucent tint + specular border).
@@ -1133,14 +1310,66 @@ impl Compositor {
         }
     }
 
-    /// Snapshots the composed cursor-free desktop into `scene_cache` and draws `shape` at `(cx, cy)`.
+    /// Snapshots the composed cursor-free desktop into `scene_cache`, draws `shape` at `(cx, cy)`,
+    /// and marks the full viewport dirty for fast 64-bit diff presentation.
     pub fn commit_scene_and_draw_cursor(&mut self, cx: i32, cy: i32, shape: CursorShape) {
         self.scene_cache.copy_from_slice(&self.backbuffer);
         self.draw_cursor(cx, cy, shape);
+        self.dirty.mark_full();
     }
 
-    /// Fast O(1) cursor update: restores `(prev_x, prev_y, prev_shape)` from `scene_cache` and draws
-    /// `(new_x, new_y, new_shape)` without recomputing any window blur or desktop widgets.
+    /// Phase 16D partial scene commit: copies ONLY `dirty_rect` from `backbuffer` into `scene_cache`,
+    /// restores any old cursor pixels outside `dirty_rect`, draws the active cursor, and queues
+    /// strictly localized dirty rectangles (avoiding full-screen `3.6 MiB` copies & scans).
+    pub fn commit_rect_and_draw_cursor(
+        &mut self,
+        dirty_rect: Rect,
+        prev_x: i32,
+        prev_y: i32,
+        prev_shape: CursorShape,
+        cx: i32,
+        cy: i32,
+        shape: CursorShape,
+    ) {
+        let stride = self.width as usize;
+
+        // 1. Copy only the freshly rendered region into `scene_cache`.
+        let x0 = dirty_rect.x.clamp(0, self.width) as usize;
+        let y0 = dirty_rect.y.clamp(0, self.height) as usize;
+        let x1 = dirty_rect.right().clamp(0, self.width) as usize;
+        let y1 = dirty_rect.bottom().clamp(0, self.height) as usize;
+        if x1 > x0 && y1 > y0 {
+            for py in y0..y1 {
+                let off = py * stride;
+                self.scene_cache[off + x0..off + x1]
+                    .copy_from_slice(&self.backbuffer[off + x0..off + x1]);
+            }
+        }
+
+        // 2. Restore previous cursor pixels from the updated `scene_cache` (in case cursor moved).
+        let old_rect = Self::cursor_bounds(prev_x, prev_y, prev_shape);
+        let ox0 = old_rect.x.clamp(0, self.width) as usize;
+        let oy0 = old_rect.y.clamp(0, self.height) as usize;
+        let ox1 = old_rect.right().clamp(0, self.width) as usize;
+        let oy1 = old_rect.bottom().clamp(0, self.height) as usize;
+        if ox1 > ox0 && oy1 > oy0 {
+            for py in oy0..oy1 {
+                let off = py * stride;
+                self.backbuffer[off + ox0..off + ox1]
+                    .copy_from_slice(&self.scene_cache[off + ox0..off + ox1]);
+            }
+        }
+
+        // 3. Draw cursor on top and queue only the minimal dirty rectangles.
+        self.draw_cursor(cx, cy, shape);
+        self.dirty.add(dirty_rect, self.width, self.height);
+        self.dirty.add(old_rect, self.width, self.height);
+        self.dirty
+            .add(Self::cursor_bounds(cx, cy, shape), self.width, self.height);
+    }
+
+    /// Fast O(1) cursor update: restores `(prev_x, prev_y, prev_shape)` from `scene_cache`, draws
+    /// `(new_x, new_y, new_shape)`, and queues ONLY the two tiny `16×18` cursor rectangles for VRAM blit.
     pub fn move_cursor_fast(
         &mut self,
         prev_x: i32,
@@ -1151,81 +1380,168 @@ impl Compositor {
         new_shape: CursorShape,
     ) {
         let stride = self.width as usize;
-        let (hx, hy) = prev_shape.hotspot();
-        let ox = prev_x - hx;
-        let oy = prev_y - hy;
+        let old_rect = Self::cursor_bounds(prev_x, prev_y, prev_shape);
+        let new_rect = Self::cursor_bounds(new_x, new_y, new_shape);
 
-        for ry in 0..(CURSOR_H as i32) {
-            let py = oy + ry;
-            if py < 0 || py >= self.height {
-                continue;
-            }
-            let x0 = ox.max(0) as usize;
-            let x1 = (ox + CURSOR_W as i32).min(self.width).max(0) as usize;
-            if x0 < x1 {
-                let row_off = (py as usize) * stride;
+        let x0 = old_rect.x.clamp(0, self.width) as usize;
+        let y0 = old_rect.y.clamp(0, self.height) as usize;
+        let x1 = old_rect.right().clamp(0, self.width) as usize;
+        let y1 = old_rect.bottom().clamp(0, self.height) as usize;
+        if x1 > x0 && y1 > y0 {
+            for py in y0..y1 {
+                let row_off = py * stride;
                 self.backbuffer[row_off + x0..row_off + x1]
                     .copy_from_slice(&self.scene_cache[row_off + x0..row_off + x1]);
             }
         }
         self.draw_cursor(new_x, new_y, new_shape);
+        self.dirty.add(old_rect, self.width, self.height);
+        self.dirty.add(new_rect, self.width, self.height);
+        STAT_CURSOR_FRAMES.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Invalidates the VRAM shadow cache so the next [`Self::present_diff`] repaints every scanline
+    /// Invalidates the VRAM shadow cache so the next present repaints every scanline
     /// (used after returning from the Ring 0 Kernel Recovery Environment).
     pub fn invalidate_shadow(&mut self) {
         self.vram_shadow.fill(u32::MAX);
+        self.dirty.mark_full();
     }
 
-    /// Scanline dirty-span presenter: compares `backbuffer` against `vram_shadow` in fast cached RAM
-    /// and writes ONLY modified pixel spans to hardware MMIO GOP VRAM (minimizing hypervisor VM-exits).
-    pub fn present_diff(&mut self) {
-        if !self.info.is_available() {
-            return;
+    /// Scans a clipped horizontal band `[x_start..x_end)` on row `py` using fast 64-bit (`u64`)
+    /// two-pixel-at-a-time comparisons and blits only the tight modified span to hardware GOP VRAM.
+    #[inline]
+    fn present_row_band(&mut self, py: usize, x_start: usize, x_end: usize) -> u32 {
+        if x_end <= x_start {
+            return 0;
         }
         let w = self.width as usize;
-        let h = self.height as usize;
         let dst_stride = self.info.pixels_per_scanline as usize;
         let vram_ptr = self.info.base_address as *mut u32;
+        let src_base = py * w;
+        let src_row = &self.backbuffer[src_base..src_base + w];
+        let shd_row = &mut self.vram_shadow[src_base..src_base + w];
 
-        for py in 0..h {
-            let src_base = py * w;
-            let src_row = &self.backbuffer[src_base..src_base + w];
-            let shd_row = &mut self.vram_shadow[src_base..src_base + w];
-
-            let mut first_diff: Option<usize> = None;
-            for x in 0..w {
-                if src_row[x] != shd_row[x] {
-                    first_diff = Some(x);
-                    break;
-                }
+        // Find first differing pixel using 64-bit (2 pixels/iter) word scans.
+        let mut x = x_start;
+        let mut first_diff: Option<usize> = None;
+        while x + 2 <= x_end {
+            let a = unsafe { (src_row.as_ptr().add(x) as *const u64).read_unaligned() };
+            let b = unsafe { (shd_row.as_ptr().add(x) as *const u64).read_unaligned() };
+            if a != b {
+                first_diff = Some(if src_row[x] != shd_row[x] { x } else { x + 1 });
+                break;
             }
+            x += 2;
+        }
+        if first_diff.is_none() && x < x_end && src_row[x] != shd_row[x] {
+            first_diff = Some(x);
+        }
 
-            let Some(x0) = first_diff else {
-                continue;
-            };
+        let Some(x0) = first_diff else {
+            return 0;
+        };
 
-            let mut x1 = x0;
-            for x in (x0 + 1..w).rev() {
-                if src_row[x] != shd_row[x] {
-                    x1 = x;
-                    break;
-                }
+        // Find last differing pixel scanning backwards with 64-bit pairs.
+        let mut x1 = x0;
+        let mut rx = x_end;
+        while rx >= x0 + 2 {
+            let pair_start = rx - 2;
+            let a = unsafe { (src_row.as_ptr().add(pair_start) as *const u64).read_unaligned() };
+            let b = unsafe { (shd_row.as_ptr().add(pair_start) as *const u64).read_unaligned() };
+            if a != b {
+                x1 = if src_row[pair_start + 1] != shd_row[pair_start + 1] {
+                    pair_start + 1
+                } else {
+                    pair_start
+                };
+                break;
             }
+            rx = pair_start;
+        }
+        if x1 == x0 && rx > x0 + 1 && src_row[rx - 1] != shd_row[rx - 1] {
+            x1 = rx - 1;
+        }
 
-            let span_len = x1 - x0 + 1;
-            shd_row[x0..=x1].copy_from_slice(&src_row[x0..=x1]);
+        let span_len = x1 - x0 + 1;
+        shd_row[x0..=x1].copy_from_slice(&src_row[x0..=x1]);
 
-            let dst_off = py * dst_stride + x0;
-            if (dst_off + span_len) * 4 <= self.info.size_bytes {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src_row.as_ptr().add(x0),
-                        vram_ptr.add(dst_off),
-                        span_len,
-                    );
-                }
+        let dst_off = py * dst_stride + x0;
+        if (dst_off + span_len) * 4 <= self.info.size_bytes {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    src_row.as_ptr().add(x0),
+                    vram_ptr.add(dst_off),
+                    span_len,
+                );
             }
         }
+        span_len as u32
+    }
+
+    /// Phase 16D Dirty-Rect partial blitter: inspects and blits ONLY queued dirty rectangles
+    /// (falling back to full-screen 64-bit diff scan when `dirty.is_full()` or when disabled).
+    pub fn present_dirty(&mut self) {
+        if !self.info.is_available() {
+            self.dirty.clear();
+            return;
+        }
+        if self.dirty.is_empty() {
+            return;
+        }
+
+        let dirty_mode = DIRTY_RECT_ENABLED.load(Ordering::Relaxed);
+        let mut pixels_written = 0u32;
+        let rect_count: u32;
+
+        if dirty_mode && !self.dirty.is_full() {
+            // Copy active dirty rect slice onto stack so we can borrow `self` mutably per row.
+            let mut local_rects = [Rect::new(0, 0, 0, 0); MAX_DIRTY_RECTS];
+            let n = self.dirty.slice().len();
+            local_rects[..n].copy_from_slice(self.dirty.slice());
+            rect_count = n as u32;
+
+            for r in &local_rects[..n] {
+                let x0 = r.x.clamp(0, self.width) as usize;
+                let y0 = r.y.clamp(0, self.height) as usize;
+                let x1 = r.right().clamp(0, self.width) as usize;
+                let y1 = r.bottom().clamp(0, self.height) as usize;
+                for py in y0..y1 {
+                    pixels_written = pixels_written.saturating_add(self.present_row_band(py, x0, x1));
+                }
+            }
+            STAT_DIRTY_FRAMES.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let w = self.width as usize;
+            let h = self.height as usize;
+            rect_count = 1;
+            for py in 0..h {
+                pixels_written = pixels_written.saturating_add(self.present_row_band(py, 0, w));
+            }
+        }
+
+        self.dirty.clear();
+
+        // Update FPS and performance counters.
+        STAT_TOTAL_FRAMES.fetch_add(1, Ordering::Relaxed);
+        STAT_LAST_PIXELS.store(pixels_written, Ordering::Relaxed);
+        STAT_LAST_RECTS.store(rect_count, Ordering::Relaxed);
+
+        self.fps_window_frames = self.fps_window_frames.saturating_add(1);
+        let now = timer::ticks();
+        let elapsed = now.saturating_sub(self.fps_window_start);
+        if elapsed >= 100 {
+            let fps = ((self.fps_window_frames as u64) * 100 / elapsed) as u32;
+            STAT_FPS.store(fps, Ordering::Relaxed);
+            self.fps_window_frames = 0;
+            self.fps_window_start = now;
+        }
+    }
+
+    /// Backwards-compatible alias delegating to [`Self::present_dirty`] (full-screen if dirty queue empty).
+    pub fn present_diff(&mut self) {
+        if self.dirty.is_empty() {
+            self.dirty.mark_full();
+        }
+        self.present_dirty();
     }
 }

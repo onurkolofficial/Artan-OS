@@ -137,6 +137,106 @@ enum DragOperation {
     },
 }
 
+/// Number of Virtual Workspaces supported by Artan UI (`1..=4`, Phase 17C).
+pub const WORKSPACE_COUNT: usize = 4;
+
+/// Distance from screen/work-area edges activating live mouse drag window snapping.
+const SNAP_EDGE_PX: i32 = 14;
+const SNAP_TOP_EDGE_PX: i32 = 10;
+const SNAP_CORNER_PX: i32 = 96;
+
+/// Target layout zone for interactive Window Snapping (`Super+Arrows`, edge drag, or Snap Layouts Flyout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapZone {
+    LeftHalf,
+    RightHalf,
+    LeftWide,
+    RightNarrow,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Maximized,
+}
+
+impl SnapZone {
+    /// Computes the exact pixel rectangle inside `wa` for this snap zone with subtle `4px` inner gaps.
+    pub fn rect_for(self, wa: Rect) -> Rect {
+        let gap = 4;
+        let half_w = ((wa.w - gap * 3) / 2).max(160);
+        let half_h = ((wa.h - gap * 3) / 2).max(120);
+        let full_h = (wa.h - gap * 2).max(120);
+        let left_x = wa.x + gap;
+        let right_x = left_x + half_w + gap;
+        let right_w = (wa.right() - gap - right_x).max(160);
+
+        let wide_w = (((wa.w - gap * 3) * 2) / 3).max(200);
+        let narrow_x = left_x + wide_w + gap;
+        let narrow_w = (wa.right() - gap - narrow_x).max(160);
+
+        let top_y = wa.y + gap;
+        let bot_y = top_y + half_h + gap;
+        let bot_h = (wa.bottom() - gap - bot_y).max(120);
+
+        match self {
+            Self::LeftHalf => Rect::new(left_x, top_y, half_w, full_h),
+            Self::RightHalf => Rect::new(right_x, top_y, right_w, full_h),
+            Self::LeftWide => Rect::new(left_x, top_y, wide_w, full_h),
+            Self::RightNarrow => Rect::new(narrow_x, top_y, narrow_w, full_h),
+            Self::TopLeft => Rect::new(left_x, top_y, half_w, half_h),
+            Self::TopRight => Rect::new(right_x, top_y, right_w, half_h),
+            Self::BottomLeft => Rect::new(left_x, bot_y, half_w, bot_h),
+            Self::BottomRight => Rect::new(right_x, bot_y, right_w, bot_h),
+            Self::Maximized => wa,
+        }
+    }
+
+    /// Detects whether cursor `(mx, my)` is inside an edge or corner snap zone of `wa`.
+    pub fn detect_at(mx: i32, my: i32, wa: Rect) -> Option<Self> {
+        let near_left = mx <= wa.x + SNAP_EDGE_PX;
+        let near_right = mx >= wa.right() - SNAP_EDGE_PX;
+        let near_top = my <= wa.y + SNAP_TOP_EDGE_PX;
+        let near_top_corner = my <= wa.y + SNAP_CORNER_PX;
+        let near_bot_corner = my >= wa.bottom() - SNAP_CORNER_PX;
+
+        if near_left {
+            if near_top_corner {
+                Some(Self::TopLeft)
+            } else if near_bot_corner {
+                Some(Self::BottomLeft)
+            } else {
+                Some(Self::LeftHalf)
+            }
+        } else if near_right {
+            if near_top_corner {
+                Some(Self::TopRight)
+            } else if near_bot_corner {
+                Some(Self::BottomRight)
+            } else {
+                Some(Self::RightHalf)
+            }
+        } else if near_top {
+            Some(Self::Maximized)
+        } else {
+            None
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LeftHalf => "Left",
+            Self::RightHalf => "Right",
+            Self::LeftWide => "Left 2/3",
+            Self::RightNarrow => "Right 1/3",
+            Self::TopLeft => "Top-Left",
+            Self::TopRight => "Top-Right",
+            Self::BottomLeft => "Bottom-Left",
+            Self::BottomRight => "Bottom-Right",
+            Self::Maximized => "Max",
+        }
+    }
+}
+
 /// Read-only diagnostic summary of an open window for shell inspection (`wm` / `windows`).
 pub struct WindowDiagnostic {
     pub id: WindowId,
@@ -144,6 +244,9 @@ pub struct WindowDiagnostic {
     pub rect: Rect,
     pub win_state: WindowState,
     pub app_state: AppState,
+    pub workspace: u8,
+    pub always_on_top: bool,
+    pub snap_zone: Option<SnapZone>,
 }
 
 /// Ephemeral visual shell rendered while a closed or newly-minimized window animates out.
@@ -164,6 +267,9 @@ pub struct Window {
     pub min_h: i32,
     pub win_state: WindowState,
     pub app_state: AppState,
+    pub workspace: u8,
+    pub always_on_top: bool,
+    pub snap_zone: Option<SnapZone>,
     pub rect_tween: RectTween,
     pub opacity_tween: ScalarTween,
     pub focus_tween: ScalarTween,
@@ -312,8 +418,14 @@ pub struct WindowManager {
     pill_rects: Vec<(WindowId, Rect)>,
     /// Explicit active focused window (`None` when `FocusTarget::Desktop` holds focus!).
     active_focus: Option<WindowId>,
+    /// Active Virtual Workspace index (`0..WORKSPACE_COUNT`, displayed as `1..=4`).
+    active_workspace: u8,
     next_id: WindowId,
     drag_op: Option<DragOperation>,
+    snap_preview: Option<SnapZone>,
+    snap_preview_tween: RectTween,
+    snap_preview_alpha: ScalarTween,
+    pending_title_ctx_menu: Option<(WindowId, i32, i32)>,
     client_capture: Option<WindowId>,
     last_title_click: Option<(WindowId, u64)>,
     title_hover: HoverTransition<(WindowId, TitleButton)>,
@@ -329,12 +441,289 @@ impl WindowManager {
             ghosts: Vec::new(),
             pill_rects: Vec::new(),
             active_focus: None,
+            active_workspace: 0,
             next_id: 1,
             drag_op: None,
+            snap_preview: None,
+            snap_preview_tween: RectTween::settled(Rect::new(0, 0, 0, 0)),
+            snap_preview_alpha: ScalarTween::settled(0),
+            pending_title_ctx_menu: None,
             client_capture: None,
             last_title_click: None,
             title_hover: HoverTransition::new(7, 10),
             hovered_client_win: None,
+        }
+    }
+
+    /// Returns the active Virtual Workspace index (`0..4`, shown as `1..=4`).
+    #[inline]
+    pub const fn active_workspace(&self) -> u8 {
+        self.active_workspace
+    }
+
+    /// Counts open windows on each of the 4 virtual workspaces (used for panel presence dots).
+    pub fn workspace_window_counts(&self) -> [u8; WORKSPACE_COUNT] {
+        let mut counts = [0u8; WORKSPACE_COUNT];
+        for w in &self.windows {
+            let ws = (w.workspace as usize).min(WORKSPACE_COUNT - 1);
+            counts[ws] = counts[ws].saturating_add(1);
+        }
+        counts
+    }
+
+    /// Consumes any pending window titlebar right-click menu `(window_id, screen_x, screen_y)`.
+    pub fn take_title_context_menu(&mut self) -> Option<(WindowId, i32, i32)> {
+        self.pending_title_ctx_menu.take()
+    }
+
+    /// Returns whether window `id` currently has Always-on-Top enabled.
+    pub fn is_always_on_top(&self, id: WindowId) -> bool {
+        self.idx_of(id)
+            .map(|i| self.windows[i].always_on_top)
+            .unwrap_or(false)
+    }
+
+    /// Returns `(window_id, maximize_button_rect)` if `(mx, my)` currently hovers the unobstructed
+    /// Maximize / Restore (`□`) button of a visible window on the active workspace.
+    pub fn max_button_at(&self, mx: i32, my: i32) -> Option<(WindowId, Rect)> {
+        if self.drag_op.is_some() || self.client_capture.is_some() {
+            return None;
+        }
+        for &wid in self.z_order.iter().rev() {
+            let Some(idx) = self.idx_of(wid) else {
+                continue;
+            };
+            let win = &self.windows[idx];
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
+                continue;
+            }
+            if win.rect.contains(mx, my) {
+                let max_r = Window::max_btn_for(win.rect);
+                if max_r.contains(mx, my) {
+                    return Some((wid, max_r));
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Returns whether window `id` is currently maximized or snapped.
+    pub fn is_window_maximized_or_snapped(&self, id: WindowId) -> bool {
+        self.idx_of(id)
+            .map(|i| self.windows[i].win_state.is_maximized() || self.windows[i].snap_zone.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Ensures all `always_on_top` windows stack above regular windows while preserving relative order.
+    fn normalize_z_order(&mut self) {
+        let mut normal = Vec::with_capacity(self.z_order.len());
+        let mut pinned = Vec::new();
+        for &wid in &self.z_order {
+            if self
+                .idx_of(wid)
+                .map(|i| self.windows[i].always_on_top)
+                .unwrap_or(false)
+            {
+                pinned.push(wid);
+            } else {
+                normal.push(wid);
+            }
+        }
+        self.z_order.clear();
+        self.z_order.extend_from_slice(&normal);
+        self.z_order.extend_from_slice(&pinned);
+    }
+
+    /// Switches active Virtual Workspace to `target` (`0..4`) with smooth horizontal glide animation.
+    pub fn switch_workspace(&mut self, target: u8, work_area: Rect) -> Vec<DesktopAction> {
+        let target = target.min((WORKSPACE_COUNT - 1) as u8);
+        if target == self.active_workspace {
+            return Vec::new();
+        }
+        let old = self.active_workspace;
+        let dir: i32 = if target > old { 1 } else { -1 };
+        let now = timer::ticks();
+        let mut actions = Vec::new();
+
+        self.drag_op = None;
+        self.snap_preview = None;
+        self.snap_preview_alpha.snap(0);
+        self.client_capture = None;
+        self.pause_currently_resumed(&mut actions);
+
+        self.active_workspace = target;
+        let slide_dx = dir * 84;
+        for win in &mut self.windows {
+            if win.workspace == target && !win.win_state.is_minimized() {
+                let from = Rect::new(win.rect.x + slide_dx, win.rect.y, win.rect.w, win.rect.h);
+                win.rect_tween = RectTween::animate(from, win.rect, now, 16, Easing::CubicOut);
+                win.opacity_tween = ScalarTween::animate(120, 255, now, 12, Easing::CubicOut);
+            }
+        }
+
+        if let Some(top) = self.topmost_visible_window_id() {
+            actions.extend(self.focus_window(top, work_area));
+        }
+        serial_println!("[WM] Switched Virtual Workspace {} -> {}.", old + 1, target + 1);
+        actions
+    }
+
+    /// Moves window `id` to Virtual Workspace `target` (`0..4`), optionally switching along with it.
+    pub fn move_window_to_workspace(
+        &mut self,
+        id: WindowId,
+        target: u8,
+        follow: bool,
+        work_area: Rect,
+    ) -> Vec<DesktopAction> {
+        let target = target.min((WORKSPACE_COUNT - 1) as u8);
+        let Some(idx) = self.idx_of(id) else {
+            return Vec::new();
+        };
+        if self.windows[idx].workspace == target {
+            return Vec::new();
+        }
+        let was_focused = self.active_focus == Some(id);
+        self.windows[idx].workspace = target;
+        serial_println!("[WM] Moved win#{} -> Workspace {}.", id, target + 1);
+
+        let mut actions = Vec::new();
+        if follow {
+            actions.extend(self.switch_workspace(target, work_area));
+            actions.extend(self.focus_window(id, work_area));
+        } else if was_focused {
+            self.pause_currently_resumed(&mut actions);
+            if let Some(next_top) = self.topmost_visible_window_id() {
+                actions.extend(self.focus_window(next_top, work_area));
+            }
+        }
+        actions
+    }
+
+    /// Toggles Always-on-Top pinning for window `id` and re-normalizes z-order.
+    pub fn toggle_always_on_top(&mut self, id: WindowId) -> bool {
+        let Some(idx) = self.idx_of(id) else {
+            return false;
+        };
+        let next = !self.windows[idx].always_on_top;
+        self.windows[idx].always_on_top = next;
+        self.normalize_z_order();
+        serial_println!("[WM] win#{} always_on_top -> {}.", id, next);
+        true
+    }
+
+    /// Smoothly snaps window `id` to `zone` inside `work_area` (preserving `saved_rect` for un-snapping).
+    pub fn snap_window(
+        &mut self,
+        id: WindowId,
+        zone: SnapZone,
+        work_area: Rect,
+    ) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+        let now = timer::ticks();
+        let win = &mut self.windows[idx];
+        if win.win_state == WindowState::Normal && win.snap_zone.is_none() {
+            win.saved_rect = win.rect;
+        }
+        let target_rect = zone.rect_for(work_area);
+        if zone == SnapZone::Maximized {
+            win.win_state = WindowState::Maximized;
+            win.snap_zone = Some(SnapZone::Maximized);
+        } else {
+            win.win_state = WindowState::Normal;
+            win.snap_zone = Some(zone);
+        }
+        win.rect = target_rect;
+        win.rect_tween.retarget(target_rect, now, 15, Easing::CubicOut);
+        win.opacity_tween.retarget(255, now, 10, Easing::CubicOut);
+
+        let client = win.client_rect();
+        let mut ctx = AppContext::new(id);
+        win.app.onResize(&mut ctx, client.w, client.h);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+        serial_println!(
+            "[WM] Snapped win#{} -> {:?} ({}x{} at {},{}).",
+            id,
+            zone,
+            target_rect.w,
+            target_rect.h,
+            target_rect.x,
+            target_rect.y
+        );
+        actions
+    }
+
+    /// Restores a maximized or snapped window back to its floating `saved_rect`.
+    pub fn restore_window_normal(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
+        let mut actions = Vec::new();
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+        let now = timer::ticks();
+        let win = &mut self.windows[idx];
+        win.win_state = WindowState::Normal;
+        win.snap_zone = None;
+        let rw = win.saved_rect.w.clamp(win.min_w, work_area.w.max(win.min_w));
+        let rh = win.saved_rect.h.clamp(win.min_h, work_area.h.max(win.min_h));
+        let rx = win
+            .saved_rect
+            .x
+            .clamp(work_area.x, (work_area.right() - rw).max(work_area.x));
+        let ry = win
+            .saved_rect
+            .y
+            .clamp(work_area.y, (work_area.bottom() - rh).max(work_area.y));
+        win.rect = Rect::new(rx, ry, rw, rh);
+        win.saved_rect = win.rect;
+        win.rect_tween.retarget(win.rect, now, 15, Easing::CubicOut);
+
+        let client = win.client_rect();
+        let mut ctx = AppContext::new(id);
+        win.app.onResize(&mut ctx, client.w, client.h);
+        win.apply_ctx_updates(&mut ctx, &mut actions);
+        actions
+    }
+
+    /// Smart keyboard arrow snapping (`Super+Arrow` / `Ctrl+Alt+Arrow`) on the focused window.
+    pub fn snap_focused_arrow(&mut self, dir: char, work_area: Rect) -> Vec<DesktopAction> {
+        let Some(fid) = self.focused_window_id() else {
+            return Vec::new();
+        };
+        let Some(idx) = self.idx_of(fid) else {
+            return Vec::new();
+        };
+        let cur_snap = self.windows[idx].snap_zone;
+        let is_max = self.windows[idx].win_state.is_maximized();
+        use crate::drivers::keyboard::{KEY_SNAP_DOWN, KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP};
+
+        match dir {
+            KEY_SNAP_LEFT => self.snap_window(fid, SnapZone::LeftHalf, work_area),
+            KEY_SNAP_RIGHT => self.snap_window(fid, SnapZone::RightHalf, work_area),
+            KEY_SNAP_UP => match cur_snap {
+                Some(SnapZone::LeftHalf | SnapZone::BottomLeft) => {
+                    self.snap_window(fid, SnapZone::TopLeft, work_area)
+                }
+                Some(SnapZone::RightHalf | SnapZone::BottomRight) => {
+                    self.snap_window(fid, SnapZone::TopRight, work_area)
+                }
+                _ => self.snap_window(fid, SnapZone::Maximized, work_area),
+            },
+            KEY_SNAP_DOWN => match cur_snap {
+                Some(SnapZone::LeftHalf | SnapZone::TopLeft) => {
+                    self.snap_window(fid, SnapZone::BottomLeft, work_area)
+                }
+                Some(SnapZone::RightHalf | SnapZone::TopRight) => {
+                    self.snap_window(fid, SnapZone::BottomRight, work_area)
+                }
+                Some(_) => self.restore_window_normal(fid, work_area),
+                None if is_max => self.restore_window_normal(fid, work_area),
+                None => self.minimize_window(fid, work_area),
+            },
+            _ => Vec::new(),
         }
     }
 
@@ -384,11 +773,15 @@ impl WindowManager {
     pub fn has_active_animations(&mut self, now_tick: u64) -> bool {
         self.ghosts
             .retain(|g| g.rect_tween.is_active(now_tick) || g.opacity_tween.is_active(now_tick));
-        if !self.ghosts.is_empty() || self.title_hover.is_active(now_tick) {
+        if !self.ghosts.is_empty()
+            || self.title_hover.is_active(now_tick)
+            || self.snap_preview_tween.is_active(now_tick)
+            || self.snap_preview_alpha.is_active(now_tick)
+        {
             return true;
         }
         for w in &self.windows {
-            if w.win_state.is_minimized() {
+            if w.workspace != self.active_workspace || w.win_state.is_minimized() {
                 continue;
             }
             if w.rect_tween.is_active(now_tick)
@@ -433,11 +826,12 @@ impl WindowManager {
         self.active_focus
     }
 
-    /// Returns the topmost non-minimized window in `z_order` (used when handing off focus after close/minimize).
+    /// Returns the topmost non-minimized window on the active workspace in `z_order`.
     pub fn topmost_visible_window_id(&self) -> Option<WindowId> {
         for &id in self.z_order.iter().rev() {
             if let Some(idx) = self.idx_of(id) {
-                if !self.windows[idx].win_state.is_minimized() {
+                let w = &self.windows[idx];
+                if w.workspace == self.active_workspace && !w.win_state.is_minimized() {
                     return Some(id);
                 }
             }
@@ -445,8 +839,7 @@ impl WindowManager {
         None
     }
 
-    /// Returns all open windows ordered Most-Recently-Used (focused window first, then visible
-    /// windows front-to-back in `z_order`, followed by minimized windows) for the `Alt+Tab` switcher.
+    /// Returns all open windows on the active workspace ordered Most-Recently-Used for `Alt+Tab`.
     pub fn mru_entries(&self) -> Vec<PanelWindowEntry> {
         let mut out = Vec::with_capacity(self.windows.len());
         let focused = self.focused_window_id();
@@ -465,7 +858,7 @@ impl WindowManager {
         for &id in self.z_order.iter().rev() {
             if let Some(idx) = self.idx_of(id) {
                 let w = &self.windows[idx];
-                if !w.win_state.is_minimized() {
+                if w.workspace == self.active_workspace && !w.win_state.is_minimized() {
                     out.push(make_entry(w));
                 }
             }
@@ -474,7 +867,7 @@ impl WindowManager {
         for &id in self.z_order.iter().rev() {
             if let Some(idx) = self.idx_of(id) {
                 let w = &self.windows[idx];
-                if w.win_state.is_minimized() {
+                if w.workspace == self.active_workspace && w.win_state.is_minimized() {
                     out.push(make_entry(w));
                 }
             }
@@ -547,6 +940,9 @@ impl WindowManager {
             min_h,
             win_state: WindowState::Normal,
             app_state: AppState::Created,
+            workspace: self.active_workspace,
+            always_on_top: false,
+            snap_zone: None,
             rect_tween: RectTween::animate(launch_from, rect, now, 18, Easing::SpringOut),
             opacity_tween: ScalarTween::animate(28, 255, now, 14, Easing::CubicOut),
             focus_tween: ScalarTween::settled(if focus { 256 } else { 0 }),
@@ -589,6 +985,7 @@ impl WindowManager {
         }
 
         self.windows.push(win);
+        self.normalize_z_order();
         (id, actions)
     }
 
@@ -611,11 +1008,50 @@ impl WindowManager {
         }
     }
 
+    /// Returns `(window_id, ipc_handle, local_x, local_y)` of the topmost visible Ring 3 window
+    /// containing screen point `(mx, my)` (used for Phase 17A cross-app drag-and-drop delivery).
+    pub fn remote_drop_target_at(&self, mx: i32, my: i32) -> Option<(WindowId, u64, i32, i32)> {
+        for &wid in self.z_order.iter().rev() {
+            let Some(win) = self.windows.iter().find(|w| w.id == wid) else {
+                continue;
+            };
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
+                continue;
+            }
+            if !win.rect.contains(mx, my) {
+                continue;
+            }
+            if let Some(handle) = win.app.ipc_handle() {
+                let cr = win.client_rect();
+                return Some((wid, handle, (mx - cr.x).max(0), (my - cr.y).max(0)));
+            }
+            return None;
+        }
+        None
+    }
+
+    /// Returns `true` if any visible non-minimized window on the active workspace overlaps `rect`.
+    pub fn any_window_intersects(&self, rect: Rect) -> bool {
+        let now = timer::ticks();
+        for win in &self.windows {
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
+                continue;
+            }
+            let r = win.rect_tween.value(now);
+            if r.x < rect.right() && r.right() > rect.x && r.y < rect.bottom() && r.bottom() > rect.y
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn promote_z_order(&mut self, id: WindowId) {
         if let Some(pos) = self.z_order.iter().position(|&wid| wid == id) {
             self.z_order.remove(pos);
         }
         self.z_order.push(id);
+        self.normalize_z_order();
     }
 
     /// Unminimizes (if minimized), raises `id` to the front, pauses the previous window, and invokes `onResume`.
@@ -747,13 +1183,17 @@ impl WindowManager {
         let win = &mut self.windows[idx];
         match win.win_state {
             WindowState::Normal => {
-                win.saved_rect = win.rect;
+                if win.snap_zone.is_none() {
+                    win.saved_rect = win.rect;
+                }
                 win.rect = work_area;
                 win.win_state = WindowState::Maximized;
+                win.snap_zone = Some(SnapZone::Maximized);
             }
             WindowState::Maximized => {
                 win.rect = win.saved_rect;
                 win.win_state = WindowState::Normal;
+                win.snap_zone = None;
             }
             WindowState::Minimized { .. } => return actions,
         }
@@ -892,16 +1332,26 @@ impl WindowManager {
         }
     }
 
-    /// Cycles focus across open windows (`Tab` shortcut; jumps into topmost window when Desktop is focused).
+    /// Cycles focus across open windows on the active workspace (`Tab` shortcut).
     pub fn cycle_focus(&mut self, work_area: Rect) -> Vec<DesktopAction> {
-        if self.z_order.is_empty() {
+        let ws_ids: Vec<WindowId> = self
+            .z_order
+            .iter()
+            .copied()
+            .filter(|&wid| {
+                self.idx_of(wid)
+                    .map(|i| self.windows[i].workspace == self.active_workspace)
+                    .unwrap_or(false)
+            })
+            .collect();
+        if ws_ids.is_empty() {
             return Vec::new();
         }
         let next_id = if self.active_focus.is_none() {
             self.topmost_visible_window_id()
-                .unwrap_or(self.z_order[self.z_order.len() - 1])
+                .unwrap_or(ws_ids[ws_ids.len() - 1])
         } else {
-            self.z_order[0]
+            ws_ids[0]
         };
         self.focus_window(next_id, work_area)
     }
@@ -967,11 +1417,12 @@ impl WindowManager {
         actions
     }
 
-    /// Builds taskbar descriptors in stable creation order for [`crate::ui::panel::PanelManager`].
+    /// Builds taskbar descriptors for windows on the active workspace in stable creation order.
     pub fn taskbar_entries(&self) -> Vec<PanelWindowEntry> {
         let focused = self.focused_window_id();
         self.windows
             .iter()
+            .filter(|w| w.workspace == self.active_workspace)
             .map(|w| PanelWindowEntry {
                 id: w.id,
                 app_id: String::from(w.app.app_id()),
@@ -984,7 +1435,7 @@ impl WindowManager {
             .collect()
     }
 
-    /// Returns diagnostic snapshots of all open windows for shell `wm` / `windows` command.
+    /// Returns diagnostic snapshots of all open windows (across all workspaces) for shell `wm` / `windows`.
     pub fn diagnostics(&self) -> Vec<WindowDiagnostic> {
         self.windows
             .iter()
@@ -994,6 +1445,9 @@ impl WindowManager {
                 rect: w.rect,
                 win_state: w.win_state,
                 app_state: w.app_state,
+                workspace: w.workspace,
+                always_on_top: w.always_on_top,
+                snap_zone: w.snap_zone,
             })
             .collect()
     }
@@ -1009,7 +1463,7 @@ impl WindowManager {
                 continue;
             };
             let win = &self.windows[idx];
-            if win.win_state.is_minimized() {
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
                 continue;
             }
             if let Some(edge) = win.hit_resize_edge(mx, my) {
@@ -1072,7 +1526,19 @@ impl WindowManager {
         let mut actions = Vec::new();
 
         if !mouse.left {
-            self.drag_op = None;
+            if let Some(DragOperation::Move { id, .. }) = self.drag_op.take() {
+                if let Some(zone) = self.snap_preview.take() {
+                    self.snap_preview_alpha.retarget(0, tick, 8, Easing::SmoothStep);
+                    actions.extend(self.snap_window(id, zone, work_area));
+                    return (true, true, actions);
+                }
+                if self.snap_preview_alpha.value(tick) > 0 {
+                    self.snap_preview_alpha.retarget(0, tick, 8, Easing::SmoothStep);
+                    return (true, true, actions);
+                }
+            } else {
+                self.drag_op = None;
+            }
         }
 
         // 1. Continue ongoing Move or 8-Way Resize drag operation while left button is held.
@@ -1087,12 +1553,13 @@ impl WindowManager {
                 } => {
                     let Some(idx) = self.idx_of(id) else {
                         self.drag_op = None;
+                        self.snap_preview = None;
                         return (false, true, actions);
                     };
                     let win = &mut self.windows[idx];
 
-                    // Pull-down unmaximize: dragging a Maximized title bar past 6px restores floating size!
-                    if win.win_state.is_maximized() {
+                    // Pull-down unmaximize / unsnap: dragging a Maximized or Snapped title bar past 6px restores floating size!
+                    if win.win_state.is_maximized() || win.snap_zone.is_some() {
                         if (mouse.x - start_mx).abs() > 6 || (mouse.y - start_my).abs() > 6 {
                             let restored_w = win.saved_rect.w;
                             let restored_h = win.saved_rect.h;
@@ -1101,6 +1568,7 @@ impl WindowManager {
                                 .clamp(work_area.x - restored_w + 96, work_area.right() - 96);
                             let ny = (mouse.y - grab_dy).max(work_area.y);
                             win.win_state = WindowState::Normal;
+                            win.snap_zone = None;
                             win.rect = Rect::new(nx, ny, restored_w, restored_h);
                             win.saved_rect = win.rect;
                             win.rect_tween.snap(win.rect);
@@ -1124,14 +1592,35 @@ impl WindowManager {
                         .clamp(work_area.x - win.rect.w + 96, work_area.right() - 96);
                     let ny = (mouse.y - grab_dy)
                         .clamp(work_area.y, (work_area.bottom() - TITLE_BAR_H).max(work_area.y));
-                    if nx != win.rect.x || ny != win.rect.y {
+                    let moved = nx != win.rect.x || ny != win.rect.y;
+                    if moved {
                         win.rect.x = nx;
                         win.rect.y = ny;
                         win.saved_rect = win.rect;
                         win.rect_tween.snap(win.rect);
-                        return (true, true, actions);
                     }
-                    return (false, true, actions);
+
+                    // Phase 17C: Live edge/corner snap-zone preview detection while dragging!
+                    let detected_zone = SnapZone::detect_at(mouse.x, mouse.y, work_area);
+                    let mut snap_changed = false;
+                    if detected_zone != self.snap_preview {
+                        let win_now = win.rect;
+                        self.snap_preview = detected_zone;
+                        snap_changed = true;
+                        if let Some(z) = detected_zone {
+                            let target = z.rect_for(work_area);
+                            if self.snap_preview_alpha.value(tick) <= 12 {
+                                self.snap_preview_tween =
+                                    RectTween::animate(win_now, target, tick, 12, Easing::CubicOut);
+                            } else {
+                                self.snap_preview_tween.retarget(target, tick, 12, Easing::CubicOut);
+                            }
+                            self.snap_preview_alpha.retarget(255, tick, 10, Easing::CubicOut);
+                        } else {
+                            self.snap_preview_alpha.retarget(0, tick, 8, Easing::SmoothStep);
+                        }
+                    }
+                    return (moved || snap_changed, true, actions);
                 }
                 DragOperation::Resize {
                     id,
@@ -1237,7 +1726,7 @@ impl WindowManager {
                     continue;
                 };
                 let win = &self.windows[idx];
-                if win.win_state.is_minimized() {
+                if win.workspace != self.active_workspace || win.win_state.is_minimized() {
                     continue;
                 }
                 if win.rect.contains(mouse.x, mouse.y) {
@@ -1321,14 +1810,14 @@ impl WindowManager {
             return (dirty || !actions.is_empty(), topmost_hit.is_some(), actions);
         }
 
-        // 2. Hit-test visible windows from front to back (including the 2px outer resize halo).
+        // 2. Hit-test visible windows on the active workspace from front to back (including 2px resize halo).
         let mut hit_id: Option<(WindowId, Option<ResizeEdge>)> = None;
         for &wid in self.z_order.iter().rev() {
             let Some(idx) = self.idx_of(wid) else {
                 continue;
             };
             let win = &self.windows[idx];
-            if win.win_state.is_minimized() {
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
                 continue;
             }
             if let Some(edge) = win.hit_resize_edge(mouse.x, mouse.y) {
@@ -1416,6 +1905,16 @@ impl WindowManager {
             }
         }
 
+        // 3d. Phase 17C: Right-clicking any window titlebar opens Window Actions Context Menu
+        //     (Snap Left/Right, Maximize/Restore, Always on Top, Move to Workspace 1-4, Close).
+        if just_right_pressed && maybe_edge.is_none() {
+            let win_rect = self.windows[idx].rect;
+            if mouse.y < win_rect.y + TITLE_BAR_H {
+                self.pending_title_ctx_menu = Some((wid, mouse.x, mouse.y));
+                return (true, true, actions);
+            }
+        }
+
         // 4. Client-area click delivered via `DesktopApp::onMouse`.
         let win = &mut self.windows[idx];
         let client = win.client_rect();
@@ -1458,14 +1957,24 @@ impl WindowManager {
         preview_target: Option<WindowId>,
     ) {
         let focused = self.focused_window_id();
+        let dragged_wid = match self.drag_op {
+            Some(DragOperation::Move { id, .. }) => Some(id),
+            _ => None,
+        };
         let z_len = self.z_order.len();
         for zi in 0..z_len {
             let wid = self.z_order[zi];
             let Some(idx) = self.idx_of(wid) else {
                 continue;
             };
-            if self.windows[idx].win_state.is_minimized() {
+            if self.windows[idx].workspace != self.active_workspace
+                || self.windows[idx].win_state.is_minimized()
+            {
                 continue;
+            }
+            // Draw glowing translucent Snap Preview right behind the actively dragged window!
+            if dragged_wid == Some(wid) {
+                self.render_snap_preview(comp, theme, tick);
             }
             let is_focused = focused == Some(wid);
             self.render_single_window(comp, theme, &self.windows[idx], is_focused, tick);
@@ -1488,6 +1997,32 @@ impl WindowManager {
 
         for ghost in &self.ghosts {
             self.render_ghost(comp, theme, ghost, tick);
+        }
+    }
+
+    fn render_snap_preview(&self, comp: &mut Compositor, theme: &ArtanTheme, tick: u64) {
+        let a = self.snap_preview_alpha.value(tick).clamp(0, 255) as u8;
+        if a <= 6 {
+            return;
+        }
+        let r = self.snap_preview_tween.value(tick);
+        if r.w < 32 || r.h < 32 {
+            return;
+        }
+        let fill_a = modulate_alpha(if theme.is_light() { 58 } else { 44 }, a);
+        let rim_a = modulate_alpha(220, a);
+        comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 12, theme.accent, fill_a);
+        comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 12, theme.accent, rim_a);
+        if r.w > 8 && r.h > 8 {
+            comp.stroke_rounded_rect_alpha(
+                r.x + 1,
+                r.y + 1,
+                r.w - 2,
+                r.h - 2,
+                11,
+                theme.border_active,
+                modulate_alpha(120, a),
+            );
         }
     }
 
@@ -1638,13 +2173,43 @@ impl WindowManager {
                 18,
                 op,
             );
-            comp.draw_text_clipped(
-                r.x + 38,
-                r.y + 10,
-                &win.title,
-                caption_fg,
-                (r.w - 140).max(24),
-            );
+            let max_title_w = if win.always_on_top {
+                (r.w - 186).max(24)
+            } else {
+                (r.w - 140).max(24)
+            };
+            comp.draw_text_clipped(r.x + 38, r.y + 10, &win.title, caption_fg, max_title_w);
+
+            // Phase 17C: Compact cyan Always-on-Top indicator pill beside window controls.
+            if win.always_on_top && r.w >= 210 {
+                let pin_r = Rect::new(r.right() - 134, r.y + 8, 34, 20);
+                comp.fill_rounded_rect_alpha(
+                    pin_r.x,
+                    pin_r.y,
+                    pin_r.w,
+                    pin_r.h,
+                    10,
+                    theme.accent,
+                    modulate_alpha(48, op),
+                );
+                comp.stroke_rounded_rect_alpha(
+                    pin_r.x,
+                    pin_r.y,
+                    pin_r.w,
+                    pin_r.h,
+                    10,
+                    theme.accent,
+                    modulate_alpha(175, op),
+                );
+                let pw = Compositor::measure_text_px("PIN");
+                comp.draw_text_clipped(
+                    pin_r.x + (pin_r.w - pw) / 2,
+                    pin_r.y + 2,
+                    "PIN",
+                    theme.accent,
+                    pin_r.w - 4,
+                );
+            }
 
             // 5. Minimalist Artan 1.0 borderless vector window controls (`—`, `□`, `×`) with smooth hover fade.
             let ctl_fg = blend_rgb(theme.text_muted, theme.text_primary, f_blend);

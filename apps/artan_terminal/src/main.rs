@@ -187,8 +187,74 @@ impl AppHandler for TerminalWindow {
         dirty
     }
 
+    fn onDrop(
+        &mut self,
+        _win: &mut ArtanWindow,
+        _x: i32,
+        _y: i32,
+        _mime: u32,
+        payload: &str,
+    ) -> bool {
+        let first = payload.lines().next().unwrap_or(payload).trim();
+        if first.is_empty() {
+            return false;
+        }
+        if !self.input.is_empty() && !self.input.ends_with(' ') {
+            self.input.push(' ');
+        }
+        for c in first.chars() {
+            if self.input.len() >= 160 {
+                break;
+            }
+            if !c.is_control() {
+                self.input.push(c);
+            }
+        }
+        self.scroll_offset = 0;
+        true
+    }
+
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
         match ch {
+            '\x03' => {
+                // Ctrl+C: copy active command input (or last terminal output line if empty).
+                let to_copy = if !self.input.is_empty() {
+                    self.input.as_str()
+                } else {
+                    self.lines.last().map(|l| l.text.as_str()).unwrap_or("")
+                };
+                if !to_copy.is_empty() {
+                    let _ = libartan::clipboard_set(to_copy);
+                }
+                false
+            }
+            '\x04' => {
+                // Ctrl+X: cut active command input into the system clipboard.
+                if !self.input.is_empty() {
+                    let _ = libartan::clipboard_set(&self.input);
+                    self.input.clear();
+                    return true;
+                }
+                false
+            }
+            '\x05' => {
+                // Ctrl+V: paste text from the Artan OS system clipboard.
+                let clip = libartan::clipboard_get();
+                let line = clip.lines().next().unwrap_or("");
+                if line.is_empty() {
+                    return false;
+                }
+                for c in line.chars() {
+                    if self.input.len() >= 160 {
+                        break;
+                    }
+                    if !c.is_control() {
+                        self.input.push(c);
+                    }
+                }
+                self.scroll_offset = 0;
+                true
+            }
             '\n' | '\r' => {
                 self.submit();
                 true

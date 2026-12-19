@@ -19,23 +19,17 @@ use alloc::string::String;
 
 use crate::drivers::timer;
 use crate::framebuffer::RgbColor;
-use crate::sync::IrqSpinLock;
 use crate::ui::animation::HoverTransition;
 use crate::ui::theme::{ArtanTheme, Rect};
 
-/// System-wide Artan UI UTF-8 text clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V`).
-static UI_CLIPBOARD: IrqSpinLock<String> = IrqSpinLock::new(String::new());
-
-/// Copies a UTF-8 text slice into the Artan UI system clipboard.
+/// Copies a UTF-8 text slice into the unified Artan OS system clipboard (`Phase 17A`, Ring 0 + Ring 3).
 pub fn clipboard_copy(text: &str) {
-    let mut cb = UI_CLIPBOARD.lock();
-    cb.clear();
-    cb.push_str(text);
+    crate::ui::ipc::clipboard_set(text, artan_shared::clipboard_mime::TEXT_UTF8);
 }
 
-/// Returns a copy of the current Artan UI system clipboard text.
+/// Returns a copy of the current Artan OS system clipboard text (`Phase 17A`).
 pub fn clipboard_paste() -> String {
-    UI_CLIPBOARD.lock().clone()
+    crate::ui::ipc::clipboard_get().0
 }
 
 /// Stable per-window identifier for an Artan UI widget instance.

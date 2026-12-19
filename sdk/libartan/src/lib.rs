@@ -26,17 +26,18 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_BRK, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
-    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
-    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
-    SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE,
-    SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG,
-    SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_POLL_EVENT,
-    SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYSCALL_ERR, SYS_BRK, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET, SYS_DND_BEGIN, SYS_DND_TAKE_DROP,
+    SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH,
+    SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR,
+    SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
+    SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS,
+    SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE,
+    SYS_WIN_CREATE, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE,
+    SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
-    win_event, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot,
-    WinCreateDesc, WinEvent,
+    clipboard_mime, win_event, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo,
+    SystemInfoSnapshot, WinCreateDesc, WinEvent,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -553,6 +554,89 @@ pub fn datetime() -> Option<RtcDateTime> {
     } else {
         None
     }
+}
+
+// ============================================================================
+// Phase 17A: System Clipboard & Cross-App Drag-and-Drop IPC
+// ============================================================================
+
+/// Writes UTF-8 text into the Artan OS system clipboard (`SYS_CLIPBOARD_SET`).
+pub fn clipboard_set(text: &str) -> bool {
+    clipboard_set_with_mime(text, clipboard_mime::TEXT_UTF8)
+}
+
+/// Writes `data` with explicit `mime` (`clipboard_mime::TEXT_UTF8` or `FILE_PATHS`) to the system clipboard.
+pub fn clipboard_set_with_mime(data: &str, mime: u32) -> bool {
+    let bytes = data.as_bytes();
+    syscall3(
+        SYS_CLIPBOARD_SET,
+        bytes.as_ptr() as u64,
+        bytes.len() as u64,
+        mime as u64,
+    ) == 0
+}
+
+/// Reads the current system clipboard contents as UTF-8 text (`SYS_CLIPBOARD_GET`).
+pub fn clipboard_get() -> alloc::string::String {
+    clipboard_get_with_mime().0
+}
+
+/// Reads `(payload, mime)` from the Artan OS system clipboard (`SYS_CLIPBOARD_GET`).
+pub fn clipboard_get_with_mime() -> (alloc::string::String, u32) {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut mime: u32 = clipboard_mime::TEXT_UTF8;
+    let n = syscall3(
+        SYS_CLIPBOARD_GET,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        (&mut mime as *mut u32) as u64,
+    );
+    if n == SYSCALL_ERR || n == 0 {
+        return (alloc::string::String::new(), mime);
+    }
+    let len = (n as usize).min(buf.len());
+    buf.truncate(len);
+    (
+        alloc::string::String::from_utf8(buf).unwrap_or_default(),
+        mime,
+    )
+}
+
+/// Starts a cross-app drag-and-drop operation originating from `win_handle` (`SYS_DND_BEGIN`).
+pub fn dnd_begin(win_handle: u64, payload: &str, mime: u32) -> bool {
+    let bytes = payload.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    syscall4(
+        SYS_DND_BEGIN,
+        win_handle,
+        bytes.as_ptr() as u64,
+        bytes.len() as u64,
+        mime as u64,
+    ) == 0
+}
+
+/// Consumes a dropped payload delivered to `win_handle` after `win_event::DND_DROP` (`SYS_DND_TAKE_DROP`).
+pub fn dnd_take_drop(win_handle: u64) -> Option<(alloc::string::String, u32)> {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut mime: u32 = clipboard_mime::TEXT_UTF8;
+    let n = syscall4(
+        SYS_DND_TAKE_DROP,
+        win_handle,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        (&mut mime as *mut u32) as u64,
+    );
+    if n == SYSCALL_ERR || n == 0 {
+        return None;
+    }
+    let len = (n as usize).min(buf.len());
+    buf.truncate(len);
+    Some((
+        alloc::string::String::from_utf8(buf).unwrap_or_default(),
+        mime,
+    ))
 }
 
 // ============================================================================

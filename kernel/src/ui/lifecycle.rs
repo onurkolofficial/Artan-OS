@@ -205,6 +205,11 @@ pub trait DesktopApp {
         (360, 220)
     }
 
+    /// Optional Ring 3 Window Server IPC handle (`Some(handle)` for `RemoteWindowApp`, `None` for kernel apps).
+    fn ipc_handle(&self) -> Option<u64> {
+        None
+    }
+
     /// Invoked once when the application is instantiated and bound to `ctx.window_id`.
     fn onCreate(&mut self, _ctx: &mut AppContext) {}
 

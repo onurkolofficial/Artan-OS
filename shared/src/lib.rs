@@ -248,10 +248,24 @@ pub mod syscall {
     pub const SYS_LIST_LOCALES: u64 = 38;
     /// Read the VFS executable/package path of the calling Ring 3 process (`rdi=out_ptr`, `rsi=out_cap`) -> bytes written.
     pub const SYS_GET_EXEC_PATH: u64 = 39;
+    /// Write UTF-8 text or file-path payload to the system clipboard (`rdi=ptr`, `rsi=len`, `rdx=mime`) -> `0`.
+    pub const SYS_CLIPBOARD_SET: u64 = 40;
+    /// Read active system clipboard payload (`rdi=out_ptr`, `rsi=out_cap`, `rdx=out_mime_ptr`) -> bytes written.
+    pub const SYS_CLIPBOARD_GET: u64 = 41;
+    /// Initiate a cross-app drag-and-drop operation (`rdi=win_handle`, `rsi=payload_ptr`, `rdx=payload_len`, `r10=mime`) -> `0`.
+    pub const SYS_DND_BEGIN: u64 = 42;
+    /// Consume a delivered drag-and-drop payload for `rdi=win_handle` (`rsi=out_ptr`, `rdx=out_cap`, `r10=out_mime_ptr`) -> bytes written.
+    pub const SYS_DND_TAKE_DROP: u64 = 43;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
     pub const SYSCALL_ERR: u64 = u64::MAX;
+}
+
+/// MIME payload types supported by Artan OS System Clipboard and Drag-and-Drop IPC (`Phase 17A`).
+pub mod clipboard_mime {
+    pub const TEXT_UTF8: u32 = 0;
+    pub const FILE_PATHS: u32 = 1;
 }
 
 /// Window event type constants delivered through `SYS_WIN_POLL_EVENT`.
@@ -269,6 +283,8 @@ pub mod win_event {
     pub const THEME_CHANGED: u32 = 10;
     pub const FONT_CHANGED: u32 = 11;
     pub const LANG_CHANGED: u32 = 12;
+    pub const CLIPBOARD_CHANGED: u32 = 13;
+    pub const DND_DROP: u32 = 14;
 }
 
 /// Descriptor passed to `SYS_WIN_CREATE` when a Ring 3 app opens a managed Artan UI window.

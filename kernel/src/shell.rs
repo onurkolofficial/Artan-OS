@@ -341,6 +341,10 @@ fn execute_command_internal(
                     "  panel dockalign <left|center|right> - Align dock / dock icons",
                     "  fx [blur|alpha|reset]      - Adjust frosted glass effects",
                     "  anim [on|off|slow|fast]    - Configure UI animations",
+                    "  perf [dirty <on|off>]      - Compositor FPS & dirty-rect stats",
+                    "  ws [1..4 | move <1..4>]    - Switch/move virtual workspaces",
+                    "  snap <left|right|tl..|pin> - Snap or pin focused window",
+                    "  clip [set <text> | clear]  - Inspect or set system clipboard",
                     "  font [list|next|prev|set]  - Switch active TrueType font",
                     "  start | calendar | quick   - Toggle desktop popups",
                     "  lock | logout | switchuser - Lock, sign out or switch user",
@@ -1115,6 +1119,179 @@ fn execute_command_internal(
                         sink.set_color(warn_amber);
                         let _ = writeln!(SinkWriter(sink), "passwd error: {}", e);
                     }
+                }
+            }
+        }
+        "ws" => {
+            let mut parts = rest.split_whitespace();
+            match parts.next() {
+                None | Some("status") => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Active Virtual Workspace: {} / 4 (Shortcuts: Super+1..4 or Alt+1..4)",
+                        ui::active_workspace_index() + 1
+                    );
+                    sink.set_color(text_primary);
+                    let _ = writeln!(SinkWriter(sink), "Usage: ws <1..4 | move <1..4>>");
+                }
+                Some("move") => {
+                    if let Some(n) = parts.next().and_then(|s| s.parse::<u8>().ok()) {
+                        if (1..=4).contains(&n) {
+                            ui::request_move_focused_workspace(n - 1);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Moved focused window to Workspace {}.",
+                                n
+                            );
+                        } else {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Workspace must be 1..4.");
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: ws move <1..4>");
+                    }
+                }
+                Some(arg) => {
+                    if let Ok(n) = arg.parse::<u8>() {
+                        if (1..=4).contains(&n) {
+                            ui::request_switch_workspace(n - 1);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Switched to Workspace {}.", n);
+                        } else {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Workspace must be 1..4.");
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: ws <1..4 | move <1..4>>");
+                    }
+                }
+            }
+        }
+        "snap" => {
+            use crate::ui::window::SnapZone;
+            use crate::ui::PendingSnapCmd;
+            let cmd = match rest.trim() {
+                s if s.eq_ignore_ascii_case("left") => Some(PendingSnapCmd::Zone(SnapZone::LeftHalf)),
+                s if s.eq_ignore_ascii_case("right") => Some(PendingSnapCmd::Zone(SnapZone::RightHalf)),
+                s if s.eq_ignore_ascii_case("wide") || s.eq_ignore_ascii_case("leftwide") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::LeftWide))
+                }
+                s if s.eq_ignore_ascii_case("narrow") || s.eq_ignore_ascii_case("rightnarrow") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::RightNarrow))
+                }
+                s if s.eq_ignore_ascii_case("tl") || s.eq_ignore_ascii_case("topleft") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::TopLeft))
+                }
+                s if s.eq_ignore_ascii_case("tr") || s.eq_ignore_ascii_case("topright") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::TopRight))
+                }
+                s if s.eq_ignore_ascii_case("bl") || s.eq_ignore_ascii_case("bottomleft") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::BottomLeft))
+                }
+                s if s.eq_ignore_ascii_case("br") || s.eq_ignore_ascii_case("bottomright") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::BottomRight))
+                }
+                s if s.eq_ignore_ascii_case("max") || s.eq_ignore_ascii_case("maximize") => {
+                    Some(PendingSnapCmd::Zone(SnapZone::Maximized))
+                }
+                s if s.eq_ignore_ascii_case("restore") || s.eq_ignore_ascii_case("normal") => {
+                    Some(PendingSnapCmd::Restore)
+                }
+                s if s.eq_ignore_ascii_case("top") || s.eq_ignore_ascii_case("pin") => {
+                    Some(PendingSnapCmd::TogglePin)
+                }
+                _ => None,
+            };
+            if let Some(c) = cmd {
+                ui::request_snap_cmd(c);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Applied window snap '{}' to focused window.", rest.trim());
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: snap <left|right|tl|tr|bl|br|max|restore|pin>"
+                );
+            }
+        }
+        "clip" => {
+            if rest.is_empty() || rest.eq_ignore_ascii_case("get") {
+                let (data, mime, rev) = ui::ipc::clipboard_get();
+                let mime_name = if mime == artan_shared::clipboard_mime::FILE_PATHS {
+                    "file-paths"
+                } else {
+                    "text/utf8"
+                };
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "System Clipboard (rev={}, mime={}, {} bytes):",
+                    rev,
+                    mime_name,
+                    data.len()
+                );
+                sink.set_color(text_primary);
+                if data.is_empty() {
+                    let _ = writeln!(SinkWriter(sink), "  (empty)");
+                } else {
+                    let _ = writeln!(SinkWriter(sink), "  {}", data);
+                }
+            } else if rest.eq_ignore_ascii_case("clear") {
+                ui::ipc::clipboard_clear();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Clipboard cleared.");
+            } else if let Some(val) = rest.strip_prefix("set ") {
+                ui::ipc::clipboard_set(val, artan_shared::clipboard_mime::TEXT_UTF8);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Copied {} bytes to clipboard.", val.len());
+            } else {
+                ui::ipc::clipboard_set(rest, artan_shared::clipboard_mime::TEXT_UTF8);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Copied {} bytes to clipboard.", rest.len());
+            }
+        }
+        "perf" => {
+            let mut parts = rest.split_whitespace();
+            match parts.next() {
+                Some("dirty") => match parts.next() {
+                    Some(v) if v.eq_ignore_ascii_case("on") => {
+                        ui::compositor::set_dirty_rect_enabled(true);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Dirty-rect partial blitting: ON");
+                    }
+                    Some(v) if v.eq_ignore_ascii_case("off") => {
+                        ui::compositor::set_dirty_rect_enabled(false);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Dirty-rect partial blitting: OFF (full diff)");
+                    }
+                    _ => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: perf dirty <on|off>");
+                    }
+                },
+                _ => {
+                    let st = ui::compositor::stats();
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Compositor Perf (Phase 16D): dirty_rect={}, fps={}, total_frames={}, partial_frames={}, cursor_frames={}",
+                        st.dirty_rect_enabled,
+                        st.fps,
+                        st.total_frames,
+                        st.dirty_frames,
+                        st.cursor_frames
+                    );
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  last_blitted_pixels={}, last_dirty_rects={}  (Usage: perf dirty <on|off>)",
+                        st.last_pixels_blitted,
+                        st.last_dirty_rects
+                    );
                 }
             }
         }

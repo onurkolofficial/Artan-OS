@@ -14,7 +14,9 @@ use alloc::vec::Vec;
 use crate::arch::power;
 use crate::drivers::{
     keyboard::{
-        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP,
+        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
+        KEY_SNAP_DOWN, KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP, KEY_UP, KEY_WS_1, KEY_WS_2,
+        KEY_WS_3, KEY_WS_4, KEY_WS_MOVE_1, KEY_WS_MOVE_2, KEY_WS_MOVE_3, KEY_WS_MOVE_4,
     },
     mouse::MouseState,
     timer,
@@ -37,11 +39,20 @@ use crate::ui::panel::{
     DockAlignment, DockDisplayMode, DockDragUpdate, DockWidthMode, PanelHit, PanelManager, PanelMode,
 };
 use crate::ui::quick_settings::{QuickSettingsClick, QuickSettingsPopup};
+use crate::ui::snap_flyout::{SnapFlyoutClick, SnapLayoutsFlyout};
 use crate::ui::start_menu::{LauncherConfig, StartMenu, StartMenuClick};
 use crate::ui::surface::{DesktopSurface, FocusTarget};
 use crate::ui::task_switcher::{SwitcherClick, TaskSwitcher};
 use crate::ui::theme::{ArtanTheme, DesktopConfig, Rect, ThemeMode};
-use crate::ui::window::{WindowDiagnostic, WindowManager};
+use crate::ui::window::{SnapZone, WindowDiagnostic, WindowManager};
+
+/// Granularity of visual updates requested by [`ArtanDesktop::handle_tick_kind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickDirty {
+    None,
+    ClockBarOnly,
+    Full,
+}
 
 /// Top-level coordinator for the Artan UI Desktop session.
 pub struct ArtanDesktop {
@@ -57,6 +68,7 @@ pub struct ArtanDesktop {
     calendar_popup: CalendarPopup,
     quick_settings: QuickSettingsPopup,
     dock_preview: DockPreview,
+    snap_flyout: SnapLayoutsFlyout,
     context_menu: ContextMenu,
     task_switcher: TaskSwitcher,
     dialog: DialogManager,
@@ -68,6 +80,8 @@ pub struct ArtanDesktop {
     startup_term_placed: bool,
     startup_mon_placed: bool,
     startup_fm_placed: bool,
+    last_clock_second: u8,
+    last_display_fx: (u8, bool),
 }
 
 impl ArtanDesktop {
@@ -122,6 +136,7 @@ impl ArtanDesktop {
         let wm = WindowManager::new();
         let start_menu = StartMenu::new(config.launcher);
         let dock_preview = DockPreview::new();
+        let snap_flyout = SnapLayoutsFlyout::new();
         let context_menu = ContextMenu::new();
         let task_switcher = TaskSwitcher::new();
         let dialog = DialogManager::new();
@@ -141,6 +156,7 @@ impl ArtanDesktop {
             calendar_popup: CalendarPopup::new(),
             quick_settings: QuickSettingsPopup::new(),
             dock_preview,
+            snap_flyout,
             context_menu,
             task_switcher,
             dialog,
@@ -152,6 +168,11 @@ impl ArtanDesktop {
             startup_term_placed: false,
             startup_mon_placed: false,
             startup_fm_placed: false,
+            last_clock_second: crate::drivers::rtc::now_local().second,
+            last_display_fx: (
+                crate::drivers::display::brightness(),
+                crate::drivers::display::night_light(),
+            ),
         };
 
         // If boot sign-in is required, open directly on the full-screen Sign-In screen (apps start after login).
@@ -247,6 +268,7 @@ impl ArtanDesktop {
         let _ = self.calendar_popup.close(now);
         let _ = self.quick_settings.close(now);
         let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
         let _ = self.panel.clear_hover(now);
         let _ = self.wm.clear_hover();
@@ -302,6 +324,7 @@ impl ArtanDesktop {
         let _ = self.calendar_popup.close(now);
         let _ = self.quick_settings.close(now);
         let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
         let _ = self.task_switcher.cancel(now);
         let _ = self.panel.cancel_dock_drag();
@@ -585,6 +608,7 @@ impl ArtanDesktop {
         self.start_menu.close(now);
         let _ = self.quick_settings.close(now);
         let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
         self.calendar_popup.toggle(now);
     }
@@ -613,6 +637,7 @@ impl ArtanDesktop {
             || self.quick_settings.is_animating(now_tick)
             || self.context_menu.is_animating(now_tick)
             || self.dock_preview.is_animating(now_tick)
+            || self.snap_flyout.is_animating(now_tick)
             || self.task_switcher.is_animating(now_tick)
             || self.panel.is_animating(now_tick)
             || self.surface.is_animating(now_tick)
@@ -873,10 +898,13 @@ impl ArtanDesktop {
         self.sync_surface_focus();
     }
 
-    /// Returns `true` if a window move/resize drag, desktop pointer capture, or dockbar drag is active.
+    /// Returns `true` if a window move/resize drag, desktop pointer capture, dockbar drag, or cross-app DnD is active.
     #[inline]
     pub fn is_dragging(&self) -> bool {
-        self.wm.is_dragging() || self.surface.is_pointer_captured() || self.panel.is_dock_dragging()
+        self.wm.is_dragging()
+            || self.surface.is_pointer_captured()
+            || self.panel.is_dock_dragging()
+            || crate::ui::ipc::dnd_is_active()
     }
 
     /// Returns the appropriate cursor sprite shape (`Arrow` vs 8-way resize arrows) at `(mx, my)`.
@@ -884,6 +912,7 @@ impl ArtanDesktop {
         if self.lock_screen.is_locked()
             || self.dialog.is_open()
             || self.context_menu.is_open()
+            || self.snap_flyout.contains_point(mx, my)
             || self.calendar_popup.is_open()
             || self.quick_settings.is_open()
             || self.panel.has_dock_drag()
@@ -960,7 +989,9 @@ impl ArtanDesktop {
         }
 
         if ch == '\x1b' {
-            if self.context_menu.close(now)
+            if crate::ui::ipc::dnd_cancel()
+                || self.snap_flyout.dismiss(now)
+                || self.context_menu.close(now)
                 || self.calendar_popup.close(now)
                 || self.quick_settings.close(now)
             {
@@ -972,6 +1003,7 @@ impl ArtanDesktop {
         if ch == KEY_ALT_TAB || ch == KEY_ALT_SHIFT_TAB {
             self.start_menu.close(now);
             let _ = self.dock_preview.dismiss(now);
+            let _ = self.snap_flyout.dismiss(now);
             let mru = self.wm.mru_entries();
             return self
                 .task_switcher
@@ -1032,6 +1064,48 @@ impl ArtanDesktop {
             return true;
         }
 
+        // Phase 17C: Global Virtual Workspace (`Super/Alt+1..4`) & Window Snapping (`Super/Ctrl+Alt+Arrows`) shortcuts.
+        match ch {
+            KEY_WS_1 => {
+                self.switch_workspace(0);
+                return true;
+            }
+            KEY_WS_2 => {
+                self.switch_workspace(1);
+                return true;
+            }
+            KEY_WS_3 => {
+                self.switch_workspace(2);
+                return true;
+            }
+            KEY_WS_4 => {
+                self.switch_workspace(3);
+                return true;
+            }
+            KEY_WS_MOVE_1 => {
+                self.move_focused_to_workspace(0, true);
+                return true;
+            }
+            KEY_WS_MOVE_2 => {
+                self.move_focused_to_workspace(1, true);
+                return true;
+            }
+            KEY_WS_MOVE_3 => {
+                self.move_focused_to_workspace(2, true);
+                return true;
+            }
+            KEY_WS_MOVE_4 => {
+                self.move_focused_to_workspace(3, true);
+                return true;
+            }
+            KEY_SNAP_LEFT | KEY_SNAP_RIGHT | KEY_SNAP_UP | KEY_SNAP_DOWN => {
+                let actions = self.wm.snap_focused_arrow(ch, wa);
+                self.process_actions(actions);
+                return true;
+            }
+            _ => {}
+        }
+
         if ch == '\t' {
             self.start_menu.close(now);
             let actions = self.wm.cycle_focus(wa);
@@ -1055,13 +1129,138 @@ impl ArtanDesktop {
 
     /// Delivers `100 ms` periodic ticks to open applications (`onTick`) and dockbar hover dwell timers.
     pub fn handle_tick(&mut self, tick: u64) -> bool {
-        let (mut dirty, actions) = self.wm.handle_tick(tick);
+        self.handle_tick_kind(tick) != TickDirty::None
+    }
+
+    /// Phase 16D granular periodic tick: avoids redrawing when idle and isolates 1 Hz RTC clock ticks
+    /// to a localized panel strip whenever no overlapping popup/window requires a full redraw.
+    pub fn handle_tick_kind(&mut self, tick: u64) -> TickDirty {
+        let (mut full_dirty, actions) = self.wm.handle_tick(tick);
         self.process_actions(actions);
         let entries = self.wm.taskbar_entries();
         if self.dock_preview.on_tick(&entries, self.screen_w, tick) {
-            dirty = true;
+            full_dirty = true;
         }
-        dirty
+        if self.snap_flyout.on_tick(
+            |wid| entries.iter().any(|e| e.id == wid && !e.is_minimized),
+            self.screen_w,
+            self.screen_h,
+            tick,
+        ) {
+            full_dirty = true;
+        }
+
+        let cur_fx = (
+            crate::drivers::display::brightness(),
+            crate::drivers::display::night_light(),
+        );
+        if cur_fx != self.last_display_fx {
+            self.last_display_fx = cur_fx;
+            full_dirty = true;
+        }
+
+        let cur_sec = crate::drivers::rtc::now_local().second;
+        let clock_changed = cur_sec != self.last_clock_second;
+        if clock_changed {
+            self.last_clock_second = cur_sec;
+        }
+
+        if full_dirty {
+            return TickDirty::Full;
+        }
+        if !clock_changed {
+            return TickDirty::None;
+        }
+
+        // Only use the ultra-fast partial clock-bar repaint when no modal/overlay/filter overlaps the bar.
+        let bar_rect = self.panel.clock_bar_dirty_rect(self.screen_w, self.screen_h);
+        let can_partial = !self.lock_screen.is_locked()
+            && !self.start_menu.is_open()
+            && !self.calendar_popup.is_open()
+            && !self.quick_settings.is_open()
+            && !self.context_menu.is_open()
+            && !self.task_switcher.is_open()
+            && !self.dialog.is_open()
+            && !self.snap_flyout.is_open()
+            && self.dock_preview.visible_window_id().is_none()
+            && !self.has_active_animations(tick)
+            && cur_fx.0 == 100
+            && !cur_fx.1
+            && !self.wm.any_window_intersects(bar_rect);
+
+        if can_partial {
+            TickDirty::ClockBarOnly
+        } else {
+            TickDirty::Full
+        }
+    }
+
+    /// Phase 17C: Switches the active Virtual Workspace (`0..4`) cleanly, dismissing open popups.
+    pub fn switch_workspace(&mut self, target: u8) {
+        let now = timer::ticks();
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+        self.start_menu.close(now);
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
+        let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
+        let _ = self.context_menu.close(now);
+        let actions = self.wm.switch_workspace(target, wa);
+        self.process_actions(actions);
+    }
+
+    /// Phase 17C: Moves the currently focused window to workspace `target` (`0..4`).
+    pub fn move_focused_to_workspace(&mut self, target: u8, follow: bool) {
+        if let Some(fid) = self.wm.focused_window_id() {
+            let wa = self.panel.work_area(self.screen_w, self.screen_h);
+            let actions = self.wm.move_window_to_workspace(fid, target, follow, wa);
+            self.process_actions(actions);
+        }
+    }
+
+    /// Phase 17C: Applies a snap/restore/pin operation to the currently focused window (used by `snap` CLI).
+    pub fn apply_snap_to_focused(&mut self, zone: Option<SnapZone>, toggle_pin: bool) -> bool {
+        let Some(fid) = self.wm.focused_window_id() else {
+            return false;
+        };
+        if toggle_pin {
+            return self.wm.toggle_always_on_top(fid);
+        }
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+        let actions = match zone {
+            Some(z) => self.wm.snap_window(fid, z, wa),
+            None => self.wm.restore_window_normal(fid, wa),
+        };
+        self.process_actions(actions);
+        true
+    }
+
+    /// Returns the active Virtual Workspace index (`0..4`).
+    #[inline]
+    pub const fn active_workspace(&self) -> u8 {
+        self.wm.active_workspace()
+    }
+
+    /// Phase 16D localized clock-bar repaint: restores wallpaper ONLY under the active clock panel strip
+    /// and redraws that bar without touching windows, shadows, or desktop icons.
+    pub fn render_clock_bar_only(&mut self, comp: &mut Compositor, tick: u64) -> Rect {
+        let bar_rect = self.panel.clock_bar_dirty_rect(self.screen_w, self.screen_h);
+        comp.restore_wallpaper_rect(bar_rect);
+        let entries = self.wm.taskbar_entries();
+        self.panel.render_clock_bar_only(
+            comp,
+            &self.theme,
+            self.brand_icon.as_ref(),
+            &entries,
+            self.wm.active_workspace(),
+            self.wm.workspace_window_counts(),
+            self.start_menu.is_open(),
+            self.calendar_popup.is_open(),
+            self.quick_settings.is_open(),
+            self.dock_preview.hovered_pill_id(),
+            tick,
+        );
+        bar_rect
     }
 
     /// Handles mouse events across Start Menu / Dock Preview (`L4`), Panels (`L3`), Windows (`L2`), and Desktop (`L1`).
@@ -1153,9 +1352,56 @@ impl ArtanDesktop {
                 .on_mouse_move(mouse.x, mouse.y, self.screen_w, self.screen_h);
         }
 
+        // 0d. Phase 17A Cross-App Drag-and-Drop tracking (`SYS_DND_BEGIN` -> drop onto target window).
+        if crate::ui::ipc::dnd_is_active() {
+            if just_right_pressed {
+                let _ = crate::ui::ipc::dnd_cancel();
+                return true;
+            }
+            if just_released || !mouse.left {
+                if let Some((target_wid, handle, lx, ly)) =
+                    self.wm.remote_drop_target_at(mouse.x, mouse.y)
+                {
+                    if crate::ui::ipc::dnd_deliver_drop(handle, lx, ly) {
+                        let actions = self.wm.focus_window(target_wid, wa);
+                        self.process_actions(actions);
+                    }
+                } else {
+                    let _ = crate::ui::ipc::dnd_cancel();
+                }
+                return true;
+            }
+            // Keep redrawing the floating DnD ghost pill following the pointer!
+            return true;
+        }
+
+        // 0e. Maximize-Hover Snap Layouts Flyout (`Layer 4`) click handling when open.
+        let mut snap_flyout_closed_dirty = false;
+        if self.snap_flyout.is_open() {
+            if just_pressed {
+                match self.snap_flyout.handle_click(mouse.x, mouse.y, tick) {
+                    SnapFlyoutClick::SelectZone { window_id, zone } => {
+                        let mut actions = self.wm.focus_window(window_id, wa);
+                        actions.extend(self.wm.snap_window(window_id, zone, wa));
+                        self.process_actions(actions);
+                        return true;
+                    }
+                    SnapFlyoutClick::ConsumedInside => return true,
+                    SnapFlyoutClick::Outside => {
+                        snap_flyout_closed_dirty = true;
+                    }
+                }
+            } else if just_right_pressed {
+                if self.snap_flyout.dismiss(tick) {
+                    snap_flyout_closed_dirty = true;
+                }
+            }
+        }
+
         // 1. Ongoing window move/resize drag.
         if self.wm.is_dragging() {
             let _ = self.dock_preview.dismiss(tick);
+            let _ = self.snap_flyout.dismiss(tick);
             let (dirty, _, actions) =
                 self.wm
                     .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
@@ -1285,7 +1531,7 @@ impl ArtanDesktop {
             return scrolled || hovered;
         }
 
-        let mut menu_closed_dirty = preview_dirty;
+        let mut menu_closed_dirty = preview_dirty || snap_flyout_closed_dirty;
         if just_pressed {
             // When Full-Screen Start Menu is open, it sits above all panels (`Layer 4` > `Layer 3`)
             // and exclusively handles clicks across the whole viewport!
@@ -1330,6 +1576,10 @@ impl ArtanDesktop {
                 let _ = self.calendar_popup.close(tick);
                 let _ = self.quick_settings.close(tick);
                 self.start_menu.toggle(tick);
+                return true;
+            }
+            if let PanelHit::Workspace(ws) = phit {
+                self.switch_workspace(ws);
                 return true;
             }
             if phit == PanelHit::Clock {
@@ -1422,6 +1672,7 @@ impl ArtanDesktop {
             match phit {
                 PanelHit::Outside
                 | PanelHit::BrandButton
+                | PanelHit::Workspace(_)
                 | PanelHit::Clock
                 | PanelHit::QuickTray => {}
                 PanelHit::PanelBackground => {
@@ -1559,6 +1810,7 @@ impl ArtanDesktop {
                 }
             }
             if popup_consumed_hover {
+                let _ = self.snap_flyout.dismiss(tick);
                 if self.panel.clear_hover(tick) {
                     hover_dirty = true;
                 }
@@ -1571,12 +1823,58 @@ impl ArtanDesktop {
                 return hover_dirty;
             }
 
-            // 3b. Layer 3 panels (`Artan`, Clock, Quick Tray, Mode pill, Pinned icons, Window pills).
+            // 3b. Layer 3 panels (`Artan`, Workspaces `1..4`, Clock, Quick Tray, Mode pill, Pinned icons, Window pills).
             let phit = self.panel.hit_test(mouse.x, mouse.y, self.screen_w, self.screen_h, &entries);
+            if matches!(phit, PanelHit::Workspace(_)) && mouse.scroll_y != 0 {
+                let cur = self.wm.active_workspace() as i32;
+                let next = (cur + if mouse.scroll_y > 0 { 1 } else { -1 }).clamp(0, 3) as u8;
+                if next != self.wm.active_workspace() {
+                    self.switch_workspace(next);
+                    return true;
+                }
+            }
             if self.panel.set_hover(phit, tick) {
                 hover_dirty = true;
             }
             if phit != PanelHit::Outside {
+                if self.snap_flyout.on_mouse_move(
+                    mouse.x,
+                    mouse.y,
+                    None,
+                    wa,
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
+                    hover_dirty = true;
+                }
+                if self.wm.clear_hover() {
+                    hover_dirty = true;
+                }
+                if self.surface.clear_hover() {
+                    hover_dirty = true;
+                }
+                return hover_dirty;
+            }
+
+            // 3c. Maximize-Hover Snap Layouts Flyout tracking (`Layer 4`).
+            let hovered_max = if self.snap_flyout.contains_point(mouse.x, mouse.y) {
+                None
+            } else {
+                self.wm.max_button_at(mouse.x, mouse.y)
+            };
+            if self.snap_flyout.on_mouse_move(
+                mouse.x,
+                mouse.y,
+                hovered_max,
+                wa,
+                self.screen_w,
+                self.screen_h,
+                tick,
+            ) {
+                hover_dirty = true;
+            }
+            if self.snap_flyout.contains_point(mouse.x, mouse.y) {
                 if self.wm.clear_hover() {
                     hover_dirty = true;
                 }
@@ -1595,6 +1893,10 @@ impl ArtanDesktop {
         if hit_window {
             let cleared_surf = self.surface.clear_hover();
             self.process_actions(actions);
+            if let Some((ctx_wid, cx, cy)) = self.wm.take_title_context_menu() {
+                self.open_window_context_menu(ctx_wid, cx, cy);
+                return true;
+            }
             return win_dirty || menu_closed_dirty || cleared_surf;
         }
 
@@ -1687,9 +1989,85 @@ impl ArtanDesktop {
             .open_at(mx, my, self.screen_w, self.screen_h, items, now);
     }
 
+    fn open_window_context_menu(&mut self, wid: crate::ui::lifecycle::WindowId, mx: i32, my: i32) {
+        let mut items = Vec::new();
+        if self.wm.is_window_maximized_or_snapped(wid) {
+            items.push(ContextMenuItem::Action {
+                icon: IconId::UiKit,
+                label: crate::i18n::tr("win.ctx.restore", "Restore Window"),
+                action: ContextMenuCommand::WindowRestore(wid),
+            });
+        } else {
+            items.push(ContextMenuItem::Action {
+                icon: IconId::UiKit,
+                label: crate::i18n::tr("win.ctx.maximize", "Maximize Window"),
+                action: ContextMenuCommand::WindowSnap(wid, SnapZone::Maximized),
+            });
+        }
+        let pin_lbl = if self.wm.is_always_on_top(wid) {
+            crate::i18n::tr("win.ctx.unpin_top", "Unpin Always on Top")
+        } else {
+            crate::i18n::tr("win.ctx.always_on_top", "Always on Top")
+        };
+        items.push(ContextMenuItem::Action {
+            icon: IconId::Info,
+            label: pin_lbl,
+            action: ContextMenuCommand::WindowToggleOnTop(wid),
+        });
+        items.push(ContextMenuItem::Separator);
+        let cur_ws = self.wm.active_workspace();
+        for ws in 0..4u8 {
+            if ws == cur_ws {
+                continue;
+            }
+            let ws_str = alloc::format!("{}", ws + 1);
+            items.push(ContextMenuItem::Action {
+                icon: IconId::Folder,
+                label: crate::i18n::tr_fmt(
+                    "win.ctx.move_ws",
+                    "Move to Workspace {n}",
+                    &[("n", &ws_str)],
+                ),
+                action: ContextMenuCommand::WindowMoveWorkspace(wid, ws),
+            });
+        }
+        items.push(ContextMenuItem::Separator);
+        items.push(ContextMenuItem::Action {
+            icon: IconId::LogOut,
+            label: crate::i18n::tr("win.ctx.close", "Close Window"),
+            action: ContextMenuCommand::WindowClose(wid),
+        });
+
+        let now = timer::ticks();
+        let _ = self.panel.clear_hover(now);
+        let _ = self.wm.clear_hover();
+        self.context_menu
+            .open_at(mx, my, self.screen_w, self.screen_h, items, now);
+    }
+
     fn run_context_command(&mut self, cmd: ContextMenuCommand) {
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
         match cmd {
             ContextMenuCommand::Desktop(action) => self.process_actions(vec![action]),
+            ContextMenuCommand::WindowSnap(wid, zone) => {
+                let actions = self.wm.snap_window(wid, zone, wa);
+                self.process_actions(actions);
+            }
+            ContextMenuCommand::WindowRestore(wid) => {
+                let actions = self.wm.restore_window_normal(wid, wa);
+                self.process_actions(actions);
+            }
+            ContextMenuCommand::WindowToggleOnTop(wid) => {
+                let _ = self.wm.toggle_always_on_top(wid);
+            }
+            ContextMenuCommand::WindowMoveWorkspace(wid, ws) => {
+                let actions = self.wm.move_window_to_workspace(wid, ws, false, wa);
+                self.process_actions(actions);
+            }
+            ContextMenuCommand::WindowClose(wid) => {
+                let actions = self.wm.close_window(wid, wa);
+                self.process_actions(actions);
+            }
             ContextMenuCommand::OpenSelectedShortcuts => {
                 let acts = self.surface.launch_selected();
                 self.process_actions(acts);
@@ -1769,6 +2147,7 @@ impl ArtanDesktop {
                 .selected_window_id()
                 .or_else(|| self.dock_preview.visible_window_id());
             self.wm.render_windows(comp, &self.theme, tick, preview_wid);
+            self.snap_flyout.render_desktop_preview(comp, &self.theme, tick);
 
             let entries = self.wm.taskbar_entries();
             self.panel.render(
@@ -1776,6 +2155,8 @@ impl ArtanDesktop {
                 &self.theme,
                 self.brand_icon.as_ref(),
                 &entries,
+                self.wm.active_workspace(),
+                self.wm.workspace_window_counts(),
                 self.start_menu.is_open(),
                 self.calendar_popup.is_open(),
                 self.quick_settings.is_open(),
@@ -1809,6 +2190,7 @@ impl ArtanDesktop {
                 tick,
             );
             self.context_menu.render(comp, &self.theme, tick);
+            self.snap_flyout.render(comp, &self.theme, tick);
             self.task_switcher.render(
                 comp,
                 &self.theme,
@@ -1816,6 +2198,32 @@ impl ArtanDesktop {
                 tick,
             );
             self.dialog.render(comp, &self.theme, tick);
+
+            // Phase 17A: Floating frosted-glass Drag-and-Drop Ghost Pill following the cursor.
+            if let Some((dnd_label, dnd_mime)) = crate::ui::ipc::dnd_active_badge() {
+                let m = crate::drivers::mouse::state();
+                let icon_id = if dnd_mime == artan_shared::clipboard_mime::FILE_PATHS {
+                    IconId::Folder
+                } else {
+                    IconId::Notes
+                };
+                let tw = Compositor::measure_text_px(&dnd_label);
+                let pw = (tw + 38).clamp(84, 280);
+                let ph = 28;
+                let px = (m.x + 16).clamp(8, (self.screen_w - pw - 8).max(8));
+                let py = (m.y + 18).clamp(8, (self.screen_h - ph - 8).max(8));
+                comp.draw_soft_shadow(px, py, pw, ph, 10, 6, self.theme.shadow_focused);
+                comp.fill_rounded_rect_alpha(px, py, pw, ph, 10, self.theme.surface, 232);
+                comp.stroke_rounded_rect_alpha(px, py, pw, ph, 10, self.theme.accent, 210);
+                crate::ui::icons::draw_icon(comp, &self.theme, icon_id, px + 8, py + 6, 16, 255);
+                comp.draw_text_clipped(
+                    px + 28,
+                    py + 6,
+                    &dnd_label,
+                    self.theme.text_primary,
+                    pw - 36,
+                );
+            }
 
             // Phase 15A: Unmistakable amber Safe Mode indicator pill in top-right desktop corner.
             if crate::recovery::is_safe_mode() {

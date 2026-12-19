@@ -83,6 +83,10 @@ impl DesktopApp for RemoteWindowApp {
         &self.title
     }
 
+    fn ipc_handle(&self) -> Option<u64> {
+        Some(self.handle)
+    }
+
     fn app_icon(&self) -> AppIcon {
         if let Some(id) = self.icon_id {
             AppIcon::Dynamic {

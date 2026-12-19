@@ -12,8 +12,9 @@ use crate::ui::animation::{
 use crate::ui::compositor::Compositor;
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons::{self, IconId};
-use crate::ui::lifecycle::DesktopAction;
+use crate::ui::lifecycle::{DesktopAction, WindowId};
 use crate::ui::theme::{ArtanTheme, Rect};
+use crate::ui::window::SnapZone;
 
 const MENU_W: i32 = 244;
 const ITEM_H: i32 = 30;
@@ -39,6 +40,11 @@ pub enum ContextMenuCommand {
     ToggleTheme,
     ToggleFloatingPanel,
     ShowAboutDialog,
+    WindowSnap(WindowId, SnapZone),
+    WindowRestore(WindowId),
+    WindowToggleOnTop(WindowId),
+    WindowMoveWorkspace(WindowId, u8),
+    WindowClose(WindowId),
 }
 
 /// Click dispatch outcome for [`ContextMenu`].

@@ -351,3 +351,13 @@ hint=Press Space or Enter to continue immediately
 [power]
 shutting_down=Shutting down...
 restarting=Restarting...
+
+[win.ctx]
+snap_left=Snap Left Half
+snap_right=Snap Right Half
+maximize=Maximize Window
+restore=Restore Window
+always_on_top=Always on Top
+unpin_top=Unpin Always on Top
+move_ws=Move to Workspace {n}
+close=Close Window

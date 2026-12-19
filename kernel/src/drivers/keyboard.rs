@@ -43,6 +43,20 @@ pub const KEY_F8: char = '\x1C';
 pub const KEY_F9: char = '\x1D';
 pub const KEY_DELETE: char = '\x7F';
 
+/// Phase 17C: Virtual Workspace (`1..=4`) & Window Snapping shortcut codes (`Super+...` / `Alt+1..4` / `Ctrl+Alt+Arrow`).
+pub const KEY_WS_1: char = '\u{E011}';
+pub const KEY_WS_2: char = '\u{E012}';
+pub const KEY_WS_3: char = '\u{E013}';
+pub const KEY_WS_4: char = '\u{E014}';
+pub const KEY_WS_MOVE_1: char = '\u{E015}';
+pub const KEY_WS_MOVE_2: char = '\u{E016}';
+pub const KEY_WS_MOVE_3: char = '\u{E017}';
+pub const KEY_WS_MOVE_4: char = '\u{E018}';
+pub const KEY_SNAP_LEFT: char = '\u{E019}';
+pub const KEY_SNAP_RIGHT: char = '\u{E01A}';
+pub const KEY_SNAP_UP: char = '\u{E01B}';
+pub const KEY_SNAP_DOWN: char = '\u{E01C}';
+
 /// Supported Phase 12 keyboard layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -122,6 +136,7 @@ static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
 static CTRL_HELD: AtomicBool = AtomicBool::new(false);
 static ALT_HELD: AtomicBool = AtomicBool::new(false);
 static ALTGR_HELD: AtomicBool = AtomicBool::new(false);
+static SUPER_HELD: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_PREFIX: AtomicBool = AtomicBool::new(false);
 
@@ -277,12 +292,21 @@ pub fn process_scancode_byte(scancode: u8) {
             0xB8 => {
                 ALTGR_HELD.store(false, Ordering::Relaxed);
             }
+            // Left/Right Super (Windows/Meta) key (`0xE0 0x5B`/`0x5C` make, `0xE0 0xDB`/`0xDC` break)
+            0x5B | 0x5C => {
+                SUPER_HELD.store(true, Ordering::Relaxed);
+            }
+            0xDB | 0xDC => {
+                SUPER_HELD.store(false, Ordering::Relaxed);
+            }
             code if (code & 0x80) == 0 => {
+                let snap_mod = SUPER_HELD.load(Ordering::Relaxed)
+                    || (CTRL_HELD.load(Ordering::Relaxed) && ALT_HELD.load(Ordering::Relaxed));
                 let nav = match code {
-                    0x48 => Some(KEY_UP),
-                    0x50 => Some(KEY_DOWN),
-                    0x4B => Some(KEY_LEFT),
-                    0x4D => Some(KEY_RIGHT),
+                    0x48 => Some(if snap_mod { KEY_SNAP_UP } else { KEY_UP }),
+                    0x50 => Some(if snap_mod { KEY_SNAP_DOWN } else { KEY_DOWN }),
+                    0x4B => Some(if snap_mod { KEY_SNAP_LEFT } else { KEY_LEFT }),
+                    0x4D => Some(if snap_mod { KEY_SNAP_RIGHT } else { KEY_RIGHT }),
                     0x47 => Some(KEY_HOME),
                     0x4F => Some(KEY_END),
                     0x53 => Some(KEY_DELETE),
@@ -347,6 +371,24 @@ pub fn process_scancode_byte(scancode: u8) {
             } else {
                 push_char(KEY_ALT_TAB);
             }
+        }
+        // Phase 17C: `Super+1..4` or `Alt+1..4` switches Virtual Workspace (`+Shift` moves active window).
+        0x02..=0x05
+            if SUPER_HELD.load(Ordering::Relaxed)
+                || (ALT_HELD.load(Ordering::Relaxed) && !CTRL_HELD.load(Ordering::Relaxed)) =>
+        {
+            let shift = SHIFT_HELD.load(Ordering::Relaxed);
+            let ch = match (scancode - 0x02, shift) {
+                (0, false) => KEY_WS_1,
+                (1, false) => KEY_WS_2,
+                (2, false) => KEY_WS_3,
+                (3, false) => KEY_WS_4,
+                (0, true) => KEY_WS_MOVE_1,
+                (1, true) => KEY_WS_MOVE_2,
+                (2, true) => KEY_WS_MOVE_3,
+                _ => KEY_WS_MOVE_4,
+            };
+            push_char(ch);
         }
         // Translate key-press (make) code according to the active keyboard layout
         make_code => {

@@ -26,6 +26,7 @@ pub mod lifecycle;
 pub mod lock_screen;
 pub mod panel;
 pub mod quick_settings;
+pub mod snap_flyout;
 pub mod start_menu;
 pub mod surface;
 pub mod task_switcher;
@@ -45,7 +46,7 @@ use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::task;
 use crate::ui::compositor::Compositor;
-use crate::ui::desktop::ArtanDesktop;
+use crate::ui::desktop::{ArtanDesktop, TickDirty};
 use crate::ui::lifecycle::BuiltinAppKind;
 use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
 use crate::ui::start_menu::{
@@ -135,6 +136,25 @@ static PENDING_BOOTSCREEN_PREVIEW: AtomicU8 = AtomicU8::new(0);
 
 /// Pending graceful shutdown (`1`) or reboot (`2`) requested from shell (`shutdown` / `reboot`).
 static PENDING_POWER_ACTION: AtomicU8 = AtomicU8::new(0);
+
+/// Pending Virtual Workspace switch (`1..=4`, `0` = none) requested from shell (`ws <1-4>`).
+static PENDING_WS_SWITCH: AtomicU8 = AtomicU8::new(0);
+
+/// Pending move-focused-window-to-workspace (`1..=4`, `0` = none) requested from shell (`ws move <1-4>`).
+static PENDING_WS_MOVE: AtomicU8 = AtomicU8::new(0);
+
+/// Pending snap/restore/pin command for the focused window (`snap ...`).
+#[derive(Clone, Copy)]
+pub enum PendingSnapCmd {
+    Zone(window::SnapZone),
+    Restore,
+    TogglePin,
+}
+
+static PENDING_SNAP_CMD: IrqSpinLock<Option<PendingSnapCmd>> = IrqSpinLock::new(None);
+
+/// Active workspace snapshot readable from shell (`ws`).
+static ACTIVE_WS_SNAPSHOT: AtomicU8 = AtomicU8::new(0);
 
 /// Pending `.artapp` desktop shortcuts created by the Artan App Installer (`SYS_INSTALL_APP`).
 static PENDING_SHORTCUTS: IrqSpinLock<Vec<(String, String, icons::AppIcon, String)>> =
@@ -302,6 +322,26 @@ pub fn request_session_welcome() {
     PENDING_SESSION_WELCOME.store(true, Ordering::Release);
 }
 
+/// Schedules switching active Virtual Workspace (`0..4`) from shell (`ws <1-4>`).
+pub fn request_switch_workspace(ws: u8) {
+    PENDING_WS_SWITCH.store(ws.min(3) + 1, Ordering::Release);
+}
+
+/// Schedules moving the focused window to Virtual Workspace (`0..4`) from shell (`ws move <1-4>`).
+pub fn request_move_focused_workspace(ws: u8) {
+    PENDING_WS_MOVE.store(ws.min(3) + 1, Ordering::Release);
+}
+
+/// Schedules snapping, restoring, or toggling Always-on-Top on the focused window (`snap ...`).
+pub fn request_snap_cmd(cmd: PendingSnapCmd) {
+    *PENDING_SNAP_CMD.lock() = Some(cmd);
+}
+
+/// Returns the active Virtual Workspace index (`0..4`) cached for shell diagnostics.
+pub fn active_workspace_index() -> u8 {
+    ACTIVE_WS_SNAPSHOT.load(Ordering::Relaxed)
+}
+
 /// Returns a formatted snapshot of all currently open windows for the `wm` / `windows` shell command.
 pub fn window_snapshot_lines() -> Vec<String> {
     WINDOW_SNAPSHOT.lock().clone()
@@ -320,16 +360,24 @@ pub fn focus_summary() -> String {
 fn publish_window_snapshot(diags: &[WindowDiagnostic], focus: FocusTarget) {
     let mut lines = Vec::with_capacity(diags.len());
     for d in diags {
+        let pin_tag = if d.always_on_top { " [PIN]" } else { "" };
+        let snap_tag = match d.snap_zone {
+            Some(z) => format!(" [{}]", z.label()),
+            None => String::new(),
+        };
         lines.push(format!(
-            "  #{:<2} {:<15} ({:>4},{:>3} {:>3}x{:<3}) {:<9} {}",
+            "  #{:<2} [WS{}] {:<15} ({:>4},{:>3} {:>3}x{:<3}) {:<9} {}{}{}",
             d.id,
+            d.workspace + 1,
             d.title,
             d.rect.x,
             d.rect.y,
             d.rect.w,
             d.rect.h,
             d.win_state.as_str(),
-            d.app_state.as_str()
+            d.app_state.as_str(),
+            pin_tag,
+            snap_tag
         ));
     }
     *WINDOW_SNAPSHOT.lock() = lines;
@@ -476,6 +524,30 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
+    let ws_sw = PENDING_WS_SWITCH.swap(0, Ordering::AcqRel);
+    if ws_sw > 0 {
+        desktop.switch_workspace(ws_sw - 1);
+        dirty = true;
+    }
+
+    let ws_mv = PENDING_WS_MOVE.swap(0, Ordering::AcqRel);
+    if ws_mv > 0 {
+        desktop.move_focused_to_workspace(ws_mv - 1, true);
+        dirty = true;
+    }
+
+    if let Some(cmd) = PENDING_SNAP_CMD.lock().take() {
+        let changed = match cmd {
+            PendingSnapCmd::Zone(z) => desktop.apply_snap_to_focused(Some(z), false),
+            PendingSnapCmd::Restore => desktop.apply_snap_to_focused(None, false),
+            PendingSnapCmd::TogglePin => desktop.apply_snap_to_focused(None, true),
+        };
+        if changed {
+            dirty = true;
+        }
+    }
+    ACTIVE_WS_SNAPSHOT.store(desktop.active_workspace(), Ordering::Relaxed);
+
     let shortcuts = {
         let mut q = PENDING_SHORTCUTS.lock();
         if q.is_empty() {
@@ -526,6 +598,7 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
     let mut last_periodic_tick = 0u64;
     let mut last_scene_tick = 0u64;
     let mut deferred_drag_dirty = false;
+    let mut was_animating = false;
 
     loop {
         task::reap_zombies();
@@ -578,6 +651,7 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
         }
 
         let mut scene_dirty = false;
+        let mut clock_bar_dirty = false;
         let mut cursor_moved = false;
         let now_ticks = timer::ticks();
 
@@ -636,29 +710,38 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
 
         if mouse_scene_dirty {
             publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
-            if desktop.is_dragging() && now_ticks.saturating_sub(last_scene_tick) < 2 {
+            if desktop.is_dragging() && now_ticks.saturating_sub(last_scene_tick) < 1 {
                 deferred_drag_dirty = true;
             } else {
                 scene_dirty = true;
                 deferred_drag_dirty = false;
             }
         }
-        if deferred_drag_dirty && now_ticks.saturating_sub(last_scene_tick) >= 2 {
+        if deferred_drag_dirty && now_ticks.saturating_sub(last_scene_tick) >= 1 {
             scene_dirty = true;
             deferred_drag_dirty = false;
         }
 
-        // 5. Advance smooth 50 FPS (`20 ms`) animations while active; otherwise refresh clock at `100 ms`.
-        if desktop.has_active_animations(now_ticks) && now_ticks.saturating_sub(last_scene_tick) >= 2
-        {
-            scene_dirty = true;
-        }
-
+        // 5. Poll periodic `100 ms` state first (may start dock-preview or app animations), then
+        //    advance smooth 60–100 FPS (`10 ms`) animations and ALWAYS render one final settled
+        //    frame (`t = 1.0`) when animations transition `active -> settled` so closing context
+        //    menus, popups, dialogs, hover fades, and window ghosts vanish cleanly!
         if now_ticks.saturating_sub(last_periodic_tick) >= 10 {
             last_periodic_tick = now_ticks;
-            let _ = desktop.handle_tick(now_ticks);
+            match desktop.handle_tick_kind(now_ticks) {
+                TickDirty::Full => scene_dirty = true,
+                TickDirty::ClockBarOnly => clock_bar_dirty = true,
+                TickDirty::None => {}
+            }
+        }
+
+        let animating_now = desktop.has_active_animations(now_ticks);
+        if animating_now && now_ticks.saturating_sub(last_scene_tick) >= 1 {
+            scene_dirty = true;
+        } else if !animating_now && was_animating {
             scene_dirty = true;
         }
+        was_animating = animating_now;
 
         // Flicker-free Welcome Greeting transition immediately after authenticating a new user session.
         if PENDING_SESSION_WELCOME.swap(false, Ordering::AcqRel) {
@@ -682,7 +765,19 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
             desktop.render_scene(&mut comp, now_ticks);
             comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
-            comp.present_diff();
+            comp.present_dirty();
+            prev_cx = cur.x;
+            prev_cy = cur.y;
+            prev_shape = cur_shape;
+            last_scene_tick = now_ticks;
+        } else if clock_bar_dirty {
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            let bar_rect = desktop.render_clock_bar_only(&mut comp, now_ticks);
+            comp.commit_rect_and_draw_cursor(
+                bar_rect, prev_cx, prev_cy, prev_shape, cur.x, cur.y, cur_shape,
+            );
+            comp.present_dirty();
             prev_cx = cur.x;
             prev_cy = cur.y;
             prev_shape = cur_shape;
@@ -692,7 +787,7 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
             if cur.x != prev_cx || cur.y != prev_cy || cur_shape != prev_shape {
                 comp.move_cursor_fast(prev_cx, prev_cy, prev_shape, cur.x, cur.y, cur_shape);
-                comp.present_diff();
+                comp.present_dirty();
                 prev_cx = cur.x;
                 prev_cy = cur.y;
                 prev_shape = cur_shape;
