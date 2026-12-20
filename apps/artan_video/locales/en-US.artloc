@@ -1,0 +1,15 @@
+# Artan Video Player Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[video]
+title=Artan Video Player
+play=Play
+pause=Pause
+loop=Loop
+open=Open
+open_prompt=Enter VFS video file path (.avi, .mjpeg, .y4m, .artvid, .mp4):
+empty=No video loaded — record one with PrtSc Capture or click Open.
+meta_only=Container metadata probed (software decoder supports AVI/MJPEG/Y4M/ARTVid).

@@ -410,59 +410,75 @@ pub struct ArtanTheme {
     pub shadow_unfocused: u8,
 }
 
+/// Converts an [`artan_ui::Color`] into a kernel [`RgbColor`].
+#[inline]
+const fn ui_rgb(c: artan_ui::Color) -> RgbColor {
+    RgbColor::new(c.r(), c.g(), c.b())
+}
+
 impl ArtanTheme {
+    /// Constructs an [`ArtanTheme`] directly from the unified [`artan_ui::Theme`] palette
+    /// so Ring 0 shell surfaces and Ring 3 `.artapp` applications always share one single source of truth.
+    const fn from_ui_theme(t: artan_ui::Theme) -> Self {
+        if t.is_light {
+            Self {
+                mode: ThemeMode::Light,
+                accent: ui_rgb(t.accent),
+                panel_tint: RgbColor::new(224, 230, 240),
+                surface: ui_rgb(t.surface),
+                surface_alt: ui_rgb(t.surface_alt),
+                surface_recessed: RgbColor::new(230, 236, 246),
+                canvas: ui_rgb(t.bg),
+                border_active: ui_rgb(t.border_focus),
+                border_inactive: ui_rgb(t.border),
+                title_inactive: RgbColor::new(226, 232, 242),
+                title_inactive_text: RgbColor::new(51, 65, 85),
+                control_btn_bg: RgbColor::new(206, 216, 230),
+                control_btn_fg: RgbColor::new(30, 41, 59),
+                text_primary: ui_rgb(t.text_primary),
+                text_muted: ui_rgb(t.text_muted),
+                ok_green: ui_rgb(t.ok_green),
+                dir_cyan: ui_rgb(t.accent),
+                warn_amber: ui_rgb(t.warn_amber),
+                danger_red: ui_rgb(t.danger_red),
+                shadow_focused: t.shadow_focused,
+                shadow_unfocused: t.shadow_unfocused,
+            }
+        } else {
+            Self {
+                mode: ThemeMode::Dark,
+                accent: ui_rgb(t.accent),
+                panel_tint: RgbColor::new(16, 20, 32),
+                surface: ui_rgb(t.surface),
+                surface_alt: ui_rgb(t.surface_alt),
+                surface_recessed: RgbColor::new(15, 19, 30),
+                canvas: ui_rgb(t.bg),
+                border_active: ui_rgb(t.border_focus),
+                border_inactive: ui_rgb(t.border),
+                title_inactive: RgbColor::new(18, 22, 35),
+                title_inactive_text: RgbColor::new(186, 198, 218),
+                control_btn_bg: RgbColor::new(40, 48, 70),
+                control_btn_fg: RgbColor::new(226, 234, 248),
+                text_primary: ui_rgb(t.text_primary),
+                text_muted: ui_rgb(t.text_muted),
+                ok_green: ui_rgb(t.ok_green),
+                dir_cyan: ui_rgb(t.accent),
+                warn_amber: ui_rgb(t.warn_amber),
+                danger_red: ui_rgb(t.danger_red),
+                shadow_focused: t.shadow_focused,
+                shadow_unfocused: t.shadow_unfocused,
+            }
+        }
+    }
+
     /// Constructs the signature **Artan UI Dark** obsidian-indigo frosted-glass palette (`#38BDF8` accent).
     pub const fn dark_preset() -> Self {
-        Self {
-            mode: ThemeMode::Dark,
-            accent: RgbColor::new(56, 189, 248),
-            panel_tint: RgbColor::new(16, 20, 32),
-            surface: RgbColor::new(22, 27, 42),
-            surface_alt: RgbColor::new(34, 42, 62),
-            surface_recessed: RgbColor::new(15, 19, 30),
-            canvas: RgbColor::new(11, 14, 24),
-            border_active: RgbColor::new(56, 189, 248),
-            border_inactive: RgbColor::new(66, 78, 104),
-            title_inactive: RgbColor::new(18, 22, 35),
-            title_inactive_text: RgbColor::new(186, 198, 218),
-            control_btn_bg: RgbColor::new(40, 48, 70),
-            control_btn_fg: RgbColor::new(226, 234, 248),
-            text_primary: RgbColor::new(241, 245, 252),
-            text_muted: RgbColor::new(148, 163, 184),
-            ok_green: RgbColor::new(52, 211, 153),
-            dir_cyan: RgbColor::new(56, 189, 248),
-            warn_amber: RgbColor::new(251, 191, 36),
-            danger_red: RgbColor::new(239, 68, 68),
-            shadow_focused: 168,
-            shadow_unfocused: 108,
-        }
+        Self::from_ui_theme(artan_ui::Theme::dark_default())
     }
 
     /// Constructs the **Artan UI Light** frosted silver-glass palette (`#2563EB` accent).
     pub const fn light_preset() -> Self {
-        Self {
-            mode: ThemeMode::Light,
-            accent: RgbColor::new(37, 99, 235),
-            panel_tint: RgbColor::new(224, 230, 240),
-            surface: RgbColor::new(241, 245, 251),
-            surface_alt: RgbColor::new(222, 229, 240),
-            surface_recessed: RgbColor::new(230, 236, 246),
-            canvas: RgbColor::new(250, 252, 255),
-            border_active: RgbColor::new(37, 99, 235),
-            border_inactive: RgbColor::new(178, 190, 208),
-            title_inactive: RgbColor::new(226, 232, 242),
-            title_inactive_text: RgbColor::new(51, 65, 85),
-            control_btn_bg: RgbColor::new(206, 216, 230),
-            control_btn_fg: RgbColor::new(30, 41, 59),
-            text_primary: RgbColor::new(15, 23, 42),
-            text_muted: RgbColor::new(100, 116, 139),
-            ok_green: RgbColor::new(16, 148, 92),
-            dir_cyan: RgbColor::new(37, 99, 235),
-            warn_amber: RgbColor::new(217, 119, 6),
-            danger_red: RgbColor::new(220, 38, 38),
-            shadow_focused: 96,
-            shadow_unfocused: 60,
-        }
+        Self::from_ui_theme(artan_ui::Theme::light_default())
     }
 
     /// Builds an [`ArtanTheme`] for `mode` and updates the global atomic indicator.

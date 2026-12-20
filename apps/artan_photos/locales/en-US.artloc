@@ -1,0 +1,18 @@
+# Artan Photos Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[photos]
+title=Artan Photos
+open=Open
+prev=Prev
+next=Next
+fit=Fit
+slideshow=Slideshow
+stop=Stop
+set_wallpaper=Set Wallpaper
+wallpaper_done=Desktop wallpaper updated
+open_prompt=Enter image file or folder path:
+empty=No images found — click Open or drop an image file here.

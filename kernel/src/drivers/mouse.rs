@@ -8,6 +8,22 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::io::{inb, outb};
+use crate::sync::IrqSpinLock;
+
+/// Interrupt-safe lock protecting concurrent `MOUSE_QUEUE` producers (PS/2 `IRQ12` + USB xHCI).
+static MOUSE_QUEUE_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
+fn enqueue_mouse_event(ev: MouseState) {
+    let _guard = MOUSE_QUEUE_LOCK.lock();
+    let write = MOUSE_WRITE_IDX.load(Ordering::Relaxed);
+    let next = (write + 1) & (MOUSE_QUEUE_CAP - 1);
+    if next != MOUSE_READ_IDX.load(Ordering::Acquire) {
+        unsafe {
+            MOUSE_QUEUE[write] = ev;
+        }
+        MOUSE_WRITE_IDX.store(next, Ordering::Release);
+    }
+}
 
 /// 8042 PS/2 data and status/command I/O ports.
 const PS2_DATA_PORT: u16 = 0x60;
@@ -274,14 +290,7 @@ fn commit_packet(b0: u8, b1: u8, b2: u8, b3_wheel: Option<u8>) {
         middle: (btns & 0x04) != 0,
         scroll_y,
     };
-    let write = MOUSE_WRITE_IDX.load(Ordering::Relaxed);
-    let next = (write + 1) & (MOUSE_QUEUE_CAP - 1);
-    if next != MOUSE_READ_IDX.load(Ordering::Acquire) {
-        unsafe {
-            MOUSE_QUEUE[write] = ev;
-        }
-        MOUSE_WRITE_IDX.store(next, Ordering::Release);
-    }
+    enqueue_mouse_event(ev);
 }
 
 /// Assembles 3-byte (standard) or 4-byte (IntelliMouse wheel) PS/2 packets.
@@ -355,4 +364,80 @@ pub fn state() -> MouseState {
 #[inline]
 pub fn packet_count() -> u64 {
     MOUSE_PACKETS.load(Ordering::Relaxed)
+}
+
+/// Injects an absolute pointer report from a **USB HID Tablet** (`Phase 16B`, seamless VM/touchscreen).
+/// Maps `(abs_x, abs_y)` in `0..=max_x`, `0..=max_y` onto exact screen pixel coordinates.
+pub fn inject_absolute(
+    abs_x: u32,
+    abs_y: u32,
+    max_x: u32,
+    max_y: u32,
+    buttons: u8,
+    scroll_y: i8,
+) {
+    let sw = SCREEN_W.load(Ordering::Relaxed).max(1) as u64;
+    let sh = SCREEN_H.load(Ordering::Relaxed).max(1) as u64;
+    let mx = max_x.max(1) as u64;
+    let my = max_y.max(1) as u64;
+
+    let px = (((abs_x as u64).min(mx) * (sw - 1) + (mx / 2)) / mx) as i32;
+    let py = (((abs_y as u64).min(my) * (sh - 1) + (my / 2)) / my) as i32;
+    let btns = buttons & 0x07;
+
+    let prev_x = MOUSE_X.swap(px, Ordering::Relaxed);
+    let prev_y = MOUSE_Y.swap(py, Ordering::Relaxed);
+    let prev_b = MOUSE_BUTTONS.swap(btns, Ordering::Relaxed);
+    if px == prev_x && py == prev_y && btns == prev_b && scroll_y == 0 {
+        return;
+    }
+
+    MOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
+    let ev = MouseState {
+        x: px,
+        y: py,
+        left: (btns & 0x01) != 0,
+        right: (btns & 0x02) != 0,
+        middle: (btns & 0x04) != 0,
+        scroll_y: scroll_y.clamp(-3, 3),
+    };
+    enqueue_mouse_event(ev);
+}
+
+/// Injects a relative motion/button/wheel report from a **USB HID Mouse** (`Phase 16B`).
+pub fn inject_relative(dx: i32, dy: i32, buttons: u8, scroll_y: i8) {
+    let sens = SENSITIVITY_PCT.load(Ordering::Relaxed) as i32;
+    let scale = |d: i32| -> i32 {
+        if d == 0 || sens == 100 {
+            d
+        } else {
+            let s = (d * sens) / 100;
+            if s == 0 { if d > 0 { 1 } else { -1 } } else { s }
+        }
+    };
+    let sdx = scale(dx);
+    let sdy = scale(dy);
+    let max_x = SCREEN_W.load(Ordering::Relaxed) - 1;
+    let max_y = SCREEN_H.load(Ordering::Relaxed) - 1;
+    let new_x = (MOUSE_X.load(Ordering::Relaxed) + sdx).clamp(0, max_x);
+    let new_y = (MOUSE_Y.load(Ordering::Relaxed) + sdy).clamp(0, max_y);
+    let btns = buttons & 0x07;
+
+    let prev_x = MOUSE_X.swap(new_x, Ordering::Relaxed);
+    let prev_y = MOUSE_Y.swap(new_y, Ordering::Relaxed);
+    let prev_b = MOUSE_BUTTONS.swap(btns, Ordering::Relaxed);
+    if new_x == prev_x && new_y == prev_y && btns == prev_b && scroll_y == 0 {
+        return;
+    }
+
+    MOUSE_PACKETS.fetch_add(1, Ordering::Relaxed);
+    let ev = MouseState {
+        x: new_x,
+        y: new_y,
+        left: (btns & 0x01) != 0,
+        right: (btns & 0x02) != 0,
+        middle: (btns & 0x04) != 0,
+        scroll_y: scroll_y.clamp(-3, 3),
+    };
+    enqueue_mouse_event(ev);
 }

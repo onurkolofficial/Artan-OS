@@ -444,7 +444,7 @@ impl QuickSettingsPopup {
             let h_str = self.hover.strength(QuickHover::Tile(idx), now_tick);
             let (bg, alpha, title_fg, sub_fg) = if active {
                 let hov_bg =
-                    crate::ui::kit::blend_rgb(theme.accent, RgbColor::new(255, 255, 255), 42);
+                    crate::ui::bridge::blend_rgb(theme.accent, RgbColor::new(255, 255, 255), 42);
                 (
                     blend_rgb_u8(theme.accent, hov_bg, h_str),
                     lerp_u8(236, 248, h_str),
@@ -460,7 +460,7 @@ impl QuickSettingsPopup {
                     },
                 )
             } else {
-                let hov_bg = crate::ui::kit::blend_rgb(theme.surface_alt, theme.accent, 48);
+                let hov_bg = crate::ui::bridge::blend_rgb(theme.surface_alt, theme.accent, 48);
                 (
                     blend_rgb_u8(theme.surface_alt, hov_bg, h_str),
                     lerp_u8(200, 226, h_str),

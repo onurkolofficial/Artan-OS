@@ -1,8 +1,8 @@
 # Artan OS — Faz 7A: Birleşik Görsel Çözücü Paketi ve Artan UI Efekt Motoru
 
-Bu belge, hiçbir harici kütüphane (`crate`) ve kayan nokta (`float`) kullanılmadan saf tam sayılı `#![no_std]` Rust ile sıfırdan geliştirilen **8 formatlı Birleşik Görsel Çözücü Paketini (`kernel/src/ui/image/`)** ve **Yüzey Bazlı Artan UI Efekt Motorunu (`kernel/src/ui/effects.rs`)** açıklar.
+Bu belge, hiçbir harici kütüphane (`crate`) ve kayan nokta (`float`) kullanılmadan saf tam sayılı `#![no_std]` Rust ile sıfırdan geliştirilen **8 formatlı Birleşik Görsel Çözücü Paketini (`kernel/src/image/`)** ve **Yüzey Bazlı Artan UI Efekt Motorunu (`kernel/src/ui/effects.rs`)** açıklar.
 
-## 1. Birleşik Görsel Çözücü ve Ölçekleyici (`kernel/src/ui/image/`)
+## 1. Birleşik Görsel Çözücü ve Ölçekleyici (`kernel/src/image/`)
 
 `ImageBuffer::decode_bounded` ve `AnimatedImage::decode` dosya başlık imzasından (*magic bytes*) formatı otomatik algılar:
 

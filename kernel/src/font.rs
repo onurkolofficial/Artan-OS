@@ -380,6 +380,7 @@ pub fn with_ttf_glyph<R>(ch: char, px_height: i32, f: impl FnOnce(&RasterGlyph) 
 }
 
 /// Measures the pixel width of a single Unicode character at `px_height` (`16` = standard UI size).
+#[allow(dead_code)]
 pub fn measure_char_px(ch: char, px_height: i32) -> i32 {
     if is_ttf_active() {
         let mut mgr = FONT_MGR.lock();
@@ -423,6 +424,7 @@ pub fn list_installed_fonts() -> Vec<String> {
 
 /// Returns `true` if `ch` is printable in Artan UI text inputs (`TextBox`, `Terminal`, dialogs).
 #[inline]
+#[allow(dead_code)]
 pub fn is_printable_ui_char(ch: char) -> bool {
     if (' '..='~').contains(&ch) {
         return true;

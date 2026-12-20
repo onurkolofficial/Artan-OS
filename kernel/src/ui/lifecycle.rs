@@ -132,6 +132,14 @@ pub enum DesktopAction {
     SwitchUser,
     /// Saves states, closes all open windows & Ring 3 apps, and signs out to the Sign-In screen.
     SignOut,
+    /// Phase 17B: Toggles the frosted-glass Notification Center drawer.
+    ToggleNotifications,
+    /// Phase 17D: Captures a full-screen (`region=false`) or interactive area (`region=true`) PNG screenshot.
+    TakeScreenshot { region: bool },
+    /// Phase 17D: Copies text to the system clipboard and displays a confirmation toast.
+    CopyToClipboard(String),
+    /// Phase 17D/17E: Opens a VFS file, folder, `.artcut` shortcut, or `.artapp` package.
+    OpenVfsPath(String),
 }
 
 /// Client-relative mouse event delivered to `DesktopApp::onMouse`.

@@ -16,19 +16,21 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use artan_ui::{Button, ButtonVariant, TextInput, UiContext, WidgetEvent, WidgetId};
+
 use crate::drivers::keyboard::{self, KEY_DOWN, KEY_UP};
 use crate::drivers::rtc::{self, TimeFormat};
 use crate::drivers::{audio, battery, net, timer};
 use crate::framebuffer::RgbColor;
+use crate::image::ImageBuffer;
 use crate::security::{self, UserAccount, UserRole};
 use crate::ui::animation::{
     blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, ScalarTween,
 };
+use crate::ui::bridge::{blend_rgb, to_mouse_input, to_ui_rect, to_ui_theme, KernelPainter};
 use crate::ui::compositor::Compositor;
 use crate::ui::effects::GlassStyle;
 use crate::ui::icons::{self, IconId};
-use crate::ui::image::ImageBuffer;
-use crate::ui::kit::{blend_rgb, Button, ButtonVariant, TextBox, UiContext, WidgetEvent, WidgetId};
 use crate::ui::lifecycle::AppMouseEvent;
 use crate::ui::theme::{ArtanTheme, Rect};
 
@@ -90,7 +92,7 @@ pub struct LockScreen {
     notice_key: Option<&'static str>,
     users: Vec<UserAccount>,
     selected_idx: usize,
-    pass_input: TextBox,
+    pass_input: TextInput,
     error_msg: String,
     ui: UiContext,
     reveal: ScalarTween,
@@ -100,8 +102,9 @@ pub struct LockScreen {
 impl LockScreen {
     /// Creates an inactive `LockScreen` controller.
     pub fn new() -> Self {
-        let mut pass = TextBox::new(ID_PASS_BOX, "Enter password...", 32);
+        let mut pass = TextInput::new("Enter password...").with_max_len(32);
         pass.password_mode = true;
+        pass.show_clear_btn = true;
         Self {
             active: false,
             mode: LockScreenMode::Locked,
@@ -239,7 +242,7 @@ impl LockScreen {
         let same_owner = self.is_unlocking_same_owner();
         let was_locked_session = self.mode == LockScreenMode::Locked;
 
-        match security::login(&u.username, &self.pass_input.value) {
+        match security::login(&u.username, &self.pass_input.text) {
             Ok(logged) => {
                 self.pass_input.clear();
                 self.error_msg.clear();
@@ -366,7 +369,7 @@ impl LockScreen {
                 return (true, LockScreenEvent::None);
             }
         } else if ch == '\x1b' {
-            if !self.pass_input.value.is_empty() || !self.error_msg.is_empty() {
+            if !self.pass_input.text.is_empty() || !self.error_msg.is_empty() {
                 self.pass_input.clear();
                 self.error_msg.clear();
                 return (true, LockScreenEvent::None);
@@ -375,8 +378,8 @@ impl LockScreen {
         }
 
         let c = Self::card_rect(sw, sh);
-        let in_r = Self::pass_local_rect(c);
-        match self.pass_input.handle_key(&mut self.ui, in_r, ch) {
+        let in_r = to_ui_rect(Self::pass_local_rect(c));
+        match self.pass_input.handle_key_ctx(ID_PASS_BOX, &mut self.ui, in_r, ch) {
             WidgetEvent::Submitted => {
                 let ev = self.try_authenticate();
                 (true, ev)
@@ -467,15 +470,16 @@ impl LockScreen {
             right_pressed: false,
             scroll_y: 0,
         };
+        let mev = to_mouse_input(ev);
         self.ui.begin_mouse();
 
-        let in_r = Self::pass_local_rect(c);
-        let _ = self.pass_input.handle_mouse(&mut self.ui, in_r, ev);
+        let in_r = to_ui_rect(Self::pass_local_rect(c));
+        let _ = self.pass_input.handle_mouse_ctx(ID_PASS_BOX, &mut self.ui, in_r, mev);
 
-        let btn_r = Self::unlock_local_rect(c);
+        let btn_r = to_ui_rect(Self::unlock_local_rect(c));
         let mut out_event = LockScreenEvent::None;
         if Button::new(ID_BTN_UNLOCK, btn_r, "Sign In", ButtonVariant::Primary)
-            .handle_mouse(&mut self.ui, ev)
+            .handle_mouse(&mut self.ui, mev)
             == WidgetEvent::Clicked
         {
             out_event = self.try_authenticate();
@@ -1164,21 +1168,36 @@ impl LockScreen {
                 c.w - 32,
             );
 
-            // Password input box
-            let in_r = Self::pass_local_rect(c);
-            self.pass_input
-                .render(comp, theme, &self.ui, in_r, c.x, c.y, true, tick);
+            // Password input box (unified `artan_ui::TextInput`)
+            let in_r = to_ui_rect(Self::pass_local_rect(c));
+            let ui_theme = to_ui_theme(theme);
+            let mut painter = KernelPainter(comp);
+            self.pass_input.render_ctx(
+                ID_PASS_BOX,
+                &mut painter,
+                &ui_theme,
+                &self.ui,
+                in_r,
+                c.x,
+                c.y,
+                true,
+                tick,
+            );
         }
 
-        // Primary Unlock / Sign In button (with smooth hover & reveal opacity!)
-        let btn_r = Self::unlock_local_rect(c);
+        // Primary Unlock / Sign In button (unified `artan_ui::Button`)
+        let btn_r = to_ui_rect(Self::unlock_local_rect(c));
         let lbl_btn = if self.is_unlocking_same_owner() {
             crate::i18n::tr("lock.unlock_btn", "Unlock")
         } else {
             crate::i18n::tr("lock.sign_in", "Sign In")
         };
-        Button::new(ID_BTN_UNLOCK, btn_r, &lbl_btn, ButtonVariant::Primary)
-            .render_animated(comp, theme, &self.ui, c.x, c.y, op, tick);
+        {
+            let ui_theme = to_ui_theme(theme);
+            let mut painter = KernelPainter(comp);
+            Button::new(ID_BTN_UNLOCK, btn_r, &lbl_btn, ButtonVariant::Primary)
+                .render_animated(&mut painter, &ui_theme, &self.ui, c.x, c.y, op, tick);
+        }
 
         if op >= 72 {
             // Error message or subtle hint at bottom of card

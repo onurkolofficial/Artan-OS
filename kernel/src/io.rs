@@ -45,9 +45,24 @@ pub unsafe fn io_wait() {
     outb(0x80, 0);
 }
 
+/// Reads a 16-bit word from the specified 16-bit x86 I/O port (`in ax, dx`).
+///
+/// Used by Legacy ATA / PIIX4 IDE 16-bit PIO data transfers.
+#[inline]
+pub unsafe fn inw(port: u16) -> u16 {
+    let value: u16;
+    core::arch::asm!(
+        "in ax, dx",
+        out("ax") value,
+        in("dx") port,
+        options(nomem, nostack, preserves_flags)
+    );
+    value
+}
+
 /// Writes a 16-bit word to the specified 16-bit x86 I/O port (`out dx, ax`).
 ///
-/// Used by ACPI PM1a control registers (system poweroff).
+/// Used by ACPI PM1a control registers (system poweroff) and Legacy ATA/IDE PIO writes.
 #[inline]
 pub unsafe fn outw(port: u16, value: u16) {
     core::arch::asm!(

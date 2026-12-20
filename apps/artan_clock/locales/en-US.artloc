@@ -1,0 +1,23 @@
+# Artan Clock Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[clock]
+title=Artan Clock
+tab.world=World Clock
+tab.stopwatch=Stopwatch
+tab.timer=Timer
+tab.alarms=Alarms
+start=Start
+pause=Pause
+resume=Resume
+reset=Reset
+lap=Lap
+add_alarm=Add Alarm
+delete=Delete
+timer_done=Countdown Timer Finished!
+alarm_ring=Alarm Ringing!
+no_laps=Press Lap while running to record split times.
+no_alarms=No alarms configured yet.

@@ -10,6 +10,7 @@
 #![no_std]
 
 pub mod artapp;
+pub mod artcut;
 pub mod artloc;
 
 /// Magic value placed in `BootInfo::magic` to verify a valid bootloader handoff.
@@ -256,10 +257,228 @@ pub mod syscall {
     pub const SYS_DND_BEGIN: u64 = 42;
     /// Consume a delivered drag-and-drop payload for `rdi=win_handle` (`rsi=out_ptr`, `rdx=out_cap`, `r10=out_mime_ptr`) -> bytes written.
     pub const SYS_DND_TAKE_DROP: u64 = 43;
+    /// Emit a desktop toast & Notification Center entry (`rdi=*const NotifyDesc`) -> `0`.
+    pub const SYS_NOTIFY: u64 = 44;
+    /// Control desktop screenshot & screen video recorder (`rdi=cmd`, `rsi=*mut desc`) -> `0`.
+    pub const SYS_CAPTURE_CTL: u64 = 45;
+    /// Probe or decode a frame from a VFS video file (`rdi=op`, `rsi=*mut VideoOpDesc`) -> `0`.
+    pub const SYS_VIDEO_OP: u64 = 46;
+    /// Probe or play a multi-format VFS audio file (`rdi=op`, `rsi=*mut AudioOpDesc`) -> `0`.
+    pub const SYS_AUDIO_OP: u64 = 47;
+    /// Window control & client-side decoration commands (`rdi=win_handle`, `rsi=op`, `rdx=arg`) -> `0`.
+    pub const SYS_WIN_CTL: u64 = 48;
+    /// Probe or decode a VFS image (8 formats + animated GIF/WebP) (`rdi=op`, `rsi=*mut ImageOpDesc`) -> `0`.
+    pub const SYS_IMAGE_OP: u64 = 49;
+    /// Networking, sockets (TCP/UDP/DNS), TLS 1.3 HTTP/HTTPS, SNTP, and `.artapp` signature verification (`rdi=op`, `rsi=*mut NetOpDesc`).
+    pub const SYS_NET_OP: u64 = 50;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
     pub const SYSCALL_ERR: u64 = u64::MAX;
+}
+
+/// Visual tone constants for Artan OS Desktop Notifications (`Phase 17B`, `SYS_NOTIFY`).
+pub mod notify_tone {
+    pub const INFO: u32 = 0;
+    pub const SUCCESS: u32 = 1;
+    pub const WARNING: u32 = 2;
+    pub const ERROR: u32 = 3;
+}
+
+/// Descriptor passed to `SYS_NOTIFY` by Ring 3 applications to emit a notification toast.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NotifyDesc {
+    pub title_ptr: u64,
+    pub title_len: u64,
+    pub body_ptr: u64,
+    pub body_len: u64,
+    pub tone: u32,
+    pub _pad: u32,
+}
+
+/// Command IDs for `SYS_CAPTURE_CTL` (Screen Capture & Video Recorder control).
+pub mod capture_cmd {
+    pub const STATUS: u64 = 0;
+    pub const TAKE_SCREENSHOT: u64 = 1;
+    pub const START_RECORD: u64 = 2;
+    pub const STOP_RECORD: u64 = 3;
+    pub const SELECT_REGION: u64 = 4;
+    pub const CLEAR_REGION: u64 = 5;
+}
+
+/// Action descriptor passed to `SYS_CAPTURE_CTL` (`TAKE_SCREENSHOT`, `START_RECORD`, `SELECT_REGION`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaptureActionDesc {
+    /// `0` = Full Screen, `1` = Selected Region (or triggers interactive region drag).
+    pub use_region: u32,
+    /// Target recording FPS (`4..=15`, default `8`).
+    pub fps: u32,
+    /// `1` = temporarily hide `artan.capture` window during full-screen screenshot capture.
+    pub hide_self: u32,
+    /// For `SELECT_REGION`: `0` = save region only, `1` = auto-screenshot on release, `2` = auto-record on release.
+    pub auto_action: u32,
+    /// Optional explicit region coordinates (`w >= 8 && h >= 8` overrides stored selection).
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Status snapshot filled by `SYS_CAPTURE_CTL (capture_cmd::STATUS)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureStatusDesc {
+    pub recording: u32,
+    pub selecting_region: u32,
+    pub elapsed_ms: u32,
+    pub frame_count: u32,
+    pub est_bytes: u32,
+    pub fps: u32,
+    pub has_region: u32,
+    pub region_x: i32,
+    pub region_y: i32,
+    pub region_w: i32,
+    pub region_h: i32,
+    pub last_is_video: u32,
+    pub last_path_len: u32,
+    pub last_path: [u8; 128],
+}
+
+impl Default for CaptureStatusDesc {
+    fn default() -> Self {
+        Self {
+            recording: 0,
+            selecting_region: 0,
+            elapsed_ms: 0,
+            frame_count: 0,
+            est_bytes: 0,
+            fps: 8,
+            has_region: 0,
+            region_x: 0,
+            region_y: 0,
+            region_w: 0,
+            region_h: 0,
+            last_is_video: 0,
+            last_path_len: 0,
+            last_path: [0u8; 128],
+        }
+    }
+}
+
+/// Operation IDs for `SYS_VIDEO_OP`.
+pub mod video_op {
+    pub const PROBE: u64 = 0;
+    pub const DECODE_FRAME: u64 = 1;
+}
+
+/// Request/response descriptor for `SYS_VIDEO_OP` (video probing and frame decoding into Ring 3 ARGB32 buffers).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct VideoOpDesc {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub frame_idx: u32,
+    pub max_w: u32,
+    pub max_h: u32,
+    pub _pad0: u32,
+    pub out_pixels_ptr: u64,
+    /// Capacity of `out_pixels_ptr` in `u32` pixels (not bytes).
+    pub out_pixels_cap: u64,
+    pub width: u32,
+    pub height: u32,
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub fps: u32,
+    pub frame_count: u32,
+    pub duration_ms: u64,
+    pub playable: u32,
+    pub codec_len: u32,
+    pub codec: [u8; 16],
+}
+
+impl Default for VideoOpDesc {
+    fn default() -> Self {
+        Self {
+            path_ptr: 0,
+            path_len: 0,
+            frame_idx: 0,
+            max_w: 0,
+            max_h: 0,
+            _pad0: 0,
+            out_pixels_ptr: 0,
+            out_pixels_cap: 0,
+            width: 0,
+            height: 0,
+            orig_width: 0,
+            orig_height: 0,
+            fps: 0,
+            frame_count: 0,
+            duration_ms: 0,
+            playable: 0,
+            codec_len: 0,
+            codec: [0u8; 16],
+        }
+    }
+}
+
+/// Operation IDs for `SYS_AUDIO_OP` (multi-format audio probing & DMA playback).
+pub mod audio_op {
+    pub const PROBE: u64 = 0;
+    pub const PLAY_FILE: u64 = 1;
+    pub const PLAY_TONE: u64 = 2;
+}
+
+/// Request/response descriptor for `SYS_AUDIO_OP` (`.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.aiff`, `.au`, `.m4a`, `.aac`, `.artau`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AudioOpDesc {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub freq_hz: u32,
+    pub duration_ms_req: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bits_per_sample: u32,
+    pub bitrate_kbps: u32,
+    pub duration_ms: u64,
+    pub frames_played: u64,
+    pub playable: u32,
+    pub format_len: u32,
+    pub format: [u8; 16],
+    pub codec_len: u32,
+    pub codec: [u8; 24],
+    pub title_len: u32,
+    pub title: [u8; 48],
+    pub artist_len: u32,
+    pub artist: [u8; 48],
+}
+
+impl Default for AudioOpDesc {
+    fn default() -> Self {
+        Self {
+            path_ptr: 0,
+            path_len: 0,
+            freq_hz: 0,
+            duration_ms_req: 0,
+            sample_rate: 0,
+            channels: 0,
+            bits_per_sample: 0,
+            bitrate_kbps: 0,
+            duration_ms: 0,
+            frames_played: 0,
+            playable: 0,
+            format_len: 0,
+            format: [0u8; 16],
+            codec_len: 0,
+            codec: [0u8; 24],
+            title_len: 0,
+            title: [0u8; 48],
+            artist_len: 0,
+            artist: [0u8; 48],
+        }
+    }
 }
 
 /// MIME payload types supported by Artan OS System Clipboard and Drag-and-Drop IPC (`Phase 17A`).
@@ -287,6 +506,107 @@ pub mod win_event {
     pub const DND_DROP: u32 = 14;
 }
 
+/// Window control operation IDs passed to `SYS_WIN_CTL` (`Phase 19A`).
+pub mod win_ctl {
+    /// Start native compositor window dragging from the current pointer position (supports Snap Preview & unmaximize).
+    pub const BEGIN_DRAG: u64 = 0;
+    /// Minimize the window to the Dockbar.
+    pub const MINIMIZE: u64 = 1;
+    /// Toggle between Normal and Maximized window state.
+    pub const TOGGLE_MAXIMIZE: u64 = 2;
+    /// Request clean window teardown via Window Manager (`onSaveState -> onClose`).
+    pub const CLOSE: u64 = 3;
+    /// Set dynamic pointer cursor shape (`arg = cursor_kind::*`) while hovering this window's client surface.
+    pub const SET_CURSOR: u64 = 4;
+    /// Toggle Always-on-Top window pinning.
+    pub const TOGGLE_ALWAYS_ON_TOP: u64 = 5;
+    /// Open the native Window Actions context menu at the current pointer position.
+    pub const OPEN_WINDOW_MENU: u64 = 6;
+}
+
+/// Dynamic pointer cursor shapes selectable by Ring 3 apps (`SYS_WIN_CTL (SET_CURSOR)`).
+pub mod cursor_kind {
+    pub const ARROW: u32 = 0;
+    pub const IBEAM: u32 = 1;
+    pub const HAND: u32 = 2;
+    pub const RESIZE_H: u32 = 3;
+    pub const RESIZE_V: u32 = 4;
+    pub const RESIZE_NWSE: u32 = 5;
+    pub const RESIZE_NESW: u32 = 6;
+}
+
+/// Operation IDs for `SYS_IMAGE_OP` (8-format kernel image decoder & animated GIF/WebP playback).
+pub mod image_op {
+    pub const PROBE: u64 = 0;
+    pub const DECODE: u64 = 1;
+    pub const DECODE_ANIM_FRAME: u64 = 2;
+}
+
+/// Request/response descriptor for `SYS_IMAGE_OP` (`PNG`, `JPEG`, `GIF`, `WebP`, `BMP`, `ICO`, `TGA`, `PNM`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ImageOpDesc {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub frame_idx: u32,
+    pub max_w: u32,
+    pub max_h: u32,
+    pub _pad0: u32,
+    pub out_pixels_ptr: u64,
+    /// Capacity of `out_pixels_ptr` in `u32` ARGB pixels (not bytes).
+    pub out_pixels_cap: u64,
+    pub width: u32,
+    pub height: u32,
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub frame_count: u32,
+    pub delay_ms: u32,
+    pub has_alpha: u32,
+    pub format_len: u32,
+    pub format: [u8; 16],
+}
+
+impl Default for ImageOpDesc {
+    fn default() -> Self {
+        Self {
+            path_ptr: 0,
+            path_len: 0,
+            frame_idx: 0,
+            max_w: 0,
+            max_h: 0,
+            _pad0: 0,
+            out_pixels_ptr: 0,
+            out_pixels_cap: 0,
+            width: 0,
+            height: 0,
+            orig_width: 0,
+            orig_height: 0,
+            frame_count: 1,
+            delay_ms: 0,
+            has_alpha: 0,
+            format_len: 0,
+            format: [0u8; 16],
+        }
+    }
+}
+
+/// Window creation flags passed in [`WinCreateDesc::flags`].
+pub mod win_flags {
+    /// Hide the system titlebar & window chrome (full window rect = app client surface).
+    pub const BORDERLESS: u32 = 1 << 0;
+    /// Float above regular desktop windows (Always-on-Top).
+    pub const ALWAYS_ON_TOP: u32 = 1 << 1;
+    /// Spawn horizontally centered near the top edge of the active work area (floating toolbar).
+    pub const TOP_CENTER: u32 = 1 << 2;
+    /// Disable interactive 8-way edge/corner resizing.
+    pub const NO_RESIZE: u32 = 1 << 3;
+    /// Omit from Dockbar running pills and `Alt+Tab` switcher (transient overlay bar).
+    pub const SKIP_TASKBAR: u32 = 1 << 4;
+    /// Client-Side Decorations (CSD): hide system titlebar so app draws custom Chrome-style
+    /// header/tabs, while retaining rounded frosted frame, 8-way resize, Dockbar, and Alt+Tab.
+    pub const HIDE_TITLEBAR: u32 = 1 << 5;
+}
+
 /// Descriptor passed to `SYS_WIN_CREATE` when a Ring 3 app opens a managed Artan UI window.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -312,11 +632,11 @@ pub struct WinEvent {
     pub kind: u32,
     /// Primary payload: mouse X, Unicode char (`u32 as i32`), or new client width.
     pub a: i32,
-    /// Secondary payload: mouse Y, scroll delta Y, or new client height.
+    /// Secondary payload: mouse Y or new client height.
     pub b: i32,
-    /// Tertiary payload: mouse button bitmask (`bit0=left`, `bit1=right`) or modifier flags.
+    /// Tertiary payload: mouse button bitmask (`bit0=left`, `bit1=right`), scroll delta Y (`MOUSE_SCROLL`), or modifier flags.
     pub c: i32,
-    /// Reserved payload.
+    /// Auxiliary payload: mouse button bitmask for `MOUSE_SCROLL`.
     pub d: i32,
     pub _pad: u32,
 }
@@ -368,4 +688,78 @@ pub struct SharedGlyphMetrics {
     pub y_off: i32,
     pub advance: i32,
     pub is_ttf: u32,
+}
+
+/// Operation IDs for `SYS_NET_OP` (Phase 18A/18B networking, sockets, TLS 1.3 HTTPS, NTP & package crypto).
+pub mod net_op {
+    pub const STATUS: u64 = 0;
+    pub const DHCP: u64 = 1;
+    pub const PING: u64 = 2;
+    pub const DNS_RESOLVE: u64 = 3;
+    pub const TCP_CONNECT: u64 = 4;
+    pub const TCP_SEND: u64 = 5;
+    pub const TCP_RECV: u64 = 6;
+    pub const TCP_CLOSE: u64 = 7;
+    pub const UDP_EXCHANGE: u64 = 8;
+    pub const HTTP_GET: u64 = 9;
+    pub const NTP_SYNC: u64 = 10;
+    pub const CRYPTO_VERIFY_PKG: u64 = 11;
+}
+
+/// Unified request/response descriptor passed to `SYS_NET_OP (50)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NetOpDesc {
+    /// Socket handle (TCP) or return handle for `TCP_CONNECT`.
+    pub handle: u32,
+    /// Target port (TCP/UDP) or HTTP status code on `HTTP_GET` response.
+    pub port_or_status: u32,
+    /// IPv4 address input (connect/ping/udp) or output (DNS resolve / STATUS ip).
+    pub ip: [u8; 4],
+    /// Gateway IPv4 (`STATUS`) or secondary IPv4.
+    pub gateway: [u8; 4],
+    /// DNS IPv4 (`STATUS`).
+    pub dns: [u8; 4],
+    /// Hardware MAC address (`STATUS`).
+    pub mac: [u8; 6],
+    /// Flags (`bit0=hw_present, bit1=link_up, bit2=dhcp_leased, bit3=tls_used`).
+    pub flags: u16,
+    /// Timeout in milliseconds (input) or RTT ms / signed status code (output).
+    pub timeout_or_rtt: u32,
+    /// Link speed Mbps (`STATUS`), Ed25519 trust code (`CRYPTO_VERIFY_PKG`), or delta seconds (`NTP_SYNC`).
+    pub aux_i64: i64,
+    /// Input string/payload buffer pointer (hostname, URL, VFS path, TX bytes).
+    pub in_ptr: u64,
+    pub in_len: u64,
+    /// Output buffer pointer (RX bytes, HTTP body, adapter/cipher label).
+    pub out_ptr: u64,
+    pub out_cap: u64,
+    /// Actual bytes written to `out_ptr` (or TX bytes sent).
+    pub out_len: u64,
+    /// Optional auxiliary text output (adapter name on `STATUS`, TLS cipher on `HTTP_GET`).
+    pub info_len: u32,
+    pub info: [u8; 48],
+}
+
+impl Default for NetOpDesc {
+    fn default() -> Self {
+        Self {
+            handle: 0,
+            port_or_status: 0,
+            ip: [0; 4],
+            gateway: [0; 4],
+            dns: [0; 4],
+            mac: [0; 6],
+            flags: 0,
+            timeout_or_rtt: 0,
+            aux_i64: 0,
+            in_ptr: 0,
+            in_len: 0,
+            out_ptr: 0,
+            out_cap: 0,
+            out_len: 0,
+            info_len: 0,
+            info: [0u8; 48],
+        }
+    }
 }

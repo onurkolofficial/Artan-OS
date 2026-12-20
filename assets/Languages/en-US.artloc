@@ -61,6 +61,11 @@ role.standard=Standard User
 
 [desktop]
 ctx.open_selected=Open Selected
+ctx.new_folder=New Folder
+ctx.new_folder_prompt=Folder name (in Desktop):
+ctx.capture_app=Screen Capture & Record
+ctx.screenshot=Take Screenshot (PNG)
+ctx.screenshot_region=Capture Screen Region
 ctx.new_terminal=Open Terminal
 ctx.file_manager=File Manager
 ctx.settings=Appearance & Settings
@@ -177,6 +182,7 @@ default_hint=Default: artan / artan  |  guest / (empty)
 title=Appearance & Settings
 tab.appearance=Appearance
 tab.effects=Effects FX
+tab.display=Display & Audio
 tab.system=System
 status.synced=Settings synced with Artan OS
 status.updated=Updated
@@ -280,17 +286,27 @@ files=Files
 monitor=Monitor
 settings=Settings
 uikit=Artan UI
-notes=Notes
+notepad=Notepad
 devices=Devices
 
 [app]
-notes.title=Artan Notes
-notes.desc=Persistent timestamped Ring 3 notes CLI utility
+notepad.title=Artan Notepad
+notepad.desc=Multi-tab UTF-8 text and code editor with line numbers and find/replace
+photos.title=Artan Photos
+photos.desc=8-format image viewer with zoom, animated GIF/WebP and wallpaper action
+clock.title=Artan Clock
+clock.desc=World clock, lap stopwatch, countdown timer and chime alarms
+video.title=Artan Video Player
+video.desc=Native video player for AVI, MJPEG, Y4M, ARTVid and container metadata
+media.title=Artan Media Player
+media.desc=Multi-format audio player with playlist and hardware HDA/AC'97 DMA output
+archive.title=Artan Archive Manager
+archive.desc=Zero-dependency TAR and ZIP archive browser, extractor and creator
 devices.desc=CPU, power, network, audio, display, GPU and PCI devices
-filemanager.desc=2-pane disk browser and .artapp launcher
+filemanager.desc=Modern disk browser, MIME launcher and .artapp runner
 installer.desc=Setup wizard for installing .artapp software packages
 monitor.desc=Real-time RAM, heap, CPU and Ring 3 task manager
-settings.desc=Theme, panels, frosted glass effects, fonts and language
+settings.desc=Theme, panels, frosted glass effects, display resolution, audio, fonts and language
 terminal.desc=Interactive Ring 3 shell and application runner
 uikit.desc=Interactive Artan 1.0 Ring 3 UI component studio
 
@@ -361,3 +377,35 @@ always_on_top=Always on Top
 unpin_top=Unpin Always on Top
 move_ws=Move to Workspace {n}
 close=Close Window
+
+[notify]
+title=Notifications
+clear=Clear
+empty=No notifications yet
+dnd=DND
+
+[spotlight]
+math.copy={expr}  (Click or Enter to copy)
+copied=Copied to clipboard: {val}
+cat.calc=Calculate
+cat.action=Action
+cat.files=Files
+act.screenshot=Take Full Screenshot (PNG)
+act.screenshot_region=Capture Screen Region (PNG)
+act.notifications=Open Notification Center
+act.hint=Artan OS System Action
+
+[screenshot]
+saved_title=Screenshot Saved
+failed_title=Screenshot Failed
+region_hint=Drag to capture screen region  |  Esc or Right-Click to cancel
+
+[capture]
+title=Artan Capture
+rec_started_title=Screen Recording Started
+rec_started_body=Click REC in top bar or Stop in Capture to save .avi
+rec_saved_title=Screen Recording Saved
+rec_failed_title=Recording Failed
+
+[app.capture]
+desc=Floating top bar for PNG screenshots and AVI screen recording

@@ -19,6 +19,7 @@ extern crate alloc;
 pub mod alloc_heap;
 pub mod locale;
 pub mod logger;
+pub mod net;
 pub mod settings;
 
 use alloc::vec;
@@ -26,18 +27,21 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_BRK, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET, SYS_DND_BEGIN, SYS_DND_TAKE_DROP,
-    SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH,
-    SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR,
-    SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
-    SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS,
-    SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE,
-    SYS_WIN_CREATE, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE,
-    SYS_WRITE_FILE, SYS_YIELD,
+    SYSCALL_ERR, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET,
+    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
+    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
+    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
+    SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
+    SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
+    SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE,
+    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_IMAGE_OP, SYS_NET_OP,
+    SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
-    clipboard_mime, win_event, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo,
-    SystemInfoSnapshot, WinCreateDesc, WinEvent,
+    artcut, audio_op, capture_cmd, clipboard_mime, cursor_kind, image_op, net_op, notify_tone,
+    video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc,
+    ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo,
+    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -229,6 +233,21 @@ pub fn win_create(
     min_height: u32,
     shm_id: u64,
 ) -> Option<u64> {
+    win_create_with_flags(title, app_id, width, height, min_width, min_height, shm_id, 0)
+}
+
+/// Creates a managed Ring 3 Artan UI window with explicit [`win_flags`] (`BORDERLESS`, `TOP_CENTER`, `ALWAYS_ON_TOP`, etc.).
+#[allow(clippy::too_many_arguments)]
+pub fn win_create_with_flags(
+    title: &str,
+    app_id: &str,
+    width: u32,
+    height: u32,
+    min_width: u32,
+    min_height: u32,
+    shm_id: u64,
+    flags: u32,
+) -> Option<u64> {
     let desc = WinCreateDesc {
         title_ptr: title.as_ptr() as u64,
         title_len: title.len() as u64,
@@ -239,7 +258,7 @@ pub fn win_create(
         min_width,
         min_height,
         shm_id,
-        flags: 0,
+        flags,
         _pad: 0,
     };
     let r = syscall1(SYS_WIN_CREATE, (&desc as *const WinCreateDesc) as u64);
@@ -495,12 +514,18 @@ pub fn read_file(path: &str, out_buf: &mut [u8]) -> Option<usize> {
     if res == SYSCALL_ERR { None } else { Some(res as usize) }
 }
 
-/// Convenience helper reading up to `512 KiB` from `path` into a heap-allocated `Vec<u8>`.
-pub fn read_file_vec(path: &str) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; 512 * 1024];
+/// Convenience helper reading up to `limit` bytes from `path` into a heap-allocated `Vec<u8>`.
+pub fn read_file_vec_limit(path: &str, limit: usize) -> Option<Vec<u8>> {
+    let cap = limit.clamp(4096, 8 * 1024 * 1024);
+    let mut buf = vec![0u8; cap];
     let n = read_file(path, &mut buf)?;
     buf.truncate(n);
     Some(buf)
+}
+
+/// Convenience helper reading up to `2 MiB` from `path` into a heap-allocated `Vec<u8>`.
+pub fn read_file_vec(path: &str) -> Option<Vec<u8>> {
+    read_file_vec_limit(path, 2 * 1024 * 1024)
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> Option<usize> {
@@ -523,6 +548,59 @@ pub fn list_dir(path: &str, out_buf: &mut [u8]) -> Option<usize> {
         out_buf.len() as u64,
     );
     if res == SYSCALL_ERR { None } else { Some(res as usize) }
+}
+
+/// Structured directory entry returned by [`list_dir_entries`].
+#[derive(Debug, Clone)]
+pub struct VfsEntry {
+    pub name: alloc::string::String,
+    pub is_dir: bool,
+    pub size_label: alloc::string::String,
+}
+
+/// Lists and parses all directories and files in VFS directory `path` cleanly.
+pub fn list_dir_entries(path: &str) -> Vec<VfsEntry> {
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut out = Vec::new();
+    let Some(n) = list_dir(path, &mut buf) else {
+        return out;
+    };
+    let Ok(text) = core::str::from_utf8(&buf[..n]) else {
+        return out;
+    };
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[DIR]") {
+            let name = rest.trim().trim_end_matches('/');
+            if !name.is_empty() {
+                out.push(VfsEntry {
+                    name: alloc::string::String::from(name),
+                    is_dir: true,
+                    size_label: alloc::string::String::from("DIR"),
+                });
+            }
+        } else if let Some(rest) = t.strip_prefix("[FILE]") {
+            let r = rest.trim();
+            if let Some(idx) = r.rfind('(') {
+                let name = r[..idx].trim();
+                let sz = r[idx..].trim_matches(|c| c == '(' || c == ')').trim();
+                if !name.is_empty() {
+                    out.push(VfsEntry {
+                        name: alloc::string::String::from(name),
+                        is_dir: false,
+                        size_label: alloc::string::String::from(sz),
+                    });
+                }
+            } else if !r.is_empty() {
+                out.push(VfsEntry {
+                    name: alloc::string::String::from(r),
+                    is_dir: false,
+                    size_label: alloc::string::String::new(),
+                });
+            }
+        }
+    }
+    out
 }
 
 pub fn create_dir(path: &str) -> bool {
@@ -637,6 +715,531 @@ pub fn dnd_take_drop(win_handle: u64) -> Option<(alloc::string::String, u32)> {
         alloc::string::String::from_utf8(buf).unwrap_or_default(),
         mime,
     ))
+}
+
+/// Emits a desktop notification toast & Notification Center entry (`SYS_NOTIFY`, Phase 17B).
+pub fn notify(title: &str, body: &str, tone: u32) -> bool {
+    let desc = NotifyDesc {
+        title_ptr: title.as_ptr() as u64,
+        title_len: title.len() as u64,
+        body_ptr: body.as_ptr() as u64,
+        body_len: body.len() as u64,
+        tone,
+        _pad: 0,
+    };
+    syscall1(SYS_NOTIFY, (&desc as *const NotifyDesc) as u64) == 0
+}
+
+// ============================================================================
+// Screen Capture, Screen Video Recorder & Multi-Format Video Decoder API
+// ============================================================================
+
+/// Returns `true` if `name` has a recognized Artan OS video file extension.
+pub fn is_video_extension(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let ends = |ext: &[u8]| -> bool {
+        bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..]
+                .iter()
+                .zip(ext.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    };
+    ends(b".avi")
+        || ends(b".mp4")
+        || ends(b".mkv")
+        || ends(b".webm")
+        || ends(b".mov")
+        || ends(b".m4v")
+        || ends(b".mjpeg")
+        || ends(b".mjpg")
+        || ends(b".y4m")
+        || ends(b".artvid")
+}
+
+/// Queries live status of the kernel Screen Capture & Screen Recorder service.
+pub fn capture_status() -> Option<CaptureStatusDesc> {
+    let mut st = CaptureStatusDesc::default();
+    if syscall2(
+        SYS_CAPTURE_CTL,
+        capture_cmd::STATUS,
+        (&mut st as *mut CaptureStatusDesc) as u64,
+    ) == 0
+    {
+        Some(st)
+    } else {
+        None
+    }
+}
+
+/// Triggers a PNG screenshot (`use_region=false` full screen; `true` uses/selects a region).
+pub fn capture_take_screenshot(use_region: bool, hide_self: bool) -> bool {
+    let act = CaptureActionDesc {
+        use_region: if use_region { 1 } else { 0 },
+        fps: 8,
+        hide_self: if hide_self { 1 } else { 0 },
+        auto_action: 1,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    syscall2(
+        SYS_CAPTURE_CTL,
+        capture_cmd::TAKE_SCREENSHOT,
+        (&act as *const CaptureActionDesc) as u64,
+    ) == 0
+}
+
+/// Starts a RIFF AVI (MJPEG) screen recording (`use_region=false` full screen; `true` uses/selects a region).
+pub fn capture_start_recording(use_region: bool, fps: u32) -> bool {
+    let act = CaptureActionDesc {
+        use_region: if use_region { 1 } else { 0 },
+        fps: fps.clamp(4, 15),
+        hide_self: 0,
+        auto_action: 2,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    syscall2(
+        SYS_CAPTURE_CTL,
+        capture_cmd::START_RECORD,
+        (&act as *const CaptureActionDesc) as u64,
+    ) == 0
+}
+
+/// Stops the active screen recording and saves the `.avi` file to `/Artan/Users/<user>/Videos/`.
+pub fn capture_stop_recording() -> bool {
+    syscall2(SYS_CAPTURE_CTL, capture_cmd::STOP_RECORD, 0) == 0
+}
+
+/// Starts interactive crosshair region selection (`auto_action: 0=store only, 1=screenshot, 2=record`).
+pub fn capture_select_region(auto_action: u32, fps: u32, hide_self: bool) -> bool {
+    let act = CaptureActionDesc {
+        use_region: 1,
+        fps: fps.clamp(4, 15),
+        hide_self: if hide_self { 1 } else { 0 },
+        auto_action,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+    syscall2(
+        SYS_CAPTURE_CTL,
+        capture_cmd::SELECT_REGION,
+        (&act as *const CaptureActionDesc) as u64,
+    ) == 0
+}
+
+/// Clears any stored screen capture region selection.
+pub fn capture_clear_region() -> bool {
+    syscall2(SYS_CAPTURE_CTL, capture_cmd::CLEAR_REGION, 0) == 0
+}
+
+/// High-level video metadata returned by [`video_probe`].
+#[derive(Clone)]
+pub struct VideoMeta {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub frame_count: u32,
+    pub duration_ms: u64,
+    pub playable: bool,
+    pub codec: alloc::string::String,
+}
+
+/// Probes metadata of any VFS video file (`.avi`, `.mjpeg`, `.y4m`, `.artvid`, `.mp4`, `.mov`, `.mkv`, `.webm`).
+pub fn video_probe(path: &str) -> Option<VideoMeta> {
+    let mut desc = VideoOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        ..VideoOpDesc::default()
+    };
+    if syscall2(
+        SYS_VIDEO_OP,
+        video_op::PROBE,
+        (&mut desc as *mut VideoOpDesc) as u64,
+    ) == 0
+    {
+        let cl = (desc.codec_len as usize).min(16);
+        let codec = alloc::string::String::from(
+            core::str::from_utf8(&desc.codec[..cl]).unwrap_or("Video"),
+        );
+        Some(VideoMeta {
+            width: desc.width,
+            height: desc.height,
+            fps: desc.fps,
+            frame_count: desc.frame_count,
+            duration_ms: desc.duration_ms,
+            playable: desc.playable != 0,
+            codec,
+        })
+    } else {
+        None
+    }
+}
+
+/// Decodes frame `frame_idx` of a playable VFS video into `out_pixels` (ARGB32), fitted within `max_w x max_h`.
+/// Returns `Some((decoded_w, decoded_h))` on success.
+pub fn video_decode_frame(
+    path: &str,
+    frame_idx: u32,
+    max_w: u32,
+    max_h: u32,
+    out_pixels: &mut [u32],
+) -> Option<(u32, u32)> {
+    let mut desc = VideoOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        frame_idx,
+        max_w,
+        max_h,
+        out_pixels_ptr: out_pixels.as_mut_ptr() as u64,
+        out_pixels_cap: out_pixels.len() as u64,
+        ..VideoOpDesc::default()
+    };
+    if syscall2(
+        SYS_VIDEO_OP,
+        video_op::DECODE_FRAME,
+        (&mut desc as *mut VideoOpDesc) as u64,
+    ) == 0
+    {
+        Some((desc.width, desc.height))
+    } else {
+        None
+    }
+}
+
+// ============================================================================
+// Multi-Format Audio Probing & DMA Playback API (`SYS_AUDIO_OP`)
+// ============================================================================
+
+/// Returns `true` if `name` has a recognized Artan OS audio file extension.
+pub fn is_audio_extension(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let ends = |ext: &[u8]| -> bool {
+        bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..]
+                .iter()
+                .zip(ext.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    };
+    ends(b".wav")
+        || ends(b".mp3")
+        || ends(b".mp2")
+        || ends(b".ogg")
+        || ends(b".oga")
+        || ends(b".opus")
+        || ends(b".flac")
+        || ends(b".aiff")
+        || ends(b".aif")
+        || ends(b".au")
+        || ends(b".snd")
+        || ends(b".m4a")
+        || ends(b".aac")
+        || ends(b".artau")
+}
+
+/// Metadata returned by [`audio_probe`].
+#[derive(Debug, Clone)]
+pub struct AudioMeta {
+    pub format: alloc::string::String,
+    pub codec: alloc::string::String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bits_per_sample: u32,
+    pub bitrate_kbps: u32,
+    pub duration_ms: u64,
+    pub playable: bool,
+    pub title: alloc::string::String,
+    pub artist: alloc::string::String,
+}
+
+fn parse_audio_meta(desc: &AudioOpDesc) -> AudioMeta {
+    let take_str = |buf: &[u8], len: u32, fallback: &str| -> alloc::string::String {
+        let n = (len as usize).min(buf.len());
+        let s = core::str::from_utf8(&buf[..n]).unwrap_or(fallback);
+        alloc::string::String::from(if s.is_empty() { fallback } else { s })
+    };
+    AudioMeta {
+        format: take_str(&desc.format, desc.format_len, "Audio"),
+        codec: take_str(&desc.codec, desc.codec_len, "Unknown"),
+        sample_rate: desc.sample_rate,
+        channels: desc.channels,
+        bits_per_sample: desc.bits_per_sample,
+        bitrate_kbps: desc.bitrate_kbps,
+        duration_ms: desc.duration_ms,
+        playable: desc.playable != 0,
+        title: take_str(&desc.title, desc.title_len, ""),
+        artist: take_str(&desc.artist, desc.artist_len, ""),
+    }
+}
+
+/// Probes metadata & ID3/Vorbis/RIFF tags of any VFS audio file.
+pub fn audio_probe(path: &str) -> Option<AudioMeta> {
+    let mut desc = AudioOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        ..AudioOpDesc::default()
+    };
+    if syscall2(
+        SYS_AUDIO_OP,
+        audio_op::PROBE,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+    {
+        Some(parse_audio_meta(&desc))
+    } else {
+        None
+    }
+}
+
+/// Decodes and plays any playable VFS audio file (`.wav`, `.flac`, `.aiff`, `.au`, `.artau`, Ogg-FLAC).
+/// Returns `Some(frames_played)` on success.
+pub fn audio_play_file(path: &str) -> Option<u64> {
+    let mut desc = AudioOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        ..AudioOpDesc::default()
+    };
+    if syscall2(
+        SYS_AUDIO_OP,
+        audio_op::PLAY_FILE,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+    {
+        Some(desc.frames_played)
+    } else {
+        None
+    }
+}
+
+/// Plays a pure-integer synthesized sine tone via Intel HDA / AC'97 DMA (or PC Speaker fallback).
+pub fn audio_play_tone(freq_hz: u32, duration_ms: u32) -> bool {
+    let mut desc = AudioOpDesc {
+        freq_hz,
+        duration_ms_req: duration_ms,
+        ..AudioOpDesc::default()
+    };
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::PLAY_TONE,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+// ============================================================================
+// Phase 19A: Window Controls (CSD / Free-Area Drag / Cursors) & 8-Format Image API
+// ============================================================================
+
+/// Issues a raw `SYS_WIN_CTL` command for window `handle`.
+pub fn win_ctl_cmd(handle: u64, op: u64, arg: u64) -> bool {
+    syscall3(SYS_WIN_CTL, handle, op, arg) == 0
+}
+
+/// Starts native compositor window dragging from the current pointer position (`win_ctl::BEGIN_DRAG`).
+pub fn win_begin_drag(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::BEGIN_DRAG, 0)
+}
+
+/// Minimizes `handle` to the Dockbar.
+pub fn win_minimize(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::MINIMIZE, 0)
+}
+
+/// Toggles `handle` between Normal and Maximized window states.
+pub fn win_toggle_maximize(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::TOGGLE_MAXIMIZE, 0)
+}
+
+/// Requests clean teardown of `handle` through the Window Manager.
+pub fn win_request_close_wm(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::CLOSE, 0)
+}
+
+/// Sets the dynamic pointer cursor shape (`cursor_kind::*`) while hovering `handle`.
+pub fn win_set_cursor(handle: u64, kind: u32) -> bool {
+    win_ctl_cmd(handle, win_ctl::SET_CURSOR, kind as u64)
+}
+
+/// Toggles Always-on-Top window pinning for `handle`.
+pub fn win_toggle_always_on_top(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::TOGGLE_ALWAYS_ON_TOP, 0)
+}
+
+/// Opens the native Window Actions context menu at the current pointer position.
+pub fn win_open_window_menu(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::OPEN_WINDOW_MENU, 0)
+}
+
+/// Returns `true` if `name` has a supported Artan OS image file extension (8 formats).
+pub fn is_image_extension(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let ends = |ext: &[u8]| -> bool {
+        bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..]
+                .iter()
+                .zip(ext.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    };
+    ends(b".png")
+        || ends(b".jpg")
+        || ends(b".jpeg")
+        || ends(b".gif")
+        || ends(b".webp")
+        || ends(b".bmp")
+        || ends(b".ico")
+        || ends(b".cur")
+        || ends(b".tga")
+        || ends(b".pbm")
+        || ends(b".pgm")
+        || ends(b".ppm")
+        || ends(b".pnm")
+}
+
+/// Returns `true` if `name` has a recognized plain-text / config / code file extension.
+pub fn is_text_extension(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let ends = |ext: &[u8]| -> bool {
+        bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..]
+                .iter()
+                .zip(ext.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    };
+    ends(b".txt")
+        || ends(b".cfg")
+        || ends(b".md")
+        || ends(b".log")
+        || ends(b".rs")
+        || ends(b".toml")
+        || ends(b".json")
+        || ends(b".ini")
+        || ends(b".csv")
+        || ends(b".artloc")
+        || ends(b".manifest")
+        || ends(b".afnt")
+        || ends(b".cur")
+}
+
+/// Returns `true` if `name` has a recognized archive extension (`.zip`, `.tar`).
+pub fn is_archive_extension(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let ends = |ext: &[u8]| -> bool {
+        bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..]
+                .iter()
+                .zip(ext.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    };
+    ends(b".zip") || ends(b".tar")
+}
+
+/// Decoded image metadata returned by [`image_probe`], [`image_decode`], and [`image_decode_anim_frame`].
+#[derive(Debug, Clone)]
+pub struct ImageMeta {
+    pub width: u32,
+    pub height: u32,
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub frame_count: u32,
+    pub delay_ms: u32,
+    pub has_alpha: bool,
+    pub format: alloc::string::String,
+}
+
+fn parse_image_meta(desc: &ImageOpDesc) -> ImageMeta {
+    let fl = (desc.format_len as usize).min(16);
+    let fmt = core::str::from_utf8(&desc.format[..fl]).unwrap_or("Image");
+    ImageMeta {
+        width: desc.width,
+        height: desc.height,
+        orig_width: desc.orig_width,
+        orig_height: desc.orig_height,
+        frame_count: desc.frame_count.max(1),
+        delay_ms: desc.delay_ms,
+        has_alpha: desc.has_alpha != 0,
+        format: alloc::string::String::from(fmt),
+    }
+}
+
+/// Probes dimensions, format, alpha, and animation frame count of any 8-format VFS image.
+pub fn image_probe(path: &str) -> Option<ImageMeta> {
+    let mut desc = ImageOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        ..ImageOpDesc::default()
+    };
+    if syscall2(
+        SYS_IMAGE_OP,
+        image_op::PROBE,
+        (&mut desc as *mut ImageOpDesc) as u64,
+    ) == 0
+    {
+        Some(parse_image_meta(&desc))
+    } else {
+        None
+    }
+}
+
+/// Decodes a static VFS image (fitted inside `max_w x max_h`) into `out_pixels` (ARGB32).
+pub fn image_decode(
+    path: &str,
+    max_w: u32,
+    max_h: u32,
+    out_pixels: &mut [u32],
+) -> Option<ImageMeta> {
+    let mut desc = ImageOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        max_w,
+        max_h,
+        out_pixels_ptr: out_pixels.as_mut_ptr() as u64,
+        out_pixels_cap: out_pixels.len() as u64,
+        ..ImageOpDesc::default()
+    };
+    if syscall2(
+        SYS_IMAGE_OP,
+        image_op::DECODE,
+        (&mut desc as *mut ImageOpDesc) as u64,
+    ) == 0
+    {
+        Some(parse_image_meta(&desc))
+    } else {
+        None
+    }
+}
+
+/// Decodes frame `frame_idx` of a static or animated GIF/WebP image into `out_pixels` (ARGB32).
+pub fn image_decode_anim_frame(
+    path: &str,
+    frame_idx: u32,
+    max_w: u32,
+    max_h: u32,
+    out_pixels: &mut [u32],
+) -> Option<ImageMeta> {
+    let mut desc = ImageOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        frame_idx,
+        max_w,
+        max_h,
+        out_pixels_ptr: out_pixels.as_mut_ptr() as u64,
+        out_pixels_cap: out_pixels.len() as u64,
+        ..ImageOpDesc::default()
+    };
+    if syscall2(
+        SYS_IMAGE_OP,
+        image_op::DECODE_ANIM_FRAME,
+        (&mut desc as *mut ImageOpDesc) as u64,
+    ) == 0
+    {
+        Some(parse_image_meta(&desc))
+    } else {
+        None
+    }
 }
 
 // ============================================================================

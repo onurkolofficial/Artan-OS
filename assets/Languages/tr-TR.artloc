@@ -61,6 +61,11 @@ role.standard=Standart Kullanıcı
 
 [desktop]
 ctx.open_selected=Seçileni Aç
+ctx.new_folder=Yeni Klasör
+ctx.new_folder_prompt=Klasör adı (Masaüstü):
+ctx.capture_app=Ekran Yakalama ve Video Kaydı
+ctx.screenshot=Ekran Görüntüsü Al (PNG)
+ctx.screenshot_region=Bölge Ekran Görüntüsü Al
 ctx.new_terminal=Terminali Aç
 ctx.file_manager=Dosya Yöneticisi
 ctx.settings=Görünüm ve Ayarlar
@@ -177,6 +182,7 @@ default_hint=Varsayılan: artan / artan  |  guest / (boş)
 title=Görünüm ve Ayarlar
 tab.appearance=Görünüm
 tab.effects=Efektler FX
+tab.display=Ekran ve Ses
 tab.system=Sistem
 status.synced=Ayarlar Artan OS ile eşitlendi
 status.updated=Güncellendi
@@ -280,17 +286,27 @@ files=Dosyalar
 monitor=İzleyici
 settings=Ayarlar
 uikit=Artan UI
-notes=Notlar
+notepad=Not Defteri
 devices=Donanım
 
 [app]
-notes.title=Artan Notlar
-notes.desc=Kalıcı zaman damgalı Ring 3 not alma aracı
+notepad.title=Artan Not Defteri
+notepad.desc=Satır numaralı, bul/değiştir ve sekmeli UTF-8 metin ve kod düzenleyici
+photos.title=Artan Fotoğraflar
+photos.desc=8 biçimli yakınlaştırmalı görsel, animasyonlu GIF/WebP ve duvar kağıdı görüntüleyici
+clock.title=Artan Saat
+clock.desc=Dünya saati, turlu kronometre, geri sayım sayacı ve sesli alarmlar
+video.title=Artan Video Oynatıcı
+video.desc=AVI, MJPEG, Y4M, ARTVid ve kapsayıcı meta veri destekli yerel video oynatıcı
+media.title=Artan Medya Oynatıcı
+media.desc=HDA/AC'97 DMA çıkışlı çok biçimli ses oynatıcı ve çalma listesi yöneticisi
+archive.title=Artan Arşiv Yöneticisi
+archive.desc=Bağımsız TAR ve ZIP arşiv gezgini, çıkarıcı ve oluşturucu
 devices.desc=İşlemci, güç, ağ, ses, ekran, GPU ve PCI donanımları
-filemanager.desc=Çift bölmeli disk tarayıcı ve .artapp başlatıcı
+filemanager.desc=Modern disk tarayıcı, MIME dosya başlatıcı ve .artapp çalıştırıcı
 installer.desc=.artapp yazılım paketleri için grafik kurulum sihirbazı
 monitor.desc=Canlı RAM, heap, işlemci ve Ring 3 görev yöneticisi
-settings.desc=Tema, paneller, cam efektleri, yazı tipi ve dil ayarları
+settings.desc=Tema, paneller, cam efektleri, ekran çözünürlüğü, ses, yazı tipi ve dil ayarları
 terminal.desc=Etkileşimli Ring 3 komut satırı ve uygulama başlatıcı
 uikit.desc=Etkileşimli Artan 1.0 Ring 3 UI bileşen stüdyosu
 
@@ -361,3 +377,35 @@ always_on_top=Her Zaman Üstte
 unpin_top=Üstte Sabitlemeyi Kaldır
 move_ws=Çalışma Alanına Taşı: {n}
 close=Pencereyi Kapat
+
+[notify]
+title=Bildirimler
+clear=Temizle
+empty=Henüz bildirim yok
+dnd=Rahatsız Etme
+
+[spotlight]
+math.copy={expr}  (Kopyalamak için tıklayın veya Enter)
+copied=Panoya kopyalandı: {val}
+cat.calc=Hesapla
+cat.action=Eylem
+cat.files=Dosyalar
+act.screenshot=Tam Ekran Görüntüsü Al (PNG)
+act.screenshot_region=Bölge Ekran Görüntüsü Al (PNG)
+act.notifications=Bildirim Merkezini Aç
+act.hint=Artan OS Sistem Eylemi
+
+[screenshot]
+saved_title=Ekran Görüntüsü Kaydedildi
+failed_title=Ekran Görüntüsü Alınamadı
+region_hint=Bölge seçmek için sürükleyin  |  İptal için Esc veya Sağ Tık
+
+[capture]
+title=Ekran Yakalama
+rec_started_title=Ekran Video Kaydı Başladı
+rec_started_body=.avi kaydetmek için üst çubuktaki REC'e veya Durdur'a tıklayın
+rec_saved_title=Ekran Videosu Kaydedildi
+rec_failed_title=Video Kaydı Başarısız
+
+[app.capture]
+desc=Ekran görüntüsü (PNG) ve video kaydı (AVI) için üst yüzen araç çubuğu

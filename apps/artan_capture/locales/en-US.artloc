@@ -1,0 +1,12 @@
+@format=artloc/1
+@locale=en-US
+@name=English
+
+[capture]
+title=Artan Capture
+area.fullscreen=Full Screen
+area.region=Region
+btn.capture=Capture PNG
+btn.record=Record
+btn.stop=Stop
+rec.meta={frames}f  |  {kb} KB  (AVI)

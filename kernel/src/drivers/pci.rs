@@ -60,6 +60,7 @@ impl PciDeviceRecord {
         match (self.class_code, self.subclass, self.prog_if) {
             (0x01, 0x06, 0x01) => c.AHCI_SATA,
             (0x01, 0x08, 0x02) => c.NVME_SSD,
+            (0x01, 0x01, _) => c.ATA_IDE,
             (0x01, _, _) => c.STORAGE,
             (0x02, 0x00, _) => c.ETHERNET,
             (0x02, 0x80, _) => c.WIFI,
@@ -96,6 +97,7 @@ impl PciDeviceRecord {
             0x14E4 => "Broadcom",
             0x1B36 => "QEMU PCIe",
             0x15AD => "VMware",
+            0x80EE => "VirtualBox",
             _ => "PCI Vendor",
         }
     }
@@ -148,6 +150,20 @@ pub fn read_bar_phys(bus: u8, device: u8, function: u8, bar_idx: u8) -> u64 {
     } else {
         base_low
     }
+}
+
+/// Reads an x86 I/O-space BAR (`bit 0 == 1`) base port (`bar_idx` in `0..=5`).
+pub fn read_io_bar(bus: u8, device: u8, function: u8, bar_idx: u8) -> Option<u16> {
+    if bar_idx > 5 {
+        return None;
+    }
+    let off = 0x10 + bar_idx * 4;
+    let low = pci_read_u32(bus, device, function, off);
+    if low == 0 || (low & 1) == 0 {
+        return None;
+    }
+    let port = (low & 0xFFFC) as u16;
+    if port == 0 { None } else { Some(port) }
 }
 
 /// Enables PCI I/O Space (`bit 0`), Memory Space (`bit 1`), and Bus Master DMA (`bit 2`).

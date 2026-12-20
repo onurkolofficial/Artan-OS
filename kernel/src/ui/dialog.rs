@@ -1,9 +1,10 @@
 //! # Artan UI Modal Dialog System (`kernel/src/ui/dialog.rs`)
 //!
 //! Implements **Phase 9 — Artan UI Dialog Windows** (`Layer 5` modal frosted-glass overlays)
-//! built directly atop the Artan UI Component Toolkit (`crate::ui::kit`) and Icon Pack:
+//! built directly atop the unified `artan_ui` Component Toolkit (`artan_ui::kit::dialog`,
+//! `Button`, `TextInput`, `ListView`, `Label`, `Layout`) via [`crate::ui::bridge::KernelPainter`]:
 //! - [`DialogRequest::Message`]: Informational / warning / error message box.
-//! - [`DialogRequest::Confirm`]: Two-button confirmation modal (`Evet` / `Iptal`).
+//! - [`DialogRequest::Confirm`]: Two-button confirmation modal (`OK` / `Cancel`).
 //! - [`DialogRequest::Input`]: Single-line text or password prompt (also used for Admin elevation).
 //! - [`DialogRequest::File`]: Native VFS **Open / Save As** file browser dialog.
 
@@ -11,20 +12,18 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use artan_ui::{
+    draw_dialog_scrim, draw_dialog_shell, Button, ButtonVariant, Easing, IconId, Label, Layout,
+    LayoutDirection, ListItem, ListView, MouseInput, Rect, ScalarTween, TextInput, TextTone,
+    UiContext, WidgetEvent, WidgetId, BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT,
+};
+
 use crate::drivers::timer;
-use crate::framebuffer::RgbColor;
 use crate::fs::{self, VfsDirEntry, VfsNodeKind};
 use crate::serial_println;
-use crate::ui::animation::{modulate_alpha, Easing, ScalarTween};
+use crate::ui::bridge::{to_ui_theme, KernelPainter};
 use crate::ui::compositor::Compositor;
-use crate::ui::effects::{self, GlassStyle};
-use crate::ui::icons::{self, IconId};
-use crate::ui::kit::{
-    Button, ButtonVariant, Label, Layout, LayoutDirection, ListItem, ListView, TextBox, TextTone,
-    UiContext, WidgetEvent, WidgetId,
-};
-use crate::ui::lifecycle::AppMouseEvent;
-use crate::ui::theme::{ArtanTheme, Rect};
+use crate::ui::theme::ArtanTheme;
 
 const ID_BTN_OK: WidgetId = 500;
 const ID_BTN_CANCEL: WidgetId = 501;
@@ -125,7 +124,7 @@ enum ActiveDialog {
         title: String,
         prompt: String,
         ok_label: String,
-        input: TextBox,
+        input: TextInput,
     },
     File {
         tag: String,
@@ -134,7 +133,7 @@ enum ActiveDialog {
         current_dir: String,
         entries: Vec<VfsDirEntry>,
         list: ListView,
-        filename: TextBox,
+        filename: TextInput,
     },
 }
 
@@ -204,7 +203,7 @@ impl DialogManager {
             } => {
                 serial_println!("[DIALOG] Input('{}')", title);
                 let ph = crate::i18n::tr("dialog.enter_value", "Enter value...");
-                let mut input = TextBox::new(ID_INPUT_BOX, &ph, 64).with_value(&initial);
+                let mut input = TextInput::new(&ph).with_max_len(64).with_value(&initial);
                 input.password_mode = password;
                 self.ui.set_focus(Some(ID_INPUT_BOX));
                 self.active = Some(ActiveDialog::Input {
@@ -229,11 +228,10 @@ impl DialogManager {
                     String::from("/")
                 };
                 serial_println!("[DIALOG] File({:?}, dir='{}')", mode, start_dir);
-                let mut list = ListView::new(ID_FILE_LIST);
+                let mut list = ListView::new();
                 let entries = Self::load_dir_entries(&start_dir, &mut list);
                 let fn_ph = crate::i18n::tr("dialog.file_name", "File name...");
-                let filename =
-                    TextBox::new(ID_INPUT_BOX, &fn_ph, 64).with_value(&initial_name);
+                let filename = TextInput::new(&fn_ph).with_max_len(64).with_value(&initial_name);
                 if mode == FileDialogMode::SaveAs {
                     self.ui.set_focus(Some(ID_INPUT_BOX));
                 } else {
@@ -262,8 +260,11 @@ impl DialogManager {
         let items: Vec<ListItem> = entries
             .iter()
             .map(|e| match e.kind {
-                VfsNodeKind::Directory => ListItem::new(format!("{}/", e.name), "FOLDER").accented(),
-                VfsNodeKind::File => ListItem::new(e.name.clone(), format!("{} B", e.size)),
+                VfsNodeKind::Directory => ListItem::new(format!("{}/", e.name), "FOLDER")
+                    .with_icon(IconId::Folder)
+                    .accented(),
+                VfsNodeKind::File => ListItem::new(e.name.clone(), format!("{} B", e.size))
+                    .with_icon(IconId::FileText),
             })
             .collect();
         list.set_items(items);
@@ -275,19 +276,19 @@ impl DialogManager {
 
     fn panel_rect_for(dlg: Option<&ActiveDialog>, screen_w: i32, screen_h: i32) -> Rect {
         let (w, h) = match dlg {
-            Some(ActiveDialog::File { .. }) => (500, 380),
-            Some(ActiveDialog::Input { .. }) => (430, 198),
+            Some(ActiveDialog::File { .. }) => (504, 396),
+            Some(ActiveDialog::Input { .. }) => (436, 206),
             Some(ActiveDialog::Message { body, .. }) | Some(ActiveDialog::Confirm { body, .. }) => {
                 let line_count = body.lines().count().clamp(1, 5) as i32;
                 let width = if line_count > 3 || body.lines().any(|l| l.len() > 38) {
                     476
                 } else {
-                    416
+                    420
                 };
-                let height = (114 + line_count * 22).max(174);
+                let height = (118 + line_count * 22).max(182);
                 (width, height)
             }
-            None => (416, 174),
+            None => (420, 182),
         };
         Rect::new(((screen_w - w) / 2).max(16), ((screen_h - h) / 2).max(20), w, h)
     }
@@ -334,11 +335,11 @@ impl DialogManager {
             }
             Some(ActiveDialog::Input { tag, input, .. }) => {
                 let in_rect = Rect::new(16, 98, client.w - 32, 28);
-                match input.handle_key(&mut self.ui, in_rect, ch) {
+                match input.handle_key_ctx(ID_INPUT_BOX, &mut self.ui, in_rect, ch) {
                     WidgetEvent::Submitted => {
                         close_with = Some(DialogResult::SubmittedText {
                             tag: tag.clone(),
-                            value: input.value.clone(),
+                            value: input.text.clone(),
                         });
                     }
                     ev => dirty = ev.is_dirty(),
@@ -352,12 +353,12 @@ impl DialogManager {
                 filename,
                 ..
             }) => {
-                let in_rect = Rect::new(14, client.h - 78, client.w - 28, 28);
-                let list_rect = Rect::new(14, 72, client.w - 28, client.h - 158);
+                let in_rect = Rect::new(14, client.h - 86, client.w - 28, 30);
+                let list_rect = Rect::new(14, 76, client.w - 28, client.h - 170);
                 if self.ui.is_focused(ID_INPUT_BOX) {
-                    match filename.handle_key(&mut self.ui, in_rect, ch) {
+                    match filename.handle_key_ctx(ID_INPUT_BOX, &mut self.ui, in_rect, ch) {
                         WidgetEvent::Submitted => {
-                            let name = filename.value.trim();
+                            let name = filename.text.trim();
                             if !name.is_empty() {
                                 let full = Self::join_path(current_dir, name);
                                 close_with = Some(DialogResult::SelectedPath {
@@ -369,11 +370,11 @@ impl DialogManager {
                         ev => dirty = ev.is_dirty(),
                     }
                 } else {
-                    match list.handle_key(&self.ui, list_rect, ch) {
+                    match list.handle_key_ctx(ID_FILE_LIST, &self.ui, list_rect, ch) {
                         WidgetEvent::Selected(idx) => {
                             if let Some(ent) = entries.get(idx) {
                                 if ent.kind == VfsNodeKind::File {
-                                    filename.set_value(&ent.name);
+                                    filename.set_text(&ent.name);
                                 }
                             }
                             dirty = true;
@@ -428,6 +429,7 @@ impl DialogManager {
         left_pressed: bool,
         left_held: bool,
         left_released: bool,
+        scroll_y: i32,
         screen_w: i32,
         screen_h: i32,
     ) -> (bool, Option<DialogResult>) {
@@ -435,16 +437,13 @@ impl DialogManager {
             return (false, None);
         }
         let panel = self.panel_rect(screen_w, screen_h);
-        let ev = AppMouseEvent {
+        let ev = MouseInput {
             x: mx - panel.x,
             y: my - panel.y,
-            client_w: panel.w,
-            client_h: panel.h,
             left_pressed,
             left_held,
             left_released,
-            right_pressed: false,
-            scroll_y: 0,
+            scroll_y,
         };
 
         self.ui.begin_mouse();
@@ -452,7 +451,7 @@ impl DialogManager {
 
         match self.active.as_mut() {
             Some(ActiveDialog::Message { tag, .. }) => {
-                let ok_r = Rect::new(panel.w - 118, panel.h - 42, 102, 28);
+                let ok_r = Rect::new(panel.w - 118, panel.h - 46, 102, BUTTON_HEIGHT);
                 if Button::new(ID_BTN_OK, ok_r, "OK", ButtonVariant::Primary)
                     .handle_mouse(&mut self.ui, ev)
                     == WidgetEvent::Clicked
@@ -466,9 +465,9 @@ impl DialogManager {
                 } else {
                     "Cancel"
                 };
-                let cancel_r = Rect::new(panel.w - 224, panel.h - 42, 98, 28);
-                let ok_r = Rect::new(panel.w - 118, panel.h - 42, 102, 28);
-                if Button::new(ID_BTN_CANCEL, cancel_r, cancel_lbl, ButtonVariant::Secondary)
+                let cancel_r = Rect::new(panel.w - 224, panel.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(panel.w - 118, panel.h - 46, 102, BUTTON_HEIGHT);
+                if Button::new(ID_BTN_CANCEL, cancel_r, cancel_lbl, ButtonVariant::Standard)
                     .handle_mouse(&mut self.ui, ev)
                     == WidgetEvent::Clicked
                 {
@@ -482,12 +481,12 @@ impl DialogManager {
                 }
             }
             Some(ActiveDialog::Input { tag, ok_label, input, .. }) => {
-                let in_r = Rect::new(18, 92, panel.w - 36, 30);
-                let _ = input.handle_mouse(&mut self.ui, in_r, ev);
+                let in_r = Rect::new(18, 92, panel.w - 36, 32);
+                let _ = input.handle_mouse_ctx(ID_INPUT_BOX, &mut self.ui, in_r, ev);
 
-                let cancel_r = Rect::new(panel.w - 224, panel.h - 42, 98, 28);
-                let ok_r = Rect::new(panel.w - 118, panel.h - 42, 102, 28);
-                if Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Secondary)
+                let cancel_r = Rect::new(panel.w - 224, panel.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(panel.w - 118, panel.h - 46, 102, BUTTON_HEIGHT);
+                if Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Standard)
                     .handle_mouse(&mut self.ui, ev)
                     == WidgetEvent::Clicked
                 {
@@ -499,7 +498,7 @@ impl DialogManager {
                 {
                     result = Some(DialogResult::SubmittedText {
                         tag: tag.clone(),
-                        value: input.value.clone(),
+                        value: input.text.clone(),
                     });
                 }
             }
@@ -512,8 +511,8 @@ impl DialogManager {
                 filename,
                 ..
             }) => {
-                let up_r = Rect::new(panel.w - 88, 40, 74, 26);
-                if Button::new(ID_BTN_UP, up_r, "< Up", ButtonVariant::Secondary)
+                let up_r = Rect::new(panel.w - 90, 40, 76, BUTTON_HEIGHT_COMPACT);
+                if Button::new(ID_BTN_UP, up_r, "< Up", ButtonVariant::Standard)
                     .handle_mouse(&mut self.ui, ev)
                     == WidgetEvent::Clicked
                 {
@@ -527,29 +526,31 @@ impl DialogManager {
                     }
                 }
 
-                let list_r = Rect::new(14, 72, panel.w - 28, panel.h - 158);
-                if let WidgetEvent::Selected(idx) = list.handle_mouse(&mut self.ui, list_r, ev) {
+                let list_r = Rect::new(14, 76, panel.w - 28, panel.h - 170);
+                if let WidgetEvent::Selected(idx) =
+                    list.handle_mouse_ctx(ID_FILE_LIST, &mut self.ui, list_r, ev)
+                {
                     if let Some(ent) = entries.get(idx).cloned() {
                         if ent.kind == VfsNodeKind::Directory {
                             *current_dir = Self::join_path(current_dir, &ent.name);
                             *entries = Self::load_dir_entries(current_dir, list);
                         } else {
-                            filename.set_value(&ent.name);
+                            filename.set_text(&ent.name);
                         }
                     }
                 }
 
-                let in_r = Rect::new(14, panel.h - 78, panel.w - 28, 28);
-                let _ = filename.handle_mouse(&mut self.ui, in_r, ev);
+                let in_r = Rect::new(14, panel.h - 86, panel.w - 28, 30);
+                let _ = filename.handle_mouse_ctx(ID_INPUT_BOX, &mut self.ui, in_r, ev);
 
-                let cancel_r = Rect::new(panel.w - 224, panel.h - 42, 98, 28);
-                let ok_r = Rect::new(panel.w - 118, panel.h - 42, 102, 28);
+                let cancel_r = Rect::new(panel.w - 224, panel.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(panel.w - 118, panel.h - 46, 102, BUTTON_HEIGHT);
                 let ok_lbl = if *mode == FileDialogMode::SaveAs {
                     "Save"
                 } else {
                     "Open"
                 };
-                if Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Secondary)
+                if Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Standard)
                     .handle_mouse(&mut self.ui, ev)
                     == WidgetEvent::Clicked
                 {
@@ -559,7 +560,7 @@ impl DialogManager {
                     .handle_mouse(&mut self.ui, ev)
                     == WidgetEvent::Clicked
                 {
-                    let name = filename.value.trim();
+                    let name = filename.text.trim();
                     if !name.is_empty() {
                         result = Some(DialogResult::SelectedPath {
                             tag: tag.clone(),
@@ -579,7 +580,8 @@ impl DialogManager {
         (dirty, None)
     }
 
-    /// Renders the animated modal scrim + frosted-glass dialog window (`Layer 5`).
+    /// Renders the animated modal scrim + frosted-glass dialog window (`Layer 5`)
+    /// directly through the unified `artan_ui` component toolkit.
     pub fn render(&self, comp: &mut Compositor, theme: &ArtanTheme, tick: u64) {
         let Some(dlg) = self.active.as_ref().or(self.closing.as_ref()) else {
             return;
@@ -592,80 +594,39 @@ impl DialogManager {
 
         let sw = comp.width();
         let sh = comp.height();
-        let scrim = if theme.is_light() {
-            RgbColor::new(16, 26, 44)
-        } else {
-            RgbColor::new(4, 8, 16)
-        };
-        comp.fill_rect_alpha(0, 0, sw, sh, scrim, modulate_alpha(96, op));
+        let ui_theme = to_ui_theme(theme);
+        let mut painter = KernelPainter(comp);
+
+        draw_dialog_scrim(&mut painter, &ui_theme, op);
 
         let base = Self::panel_rect_for(Some(dlg), sw, sh);
         let slide_y = ((255 - op_i32) * 14) / 255;
         let p = Rect::new(base.x, base.y + slide_y, base.w, base.h);
-        let fx = effects::config();
-        let mut glass =
-            GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
-        glass.corner_radius = 14;
-        glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
-        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
-        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
-        comp.draw_soft_shadow(
-            p.x,
-            p.y,
-            p.w,
-            p.h,
-            14,
-            (fx.shadow_spread as i32).max(12),
-            modulate_alpha(theme.shadow_focused, op),
-        );
-        comp.draw_glass_surface(p.x, p.y, p.w, p.h, glass);
 
-        // Artan 1.0 frameless dialog header (matching `11-delete-dialog.png`):
-        // Rounded tinted icon badge + clean title text (no heavy opaque titlebar strip!)
         let (icon_id, badge_col, title) = match dlg {
             ActiveDialog::Message { tone, title, .. }
             | ActiveDialog::Confirm { tone, title, .. }
             | ActiveDialog::Input { tone, title, .. } => {
                 let col = match tone {
-                    DialogTone::Error => theme.danger_red,
-                    DialogTone::Warning => theme.warn_amber,
-                    _ => theme.accent,
+                    DialogTone::Error => ui_theme.danger_red,
+                    DialogTone::Warning => ui_theme.warn_amber,
+                    _ => ui_theme.accent,
                 };
                 (tone.icon(), col, title.as_str())
             }
-            ActiveDialog::File { title, .. } => (IconId::Folder, theme.accent, title.as_str()),
+            ActiveDialog::File { title, .. } => (IconId::Folder, ui_theme.accent, title.as_str()),
         };
 
-        if matches!(dlg, ActiveDialog::File { .. }) {
-            // File dialog compact header strip
-            icons::draw_icon(comp, theme, icon_id, p.x + 14, p.y + 10, 18, op);
-            if op >= 72 {
-                comp.draw_text_clipped(p.x + 40, p.y + 11, title, theme.text_primary, p.w - 56);
-            }
-            comp.fill_rect_alpha(
-                p.x + 12,
-                p.y + 34,
-                p.w - 24,
-                1,
-                theme.border_inactive,
-                modulate_alpha(110, op),
-            );
-        } else {
-            // Sleek Artan 1.0 borderless rounded icon badge (`36x36`, `r=10`) on top-left
-            comp.fill_rounded_rect_alpha(
-                p.x + 18,
-                p.y + 16,
-                36,
-                36,
-                10,
-                badge_col,
-                modulate_alpha(48, op),
-            );
-            icons::draw_icon(comp, theme, icon_id, p.x + 26, p.y + 24, 20, op);
-            if op >= 72 {
-                comp.draw_text_clipped(p.x + 66, p.y + 18, title, theme.text_primary, p.w - 84);
-            }
-        }
+        draw_dialog_shell(
+            &mut painter,
+            &ui_theme,
+            p,
+            icon_id,
+            badge_col,
+            title,
+            matches!(dlg, ActiveDialog::File { .. }),
+            op,
+        );
 
         match dlg {
             ActiveDialog::Message { body, .. } => {
@@ -678,13 +639,13 @@ impl DialogManager {
                     for line in body.lines().take(5) {
                         Label::new(vs.next(20), line)
                             .tone(TextTone::Muted)
-                            .render(comp, theme, p.x, p.y);
+                            .render(&mut painter, &ui_theme, p.x, p.y);
                     }
                 }
-                let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
+                let ok_r = Rect::new(p.w - 118, p.h - 46, 102, BUTTON_HEIGHT);
                 let ok_txt = crate::i18n::tr("common.ok", "OK");
                 Button::new(ID_BTN_OK, ok_r, &ok_txt, ButtonVariant::Primary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
             ActiveDialog::Confirm {
                 tag,
@@ -694,11 +655,11 @@ impl DialogManager {
                 ..
             } => {
                 if op >= 72 {
-                    let mut vs = Layout::vertical(Rect::new(66, 42, p.w - 84, p.h - 92), 4);
+                    let mut vs = Layout::vertical(Rect::new(66, 42, p.w - 84, p.h - 96), 4);
                     for line in body.lines().take(5) {
                         Label::new(vs.next(20), line)
                             .tone(TextTone::Muted)
-                            .render(comp, theme, p.x, p.y);
+                            .render(&mut painter, &ui_theme, p.x, p.y);
                     }
                 }
                 let cancel_lbl = if tag.starts_with("crash_") {
@@ -706,8 +667,8 @@ impl DialogManager {
                 } else {
                     crate::i18n::tr("common.cancel", "Cancel")
                 };
-                let cancel_r = Rect::new(p.w - 224, p.h - 42, 98, 28);
-                let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
+                let cancel_r = Rect::new(p.w - 224, p.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(p.w - 118, p.h - 46, 102, BUTTON_HEIGHT);
                 let ok_var = if tag.starts_with("crash_") {
                     ButtonVariant::Primary
                 } else if matches!(tone, DialogTone::Error | DialogTone::Warning) {
@@ -715,10 +676,10 @@ impl DialogManager {
                 } else {
                     ButtonVariant::Primary
                 };
-                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_lbl, ButtonVariant::Secondary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_lbl, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
                 Button::new(ID_BTN_OK, ok_r, ok_label, ok_var)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
             ActiveDialog::Input {
                 prompt,
@@ -729,17 +690,27 @@ impl DialogManager {
                 if op >= 72 {
                     Label::new(Rect::new(66, 42, p.w - 84, 24), prompt)
                         .tone(TextTone::Muted)
-                        .render(comp, theme, p.x, p.y);
-                    let in_r = Rect::new(18, 92, p.w - 36, 30);
-                    input.render(comp, theme, &self.ui, in_r, p.x, p.y, true, tick);
+                        .render(&mut painter, &ui_theme, p.x, p.y);
+                    let in_r = Rect::new(18, 92, p.w - 36, 32);
+                    input.render_ctx(
+                        ID_INPUT_BOX,
+                        &mut painter,
+                        &ui_theme,
+                        &self.ui,
+                        in_r,
+                        p.x,
+                        p.y,
+                        true,
+                        tick,
+                    );
                 }
-                let cancel_r = Rect::new(p.w - 224, p.h - 42, 98, 28);
-                let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
+                let cancel_r = Rect::new(p.w - 224, p.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(p.w - 118, p.h - 46, 102, BUTTON_HEIGHT);
                 let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
-                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Secondary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
                 Button::new(ID_BTN_OK, ok_r, ok_label, ButtonVariant::Primary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
             ActiveDialog::File {
                 mode,
@@ -751,35 +722,53 @@ impl DialogManager {
                 if op >= 72 {
                     let loc_txt =
                         crate::i18n::tr_fmt("dialog.path", "Path: {path}", &[("path", current_dir)]);
-                    Label::new(Rect::new(14, 42, p.w - 110, 22), &loc_txt)
+                    Label::new(Rect::new(14, 44, p.w - 114, 22), &loc_txt)
                         .tone(TextTone::Accent)
-                        .render(comp, theme, p.x, p.y);
+                        .render(&mut painter, &ui_theme, p.x, p.y);
                 }
-                let up_r = Rect::new(p.w - 88, 40, 74, 26);
+                let up_r = Rect::new(p.w - 90, 40, 76, BUTTON_HEIGHT_COMPACT);
                 let up_txt = crate::i18n::tr("dialog.up", "< Up");
-                Button::new(ID_BTN_UP, up_r, &up_txt, ButtonVariant::Secondary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_UP, up_r, &up_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
 
                 if op >= 72 {
-                    let list_r = Rect::new(14, 72, p.w - 28, p.h - 158);
-                    list.render(comp, theme, &self.ui, list_r, p.x, p.y);
+                    let list_r = Rect::new(14, 76, p.w - 28, p.h - 170);
+                    list.render_ctx(
+                        ID_FILE_LIST,
+                        &mut painter,
+                        &ui_theme,
+                        &self.ui,
+                        list_r,
+                        p.x,
+                        p.y,
+                    );
 
-                    let in_r = Rect::new(14, p.h - 78, p.w - 28, 28);
-                    filename.render(comp, theme, &self.ui, in_r, p.x, p.y, true, tick);
+                    let in_r = Rect::new(14, p.h - 86, p.w - 28, 30);
+                    filename.render_ctx(
+                        ID_INPUT_BOX,
+                        &mut painter,
+                        &ui_theme,
+                        &self.ui,
+                        in_r,
+                        p.x,
+                        p.y,
+                        true,
+                        tick,
+                    );
                 }
 
-                let cancel_r = Rect::new(p.w - 224, p.h - 42, 98, 28);
-                let ok_r = Rect::new(p.w - 118, p.h - 42, 102, 28);
+                let cancel_r = Rect::new(p.w - 224, p.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(p.w - 118, p.h - 46, 102, BUTTON_HEIGHT);
                 let ok_lbl = if *mode == FileDialogMode::SaveAs {
                     crate::i18n::tr("common.save", "Save")
                 } else {
                     crate::i18n::tr("common.open", "Open")
                 };
                 let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
-                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Secondary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
                 Button::new(ID_BTN_OK, ok_r, &ok_lbl, ButtonVariant::Primary)
-                    .render_animated(comp, theme, &self.ui, p.x, p.y, op, tick);
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
         }
     }

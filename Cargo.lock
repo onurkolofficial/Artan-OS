@@ -14,8 +14,16 @@ name = "artan-kernel"
 version = "0.1.0"
 dependencies = [
  "artan-shared",
+ "artan-ui",
 ]
 
 [[package]]
 name = "artan-shared"
 version = "0.1.0"
+
+[[package]]
+name = "artan-ui"
+version = "0.1.0"
+dependencies = [
+ "artan-shared",
+]

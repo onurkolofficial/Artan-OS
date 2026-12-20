@@ -36,13 +36,14 @@ pub fn init() {
             continue;
         }
         let (model, backend) = match (dev.vendor_id, dev.device_id) {
-            (0x1234, 0x1111) => ("QEMU / Bochs Standard VGA", "Linear GOP + Diff Blit"),
+            (0x1234, 0x1111) => ("QEMU / Bochs Standard VGA", "BGA Hardware Modeset + Dirty-Rect"),
+            (0x80EE, 0xBEEF) => ("VirtualBox Graphics Adapter", "BGA Hardware Modeset + Dirty-Rect"),
             (0x1AF4, 0x1050) => ("VirtIO-GPU 2D/3D", "VirtIO-GPU / GOP"),
-            (0x1B36, 0x0100) => ("QEMU QXL Display", "Linear GOP"),
-            (0x15AD, 0x0405) => ("VMware SVGA II", "Linear GOP"),
-            (0x8086, _) => ("Intel Integrated Graphics", "GOP Framebuffer"),
-            (0x1002, _) => ("AMD Radeon Graphics", "GOP Framebuffer"),
-            (0x10DE, _) => ("NVIDIA GeForce / Quadro", "GOP Framebuffer"),
+            (0x1B36, 0x0100) => ("QEMU QXL Display", "Linear GOP + Dirty-Rect"),
+            (0x15AD, 0x0405) => ("VMware SVGA II", "VMSVGA Hardware Modeset + Dirty-Rect"),
+            (0x8086, _) => ("Intel Integrated Graphics", "GOP Framebuffer + Dirty-Rect"),
+            (0x1002, _) => ("AMD Radeon Graphics", "GOP Framebuffer + Dirty-Rect"),
+            (0x10DE, _) => ("NVIDIA GeForce / Quadro", "GOP Framebuffer + Dirty-Rect"),
             _ => ("PCI Display Adapter", "Linear GOP"),
         };
         let rec = GpuDeviceInfo {

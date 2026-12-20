@@ -207,7 +207,7 @@ pub fn add_entry(
 ) -> Result<AutostartEntry, &'static str> {
     let clean_path = path.trim();
     if clean_path.is_empty() || !clean_path.starts_with('/') {
-        return Err("Autostart path must be an absolute VFS path (e.g. /Artan/Apps/calculator.artapp)");
+        return Err("Autostart path must be an absolute VFS path (e.g. /System/Apps/calculator.artapp)");
     }
     let resolved_label = match label {
         Some(l) if !l.trim().is_empty() => String::from(l.trim()),

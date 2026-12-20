@@ -6,12 +6,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::ui::animation::{
-    blend_rgb_u8, modulate_alpha, Easing, HoverTransition, RectTween, ScalarTween,
-};
+use artan_ui::ContextMenuRow;
+
+use crate::ui::animation::{Easing, HoverTransition, RectTween, ScalarTween};
+use crate::ui::bridge::{to_ui_rect, to_ui_theme, KernelPainter};
 use crate::ui::compositor::Compositor;
-use crate::ui::effects::{self, GlassStyle};
-use crate::ui::icons::{self, IconId};
+use crate::ui::icons::IconId;
 use crate::ui::lifecycle::{DesktopAction, WindowId};
 use crate::ui::theme::{ArtanTheme, Rect};
 use crate::ui::window::SnapZone;
@@ -36,6 +36,7 @@ pub enum ContextMenuItem {
 pub enum ContextMenuCommand {
     Desktop(DesktopAction),
     OpenSelectedShortcuts,
+    NewDesktopFolder,
     ResetDesktopShortcuts,
     ToggleTheme,
     ToggleFloatingPanel,
@@ -226,99 +227,40 @@ impl ContextMenu {
         ContextMenuClick::ConsumedInside
     }
 
-    /// Renders the frosted-glass popup menu (`Layer 4`) with smooth unfold, fade, and gliding row pill.
+    /// Renders the frosted-glass popup menu (`Layer 4`) via unified [`artan_ui::draw_context_menu_animated`].
     pub fn render(&self, comp: &mut Compositor, theme: &ArtanTheme, now_tick: u64) {
-        let op_i32 = self.reveal.value(now_tick).clamp(0, 255);
-        if op_i32 <= 4 || self.items.is_empty() {
+        if self.items.is_empty() {
             return;
         }
-        let op = op_i32 as u8;
-        let base = self.rect;
-        let slide_px = ((255 - op_i32) * 8) / 255;
-        let anim_h = ((base.h * (82 + (18 * op_i32) / 255)) / 100)
-            .max(24)
-            .min(base.h);
-        let anim_y = if self.opened_upward {
-            base.bottom() - anim_h + slide_px
-        } else {
-            base.y - slide_px
-        };
-        let r = Rect::new(base.x, anim_y, base.w, anim_h);
-        let item_dy = if self.opened_upward {
-            r.bottom() - base.bottom()
-        } else {
-            r.y - base.y
-        };
-
-        let fx = effects::config();
-        let mut glass =
-            GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
-        glass.corner_radius = 12;
-        glass.tint_alpha = modulate_alpha(glass.tint_alpha, op);
-        glass.border_alpha = modulate_alpha(glass.border_alpha, op);
-        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, op);
-        comp.draw_soft_shadow(
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            12,
-            (fx.shadow_spread as i32).max(10),
-            modulate_alpha(theme.shadow_focused, op),
+        let rows: Vec<ContextMenuRow<'_>> = self
+            .items
+            .iter()
+            .map(|it| match it {
+                ContextMenuItem::Separator => ContextMenuRow::Separator,
+                ContextMenuItem::Action { icon, label, .. } => ContextMenuRow::Action {
+                    icon: *icon,
+                    label: label.as_str(),
+                },
+            })
+            .collect();
+        let pill_rect = to_ui_rect(self.hover_pill.value(now_tick));
+        let pill_tween = artan_ui::RectTween::settled(pill_rect);
+        let ui_theme = to_ui_theme(theme);
+        let mut painter = KernelPainter(comp);
+        artan_ui::draw_context_menu_animated(
+            &mut painter,
+            &ui_theme,
+            to_ui_rect(self.rect),
+            self.opened_upward,
+            &self.reveal,
+            &self.hover,
+            &pill_tween,
+            &self.hover_pill_alpha,
+            self.hover_pill_active,
+            &rows,
+            ITEM_H,
+            SEP_H,
+            now_tick,
         );
-        comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
-
-        comp.set_clip(Some(r.inset(1, 2)));
-
-        // Gliding row hover pill drawn underneath row icons/text
-        let pill_op = self.hover_pill_alpha.value(now_tick).clamp(0, 255) as u8;
-        if self.hover_pill_active && pill_op > 4 {
-            let pr = self.hover_pill.value(now_tick);
-            let base_hov_a = if theme.is_light() { 46 } else { 54 };
-            let eff_a = modulate_alpha(modulate_alpha(base_hov_a, pill_op), op);
-            if eff_a > 0 {
-                comp.fill_rounded_rect_alpha(
-                    pr.x,
-                    pr.y + item_dy,
-                    pr.w,
-                    pr.h,
-                    8,
-                    theme.accent,
-                    eff_a,
-                );
-            }
-        }
-
-        for (i, it) in self.items.iter().enumerate() {
-            let Some(raw_ir) = self.item_rect(i) else {
-                continue;
-            };
-            let ir = Rect::new(raw_ir.x, raw_ir.y + item_dy, raw_ir.w, raw_ir.h);
-            match it {
-                ContextMenuItem::Separator => {
-                    comp.fill_rect_alpha(
-                        ir.x + 8,
-                        ir.y + SEP_H / 2,
-                        ir.w - 16,
-                        1,
-                        theme.border_inactive,
-                        modulate_alpha(115, op),
-                    );
-                }
-                ContextMenuItem::Action { icon, label, .. } => {
-                    let h_str = self.hover.strength(i, now_tick);
-                    icons::draw_icon(comp, theme, *icon, ir.x + 10, ir.y + 7, 16, op);
-                    if op >= 72 {
-                        let fg = if theme.is_light() {
-                            blend_rgb_u8(theme.text_primary, theme.accent, h_str)
-                        } else {
-                            theme.text_primary
-                        };
-                        comp.draw_text_clipped(ir.x + 34, ir.y + 7, label, fg, ir.w - 42);
-                    }
-                }
-            }
-        }
-        comp.set_clip(None);
     }
 }

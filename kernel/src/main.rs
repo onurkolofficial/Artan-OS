@@ -23,13 +23,16 @@
 extern crate alloc;
 
 mod arch;
+pub mod audio;
 pub mod constants;
 mod crash;
+pub mod crypto;
 mod drivers;
 mod font;
 mod framebuffer;
 mod fs;
 mod i18n;
+pub mod image;
 mod io;
 mod memory;
 mod recovery;
@@ -40,6 +43,7 @@ mod sync;
 mod task;
 mod ttf;
 mod ui;
+pub mod video;
 
 use core::panic::PanicInfo;
 
@@ -79,16 +83,40 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     let mem_report = memory::init(info);
 
     // 2b. Phase 15B: Launch early graphical Boot Splash Animation immediately on GOP framebuffer!
-    let mut splash = ui::boot_splash::BootSplash::begin(info.framebuffer);
+    let mut active_fb = info.framebuffer;
+    let mut splash = ui::boot_splash::BootSplash::begin(active_fb);
     splash.set_stage(18, "Initializing hardware & storage...");
 
     // 3. Hardware Peripherals: PIT, PS/2 Keyboard/Mouse, PIC, PCI, AHCI, Net, Audio, CPU/ACPI, GPU, USB.
     drivers::init(info);
+    let _crypto_report = crypto::run_self_tests();
     splash.set_stage(36, "Mounting Artan OS filesystem...");
 
     // 4. Unified Artan OS Root VFS (`/Boot`, `/Artan`, `/Data`, `/System`).
     let fs_report = fs::init();
     splash.load_brand_assets();
+    drivers::display::load_config();
+
+    // 5. Phase 15A: Resolve Boot Mode (`/Data/System/boot_mode.cfg` or early `F8`/`F9` hotkeys)
+    //    and apply saved display resolution BEFORE Boot Animation, System Update & Welcome screens
+    //    so every boot/welcome transition renders natively without stride distortion.
+    let boot_mode = recovery::init_boot_mode();
+    splash.sync_boot_mode(boot_mode);
+    if boot_mode == recovery::BootMode::Normal
+        && !splash.safe_mode_requested()
+        && !splash.recovery_requested()
+        && drivers::display::supports_modesetting()
+    {
+        if let Some((pw, ph)) = drivers::display::saved_preferred_mode() {
+            if pw != active_fb.width || ph != active_fb.height {
+                if let Ok(new_fb) = drivers::display::set_mode(pw, ph) {
+                    active_fb = new_fb;
+                    splash.resize(active_fb);
+                }
+            }
+        }
+    }
+
     security::init();
     font::init();
     i18n::init();
@@ -102,7 +130,6 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     drivers::audio::load_config();
     drivers::bluetooth::load_config();
     drivers::battery::load_config();
-    drivers::display::load_config();
     serial_println!(
         "[BOOTCHK] Mem(free={}, heap={}KiB, low_clr={}, ok={}) | VFS(mounted={}, rw={}, type={}, label='{}', ok={})",
         mem_report.pmm.free_frames,
@@ -116,9 +143,6 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         fs_report.selftest_passed
     );
 
-    // 5. Phase 15A: Resolve Boot Mode (`/Data/System/boot_mode.cfg` or early `F8`/`F9` hotkeys).
-    let boot_mode = recovery::init_boot_mode();
-    splash.sync_boot_mode(boot_mode);
     splash.set_stage(
         74,
         &i18n::tr("boot.stage.apps", "Indexing .artapp packages..."),
@@ -139,8 +163,19 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
 
     if boot_mode == recovery::BootMode::Recovery || splash.recovery_requested() {
         drop(splash);
-        let outcome = recovery::run_environment(info.framebuffer);
-        let mut welcome = ui::boot_splash::BootSplash::new_blank(info.framebuffer);
+        let outcome = recovery::run_environment(active_fb);
+        if outcome == recovery::RecoveryOutcome::NormalDesktop
+            && drivers::display::supports_modesetting()
+        {
+            if let Some((pw, ph)) = drivers::display::saved_preferred_mode() {
+                if pw != active_fb.width || ph != active_fb.height {
+                    if let Ok(new_fb) = drivers::display::set_mode(pw, ph) {
+                        active_fb = new_fb;
+                    }
+                }
+            }
+        }
+        let mut welcome = ui::boot_splash::BootSplash::new_blank(active_fb);
         welcome.sync_boot_mode(if outcome == recovery::RecoveryOutcome::SafeDesktop {
             recovery::BootMode::Safe
         } else {
@@ -162,7 +197,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     }
 
     // 8. Launch the double-buffered Artan UI Graphical Desktop (`PID 0`).
-    ui::run_desktop(info.framebuffer);
+    ui::run_desktop(active_fb);
 }
 
 /// Halts the current CPU core indefinitely with interrupts disabled.

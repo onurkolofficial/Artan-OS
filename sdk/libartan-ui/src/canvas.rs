@@ -98,128 +98,14 @@ fn with_cached_glyph<R>(ch: char, px_h: i32, f: impl FnOnce(&SharedGlyphMetrics,
     Some(result)
 }
 
-/// 32-bit `0xAARRGGBB` color value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Color(pub u32);
-
-impl Color {
-    pub const TRANSPARENT: Self = Self(0x0000_0000);
-
-    #[inline]
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self(0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
-    }
-
-    #[inline]
-    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
-    }
-
-    #[inline]
-    pub const fn from_rgb24(rgb24: u32) -> Self {
-        Self(0xFF00_0000 | (rgb24 & 0x00FF_FFFF))
-    }
-
-    #[inline]
-    pub const fn with_alpha(self, a: u8) -> Self {
-        Self(((a as u32) << 24) | (self.0 & 0x00FF_FFFF))
-    }
-
-    #[inline]
-    pub const fn r(self) -> u8 {
-        ((self.0 >> 16) & 0xFF) as u8
-    }
-
-    #[inline]
-    pub const fn g(self) -> u8 {
-        ((self.0 >> 8) & 0xFF) as u8
-    }
-
-    #[inline]
-    pub const fn b(self) -> u8 {
-        (self.0 & 0xFF) as u8
-    }
-
-    #[inline]
-    pub const fn a(self) -> u8 {
-        ((self.0 >> 24) & 0xFF) as u8
-    }
-
-    /// Mixes `self` toward `other` by factor `t` (`0..=255`).
-    #[inline]
-    pub const fn mix(self, other: Self, t: u8) -> Self {
-        let f = t as u32;
-        let inv = 255 - f;
-        let nr = (self.r() as u32 * inv + other.r() as u32 * f + 127) / 255;
-        let ng = (self.g() as u32 * inv + other.g() as u32 * f + 127) / 255;
-        let nb = (self.b() as u32 * inv + other.b() as u32 * f + 127) / 255;
-        Self::rgba(nr as u8, ng as u8, nb as u8, self.a())
-    }
-
-    #[inline]
-    pub const fn lighten(self, amount: u8) -> Self {
-        self.mix(Self::rgb(255, 255, 255), amount)
-    }
-
-    #[inline]
-    pub const fn darken(self, amount: u8) -> Self {
-        self.mix(Self::rgb(0, 0, 0), amount)
-    }
-}
-
-/// Axis-aligned integer rectangle in client pixel coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-}
-
-impl Rect {
-    #[inline]
-    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
-        Self { x, y, w, h }
-    }
-
-    #[inline]
-    pub const fn right(&self) -> i32 {
-        self.x + self.w
-    }
-
-    #[inline]
-    pub const fn bottom(&self) -> i32 {
-        self.y + self.h
-    }
-
-    #[inline]
-    pub const fn inset(&self, dx: i32, dy: i32) -> Self {
-        let nw = self.w - dx * 2;
-        let nh = self.h - dy * 2;
-        Self {
-            x: self.x + dx,
-            y: self.y + dy,
-            w: if nw > 0 { nw } else { 0 },
-            h: if nh > 0 { nh } else { 0 },
-        }
-    }
-
-    #[inline]
-    pub const fn contains(&self, px: i32, py: i32) -> bool {
-        self.w > 0
-            && self.h > 0
-            && px >= self.x
-            && px < self.x + self.w
-            && py >= self.y
-            && py < self.y + self.h
-    }
-}
+pub use artan_ui::{Color, Rect};
 
 /// Immediate-mode 2D software renderer operating directly over an SHM `u32` ARGB slice.
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: i32,
     height: i32,
+    clip: Option<Rect>,
 }
 
 impl<'a> Canvas<'a> {
@@ -228,7 +114,13 @@ impl<'a> Canvas<'a> {
             pixels,
             width,
             height,
+            clip: None,
         }
+    }
+
+    #[inline]
+    pub fn set_clip(&mut self, rect: Option<Rect>) {
+        self.clip = rect;
     }
 
     #[inline]
@@ -250,6 +142,11 @@ impl<'a> Canvas<'a> {
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: Color) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
+        }
+        if let Some(c) = self.clip {
+            if !c.contains(x, y) {
+                return;
+            }
         }
         let a = color.a() as u32;
         if a == 0 {
@@ -286,10 +183,16 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_rect(&mut self, r: Rect, color: Color) {
-        let x0 = r.x.max(0);
-        let y0 = r.y.max(0);
-        let x1 = r.right().min(self.width);
-        let y1 = r.bottom().min(self.height);
+        let mut x0 = r.x.max(0);
+        let mut y0 = r.y.max(0);
+        let mut x1 = r.right().min(self.width);
+        let mut y1 = r.bottom().min(self.height);
+        if let Some(c) = self.clip {
+            x0 = x0.max(c.x);
+            y0 = y0.max(c.y);
+            x1 = x1.min(c.right());
+            y1 = y1.min(c.bottom());
+        }
         if x0 >= x1 || y0 >= y1 || color.a() == 0 {
             return;
         }
@@ -612,5 +515,195 @@ impl<'a> Canvas<'a> {
             let tx = rect.right() - pad_r - fit_w;
             self.draw_text_scaled(tx, ty, slice, color, s, avail_w);
         }
+    }
+
+    /// Blits an opaque `0xAARRGGBB` pixel buffer (`src_w x src_h`) onto the canvas at `(dst_x, dst_y)`.
+    pub fn blit_argb32(&mut self, dst_x: i32, dst_y: i32, src_w: i32, src_h: i32, pixels: &[u32]) {
+        if src_w <= 0 || src_h <= 0 || pixels.len() < (src_w as usize) * (src_h as usize) {
+            return;
+        }
+        let x0 = dst_x.max(0);
+        let y0 = dst_y.max(0);
+        let x1 = (dst_x + src_w).min(self.width);
+        let y1 = (dst_y + src_h).min(self.height);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let copy_w = (x1 - x0) as usize;
+        let sx0 = (x0 - dst_x) as usize;
+        for py in y0..y1 {
+            let sy = (py - dst_y) as usize;
+            let src_off = sy * (src_w as usize) + sx0;
+            let dst_off = (py as usize) * (self.width as usize) + (x0 as usize);
+            self.pixels[dst_off..dst_off + copy_w]
+                .copy_from_slice(&pixels[src_off..src_off + copy_w]);
+        }
+    }
+
+    /// Blits a scaled `0xAARRGGBB` pixel buffer into `dst`, clipped cleanly to `clip` with optional alpha blending.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_argb32_scaled_clipped(
+        &mut self,
+        dst: Rect,
+        clip: Rect,
+        src_w: i32,
+        src_h: i32,
+        pixels: &[u32],
+        alpha_blend: bool,
+    ) {
+        if dst.w <= 0
+            || dst.h <= 0
+            || src_w <= 0
+            || src_h <= 0
+            || pixels.len() < (src_w as usize) * (src_h as usize)
+        {
+            return;
+        }
+        let x0 = dst.x.max(clip.x).max(0);
+        let y0 = dst.y.max(clip.y).max(0);
+        let x1 = dst.right().min(clip.right()).min(self.width);
+        let y1 = dst.bottom().min(clip.bottom()).min(self.height);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let sw = src_w as i64;
+        let sh = src_h as i64;
+        let dw = dst.w as i64;
+        let dh = dst.h as i64;
+        for py in y0..y1 {
+            let sy = (((py - dst.y) as i64 * sh) / dh).clamp(0, sh - 1) as usize;
+            let src_row = sy * (src_w as usize);
+            let dst_row = (py as usize) * (self.width as usize);
+            for px in x0..x1 {
+                let sx = (((px - dst.x) as i64 * sw) / dw).clamp(0, sw - 1) as usize;
+                let c = Color(pixels[src_row + sx]);
+                if alpha_blend && c.a() < 255 {
+                    self.blend_pixel(px, py, c);
+                } else {
+                    self.pixels[dst_row + (px as usize)] = c.0 | 0xFF00_0000;
+                }
+            }
+        }
+    }
+
+    /// Draws an integer Bresenham line of `thickness` pixels (`1..=5`) between `(x0, y0)` and `(x1, y1)`.
+    pub fn draw_line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, thickness: i32, color: Color) {
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let t = thickness.clamp(1, 5);
+        let half = t / 2;
+        loop {
+            if t == 1 {
+                self.blend_pixel(x0, y0, color);
+            } else {
+                self.fill_rect(Rect::new(x0 - half, y0 - half, t, t), color);
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+
+    /// Draws a filled circle centered at `(cx, cy)` with radius `r`.
+    pub fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, color: Color) {
+        if r <= 0 {
+            return;
+        }
+        self.fill_rounded_rect(Rect::new(cx - r, cy - r, r * 2, r * 2), r, color);
+    }
+
+    /// Strokes a 1px anti-aliased circle centered at `(cx, cy)` with radius `r`.
+    pub fn stroke_circle(&mut self, cx: i32, cy: i32, r: i32, color: Color) {
+        if r <= 1 {
+            return;
+        }
+        self.stroke_rounded_rect(Rect::new(cx - r, cy - r, r * 2, r * 2), r, color);
+    }
+}
+
+impl<'a> artan_ui::UiPainter for Canvas<'a> {
+    #[inline]
+    fn width(&self) -> i32 {
+        Canvas::width(self)
+    }
+
+    #[inline]
+    fn height(&self) -> i32 {
+        Canvas::height(self)
+    }
+
+    #[inline]
+    fn fill_rect(&mut self, rect: Rect, color: Color) {
+        Canvas::fill_rect(self, rect, color);
+    }
+
+    #[inline]
+    fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, color: Color) {
+        Canvas::fill_rounded_rect(self, rect, radius, color);
+    }
+
+    #[inline]
+    fn stroke_rounded_rect(&mut self, rect: Rect, radius: i32, color: Color) {
+        Canvas::stroke_rounded_rect(self, rect, radius, color);
+    }
+
+    #[inline]
+    fn fill_circle(&mut self, cx: i32, cy: i32, radius: i32, color: Color) {
+        Canvas::fill_circle(self, cx, cy, radius, color);
+    }
+
+    #[inline]
+    fn stroke_circle(&mut self, cx: i32, cy: i32, radius: i32, color: Color) {
+        Canvas::stroke_circle(self, cx, cy, radius, color);
+    }
+
+    #[inline]
+    fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, max_w: i32) {
+        Canvas::draw_text(self, x, y, text, color, max_w);
+    }
+
+    #[inline]
+    fn draw_text_scaled(&mut self, x: i32, y: i32, text: &str, color: Color, scale: i32, max_w: i32) {
+        Canvas::draw_text_scaled(self, x, y, text, color, scale, max_w);
+    }
+
+    #[inline]
+    fn draw_text_centered(&mut self, rect: Rect, text: &str, color: Color, scale: i32) {
+        Canvas::draw_text_centered(self, rect, text, color, scale);
+    }
+
+    #[inline]
+    fn draw_text_right(&mut self, rect: Rect, text: &str, color: Color, scale: i32, pad_right: i32) {
+        Canvas::draw_text_right(self, rect, text, color, scale, pad_right);
+    }
+
+    #[inline]
+    fn set_clip(&mut self, rect: Option<Rect>) {
+        Canvas::set_clip(self, rect);
+    }
+
+    #[inline]
+    fn blit_argb32_scaled_clipped(
+        &mut self,
+        dst: Rect,
+        clip: Rect,
+        src_w: i32,
+        src_h: i32,
+        pixels: &[u32],
+        has_alpha: bool,
+    ) {
+        Canvas::blit_argb32_scaled_clipped(self, dst, clip, src_w, src_h, pixels, has_alpha);
     }
 }

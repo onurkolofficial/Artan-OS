@@ -3,7 +3,7 @@
 use libartan::locale::LocaleCatalog;
 use libartan_ui::{
     draw_button, draw_card, draw_divider, ButtonVariant, Canvas, PointerEvent, Rect, Theme,
-    UiState, WidgetId,
+    UiState, WidgetId, BUTTON_HEIGHT_COMPACT,
 };
 
 use crate::controllers::calc_controller::{CalcAction, CalcController};
@@ -13,13 +13,13 @@ const ID_HIST_ITEM_BASE: WidgetId = 310;
 const ITEM_H: i32 = 42;
 
 fn clear_btn_rect(area: Rect) -> Rect {
-    Rect::new(area.right() - 78, area.y + 6, 70, 24)
+    Rect::new(area.right() - 78, area.y + 6, 70, BUTTON_HEIGHT_COMPACT)
 }
 
 fn item_rect(area: Rect, idx: usize) -> Rect {
     Rect::new(
         area.x + 8,
-        area.y + 38 + (idx as i32) * (ITEM_H + 4),
+        area.y + 46 + (idx as i32) * (ITEM_H + 4),
         area.w - 16,
         ITEM_H,
     )
@@ -35,7 +35,7 @@ pub fn handle_pointer(
         return (Some(CalcAction::ClearHistory), None);
     }
 
-    let max_visible = ((area.h - 44) / (ITEM_H + 4)).max(0) as usize;
+    let max_visible = ((area.h - 52) / (ITEM_H + 4)).max(0) as usize;
     for (idx, _) in ctrl.history.items().iter().take(max_visible).enumerate() {
         let r = item_rect(area, idx);
         if ui.interact(ID_HIST_ITEM_BASE + idx as WidgetId, r, ev) {
@@ -58,7 +58,7 @@ pub fn render(
     // Custom app `.artloc` key (`calc.history`) + shared OS system `.artloc` key (`common.clear`)!
     let title = loc.tr("calc.history", "History");
     let clear_lbl = loc.tr("common.clear", "Clear");
-    canvas.draw_text(area.x + 10, area.y + 10, &title, theme.text_primary, area.w - 96);
+    canvas.draw_text(area.x + 10, area.y + 13, &title, theme.text_primary, area.w - 96);
     draw_button(
         canvas,
         theme,
@@ -69,7 +69,7 @@ pub fn render(
         ButtonVariant::Subtle,
         1,
     );
-    draw_divider(canvas, theme, area.x + 8, area.y + 34, area.w - 16);
+    draw_divider(canvas, theme, area.x + 8, area.y + 41, area.w - 16);
 
     let items = ctrl.history.items();
     if items.is_empty() {
@@ -83,7 +83,7 @@ pub fn render(
         return;
     }
 
-    let max_visible = ((area.h - 44) / (ITEM_H + 4)).max(0) as usize;
+    let max_visible = ((area.h - 52) / (ITEM_H + 4)).max(0) as usize;
     for (idx, rec) in items.iter().take(max_visible).enumerate() {
         let r = item_rect(area, idx);
         let id = ID_HIST_ITEM_BASE + idx as WidgetId;

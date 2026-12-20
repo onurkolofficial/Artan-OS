@@ -24,8 +24,8 @@ use crate::drivers::{
 use crate::fs::{VfsDirEntry, VfsNodeKind};
 use crate::sync::IrqSpinLock;
 
-/// Maximum file size read or written in a single VFS call (`8 MiB`).
-const MAX_FAT_FILE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum file size read or written in a single VFS call (`32 MiB`).
+const MAX_FAT_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Discovered FAT variant determined from total data cluster count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,11 +53,12 @@ struct FatVolume {
     num_fats: u32,
     fat_size_sectors: u32,
     root_dir_sectors: u32,
-    first_data_sector: u32,
+    first_data_sector: u64,
     sectors_per_cluster: u32,
     total_clusters: u32,
     free_clusters: u32,
     next_free_hint: u32,
+    fsinfo_sector: Option<u16>,
     fat_type: FatType,
     volume_label: String,
 }
@@ -88,6 +89,20 @@ fn le_u32(buf: &[u8], off: usize) -> u32 {
 }
 
 #[inline]
+fn le_u64(buf: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes([
+        buf[off],
+        buf[off + 1],
+        buf[off + 2],
+        buf[off + 3],
+        buf[off + 4],
+        buf[off + 5],
+        buf[off + 6],
+        buf[off + 7],
+    ])
+}
+
+#[inline]
 fn put_le_u16(buf: &mut [u8], off: usize, val: u16) {
     let b = val.to_le_bytes();
     buf[off] = b[0];
@@ -114,13 +129,82 @@ fn looks_like_fat_vbr(sec: &[u8; SECTOR_SIZE]) -> bool {
     jmp_ok && bps == 512 && spc != 0 && spc.is_power_of_two() && reserved > 0 && (1..=2).contains(&fats)
 }
 
-/// Inspects LBA 0 (MBR, GPT, or superfloppy) to locate the starting LBA of the FAT partition.
+/// Scans the full GUID Partition Table (GPT Header at LBA 1, up to 128 partition entries)
+/// and selects the best valid FAT12/FAT16/FAT32 volume (preferring `ARTAN*` labels, Basic Data, or ESP).
+fn scan_gpt_for_fat_vbr() -> Option<(u64, [u8; SECTOR_SIZE])> {
+    let mut hdr = [0u8; SECTOR_SIZE];
+    if ahci::read_sector(1, &mut hdr).is_err() || &hdr[0..8] != b"EFI PART" {
+        return None;
+    }
+
+    let entry_lba = le_u64(&hdr, 72);
+    let num_entries = le_u32(&hdr, 80).min(128);
+    let entry_size = le_u32(&hdr, 84).clamp(128, 512) as usize;
+    let entries_per_sec = (SECTOR_SIZE / entry_size).max(1);
+
+    const GUID_ESP: [u8; 16] = [
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9,
+        0x3B,
+    ];
+    const GUID_BASIC_DATA: [u8; 16] = [
+        0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99,
+        0xC7,
+    ];
+
+    let mut fallback: Option<(u64, [u8; SECTOR_SIZE])> = None;
+    let mut preferred: Option<(u64, [u8; SECTOR_SIZE])> = None;
+    let mut scanned = 0u32;
+    let mut cur_lba = entry_lba;
+    let mut ebuf = [0u8; SECTOR_SIZE];
+
+    while scanned < num_entries {
+        if ahci::read_sector(cur_lba, &mut ebuf).is_err() {
+            break;
+        }
+        for slot in 0..entries_per_sec {
+            if scanned >= num_entries {
+                break;
+            }
+            let off = slot * entry_size;
+            let type_guid = &ebuf[off..off + 16];
+            let first_lba = le_u64(&ebuf, off + 32);
+            scanned += 1;
+
+            if first_lba == 0 || !type_guid.iter().any(|&b| b != 0) {
+                continue;
+            }
+
+            let mut vbr = [0u8; SECTOR_SIZE];
+            if ahci::read_sector(first_lba, &mut vbr).is_ok() && looks_like_fat_vbr(&vbr) {
+                let fat16 = le_u16(&vbr, 22);
+                let label_off = if fat16 == 0 { 71 } else { 43 };
+                let is_artan = vbr[label_off..label_off + 5].eq_ignore_ascii_case(b"ARTAN");
+                if is_artan {
+                    return Some((first_lba, vbr));
+                }
+                if type_guid == GUID_BASIC_DATA || type_guid == GUID_ESP {
+                    if preferred.is_none() {
+                        preferred = Some((first_lba, vbr));
+                    }
+                } else if fallback.is_none() {
+                    fallback = Some((first_lba, vbr));
+                }
+            }
+        }
+        cur_lba = cur_lba.saturating_add(1);
+    }
+
+    preferred.or(fallback)
+}
+
+/// Inspects LBA 0/1 (full 128-entry GPT, standard MBR, or superfloppy) to locate the starting LBA of the FAT partition.
 fn locate_fat_vbr_lba() -> Result<(u64, [u8; SECTOR_SIZE]), &'static str> {
     let mut sec0 = [0u8; SECTOR_SIZE];
     ahci::read_sector(0, &mut sec0)?;
 
-    // 1. Check standard MBR partition entries (`0x1BE..0x1FE`) first.
+    // 1. Check MBR / GPT Protective MBR entries (`0x1BE..0x1FE`) first.
     if sec0[510] == 0x55 && sec0[511] == 0xAA {
+        let mut saw_gpt_protective = false;
         for idx in 0..4 {
             let off = 0x1BE + idx * 16;
             let part_type = sec0[off + 4];
@@ -128,36 +212,20 @@ fn locate_fat_vbr_lba() -> Result<(u64, [u8; SECTOR_SIZE]), &'static str> {
             let count = le_u32(&sec0, off + 12);
 
             if part_type == 0xEE {
-                // GPT Protective MBR: inspect first GPT Partition Entry array sector at LBA 2.
-                let mut gpt_entries = [0u8; SECTOR_SIZE];
-                if ahci::read_sector(2, &mut gpt_entries).is_ok() {
-                    for g in 0..4 {
-                        let goff = g * 128;
-                        let first_lba = u64::from_le_bytes([
-                            gpt_entries[goff + 32],
-                            gpt_entries[goff + 33],
-                            gpt_entries[goff + 34],
-                            gpt_entries[goff + 35],
-                            gpt_entries[goff + 36],
-                            gpt_entries[goff + 37],
-                            gpt_entries[goff + 38],
-                            gpt_entries[goff + 39],
-                        ]);
-                        if first_lba != 0 {
-                            let mut vbr = [0u8; SECTOR_SIZE];
-                            if ahci::read_sector(first_lba, &mut vbr).is_ok()
-                                && looks_like_fat_vbr(&vbr)
-                            {
-                                return Ok((first_lba, vbr));
-                            }
-                        }
-                    }
+                saw_gpt_protective = true;
+                if let Some(hit) = scan_gpt_for_fat_vbr() {
+                    return Ok(hit);
                 }
             } else if part_type != 0 && start_lba > 0 && count > 0 {
                 let mut vbr = [0u8; SECTOR_SIZE];
                 if ahci::read_sector(start_lba, &mut vbr).is_ok() && looks_like_fat_vbr(&vbr) {
                     return Ok((start_lba, vbr));
                 }
+            }
+        }
+        if !saw_gpt_protective {
+            if let Some(hit) = scan_gpt_for_fat_vbr() {
+                return Ok(hit);
             }
         }
     }
@@ -167,7 +235,7 @@ fn locate_fat_vbr_lba() -> Result<(u64, [u8; SECTOR_SIZE]), &'static str> {
         return Ok((0, sec0));
     }
 
-    Err("FAT: No valid FAT12/16/32 boot sector found on SATA disk")
+    Err("FAT: No valid FAT12/16/32 boot sector found on block device")
 }
 
 impl FatVolume {
@@ -188,17 +256,25 @@ impl FatVolume {
         }
 
         let root_dir_sectors = ((root_entries * 32) + 511) / 512;
-        let first_data_sector = reserved + num_fats * fat_size + root_dir_sectors;
-        let data_sectors = total_sectors.saturating_sub(first_data_sector);
-        let total_clusters = data_sectors / spc;
+        let first_data_sector = (reserved as u64)
+            + (num_fats as u64) * (fat_size as u64)
+            + (root_dir_sectors as u64);
+        let data_sectors = (total_sectors as u64).saturating_sub(first_data_sector);
+        let total_clusters = (data_sectors / (spc as u64)).min(0x0FFF_FFF0) as u32;
 
-        let (fat_type, label_off) = if fat16 == 0 || total_clusters >= 65_525 {
+        let (fat_type, label_off, fsinfo_sector) = if fat16 == 0 || total_clusters >= 65_525 {
             let root_cluster = le_u32(vbr, 44);
-            (FatType::Fat32 { root_cluster }, 71usize)
+            let fsi = le_u16(vbr, 48);
+            let fsi_opt = if fsi > 0 && (fsi as u32) < reserved {
+                Some(fsi)
+            } else {
+                None
+            };
+            (FatType::Fat32 { root_cluster }, 71usize, fsi_opt)
         } else if total_clusters >= 4_085 {
-            (FatType::Fat16, 43usize)
+            (FatType::Fat16, 43usize, None)
         } else {
-            (FatType::Fat12, 43usize)
+            (FatType::Fat12, 43usize, None)
         };
 
         let raw_label = core::str::from_utf8(&vbr[label_off..label_off + 11])
@@ -221,6 +297,7 @@ impl FatVolume {
             total_clusters,
             free_clusters: 0,
             next_free_hint: 2,
+            fsinfo_sector,
             fat_type,
             volume_label,
         };
@@ -228,9 +305,53 @@ impl FatVolume {
         Ok(vol)
     }
 
-    /// Scans FAT #0 in 4 KiB batches to compute initial `free_clusters` and `next_free_hint`.
+    /// Persists updated `free_clusters` and `next_free_hint` into the FAT32 `FSInfo` sector.
+    fn sync_fsinfo(&self) {
+        let Some(fsi_sec) = self.fsinfo_sector else {
+            return;
+        };
+        let lba = self.partition_lba + (fsi_sec as u64);
+        let mut sec = [0u8; SECTOR_SIZE];
+        if ahci::read_sector(lba, &mut sec).is_err() {
+            return;
+        }
+        if le_u32(&sec, 0) != 0x4161_5252
+            || le_u32(&sec, 484) != 0x6141_7272
+            || le_u32(&sec, 508) != 0xAA55_0000
+        {
+            return;
+        }
+        put_le_u32(&mut sec, 488, self.free_clusters);
+        put_le_u32(&mut sec, 492, self.next_free_hint);
+        let _ = ahci::write_sector(lba, &sec);
+    }
+
+    /// Loads `free_clusters` & `next_free_hint` in `O(1)` from FAT32 `FSInfo` (critical for `> 2 GiB` disks),
+    /// falling back to a batched 4 KiB scan of FAT #0 when `FSInfo` is absent or marked unknown (`0xFFFFFFFF`).
     fn recompute_free_clusters(&mut self) {
-        let max_cluster = self.total_clusters + 2;
+        let max_cluster = self.total_clusters.saturating_add(2);
+
+        if let (FatType::Fat32 { .. }, Some(fsi_sec)) = (self.fat_type, self.fsinfo_sector) {
+            let mut sec = [0u8; SECTOR_SIZE];
+            if ahci::read_sector(self.partition_lba + (fsi_sec as u64), &mut sec).is_ok()
+                && le_u32(&sec, 0) == 0x4161_5252
+                && le_u32(&sec, 484) == 0x6141_7272
+                && le_u32(&sec, 508) == 0xAA55_0000
+            {
+                let fsi_free = le_u32(&sec, 488);
+                let fsi_next = le_u32(&sec, 492);
+                if fsi_free != 0xFFFF_FFFF && fsi_free <= self.total_clusters {
+                    self.free_clusters = fsi_free;
+                    self.next_free_hint = if fsi_next >= 2 && fsi_next < max_cluster {
+                        fsi_next
+                    } else {
+                        2
+                    };
+                    return;
+                }
+            }
+        }
+
         let fat_base_lba = self.partition_lba + (self.reserved_sectors as u64);
         let mut free_count = 0u32;
         let mut first_free: Option<u32> = None;
@@ -319,11 +440,11 @@ impl FatVolume {
         }
     }
 
-    /// Converts data cluster number (`>= 2`) to its absolute disk LBA.
+    /// Converts data cluster number (`>= 2`) to its absolute 64-bit disk LBA.
     #[inline]
     fn cluster_to_lba(&self, cluster: u32) -> u64 {
         self.partition_lba
-            + (self.first_data_sector as u64)
+            + self.first_data_sector
             + ((cluster.saturating_sub(2) as u64) * (self.sectors_per_cluster as u64))
     }
 
@@ -365,9 +486,9 @@ impl FatVolume {
                 Ok(le_u16(&sec, in_sec) as u32)
             }
             FatType::Fat32 { .. } => {
-                let byte_off = (cluster as usize) * 4;
-                let sec_lba = fat_base_lba + (byte_off / SECTOR_SIZE) as u64;
-                let in_sec = byte_off % SECTOR_SIZE;
+                let byte_off = (cluster as u64) * 4;
+                let sec_lba = fat_base_lba + (byte_off / (SECTOR_SIZE as u64));
+                let in_sec = (byte_off % (SECTOR_SIZE as u64)) as usize;
                 let mut sec = [0u8; SECTOR_SIZE];
                 ahci::read_sector(sec_lba, &mut sec)?;
                 Ok(le_u32(&sec, in_sec) & 0x0FFF_FFFF)
@@ -375,18 +496,19 @@ impl FatVolume {
         }
     }
 
-    /// Updates `cluster` across all mirrored FAT tables (`FAT #0 .. num_fats`).
+    /// Updates `cluster` across all mirrored FAT tables (`FAT #0 .. num_fats`) using 64-bit LBA arithmetic.
     fn write_fat_entry(&self, cluster: u32, value: u32) -> Result<(), &'static str> {
         match self.fat_type {
             FatType::Fat12 => Err("FAT12 write is not supported; format volume as FAT16 or FAT32"),
             FatType::Fat16 => {
-                let byte_off = (cluster as usize) * 2;
-                let sec_idx = (byte_off / SECTOR_SIZE) as u64;
-                let in_sec = byte_off % SECTOR_SIZE;
+                let byte_off = (cluster as u64) * 2;
+                let sec_idx = byte_off / (SECTOR_SIZE as u64);
+                let in_sec = (byte_off % (SECTOR_SIZE as u64)) as usize;
 
                 for fat_idx in 0..self.num_fats {
                     let fat_lba = self.partition_lba
-                        + (self.reserved_sectors + fat_idx * self.fat_size_sectors) as u64
+                        + (self.reserved_sectors as u64)
+                        + (fat_idx as u64) * (self.fat_size_sectors as u64)
                         + sec_idx;
                     let mut sec = [0u8; SECTOR_SIZE];
                     ahci::read_sector(fat_lba, &mut sec)?;
@@ -396,13 +518,14 @@ impl FatVolume {
                 Ok(())
             }
             FatType::Fat32 { .. } => {
-                let byte_off = (cluster as usize) * 4;
-                let sec_idx = (byte_off / SECTOR_SIZE) as u64;
-                let in_sec = byte_off % SECTOR_SIZE;
+                let byte_off = (cluster as u64) * 4;
+                let sec_idx = byte_off / (SECTOR_SIZE as u64);
+                let in_sec = (byte_off % (SECTOR_SIZE as u64)) as usize;
 
                 for fat_idx in 0..self.num_fats {
                     let fat_lba = self.partition_lba
-                        + (self.reserved_sectors + fat_idx * self.fat_size_sectors) as u64
+                        + (self.reserved_sectors as u64)
+                        + (fat_idx as u64) * (self.fat_size_sectors as u64)
                         + sec_idx;
                     let mut sec = [0u8; SECTOR_SIZE];
                     ahci::read_sector(fat_lba, &mut sec)?;
@@ -457,13 +580,13 @@ impl FatVolume {
                     le_u16(&sec_cache, byte_off % SECTOR_SIZE) == 0
                 }
                 FatType::Fat32 { .. } => {
-                    let byte_off = (cand as usize) * 4;
-                    let lba = fat0_base + (byte_off / SECTOR_SIZE) as u64;
+                    let byte_off = (cand as u64) * 4;
+                    let lba = fat0_base + (byte_off / (SECTOR_SIZE as u64));
                     if lba != sec_cache_lba {
                         ahci::read_sector(lba, &mut sec_cache)?;
                         sec_cache_lba = lba;
                     }
-                    (le_u32(&sec_cache, byte_off % SECTOR_SIZE) & 0x0FFF_FFFF) == 0
+                    (le_u32(&sec_cache, (byte_off % (SECTOR_SIZE as u64)) as usize) & 0x0FFF_FFFF) == 0
                 }
                 FatType::Fat12 => false,
             };
@@ -985,6 +1108,7 @@ impl FatVolume {
             if old_first_cluster >= 2 {
                 let _ = self.free_cluster_chain(old_first_cluster);
             }
+            self.sync_fsinfo();
             ahci::flush()?;
             return Ok(());
         }
@@ -1011,6 +1135,7 @@ impl FatVolume {
             return Err(e);
         }
 
+        self.sync_fsinfo();
         ahci::flush()?;
         Ok(())
     }
@@ -1022,6 +1147,7 @@ impl FatVolume {
             return Ok(());
         }
         let _ = self.ensure_dir_chain(trimmed)?;
+        self.sync_fsinfo();
         ahci::flush()?;
         Ok(())
     }
@@ -1076,6 +1202,7 @@ impl FatVolume {
         if old_cluster >= 2 {
             self.free_cluster_chain(old_cluster)?;
         }
+        self.sync_fsinfo();
         ahci::flush()?;
         Ok(())
     }
@@ -1463,9 +1590,11 @@ pub fn modified_timestamp(rel_path: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     decode_fat_datetime(found.wrt_date, found.wrt_time)
 }
 
-/// Flushes underlying SATA drive caches if a FAT volume is mounted.
+/// Flushes FAT32 `FSInfo` metadata and underlying block device write caches if mounted.
 pub fn sync() -> Result<(), &'static str> {
-    if FAT_MOUNT.lock().is_some() {
+    let guard = FAT_MOUNT.lock();
+    if let Some(vol) = guard.as_ref() {
+        vol.sync_fsinfo();
         ahci::flush()
     } else {
         Ok(())

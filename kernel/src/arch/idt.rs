@@ -22,6 +22,15 @@ const IDT_USER_TRAP_GATE: u8 = 0xEE;
 /// Software interrupt vector used by Ring 0 kernel threads to yield their time slice (`int 0x81`).
 pub const KERNEL_YIELD_VECTOR: usize = 0x81;
 
+/// Local APIC periodic timer vector used by Application Processors (`0xFD = 253`).
+pub const APIC_AP_TIMER_VECTOR: usize = 253;
+
+/// Local APIC Inter-Processor Interrupt (IPI) wakeup/work vector (`0xFE = 254`).
+pub const APIC_IPI_WAKE_VECTOR: usize = 254;
+
+/// Local APIC Spurious Interrupt Vector (`0xFF = 255`, must NOT send EOI).
+pub const APIC_SPURIOUS_VECTOR: usize = 255;
+
 /// Total number of architectural interrupt vectors on `x86_64`.
 const IDT_ENTRIES: usize = 256;
 
@@ -195,7 +204,21 @@ global_asm!(
         push 129
         jmp isr_common
 
-    // Fallback stub for unassigned vectors
+    // Local APIC per-AP timer vector (0xFD = 253)
+    .global isr_stub_ap_timer
+    isr_stub_ap_timer:
+        push 0
+        push 253
+        jmp isr_common
+
+    // Local APIC SMP IPI wakeup/work vector (0xFE = 254)
+    .global isr_stub_ipi_wake
+    isr_stub_ipi_wake:
+        push 0
+        push 254
+        jmp isr_common
+
+    // Fallback & Local APIC spurious interrupt stub (0xFF = 255)
     .global isr_stub_spurious
     isr_stub_spurious:
         push 0
@@ -273,6 +296,8 @@ global_asm!(
 extern "C" {
     static ISR_STUB_TABLE: [u64; 48];
     fn isr_stub_yield();
+    fn isr_stub_ap_timer();
+    fn isr_stub_ipi_wake();
     fn isr_stub_spurious();
 }
 
@@ -294,9 +319,19 @@ pub fn init() {
             IDT.entries[vec].set_handler(fallback_addr, 0, IDT_INTERRUPT_GATE);
         }
 
-        // Register dedicated cooperative yield vector (`int 0x81`).
+        // Register dedicated cooperative yield (`0x81`) and Phase 16A APIC/SMP vectors (`253`, `254`).
         IDT.entries[KERNEL_YIELD_VECTOR].set_handler(
             isr_stub_yield as *const () as u64,
+            0,
+            IDT_INTERRUPT_GATE,
+        );
+        IDT.entries[APIC_AP_TIMER_VECTOR].set_handler(
+            isr_stub_ap_timer as *const () as u64,
+            0,
+            IDT_INTERRUPT_GATE,
+        );
+        IDT.entries[APIC_IPI_WAKE_VECTOR].set_handler(
+            isr_stub_ipi_wake as *const () as u64,
             0,
             IDT_INTERRUPT_GATE,
         );
@@ -306,6 +341,17 @@ pub fn init() {
             base: (&raw const IDT.entries) as u64,
         };
 
+        core::arch::asm!("lidt [{idtr}]", idtr = in(reg) &idtr, options(preserves_flags));
+    }
+}
+
+/// Loads the shared 256-entry kernel IDT on an Application Processor (AP).
+pub fn load_on_ap() {
+    unsafe {
+        let idtr = DescriptorTablePointer {
+            limit: (size_of::<IdtTable>() - 1) as u16,
+            base: (&raw const IDT.entries) as u64,
+        };
         core::arch::asm!("lidt [{idtr}]", idtr = in(reg) &idtr, options(preserves_flags));
     }
 }
@@ -422,7 +468,19 @@ pub extern "sysv64" fn interrupt_dispatch(frame: *mut InterruptFrame) -> *mut In
         }
         // Cooperative Ring 0 task operations (`int 0x81`: yield, sleep, exit).
         129 => crate::task::on_kernel_int81(frame),
-        // Unexpected / spurious vector.
+        // Phase 16A: Per-AP Local APIC timer tick (`0xFD = 253`).
+        253 => {
+            crate::drivers::apic::on_ap_timer_tick();
+            frame
+        }
+        // Phase 16A: SMP Inter-Processor Interrupt wakeup/work (`0xFE = 254`).
+        254 => {
+            crate::drivers::apic::on_ipi_wake();
+            frame
+        }
+        // Local APIC Spurious Interrupt Vector (`0xFF = 255`): ignore silently without EOI.
+        255 => frame,
+        // Unexpected / unassigned vector.
         other => {
             serial_println!("[IDT] Unhandled interrupt vector {}", other);
             frame

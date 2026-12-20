@@ -1,0 +1,12 @@
+id=artan.archive
+name=Artan Archive Manager
+name_key=app.archive.title
+version=1.0.0
+category=Utilities
+author=Artan OS Team
+description=Zero-dependency TAR and ZIP archive browser, extractor and creator
+description_key=app.archive.desc
+entry=archive
+min_os_version=1.0
+icon=assets/icon.png
+permissions=none

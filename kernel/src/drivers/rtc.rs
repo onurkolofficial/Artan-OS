@@ -300,6 +300,14 @@ pub fn init() -> RtcDateTime {
     now_local()
 }
 
+/// Re-anchors the monotonic UTC wall-clock from an authenticated network time source (SNTP/NTP).
+pub fn sync_from_utc_epoch(utc_secs: i64) -> RtcDateTime {
+    let ticks_now = timer::ticks();
+    BASE_UTC_EPOCH_SECS.store(utc_secs, Ordering::Relaxed);
+    SYNC_PIT_TICKS.store(ticks_now, Ordering::Relaxed);
+    now_local()
+}
+
 /// Returns the active timezone offset in minutes east of UTC.
 #[inline]
 pub fn timezone_offset_mins() -> i16 {

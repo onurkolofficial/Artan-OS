@@ -1,0 +1,23 @@
+# Artan Saat Yerelleştirme (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[clock]
+title=Artan Saat
+tab.world=Dünya Saati
+tab.stopwatch=Kronometre
+tab.timer=Sayaç
+tab.alarms=Alarmlar
+start=Başlat
+pause=Duraklat
+resume=Devam
+reset=Sıfırla
+lap=Tur
+add_alarm=Alarm Ekle
+delete=Sil
+timer_done=Geri Sayım Tamamlandı!
+alarm_ring=Alarm Çalıyor!
+no_laps=Tur sürelerini kaydetmek için çalışırken Tur'a basın.
+no_alarms=Henüz alarm eklenmedi.

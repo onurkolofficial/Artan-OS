@@ -1,0 +1,20 @@
+# Artan Media Player Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[media]
+title=Artan Media Player
+play=Play Track
+prev=Prev
+next=Next
+open=Open
+refresh=Scan Music
+tone=Test Tone
+mute=Mute
+playlist=Music Library & Playlist
+open_prompt=Enter VFS audio file or folder path:
+empty=No audio files found in /Artan/Users/artan/Music — drop a .wav/.flac/.mp3/.ogg file here.
+playing=Playing via Hardware DMA Audio
+meta_only=Metadata probed (WAV/FLAC/AIFF/AU/ARTAu stream live via HDA/AC'97 DMA)

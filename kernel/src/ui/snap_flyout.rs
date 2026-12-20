@@ -10,14 +10,16 @@
 //! 3. **50% | 25% / 25%:** Left Half (`LeftHalf`) + Stacked Right Quarters (`TopRight` / `BottomRight`)
 //! 4. **4-Way Grid:** Four Corner Quarters (`TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`)
 
-use crate::ui::animation::{
-    blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, RectTween, ScalarTween,
+use artan_ui::{
+    compute_snap_flyout_bounds, draw_snap_flyout, draw_snap_preview, snap_flyout_tiles,
+    SnapTile, SnapZone, SNAP_FLYOUT_H, SNAP_FLYOUT_W, SNAP_TILE_COUNT,
 };
+
+use crate::ui::animation::{Easing, HoverTransition, RectTween, ScalarTween};
+use crate::ui::bridge::{from_ui_rect, to_ui_rect, to_ui_theme, KernelPainter};
 use crate::ui::compositor::Compositor;
-use crate::ui::effects::GlassStyle;
 use crate::ui::lifecycle::WindowId;
 use crate::ui::theme::{ArtanTheme, Rect};
-use crate::ui::window::SnapZone;
 
 /// Hover dwell duration over the Maximize (`□`) button before opening (`450 ms` @ 100 Hz).
 const DWELL_OPEN_TICKS: u64 = 45;
@@ -25,21 +27,9 @@ const DWELL_OPEN_TICKS: u64 = 45;
 /// Grace delay after cursor leaves both the `□` button and flyout before dismissing (`180 ms`).
 const LEAVE_GRACE_TICKS: u64 = 18;
 
-const PAD: i32 = 14;
-const CARD_W: i32 = 106;
-const CARD_H: i32 = 66;
-const CARD_GAP_X: i32 = 14;
-const CARD_GAP_Y: i32 = 14;
-const TILE_GAP: i32 = 4;
-const FLYOUT_W: i32 = PAD * 2 + CARD_W * 2 + CARD_GAP_X;
-const FLYOUT_H: i32 = PAD * 2 + CARD_H * 2 + CARD_GAP_Y;
-const TILE_COUNT: usize = 11;
-
-#[derive(Clone, Copy)]
-struct SnapTile {
-    rect: Rect,
-    zone: SnapZone,
-}
+const FLYOUT_W: i32 = SNAP_FLYOUT_W;
+const FLYOUT_H: i32 = SNAP_FLYOUT_H;
+const TILE_COUNT: usize = SNAP_TILE_COUNT;
 
 /// Click outcome returned by [`SnapLayoutsFlyout::handle_click`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,82 +92,13 @@ impl SnapLayoutsFlyout {
 
     /// Computes clamped flyout bounds directly beneath (or above) the window's `□` button.
     fn compute_bounds(btn: Rect, screen_w: i32, screen_h: i32) -> (Rect, bool) {
-        // Align right edge cleanly near the window's right control cluster (Windows 11 style).
-        let ideal_x = btn.right() - FLYOUT_W + 34;
-        let x = ideal_x.clamp(8, (screen_w - FLYOUT_W - 8).max(8));
-        let below_y = btn.bottom() + 8;
-        if below_y + FLYOUT_H <= screen_h - 8 {
-            (Rect::new(x, below_y, FLYOUT_W, FLYOUT_H), false)
-        } else {
-            let above_y = (btn.y - FLYOUT_H - 8).max(8);
-            (Rect::new(x, above_y, FLYOUT_W, FLYOUT_H), true)
-        }
+        let (r, up) = compute_snap_flyout_bounds(to_ui_rect(btn), screen_w, screen_h);
+        (from_ui_rect(r), up)
     }
 
-    /// Computes all 11 miniature snap zone tiles inside `flyout_rect`.
+    /// Computes all 11 miniature snap zone tiles inside `flyout_rect` via [`artan_ui::snap_flyout_tiles`].
     fn tiles_for(flyout: Rect) -> [SnapTile; TILE_COUNT] {
-        let c0x = flyout.x + PAD;
-        let c1x = c0x + CARD_W + CARD_GAP_X;
-        let r0y = flyout.y + PAD;
-        let r1y = r0y + CARD_H + CARD_GAP_Y;
-
-        let half_w = (CARD_W - TILE_GAP) / 2; // 51
-        let right_w = CARD_W - TILE_GAP - half_w; // 51
-        let wide_w = ((CARD_W - TILE_GAP) * 2) / 3; // 68
-        let narrow_w = CARD_W - TILE_GAP - wide_w; // 34
-        let top_h = (CARD_H - TILE_GAP) / 2; // 31
-        let bot_h = CARD_H - TILE_GAP - top_h; // 31
-
-        [
-            // Card 0 (Top-Left): 50% | 50%
-            SnapTile {
-                rect: Rect::new(c0x, r0y, half_w, CARD_H),
-                zone: SnapZone::LeftHalf,
-            },
-            SnapTile {
-                rect: Rect::new(c0x + half_w + TILE_GAP, r0y, right_w, CARD_H),
-                zone: SnapZone::RightHalf,
-            },
-            // Card 1 (Top-Right): 66% | 34%
-            SnapTile {
-                rect: Rect::new(c1x, r0y, wide_w, CARD_H),
-                zone: SnapZone::LeftWide,
-            },
-            SnapTile {
-                rect: Rect::new(c1x + wide_w + TILE_GAP, r0y, narrow_w, CARD_H),
-                zone: SnapZone::RightNarrow,
-            },
-            // Card 2 (Bottom-Left): 50% | 25% / 25%
-            SnapTile {
-                rect: Rect::new(c0x, r1y, half_w, CARD_H),
-                zone: SnapZone::LeftHalf,
-            },
-            SnapTile {
-                rect: Rect::new(c0x + half_w + TILE_GAP, r1y, right_w, top_h),
-                zone: SnapZone::TopRight,
-            },
-            SnapTile {
-                rect: Rect::new(c0x + half_w + TILE_GAP, r1y + top_h + TILE_GAP, right_w, bot_h),
-                zone: SnapZone::BottomRight,
-            },
-            // Card 3 (Bottom-Right): 4-Way Corner Grid
-            SnapTile {
-                rect: Rect::new(c1x, r1y, half_w, top_h),
-                zone: SnapZone::TopLeft,
-            },
-            SnapTile {
-                rect: Rect::new(c1x + half_w + TILE_GAP, r1y, right_w, top_h),
-                zone: SnapZone::TopRight,
-            },
-            SnapTile {
-                rect: Rect::new(c1x, r1y + top_h + TILE_GAP, half_w, bot_h),
-                zone: SnapZone::BottomLeft,
-            },
-            SnapTile {
-                rect: Rect::new(c1x + half_w + TILE_GAP, r1y + top_h + TILE_GAP, right_w, bot_h),
-                zone: SnapZone::BottomRight,
-            },
-        ]
+        snap_flyout_tiles(to_ui_rect(flyout))
     }
 
     /// Forgiving hover corridor bridging the `□` anchor button and the flyout rectangle.
@@ -266,7 +187,7 @@ impl SnapLayoutsFlyout {
                     self.preview_zone = new_zone;
                     dirty = true;
                     if let Some(z) = new_zone {
-                        let target = z.rect_for(work_area);
+                        let target = from_ui_rect(z.rect_for(to_ui_rect(work_area)));
                         if self.preview_alpha.value(now_tick) <= 12 {
                             self.preview_rect =
                                 RectTween::animate(flyout, target, now_tick, 14, Easing::CubicOut);
@@ -384,84 +305,32 @@ impl SnapLayoutsFlyout {
         SnapFlyoutClick::ConsumedInside
     }
 
-    /// Renders the live translucent Snap Zone preview rectangle on the desktop when hovering a tile.
+    /// Renders the live translucent Snap Zone preview rectangle via [`artan_ui::draw_snap_preview`].
     pub fn render_desktop_preview(&self, comp: &mut Compositor, theme: &ArtanTheme, now_tick: u64) {
         let a = self.preview_alpha.value(now_tick).clamp(0, 255) as u8;
-        if a <= 6 {
-            return;
-        }
-        let r = self.preview_rect.value(now_tick);
-        if r.w < 32 || r.h < 32 {
-            return;
-        }
-        let fill_a = modulate_alpha(if theme.is_light() { 52 } else { 40 }, a);
-        let rim_a = modulate_alpha(210, a);
-        comp.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 12, theme.accent, fill_a);
-        comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, 12, theme.accent, rim_a);
+        let r = to_ui_rect(self.preview_rect.value(now_tick));
+        let ui_theme = to_ui_theme(theme);
+        let mut painter = KernelPainter(comp);
+        draw_snap_preview(&mut painter, &ui_theme, r, a);
     }
 
-    /// Renders the Artan 1.0 frosted-glass 2×2 Snap Layouts Flyout (`Layer 4`).
+    /// Renders the frosted-glass 2×2 Snap Layouts Flyout (`Layer 4`) via [`artan_ui::draw_snap_flyout`].
     pub fn render(&self, comp: &mut Compositor, theme: &ArtanTheme, now_tick: u64) {
         let rev = self.reveal.value(now_tick).clamp(0, 255) as u8;
-        if rev <= 6 {
-            return;
-        }
-
         let (base_rect, upward) = match self.active {
             Some((_, _, r, up)) => (r, up),
             None => (self.last_rect, self.last_upward),
         };
-        let slide = ((255 - rev as i32) * 8) / 255;
-        let dy = if upward { slide } else { -slide };
-        let r = Rect::new(base_rect.x, base_rect.y + dy, base_rect.w, base_rect.h);
-
-        let mut glass =
-            GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
-        glass.corner_radius = 12;
-        glass.tint_alpha = modulate_alpha(if theme.is_light() { 236 } else { 228 }, rev);
-        glass.border_alpha = modulate_alpha(glass.border_alpha, rev);
-        glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, rev);
-
-        comp.draw_soft_shadow(
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            glass.corner_radius,
-            12,
-            modulate_alpha(theme.shadow_focused, rev),
+        let ui_theme = to_ui_theme(theme);
+        let mut painter = KernelPainter(comp);
+        draw_snap_flyout(
+            &mut painter,
+            &ui_theme,
+            to_ui_rect(base_rect),
+            upward,
+            rev,
+            &self.tile_hover,
+            now_tick,
         );
-        comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
-
-        let tiles = Self::tiles_for(r);
-        let idle_fill = if theme.is_light() {
-            theme.surface_alt
-        } else {
-            crate::framebuffer::RgbColor::new(56, 62, 76)
-        };
-        let idle_border = if theme.is_light() {
-            theme.border_inactive
-        } else {
-            crate::framebuffer::RgbColor::new(148, 156, 172)
-        };
-
-        for (i, t) in tiles.iter().enumerate() {
-            let hov_t = self.tile_hover.strength(i, now_tick);
-            let fill_col = blend_rgb_u8(idle_fill, theme.accent, hov_t);
-            let fill_a = modulate_alpha(lerp_u8(if theme.is_light() { 180 } else { 155 }, 225, hov_t), rev);
-            let border_col = blend_rgb_u8(idle_border, theme.accent, hov_t);
-            let border_a = modulate_alpha(lerp_u8(165, 255, hov_t), rev);
-
-            comp.fill_rounded_rect_alpha(t.rect.x, t.rect.y, t.rect.w, t.rect.h, 6, fill_col, fill_a);
-            comp.stroke_rounded_rect_alpha(
-                t.rect.x,
-                t.rect.y,
-                t.rect.w,
-                t.rect.h,
-                6,
-                border_col,
-                border_a,
-            );
-        }
     }
 }

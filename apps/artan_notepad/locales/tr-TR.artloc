@@ -1,0 +1,27 @@
+# Artan Not Defteri Yerelleştirme (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[notepad]
+title=Artan Not Defteri
+untitled=Adsız
+new=Yeni
+open=Aç
+save=Kaydet
+save_as=Farklı Kaydet
+undo=Geri Al
+redo=Yinele
+find=Bul
+replace=Değiştir
+next=Sonraki
+replace_all=Tümünü Değiştir
+line_nums=Satır #
+open_prompt=Açılacak VFS dosya yolunu girin:
+save_prompt=Kaydedilecek VFS dosya yolunu girin:
+saved=Kaydedildi
+opened=Açıldı
+not_found=Eşleşme bulunamadı
+replaced=Değiştirildi
+ready=Hazır

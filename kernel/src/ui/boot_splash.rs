@@ -32,7 +32,7 @@ use crate::recovery::{self, BootMode};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::constants::{parse_bool_flag, BOOL, PATH, SYSTEM};
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::theme::{DesktopConfig, ThemeMode};
 
 /// Staging manifest read at boot when an offline Artan OS system update is queued.
@@ -201,6 +201,20 @@ impl BootSplash {
         s
     }
 
+    /// Reconfigures the splash renderer's framebuffer descriptor and backbuffer after a
+    /// live hardware modeset (e.g. applying saved display resolution early during boot),
+    /// immediately re-presenting the pure-black boot animation cleanly at the new geometry.
+    pub fn resize(&mut self, new_info: FramebufferInfo) {
+        register_framebuffer(new_info);
+        self.info = new_info;
+        self.w = new_info.width as i32;
+        self.h = new_info.height as i32;
+        let len = (self.w.max(1) as usize) * (self.h.max(1) as usize);
+        self.frame.clear();
+        self.frame.resize(len, 0u32);
+        self.render_boot_frame(None, None);
+    }
+
     /// Loads high-resolution `/System/ui/Images/artan-icon.png` once VFS is mounted.
     pub fn load_brand_assets(&mut self) {
         if self.logo_icon.is_none() {
@@ -231,8 +245,9 @@ impl BootSplash {
         self.safe_mode
     }
 
-    /// Polls PS/2 hardware (`F8` / `F9`) non-blockingly so hotkeys respond even before `sti`.
+    /// Polls PS/2 and USB HID hardware (`F8` / `F9`) non-blockingly so hotkeys respond even before `sti`.
     pub fn poll_boot_hotkeys(&mut self) {
+        crate::drivers::usb_xhci::poll();
         while let Some(ch) = keyboard::pop_char() {
             match ch {
                 KEY_F8 => {
@@ -454,6 +469,7 @@ impl BootSplash {
                 break;
             }
             if allow_skip {
+                crate::drivers::usb_xhci::poll();
                 while let Some(ch) = keyboard::pop_char() {
                     if ch == ' ' || ch == '\n' || ch == '\r' || ch == '\x1B' {
                         return;
@@ -978,10 +994,11 @@ impl BootSplash {
 
 /// Live preview helper invoked from `bootscreen` shell subcommands (`preview`, `update`, `welcome`, `shutdown`, `reboot`).
 pub fn run_live_preview(info: FramebufferInfo, mode: u8) {
+    let active = REGISTERED_FB.lock().unwrap_or(info);
     let mut splash = if mode <= 2 {
-        BootSplash::begin(info)
+        BootSplash::begin(active)
     } else {
-        BootSplash::new_blank(info)
+        BootSplash::new_blank(active)
     };
     splash.load_brand_assets();
     splash.sync_boot_mode(recovery::active_boot_mode());
@@ -1023,7 +1040,8 @@ pub fn run_live_preview(info: FramebufferInfo, mode: u8) {
 
 /// Displays the minimal Welcome Screen for a newly authenticated or switched user session.
 pub fn show_session_welcome(info: FramebufferInfo) {
-    let mut splash = BootSplash::new_blank(info);
+    let active = REGISTERED_FB.lock().unwrap_or(info);
+    let mut splash = BootSplash::new_blank(active);
     splash.sync_boot_mode(recovery::active_boot_mode());
     splash.show_welcome_screen(135);
 }

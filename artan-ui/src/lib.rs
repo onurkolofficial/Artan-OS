@@ -1,0 +1,46 @@
+//! # Artan UI — Unified Cross-Ring Component & Design Framework (`artan-ui`)
+//!
+//! Pure-integer `#![no_std]` + `alloc` UI framework (zero syscalls, zero floats)
+//! shared directly by:
+//! - **Ring 0 Kernel (`kernel/src/ui`):** System shell features built with Artan UI
+//!   (`LockScreen`, `StartMenu`, `QuickSettings`, `DialogManager`, `NotificationCenter`,
+//!   `ContextMenu`, `SnapFlyout`, `TaskSwitcher`, `DockPreview`) via `bridge.rs`.
+//! - **Ring 3 SDK (`sdk/libartan-ui`):** All standalone `.artapp` applications.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod animation;
+pub mod color;
+pub mod icons;
+pub mod keys;
+pub mod kit;
+pub mod painter;
+pub mod runtime;
+pub mod state;
+
+pub use animation::{
+    blend_color_u8, lerp_i32, lerp_u8, modulate_alpha, scaled_centered_rect, Easing,
+    HoverTransition, RectTween, ScalarTween, Q16_ONE,
+};
+pub use color::{Color, Rect, Theme, ThemeMode};
+pub use icons::{draw_icon, icon_asset_spec, IconId};
+pub use kit::{
+    compute_snap_flyout_bounds, draw_button, draw_button_styled, draw_card,
+    draw_context_menu_animated, draw_dialog_scrim, draw_dialog_shell, draw_divider,
+    draw_image_view, draw_label, draw_notification_card, draw_progress_bar, draw_snap_flyout,
+    draw_snap_preview, draw_tab_bar, draw_table_header, draw_table_row, draw_text_view,
+    draw_toast_card, draw_toggle, interact_tab_bar, snap_flyout_tiles, tab_item_rect, Button,
+    ButtonVariant, ContextMenuRow, ContextMenuState, DialogTone, Divider, Label, Layout,
+    LayoutDirection, ListAction, ListItem, ListView, MenuEntry, ModalDialog, ModalKind,
+    ModalResult, ScrollState, SnapTile, SnapZone, TabBar, TableColumn, TextBox, TextInput,
+    TextView, ToastTone, ToggleSwitch, BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT, BUTTON_HEIGHT_LARGE,
+    LIST_ITEM_HEIGHT, SNAP_FLYOUT_H, SNAP_FLYOUT_W, SNAP_TILE_COUNT, TABLE_ROW_HEIGHT,
+    TAB_BAR_HEIGHT, TOGGLE_HEIGHT,
+};
+pub use painter::{NoopCursorHost, UiCursorHost, UiPainter};
+pub use runtime::{register_runtime, UiRuntime};
+pub use state::{
+    MouseInput, PointerEvent, TextAlign, TextTone, UiContext, UiState, WidgetEvent, WidgetId,
+};

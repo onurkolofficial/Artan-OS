@@ -20,7 +20,7 @@ use libartan::{install_app, read_file_vec, spawn_app};
 use libartan_ui::{
     draw_button, draw_card, draw_divider, draw_progress_bar, draw_toggle, AppHandler, ArtanApp,
     ArtanWindow, ButtonVariant, Canvas, Color, PointerEvent, Rect, Theme, UiState, WidgetId,
-    WindowConfig,
+    WindowConfig, BUTTON_HEIGHT, TOGGLE_HEIGHT,
 };
 
 libartan::entry_point!(run);
@@ -181,14 +181,14 @@ impl InstallerWindow {
         let h = self.height;
 
         if self.stage == WizardStage::Ready {
-            if self.ui.interact(ID_TOG_SHORTCUT, Rect::new(20, 206, w - 40, 28), ev) {
+            if self.ui.interact(ID_TOG_SHORTCUT, Rect::new(20, 198, w - 40, TOGGLE_HEIGHT), ev) {
                 self.create_shortcut = !self.create_shortcut;
                 acted = true;
             }
         }
 
-        let sec_r = Rect::new(w - 224, h - 42, 98, 28);
-        let pri_r = Rect::new(w - 118, h - 42, 102, 28);
+        let sec_r = Rect::new(w - 224, h - 46, 98, BUTTON_HEIGHT);
+        let pri_r = Rect::new(w - 118, h - 46, 102, BUTTON_HEIGHT);
 
         if self.ui.interact(ID_BTN_SECONDARY, sec_r, ev) {
             win.requestClose();
@@ -262,7 +262,7 @@ impl AppHandler for InstallerWindow {
         let w = canvas.width();
         let h = canvas.height();
 
-        let card = Rect::new(12, 10, (w - 24).max(200), (h - 64).max(160));
+        let card = Rect::new(12, 10, (w - 24).max(200), (h - 68).max(160));
         draw_card(canvas, theme, card, 12);
 
         // Header banner
@@ -318,7 +318,7 @@ impl AppHandler for InstallerWindow {
                 theme,
                 &self.ui,
                 ID_TOG_SHORTCUT,
-                Rect::new(20, 206, w - 40, 28),
+                Rect::new(20, 198, w - 40, TOGGLE_HEIGHT),
                 &tog_lbl,
                 self.create_shortcut,
             );
@@ -333,8 +333,8 @@ impl AppHandler for InstallerWindow {
             draw_progress_bar(canvas, theme, Rect::new(22, 220, w - 44, 14), pct, col);
         }
 
-        let sec_r = Rect::new(w - 224, h - 42, 98, 28);
-        let pri_r = Rect::new(w - 118, h - 42, 102, 28);
+        let sec_r = Rect::new(w - 224, h - 46, 98, BUTTON_HEIGHT);
+        let pri_r = Rect::new(w - 118, h - 46, 102, BUTTON_HEIGHT);
         let (sec_lbl, pri_lbl, pri_var) = match self.stage {
             WizardStage::Ready => (
                 self.loc.tr("common.cancel", "Cancel"),
@@ -363,9 +363,9 @@ fn run(args: &str) -> i32 {
             app_id: "artan.installer",
             title: "Artan App Installer",
             width: 470,
-            height: 334,
+            height: 360,
             min_width: 410,
-            min_height: 300,
+            min_height: 320,
         },
         InstallerWindow::new(args),
     )

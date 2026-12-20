@@ -29,8 +29,8 @@ pub const KERNEL_HEAP_START: usize = 0xFFFF_FFFF_A000_0000;
 /// Initial heap size mapped during `heap::init` (`1 MiB` = 256 pages).
 pub const INITIAL_HEAP_SIZE: usize = 1024 * 1024;
 
-/// Maximum virtual size to which the kernel heap may grow on demand (`96 MiB`).
-pub const MAX_HEAP_SIZE: usize = 96 * 1024 * 1024;
+/// Maximum virtual size to which the kernel heap may grow on demand (`128 MiB`).
+pub const MAX_HEAP_SIZE: usize = 128 * 1024 * 1024;
 
 /// Minimum allocation quantum and alignment (`16` bytes >= `sizeof(FreeBlock)`).
 const MIN_BLOCK_SIZE: usize = 16;

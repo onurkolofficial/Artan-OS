@@ -110,6 +110,13 @@ pub struct AppPathConstants {
     pub UIKIT: &'static str,
     pub DEVICES: &'static str,
     pub INSTALLER: &'static str,
+    pub CAPTURE: &'static str,
+    pub NOTEPAD: &'static str,
+    pub PHOTOS: &'static str,
+    pub CLOCK: &'static str,
+    pub VIDEO: &'static str,
+    pub MEDIA: &'static str,
+    pub ARCHIVE: &'static str,
 }
 
 pub struct PathConstants {
@@ -164,6 +171,13 @@ pub const PATH: PathConstants = PathConstants {
         UIKIT: "/System/Apps/uikit.artapp",
         DEVICES: "/System/Apps/devices.artapp",
         INSTALLER: "/System/Apps/installer.artapp",
+        CAPTURE: "/System/Apps/capture.artapp",
+        NOTEPAD: "/System/Apps/notepad.artapp",
+        PHOTOS: "/System/Apps/photos.artapp",
+        CLOCK: "/System/Apps/clock.artapp",
+        VIDEO: "/System/Apps/video.artapp",
+        MEDIA: "/System/Apps/media.artapp",
+        ARCHIVE: "/System/Apps/archive.artapp",
     },
 };
 
@@ -300,6 +314,7 @@ pub struct NetDriverConstants {
 pub struct StorageKindConstants {
     pub AHCI_SATA: &'static str,
     pub NVME_PCIE: &'static str,
+    pub ATA_IDE: &'static str,
 }
 
 pub struct StorageSchemeConstants {
@@ -317,6 +332,7 @@ pub struct StorageDriverConstants {
 pub struct PciClassConstants {
     pub AHCI_SATA: &'static str,
     pub NVME_SSD: &'static str,
+    pub ATA_IDE: &'static str,
     pub STORAGE: &'static str,
     pub ETHERNET: &'static str,
     pub WIFI: &'static str,
@@ -453,6 +469,7 @@ pub const DRIVER: DriverConstants = DriverConstants {
         KIND: StorageKindConstants {
             AHCI_SATA: "AHCI SATA",
             NVME_PCIE: "NVMe PCIe",
+            ATA_IDE: "ATA / IDE",
         },
         SCHEME: StorageSchemeConstants {
             RAW_FAT: "RAW/Superfloppy (FAT)",
@@ -465,6 +482,7 @@ pub const DRIVER: DriverConstants = DriverConstants {
         CLASS: PciClassConstants {
             AHCI_SATA: "AHCI SATA HBA",
             NVME_SSD: "NVMe SSD",
+            ATA_IDE: "ATA / IDE Controller",
             STORAGE: "Storage Controller",
             ETHERNET: "Ethernet Controller",
             WIFI: "Wi-Fi / Wireless Network",
@@ -628,6 +646,18 @@ pub struct ImageFormatConstants {
     pub EXTS: &'static [&'static str],
 }
 
+pub struct VideoFormatConstants {
+    pub AVI: &'static str,
+    pub MP4: &'static str,
+    pub MKV: &'static str,
+    pub WEBM: &'static str,
+    pub MOV: &'static str,
+    pub MJPEG: &'static str,
+    pub Y4M: &'static str,
+    pub ARTVID: &'static str,
+    pub EXTS: &'static [&'static str],
+}
+
 pub struct SystemConstants {
     pub BOOT: BootSystemConstants,
     pub SECURITY: SecuritySystemConstants,
@@ -636,6 +666,7 @@ pub struct SystemConstants {
     pub AUTOSTART: AutostartStateConstants,
     pub UPDATE: UpdateKeyConstants,
     pub IMAGE: ImageFormatConstants,
+    pub VIDEO: VideoFormatConstants,
 }
 
 pub const SYSTEM: SystemConstants = SystemConstants {
@@ -673,7 +704,7 @@ pub const SYSTEM: SystemConstants = SystemConstants {
             LAST_USER: "last_user",
             REQUIRE_LOGIN: "require_login",
         },
-        HOME_SUBDIRS: &["Desktop", "Documents", "Downloads", "Pictures"],
+        HOME_SUBDIRS: &["Desktop", "Documents", "Downloads", "Pictures", "Videos"],
         DEFAULT_ADMIN_USER: "artan",
         DEFAULT_ADMIN_NAME: "Artan Admin",
         DEFAULT_GUEST_USER: "guest",
@@ -742,6 +773,19 @@ pub const SYSTEM: SystemConstants = SystemConstants {
         EXTS: &[
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "cur", "tga", "ppm", "pgm", "pbm",
             "pnm",
+        ],
+    },
+    VIDEO: VideoFormatConstants {
+        AVI: "AVI",
+        MP4: "MP4",
+        MKV: "MKV",
+        WEBM: "WebM",
+        MOV: "MOV",
+        MJPEG: "MJPEG",
+        Y4M: "Y4M",
+        ARTVID: "ARTVID",
+        EXTS: &[
+            "avi", "mp4", "mkv", "webm", "mov", "m4v", "mjpeg", "mjpg", "y4m", "artvid",
         ],
     },
 };

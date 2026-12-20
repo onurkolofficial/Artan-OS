@@ -10,71 +10,35 @@
 #![allow(non_snake_case)]
 
 use alloc::string::String;
+use artan_ui::{register_runtime, UiCursorHost, UiRuntime};
 use libartan::{
-    dnd_begin, dnd_take_drop, get_theme, logger::AppLogger, shm_create, shm_map, shm_unmap,
-    sleep_ms, uptime_ms, win_close, win_create, win_event, win_poll_event, win_present,
-    win_set_title, SharedThemeInfo,
+    clipboard_get, clipboard_set, cursor_kind, dnd_begin, dnd_take_drop, get_theme,
+    logger::AppLogger, shm_create, shm_map, shm_unmap, sleep_ms, uptime_ms, win_begin_drag,
+    win_close, win_create_with_flags, win_event, win_flags, win_minimize, win_open_window_menu,
+    win_poll_event, win_present, win_request_close_wm, win_set_cursor, win_set_title,
+    win_toggle_always_on_top, win_toggle_maximize,
 };
 
-use crate::canvas::{clear_font_cache, Canvas, Color};
+use crate::canvas::{clear_font_cache, Canvas};
 
-/// Active Artan UI Light/Dark palette converted to ARGB32 [`Color`]s.
-#[derive(Debug, Clone, Copy)]
-pub struct Theme {
-    pub is_light: bool,
-    pub bg: Color,
-    pub surface: Color,
-    pub surface_alt: Color,
-    pub border: Color,
-    pub border_focus: Color,
-    pub accent: Color,
-    pub accent_hover: Color,
-    pub text_primary: Color,
-    pub text_muted: Color,
-    pub ok_green: Color,
-    pub warn_amber: Color,
-    pub danger_red: Color,
-}
+pub use artan_ui::Theme;
 
-impl Theme {
-    pub fn from_shared(info: SharedThemeInfo) -> Self {
-        Self {
-            is_light: info.is_light != 0,
-            bg: Color::from_rgb24(info.bg),
-            surface: Color::from_rgb24(info.surface),
-            surface_alt: Color::from_rgb24(info.surface_alt),
-            border: Color::from_rgb24(info.border),
-            border_focus: Color::from_rgb24(info.border_focus),
-            accent: Color::from_rgb24(info.accent),
-            accent_hover: Color::from_rgb24(info.accent_hover),
-            text_primary: Color::from_rgb24(info.text_primary),
-            text_muted: Color::from_rgb24(info.text_muted),
-            ok_green: Color::from_rgb24(info.ok_green),
-            warn_amber: Color::from_rgb24(info.warn_amber),
-            danger_red: Color::from_rgb24(info.danger_red),
-        }
-    }
+static RING3_UI_RUNTIME: UiRuntime = UiRuntime {
+    measure_text: Canvas::measure_text,
+    clipboard_get,
+    clipboard_set: |s| {
+        let _ = clipboard_set(s);
+    },
+    uptime_ms,
+    shift_held: || false,
+};
 
-    pub fn current() -> Self {
-        if let Some(info) = get_theme() {
-            Self::from_shared(info)
-        } else {
-            Self {
-                is_light: false,
-                bg: Color::rgb(11, 14, 24),
-                surface: Color::rgb(22, 27, 42),
-                surface_alt: Color::rgb(34, 42, 62),
-                border: Color::rgb(66, 78, 104),
-                border_focus: Color::rgb(56, 189, 248),
-                accent: Color::rgb(56, 189, 248),
-                accent_hover: Color::rgb(125, 211, 252),
-                text_primary: Color::rgb(241, 245, 252),
-                text_muted: Color::rgb(148, 163, 184),
-                ok_green: Color::rgb(52, 211, 153),
-                warn_amber: Color::rgb(251, 191, 36),
-                danger_red: Color::rgb(239, 68, 68),
-            }
-        }
+/// Fetches the active Artan OS Light/Dark theme from the kernel via `SYS_GET_THEME`.
+pub fn current_theme() -> Theme {
+    if let Some(info) = get_theme() {
+        Theme::from_shared(info)
+    } else {
+        Theme::dark_default()
     }
 }
 
@@ -95,18 +59,30 @@ pub struct ArtanWindow {
     shm_ptr: *mut u32,
     width: u32,
     height: u32,
+    flags: u32,
+    cur_cursor: u32,
     pub theme: Theme,
     should_close: bool,
 }
 
 impl ArtanWindow {
     pub fn open(cfg: WindowConfig<'_>) -> Option<Self> {
-        let w = cfg.width.clamp(160, 1200);
-        let h = cfg.height.clamp(120, 660);
+        Self::open_with_flags(cfg, 0)
+    }
+
+    pub fn open_with_flags(cfg: WindowConfig<'_>, flags: u32) -> Option<Self> {
+        register_runtime(&RING3_UI_RUNTIME);
+        let min_h_floor = if (flags & (win_flags::BORDERLESS | win_flags::HIDE_TITLEBAR)) != 0 {
+            40
+        } else {
+            120
+        };
+        let w = cfg.width.clamp(160, 1900);
+        let h = cfg.height.clamp(min_h_floor, 1060);
         let byte_len = (w as usize) * (h as usize) * 4;
         let shm_id = shm_create(byte_len)?;
         let shm_ptr = shm_map(shm_id)? as *mut u32;
-        let handle = win_create(
+        let handle = win_create_with_flags(
             cfg.title,
             cfg.app_id,
             w,
@@ -114,6 +90,7 @@ impl ArtanWindow {
             cfg.min_width,
             cfg.min_height,
             shm_id,
+            flags,
         )?;
         Some(Self {
             handle,
@@ -121,7 +98,9 @@ impl ArtanWindow {
             shm_ptr,
             width: w,
             height: h,
-            theme: Theme::current(),
+            flags,
+            cur_cursor: cursor_kind::ARROW,
+            theme: current_theme(),
             should_close: false,
         })
     }
@@ -136,8 +115,47 @@ impl ArtanWindow {
         self.height as i32
     }
 
+    /// Returns `true` if this window uses Client-Side Decorations (`win_flags::HIDE_TITLEBAR`).
+    #[inline]
+    pub fn isCsd(&self) -> bool {
+        (self.flags & win_flags::HIDE_TITLEBAR) != 0
+    }
+
     pub fn setTitle(&self, title: &str) {
         let _ = win_set_title(self.handle, title);
+    }
+
+    /// Initiates native compositor window dragging from any CSD header or designated empty area (`Phase 19A`).
+    pub fn beginWindowDrag(&self) -> bool {
+        win_begin_drag(self.handle)
+    }
+
+    /// Minimizes the window to the Dockbar (`Phase 19A`).
+    pub fn minimize(&self) -> bool {
+        win_minimize(self.handle)
+    }
+
+    /// Toggles between Normal and Maximized window states (`Phase 19A`).
+    pub fn toggleMaximize(&self) -> bool {
+        win_toggle_maximize(self.handle)
+    }
+
+    /// Toggles Always-on-Top pinning (`Phase 19A`).
+    pub fn toggleAlwaysOnTop(&self) -> bool {
+        win_toggle_always_on_top(self.handle)
+    }
+
+    /// Opens the native Window Actions context menu at the current cursor position (`Phase 19A`).
+    pub fn openWindowMenu(&self) -> bool {
+        win_open_window_menu(self.handle)
+    }
+
+    /// Updates the dynamic pointer cursor shape (`cursor_kind::ARROW`, `IBEAM`, `HAND`, etc.) with deduplication.
+    pub fn setCursor(&mut self, kind: u32) {
+        if self.cur_cursor != kind {
+            self.cur_cursor = kind;
+            let _ = win_set_cursor(self.handle, kind);
+        }
     }
 
     /// Initiates a cross-app drag-and-drop operation (`Phase 17A`) with `payload` and `mime`.
@@ -146,12 +164,13 @@ impl ArtanWindow {
     }
 
     pub fn requestClose(&mut self) {
+        let _ = win_request_close_wm(self.handle);
         self.should_close = true;
     }
 
     fn resize_surface(&mut self, new_w: u32, new_h: u32) {
-        let w = new_w.clamp(120, 1260);
-        let h = new_h.clamp(100, 700);
+        let w = new_w.clamp(120, 1920);
+        let h = new_h.clamp(40, 1080);
         if w == self.width && h == self.height {
             return;
         }
@@ -184,6 +203,13 @@ impl ArtanWindow {
     pub fn close(self) {
         let _ = win_close(self.handle);
         let _ = shm_unmap(self.shm_id);
+    }
+}
+
+impl UiCursorHost for ArtanWindow {
+    #[inline]
+    fn set_cursor(&mut self, kind: u32) {
+        self.setCursor(kind);
     }
 }
 
@@ -234,10 +260,20 @@ pub trait AppHandler {
 pub struct ArtanApp;
 
 impl ArtanApp {
-    pub fn run<H: AppHandler>(cfg: WindowConfig<'_>, mut handler: H) -> i32 {
+    pub fn run<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
+        Self::run_with_flags(cfg, 0, handler)
+    }
+
+    /// Launches a Client-Side Decorated (`win_flags::HIDE_TITLEBAR`) Artan UI application
+    /// where the app draws its own Chrome-style header/tabs and handles free-area dragging.
+    pub fn run_csd<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
+        Self::run_with_flags(cfg, win_flags::HIDE_TITLEBAR, handler)
+    }
+
+    pub fn run_with_flags<H: AppHandler>(cfg: WindowConfig<'_>, flags: u32, mut handler: H) -> i32 {
         let app_id = String::from(cfg.app_id);
         let logger = AppLogger::new(&app_id);
-        let Some(mut win) = ArtanWindow::open(cfg) else {
+        let Some(mut win) = ArtanWindow::open_with_flags(cfg, flags) else {
             logger.error("Failed to open Artan UI window");
             return 1;
         };
@@ -281,7 +317,7 @@ impl ArtanApp {
                             }
                         }
                         win_event::MOUSE_SCROLL => {
-                            if handler.onMouseScroll(&mut win, ev.a, 0, ev.b) {
+                            if handler.onMouseScroll(&mut win, ev.a, ev.b, ev.c) {
                                 dirty = true;
                             }
                         }
@@ -307,7 +343,7 @@ impl ArtanApp {
                             handler.onPause(&mut win);
                         }
                         win_event::THEME_CHANGED => {
-                            win.theme = Theme::current();
+                            win.theme = current_theme();
                             handler.onThemeChanged(&mut win);
                             dirty = true;
                         }

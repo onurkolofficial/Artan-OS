@@ -194,6 +194,36 @@ impl BitmapFrameAllocator {
         None
     }
 
+    /// Allocates `count` physically contiguous 4 KiB frames strictly below `4 GiB` (32-bit DMA safe).
+    fn alloc_contiguous_low(&mut self, count: usize) -> Option<u64> {
+        if !self.initialized || count == 0 || self.free_frames < count {
+            return None;
+        }
+        let max_frame = self.tracked_frames.min(0x0010_0000); // 4 GiB / 4096
+        let start_frame = (MIN_ALLOCATABLE_PHYS / FRAME_SIZE) as usize;
+        let mut run_start = start_frame;
+        let mut run_len = 0usize;
+
+        for idx in start_frame..max_frame {
+            if !self.is_used(idx) {
+                if run_len == 0 {
+                    run_start = idx;
+                }
+                run_len += 1;
+                if run_len == count {
+                    for f in run_start..(run_start + count) {
+                        self.set_used(f);
+                    }
+                    self.free_frames -= count;
+                    return Some((run_start as u64) * FRAME_SIZE);
+                }
+            } else {
+                run_len = 0;
+            }
+        }
+        None
+    }
+
     /// Releases a previously allocated 4 KiB physical frame back to the free pool.
     fn free_frame(&mut self, phys_addr: u64) -> Result<(), &'static str> {
         if !self.initialized {
@@ -255,6 +285,17 @@ pub fn alloc_frame_zeroed() -> Option<u64> {
     let virt_ptr = (pmm.hhdm_offset + phys) as *mut u8;
     unsafe {
         core::ptr::write_bytes(virt_ptr, 0, FRAME_SIZE as usize);
+    }
+    Some(phys)
+}
+
+/// Allocates `count` contiguous 4 KiB physical frames `< 4 GiB` and zeroes them via HHDM.
+pub fn alloc_contiguous_low_zeroed(count: usize) -> Option<u64> {
+    let mut pmm = PMM.lock();
+    let phys = pmm.alloc_contiguous_low(count)?;
+    let virt_ptr = (pmm.hhdm_offset + phys) as *mut u8;
+    unsafe {
+        core::ptr::write_bytes(virt_ptr, 0, count * (FRAME_SIZE as usize));
     }
     Some(phys)
 }

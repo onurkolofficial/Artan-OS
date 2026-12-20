@@ -20,7 +20,8 @@ param(
     [switch]$Iso,
     [switch]$SoftwareTcg,
     [string]$Memory = "4G",
-    [int]$Cpus = 6
+    [int]$Cpus = 6,
+    [string]$Display = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -79,14 +80,21 @@ if (-not $BootOnly) {
     Invoke-CargoBuild -Label "artan-kernel" -WorkDir (Join-Path $RootDir "kernel") -TargetTriple "x86_64-unknown-none" -TargetOutDir $MainTargetDir
 
     $StandaloneApps = @(
-        @{ Dir = "apps\artan_calculator";  Bin = "calculator";  Dest = "Artan\Apps\calculator.artapp"  },
+        @{ Dir = "apps\artan_calculator";  Bin = "calculator";  Dest = "System\Apps\calculator.artapp" },
         @{ Dir = "apps\artan_uikit";       Bin = "uikit";       Dest = "System\Apps\uikit.artapp"      },
         @{ Dir = "apps\artan_monitor";     Bin = "monitor";     Dest = "System\Apps\monitor.artapp"    },
         @{ Dir = "apps\artan_devices";     Bin = "devices";     Dest = "System\Apps\devices.artapp"    },
         @{ Dir = "apps\artan_filemanager"; Bin = "filemanager"; Dest = "System\Apps\filemanager.artapp"},
         @{ Dir = "apps\artan_settings";    Bin = "settings";    Dest = "System\Apps\settings.artapp"   },
         @{ Dir = "apps\artan_terminal";    Bin = "terminal";    Dest = "System\Apps\terminal.artapp"   },
-        @{ Dir = "apps\artan_installer";   Bin = "installer";   Dest = "System\Apps\installer.artapp"  }
+        @{ Dir = "apps\artan_installer";   Bin = "installer";   Dest = "System\Apps\installer.artapp"  },
+        @{ Dir = "apps\artan_capture";     Bin = "capture";     Dest = "System\Apps\capture.artapp"    },
+        @{ Dir = "apps\artan_notepad";     Bin = "notepad";     Dest = "System\Apps\notepad.artapp"    },
+        @{ Dir = "apps\artan_photos";      Bin = "photos";      Dest = "System\Apps\photos.artapp"     },
+        @{ Dir = "apps\artan_clock";       Bin = "clock";       Dest = "System\Apps\clock.artapp"      },
+        @{ Dir = "apps\artan_video";       Bin = "video";       Dest = "System\Apps\video.artapp"      },
+        @{ Dir = "apps\artan_media";       Bin = "media";       Dest = "System\Apps\media.artapp"      },
+        @{ Dir = "apps\artan_archive";     Bin = "archive";     Dest = "System\Apps\archive.artapp"    }
     )
     foreach ($app in $StandaloneApps) {
         $appDir = Join-Path $RootDir $app.Dir
@@ -112,11 +120,15 @@ if (-not $BootOnly) {
         "Artan\Users\artan\Desktop",
         "Artan\Users\artan\Documents",
         "Artan\Users\artan\Downloads",
+        "Artan\Users\artan\Music",
         "Artan\Users\artan\Pictures",
+        "Artan\Users\artan\Videos",
         "Artan\Users\guest\Desktop",
         "Artan\Users\guest\Documents",
         "Artan\Users\guest\Downloads",
+        "Artan\Users\guest\Music",
         "Artan\Users\guest\Pictures",
+        "Artan\Users\guest\Videos",
         "Artan\Apps",
         "Data\Apps",
         "Data\Logs\System",
@@ -139,7 +151,8 @@ if (-not $BootOnly) {
     }
 
     # Compile C# disk image, ISO9660 El Torito & .artapp packager helpers (content-hashed names avoid stale types in long-lived PowerShell sessions).
-    $csPath = Join-Path $PSScriptRoot "FatDiskBuilder.cs"
+    $DotNetDir = Join-Path $PSScriptRoot "dotnet"
+    $csPath = Join-Path $DotNetDir "FatDiskBuilder.cs"
     $fbHash = (Get-FileHash -Path $csPath -Algorithm SHA256).Hash.Substring(0, 8)
     $FatBuilderTypeName = "FatDiskBuilder_$fbHash"
     if (-not ($FatBuilderTypeName -as [type])) {
@@ -148,7 +161,7 @@ if (-not $BootOnly) {
     }
     $FatBuilderType = $FatBuilderTypeName -as [type]
 
-    $isoCsPath = Join-Path $PSScriptRoot "IsoImageBuilder.cs"
+    $isoCsPath = Join-Path $DotNetDir "IsoImageBuilder.cs"
     $isoHash = (Get-FileHash -Path $isoCsPath -Algorithm SHA256).Hash.Substring(0, 8)
     $IsoBuilderTypeName = "IsoImageBuilder_$isoHash"
     if (-not ($IsoBuilderTypeName -as [type])) {
@@ -157,16 +170,164 @@ if (-not $BootOnly) {
     }
     $IsoBuilderType = $IsoBuilderTypeName -as [type]
 
-    $apPath = Join-Path $PSScriptRoot "ArtAppPacker.cs"
+    $apPath = Join-Path $DotNetDir "ArtAppPacker.cs"
     $apHash = (Get-FileHash -Path $apPath -Algorithm SHA256).Hash.Substring(0, 8)
     $PackerTypeName = "ArtAppPacker_$apHash"
     if (-not ($PackerTypeName -as [type])) {
         $apSrc = [System.IO.File]::ReadAllText($apPath) -replace "public static class ArtAppPacker\b", "public static class $PackerTypeName"
-        Add-Type -TypeDefinition $apSrc
+        Add-Type -ReferencedAssemblies System.Numerics -TypeDefinition $apSrc
     }
     $PackerType = $PackerTypeName -as [type]
 
-    # Preserve persistent user/data files from existing `artan-disk.img` unless `-ResetDisk` is requested.
+    # Stage UEFI hardware bootstrap binary and `/Boot/kernel.elf` into a clean factory `build\esp`.
+    $BootEfiSrc   = Join-Path $MainTargetDir "x86_64-unknown-uefi\$ProfileDir\artan-boot.efi"
+    $KernelElfSrc = Join-Path $MainTargetDir "x86_64-unknown-none\$ProfileDir\artan-kernel"
+
+    Copy-Item -Force $BootEfiSrc   (Join-Path $EspRoot "EFI\BOOT\BOOTX64.EFI")
+    Copy-Item -Force $KernelElfSrc (Join-Path $EspRoot "Boot\kernel.elf")
+
+    # Stage Ring 3 native `.artapp` application & CLI packages (CRC32-verified with manifest, PNG icon, and optional `.artloc` locales).
+    $UserBinDir = Join-Path $UserTargetDir "x86_64-unknown-none\$ProfileDir"
+    foreach ($app in $StandaloneApps) {
+        $elfPath = Join-Path $UserBinDir $app.Bin
+        if (Test-Path $elfPath) {
+            $appDir = Join-Path $RootDir $app.Dir
+            $iconPath = Join-Path $appDir "assets\icon.png"
+            if (-not (Test-Path $iconPath)) { $iconPath = "" }
+            $localesDir = Join-Path $appDir "locales"
+            if (-not (Test-Path $localesDir)) { $localesDir = "" }
+            $outBytes = $PackerType::Pack(
+                (Join-Path $appDir "app.manifest"),
+                $elfPath,
+                $iconPath,
+                $localesDir,
+                (Join-Path $EspRoot $app.Dest)
+            )
+            $locTag = if ($localesDir -ne "") { " [+locales]" } else { "" }
+            Write-Host "[Artan OS] Packed /$($app.Dest.Replace('\','/')) ($outBytes B)$locTag" -ForegroundColor Green
+        }
+    }
+
+    # Pack CLI & diagnostic Ring 3 utilities from `apps/artan_cli` into native `.artapp` containers.
+    $CliPackages = @(
+        @{ Bin = "crashtest"; Dest = "Artan\Apps\crashtest.artapp"; Icon = "" },
+        @{ Bin = "sysinfo";   Dest = "System\Apps\sysinfo.artapp";  Icon = "" },
+        @{ Bin = "listdir";   Dest = "System\Apps\listdir.artapp";  Icon = "" }
+    )
+    foreach ($cli in $CliPackages) {
+        $elfPath = Join-Path $UserBinDir $cli.Bin
+        if (Test-Path $elfPath) {
+            $manPath = Join-Path $RootDir ("apps\artan_cli\manifests\" + $cli.Bin + ".manifest")
+            $cliIcon = if ($cli.Icon -ne "") { Join-Path $RootDir $cli.Icon } else { "" }
+            if ($cliIcon -ne "" -and -not (Test-Path $cliIcon)) { $cliIcon = "" }
+            $outBytes = $PackerType::Pack(
+                $manPath,
+                $elfPath,
+                $cliIcon,
+                (Join-Path $EspRoot $cli.Dest)
+            )
+            Write-Host "[Artan OS] Packed /$($cli.Dest.Replace('\','/')) ($outBytes B)" -ForegroundColor Green
+        }
+    }
+
+    # Stage branding images (`assets/Images`), wallpapers (`assets/Wallpapers`), and Artan SVG vector icon pack (`assets/Icons`).
+    $AssetsImgDir = Join-Path $RootDir "assets\Images"
+    if (Test-Path $AssetsImgDir) {
+        Get-ChildItem -Path $AssetsImgDir -File | ForEach-Object {
+            Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\ui\Images\$($_.Name)")
+        }
+    }
+    $AssetsWpDir = Join-Path $RootDir "assets\Wallpapers"
+    if (Test-Path $AssetsWpDir) {
+        Get-ChildItem -Path $AssetsWpDir -File | ForEach-Object {
+            Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\ui\Wallpapers\$($_.Name)")
+        }
+    }
+    $AssetsIconDir = Join-Path $RootDir "assets\Icons"
+    if (Test-Path $AssetsIconDir) {
+        $iconFiles = Get-ChildItem -Path $AssetsIconDir -File
+        foreach ($ic in $iconFiles) {
+            Copy-Item -Force $ic.FullName (Join-Path $EspRoot "System\ui\Icons\$($ic.Name)")
+        }
+        Write-Host "[Artan OS] Staged $($iconFiles.Count) Artan Vector Pack icons into /System/ui/Icons" -ForegroundColor Cyan
+    }
+    # Stage TrueType fonts from `assets/Fonts` (open-source SIL OFL pack) and optional `assets/Fonts/local` (user custom .ttf).
+    foreach ($fontDir in @((Join-Path $RootDir "assets\Fonts"), (Join-Path $RootDir "assets\Fonts\local"))) {
+        if (Test-Path $fontDir) {
+            Get-ChildItem -Path $fontDir -File -Filter "*.ttf" | ForEach-Object {
+                Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\Fonts\$($_.Name)")
+            }
+        }
+    }
+
+    # Stage default Artan OS configuration, language, and UI theme files (factory defaults).
+    $DefaultBootCfg = "kernel=/Boot/kernel.elf`ngfx_mode=1280x720`nroot_layout=ArtanNative`npersistent_fat=true`n"
+    $DefaultUserReadme = "Artan OS Persistent Storage Layout`n- User Homes  : /Artan/Users/<user>/{Desktop,Documents,Downloads,Pictures}`n- App Data    : /Data/Apps/<app.id>/*`n- App Logs    : /Data/Logs/<app.id>/log.txt`n- System Logs : /Data/Logs/System/crash*`n"
+    $DefaultAutostartCfg = "# Artan OS Autostart Applications Configuration`n# Format: enabled|disabled ; <package_path> ; <optional_args> ; <label>`ndisabled;/System/Apps/terminal.artapp;;Artan Terminal`ndisabled;/System/Apps/monitor.artapp;;System Monitor`ndisabled;/System/Apps/filemanager.artapp;;File Manager`n"
+
+    [System.IO.File]::WriteAllText((Join-Path $EspRoot "Boot\boot.cfg"), $DefaultBootCfg)
+    [System.IO.File]::WriteAllText((Join-Path $EspRoot "Artan\Users\ReadMe.txt"), $DefaultUserReadme)
+    [System.IO.File]::WriteAllText((Join-Path $EspRoot "Data\System\autostart.cfg"), $DefaultAutostartCfg)
+    [System.IO.File]::WriteAllText(
+        (Join-Path $EspRoot "System\ui\Themes\artan-ui.cfg"),
+        "theme=Artan UI Dark`naccent=#1F6FEB`nsurface=#161B22`ncanvas=#0D1117`n"
+    )
+    if (-not (Test-Path (Join-Path $EspRoot "System\ui\Icons\artan-pack.cfg"))) {
+        [System.IO.File]::WriteAllText(
+            (Join-Path $EspRoot "System\ui\Icons\artan-pack.cfg"),
+            "pack=Artan UI Adaptive`nmode=theme-aware`nsizes=16,20,24,32`n"
+        )
+    }
+    [System.IO.File]::WriteAllText(
+        (Join-Path $EspRoot "System\ui\Cursors\default.cur"),
+        "cursor=arrow-12x18`nhotspot=0,0`n"
+    )
+    [System.IO.File]::WriteAllText(
+        (Join-Path $EspRoot "System\Drivers\loaded.txt"),
+        "uart_16550`nlapic_ioapic_hpet_smp`npit_8254`nrtc_mc146818`nps2_8042_kbd_trq_trf`nps2_intellimouse_wheel`npci_bus`nahci_sata_dma_rw`nnvme_pcie_block_rw`nata_ide_pio_lba48`ne1000_tcpip_dhcp`nintel_hda_ac97_dma_audio`nbluetooth_hci`nacpi_battery_power`ndisplay_bga_vmsvga_modeset`ngpu_pci`ncpu_cpuid_acpi_madt`nusb_xhci_hid_tablet_kbd`n"
+    )
+    [System.IO.File]::WriteAllText(
+        (Join-Path $EspRoot "System\Fonts\artan-sans.afnt"),
+        "name=Artan Sans`nprofile=sans`ncell=8x16`nutf8_turkish=true`n"
+    )
+    [System.IO.File]::WriteAllText(
+        (Join-Path $EspRoot "System\Fonts\artan-mono.afnt"),
+        "name=Artan Mono`nprofile=mono`ncell=8x16`nutf8_turkish=true`n"
+    )
+    [System.IO.File]::WriteAllText(
+        (Join-Path $EspRoot "System\Fonts\artan-bold.afnt"),
+        "name=Artan Bold`nprofile=bold`ncell=8x16`nutf8_turkish=true`n"
+    )
+    # Stage system `.artloc` language catalogs (`assets/Languages/*.artloc` -> `/System/Languages/*.artloc`).
+    $AssetsLangDir = Join-Path $RootDir "assets\Languages"
+    if (Test-Path $AssetsLangDir) {
+        $langFiles = Get-ChildItem -Path $AssetsLangDir -File -Filter "*.artloc"
+        foreach ($lf in $langFiles) {
+            Copy-Item -Force $lf.FullName (Join-Path $EspRoot "System\Languages\$($lf.Name)")
+        }
+        Write-Host "[Artan OS] Staged $($langFiles.Count) system .artloc language packs into /System/Languages" -ForegroundColor Cyan
+    }
+
+    # Build UEFI Live ISO BEFORE preserving local disk state so the ISO is always 100% factory-clean
+    # (zero test logs, zero modified settings, zero local user artifacts).
+    if ($Iso) {
+        $LiveFlagPath = Join-Path $EspRoot "Boot\live.flag"
+        [System.IO.File]::WriteAllText($LiveFlagPath, "ARTAN_LIVE_ISO=1`n")
+        try {
+            $stagedBytes = (Get-ChildItem -Path $EspRoot -Recurse -File | Measure-Object -Property Length -Sum).Sum
+            # Use 30 MiB (61440 sectors <= u16::MAX) for universal El Torito UEFI compatibility when staged content fits;
+            # automatically expand to 63 MiB (SectorCount=0 per UEFI Spec 13.3.2.1) if content grows beyond 27.5 MiB.
+            $isoFatSectors = if ($stagedBytes -le (27.5 * 1MB)) { 61440 } else { 129024 }
+            $efiPartBytes = $FatBuilderType::BuildRawFat16Partition($EspRoot, $isoFatSectors, "ARTAN_LIVE")
+            $isoTotalBytes = $IsoBuilderType::BuildUefiIso($efiPartBytes, $IsoImgPath)
+            $isoMiB = [Math]::Round($isoTotalBytes / 1MB, 2)
+            Write-Host "[Artan OS] Built clean factory UEFI Live ISO at build\artan-os.iso ($isoMiB MiB, zero runtime test data/logs)" -ForegroundColor Cyan
+        } finally {
+            Remove-Item -Force $LiveFlagPath -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Preserve persistent user/data files from existing `artan-disk.img` (for local SATA disk only, unless `-ResetDisk`).
     $PreservedCount = 0
     if ((Test-Path $DiskImgPath) -and (-not $ResetDisk)) {
         $PreservedCount = $FatBuilderType::PreserveSubtrees(
@@ -246,11 +407,46 @@ if (-not $BootOnly) {
         }
         Remove-Item -Recurse -Force $LegacyGuestDir -ErrorAction SilentlyContinue
     }
+    # Remove retired test installer & legacy user-app calculator copies if carried over from an older disk.
+    foreach ($retired in @("Artan\Users\calculator-setup.artapp", "Artan\Apps\calculator.artapp", "Artan\Apps\note.artapp")) {
+        $rp = Join-Path $EspRoot $retired
+        if (Test-Path $rp) { Remove-Item -Force $rp -ErrorAction SilentlyContinue }
+    }
     Get-ChildItem -Path (Join-Path $EspRoot "Artan\Users") -Directory | ForEach-Object {
-        foreach ($sub in @("Desktop", "Documents", "Downloads", "Pictures")) {
+        foreach ($sub in @("Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos")) {
             New-Item -ItemType Directory -Force -Path (Join-Path $_.FullName $sub) | Out-Null
         }
+        # Migrate legacy `Notes.artcut` (pointing to removed `note.artapp`) -> `Notepad.artcut` (`/System/Apps/notepad.artapp`).
+        $legacyNotesCut = Join-Path $_.FullName "Desktop\Notes.artcut"
+        if (Test-Path $legacyNotesCut) {
+            Remove-Item -Force $legacyNotesCut -ErrorAction SilentlyContinue
+            $newNotepadCut = Join-Path $_.FullName "Desktop\Notepad.artcut"
+            if (-not (Test-Path $newNotepadCut)) {
+                [System.IO.File]::WriteAllText(
+                    $newNotepadCut,
+                    "[ArtCut]`nversion=1`nname=Notepad`nname_key=shortcut.notepad`nkind=app`ntarget=/System/Apps/notepad.artapp`nicon=notes`ncol=1`nrow=0`n"
+                )
+            }
+        }
+        # Rewrite any Desktop shortcut targeting old `/Artan/Apps/calculator.artapp` -> `/System/Apps/calculator.artapp`.
+        Get-ChildItem -Path (Join-Path $_.FullName "Desktop") -File -Filter "*.artcut" -ErrorAction SilentlyContinue | ForEach-Object {
+            $cText = [System.IO.File]::ReadAllText($_.FullName)
+            if ($cText -match "/Artan/Apps/calculator\.artapp") {
+                [System.IO.File]::WriteAllText($_.FullName, ($cText -replace "/Artan/Apps/calculator\.artapp", "/System/Apps/calculator.artapp"))
+            }
+        }
     }
+    $AutostartCfg = Join-Path $EspRoot "Data\System\autostart.cfg"
+    if (Test-Path $AutostartCfg) {
+        $asText = [System.IO.File]::ReadAllText($AutostartCfg)
+        if ($asText -match "/Artan/Apps/calculator\.artapp") {
+            [System.IO.File]::WriteAllText($AutostartCfg, ($asText -replace "/Artan/Apps/calculator\.artapp", "/System/Apps/calculator.artapp"))
+        }
+    } else {
+        [System.IO.File]::WriteAllText($AutostartCfg, $DefaultAutostartCfg)
+    }
+    [System.IO.File]::WriteAllText((Join-Path $EspRoot "Artan\Users\ReadMe.txt"), $DefaultUserReadme)
+
     $UsersCfgFile = Join-Path $EspRoot "Data\System\users.cfg"
     if (Test-Path $UsersCfgFile) {
         $uLines = Get-Content -Path $UsersCfgFile -Encoding UTF8
@@ -282,177 +478,8 @@ if (-not $BootOnly) {
         }
     }
 
-    # Stage UEFI hardware bootstrap binary and `/Boot/kernel.elf`.
-    $BootEfiSrc   = Join-Path $MainTargetDir "x86_64-unknown-uefi\$ProfileDir\artan-boot.efi"
-    $KernelElfSrc = Join-Path $MainTargetDir "x86_64-unknown-none\$ProfileDir\artan-kernel"
-
-    Copy-Item -Force $BootEfiSrc   (Join-Path $EspRoot "EFI\BOOT\BOOTX64.EFI")
-    Copy-Item -Force $KernelElfSrc (Join-Path $EspRoot "Boot\kernel.elf")
-
-    # Stage Ring 3 native `.artapp` application & CLI packages (CRC32-verified with manifest, PNG icon, and optional `.artloc` locales).
-    $UserBinDir = Join-Path $UserTargetDir "x86_64-unknown-none\$ProfileDir"
-    foreach ($app in $StandaloneApps) {
-        $elfPath = Join-Path $UserBinDir $app.Bin
-        if (Test-Path $elfPath) {
-            $appDir = Join-Path $RootDir $app.Dir
-            $iconPath = Join-Path $appDir "assets\icon.png"
-            if (-not (Test-Path $iconPath)) { $iconPath = "" }
-            $localesDir = Join-Path $appDir "locales"
-            if (-not (Test-Path $localesDir)) { $localesDir = "" }
-            $outBytes = $PackerType::Pack(
-                (Join-Path $appDir "app.manifest"),
-                $elfPath,
-                $iconPath,
-                $localesDir,
-                (Join-Path $EspRoot $app.Dest)
-            )
-            $locTag = if ($localesDir -ne "") { " [+locales]" } else { "" }
-            Write-Host "[Artan OS] Packed /$($app.Dest.Replace('\','/')) ($outBytes B)$locTag" -ForegroundColor Green
-        }
-    }
-
-    # Pack CLI & diagnostic Ring 3 utilities from `apps/artan_cli` into native `.artapp` containers.
-    $CliPackages = @(
-        @{ Bin = "note";      Dest = "Artan\Apps\note.artapp";      Icon = "apps\artan_cli\assets\note.png" },
-        @{ Bin = "crashtest"; Dest = "Artan\Apps\crashtest.artapp"; Icon = "" },
-        @{ Bin = "sysinfo";   Dest = "System\Apps\sysinfo.artapp";  Icon = "" },
-        @{ Bin = "listdir";   Dest = "System\Apps\listdir.artapp";  Icon = "" }
-    )
-    foreach ($cli in $CliPackages) {
-        $elfPath = Join-Path $UserBinDir $cli.Bin
-        if (Test-Path $elfPath) {
-            $manPath = Join-Path $RootDir ("apps\artan_cli\manifests\" + $cli.Bin + ".manifest")
-            $cliIcon = if ($cli.Icon -ne "") { Join-Path $RootDir $cli.Icon } else { "" }
-            if ($cliIcon -ne "" -and -not (Test-Path $cliIcon)) { $cliIcon = "" }
-            $outBytes = $PackerType::Pack(
-                $manPath,
-                $elfPath,
-                $cliIcon,
-                (Join-Path $EspRoot $cli.Dest)
-            )
-            Write-Host "[Artan OS] Packed /$($cli.Dest.Replace('\','/')) ($outBytes B)" -ForegroundColor Green
-        }
-    }
-
-    # Stage sample Setup Installer package (`/Artan/Users/calculator-setup.artapp`) for one-click Artan App Installer testing.
-    $CalcPkg = Join-Path $EspRoot "Artan\Apps\calculator.artapp"
-    if (Test-Path $CalcPkg) {
-        $calcDir = Join-Path $RootDir "apps\artan_calculator"
-        $setupBytes = $PackerType::PackInstaller(
-            (Join-Path $calcDir "app.manifest"),
-            $CalcPkg,
-            (Join-Path $calcDir "assets\icon.png"),
-            (Join-Path $EspRoot "Artan\Users\calculator-setup.artapp")
-        )
-        Write-Host "[Artan OS] Packed /Artan/Users/calculator-setup.artapp [INSTALLER] ($setupBytes B)" -ForegroundColor Magenta
-    }
-
-    # Stage branding images (`assets/Images`), wallpapers (`assets/Wallpapers`), and Artan SVG vector icon pack (`assets/Icons`).
-    $AssetsImgDir = Join-Path $RootDir "assets\Images"
-    if (Test-Path $AssetsImgDir) {
-        Get-ChildItem -Path $AssetsImgDir -File | ForEach-Object {
-            Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\ui\Images\$($_.Name)")
-        }
-    }
-    $AssetsWpDir = Join-Path $RootDir "assets\Wallpapers"
-    if (Test-Path $AssetsWpDir) {
-        Get-ChildItem -Path $AssetsWpDir -File | ForEach-Object {
-            Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\ui\Wallpapers\$($_.Name)")
-        }
-    }
-    $AssetsIconDir = Join-Path $RootDir "assets\Icons"
-    if (Test-Path $AssetsIconDir) {
-        $iconFiles = Get-ChildItem -Path $AssetsIconDir -File
-        foreach ($ic in $iconFiles) {
-            Copy-Item -Force $ic.FullName (Join-Path $EspRoot "System\ui\Icons\$($ic.Name)")
-        }
-        Write-Host "[Artan OS] Staged $($iconFiles.Count) Artan Vector Pack icons into /System/ui/Icons" -ForegroundColor Cyan
-    }
-    # Stage TrueType fonts from `assets/Fonts` (open-source SIL OFL pack) and optional `assets/Fonts/local` (user custom .ttf).
-    foreach ($fontDir in @((Join-Path $RootDir "assets\Fonts"), (Join-Path $RootDir "assets\Fonts\local"))) {
-        if (Test-Path $fontDir) {
-            Get-ChildItem -Path $fontDir -File -Filter "*.ttf" | ForEach-Object {
-                Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\Fonts\$($_.Name)")
-            }
-        }
-    }
-
-    # Stage default Artan OS configuration, language, and UI theme files.
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "Boot\boot.cfg"),
-        "kernel=/Boot/kernel.elf`ngfx_mode=1280x720`nroot_layout=ArtanNative`npersistent_fat=true`n"
-    )
-    $UserReadme = Join-Path $EspRoot "Artan\Users\ReadMe.txt"
-    [System.IO.File]::WriteAllText(
-        $UserReadme,
-        "Artan OS Persistent Storage Layout`n- User Homes  : /Artan/Users/<user>/{Desktop,Documents,Downloads,Pictures}`n- App Data    : /Data/Apps/<app.id>/*`n- App Logs    : /Data/Logs/<app.id>/log.txt`n- System Logs : /Data/Logs/System/crash*`n"
-    )
-    $AutostartCfg = Join-Path $EspRoot "Data\System\autostart.cfg"
-    if (-not (Test-Path $AutostartCfg)) {
-        [System.IO.File]::WriteAllText(
-            $AutostartCfg,
-            "# Artan OS Autostart Applications Configuration`n# Format: enabled|disabled ; <package_path> ; <optional_args> ; <label>`ndisabled;/System/Apps/terminal.artapp;;Artan Terminal`ndisabled;/System/Apps/monitor.artapp;;System Monitor`ndisabled;/System/Apps/filemanager.artapp;;File Manager`n"
-        )
-    }
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\ui\Themes\artan-ui.cfg"),
-        "theme=Artan UI Dark`naccent=#1F6FEB`nsurface=#161B22`ncanvas=#0D1117`n"
-    )
-    if (-not (Test-Path (Join-Path $EspRoot "System\ui\Icons\artan-pack.cfg"))) {
-        [System.IO.File]::WriteAllText(
-            (Join-Path $EspRoot "System\ui\Icons\artan-pack.cfg"),
-            "pack=Artan UI Adaptive`nmode=theme-aware`nsizes=16,20,24,32`n"
-        )
-    }
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\ui\Cursors\default.cur"),
-        "cursor=arrow-12x18`nhotspot=0,0`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Drivers\loaded.txt"),
-        "uart_16550`npic_8259a`npit_8254`nrtc_mc146818`nps2_8042_kbd_trq_trf`nps2_intellimouse_wheel`npci_bus`nahci_sata_dma_rw`nnvme_probe`ne1000_tcpip_dhcp`nintel_hda_audio`nbluetooth_hci`nacpi_battery_power`ndisplay_gop_brightness`ngpu_pci`ncpu_cpuid_acpi_madt`nusb_xhci`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Fonts\artan-sans.afnt"),
-        "name=Artan Sans`nprofile=sans`ncell=8x16`nutf8_turkish=true`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Fonts\artan-mono.afnt"),
-        "name=Artan Mono`nprofile=mono`ncell=8x16`nutf8_turkish=true`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Fonts\artan-bold.afnt"),
-        "name=Artan Bold`nprofile=bold`ncell=8x16`nutf8_turkish=true`n"
-    )
-    # Stage system `.artloc` language catalogs (`assets/Languages/*.artloc` -> `/System/Languages/*.artloc`).
-    $AssetsLangDir = Join-Path $RootDir "assets\Languages"
-    if (Test-Path $AssetsLangDir) {
-        $langFiles = Get-ChildItem -Path $AssetsLangDir -File -Filter "*.artloc"
-        foreach ($lf in $langFiles) {
-            Copy-Item -Force $lf.FullName (Join-Path $EspRoot "System\Languages\$($lf.Name)")
-        }
-        Write-Host "[Artan OS] Staged $($langFiles.Count) system .artloc language packs into /System/Languages" -ForegroundColor Cyan
-    }
-
     $FatBuilderType::BuildFromDirectory($EspRoot, $DiskImgPath)
     Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
-
-    if ($Iso) {
-        $LiveFlagPath = Join-Path $EspRoot "Boot\live.flag"
-        [System.IO.File]::WriteAllText($LiveFlagPath, "ARTAN_LIVE_ISO=1`n")
-        try {
-            $stagedBytes = (Get-ChildItem -Path $EspRoot -Recurse -File | Measure-Object -Property Length -Sum).Sum
-            # Use 30 MiB (61440 sectors <= u16::MAX) for universal El Torito UEFI compatibility when staged content fits;
-            # automatically expand to 63 MiB (SectorCount=0 per UEFI Spec 13.3.2.1) if content grows beyond 27.5 MiB.
-            $isoFatSectors = if ($stagedBytes -le (27.5 * 1MB)) { 61440 } else { 129024 }
-            $efiPartBytes = $FatBuilderType::BuildRawFat16Partition($EspRoot, $isoFatSectors, "ARTAN_LIVE")
-            $isoTotalBytes = $IsoBuilderType::BuildUefiIso($efiPartBytes, $IsoImgPath)
-            $isoMiB = [Math]::Round($isoTotalBytes / 1MB, 2)
-            Write-Host "[Artan OS] Built bootable UEFI Live ISO at build\artan-os.iso ($isoMiB MiB, VirtualBox/QEMU/VMware ready)" -ForegroundColor Cyan
-        } finally {
-            Remove-Item -Force $LiveFlagPath -ErrorAction SilentlyContinue
-        }
-    }
 }
 
 # 3. Optionally boot inside QEMU using OVMF UEFI firmware (`artan-disk.img` or `-Iso` CD-ROM).
@@ -488,9 +515,16 @@ if ($Run -or $BootOnly) {
         @("-drive", "format=raw,file=$DiskImgPath")
     }
 
+    $DisplayArgs = if ($Display -ne "") {
+        @("-display", $Display)
+    } else {
+        @()
+    }
+
     Write-Host "[Artan OS] Launching QEMU ($Cpus vCPUs, $Memory RAM, Accel=$($AccelArgs[1]), Media=$(Split-Path -Leaf $bootTarget))..." -ForegroundColor Cyan
     & $QemuExe.Source `
         @AccelArgs `
+        @DisplayArgs `
         -smp $Cpus `
         -m $Memory `
         -rtc base=utc `
@@ -498,7 +532,10 @@ if ($Run -or $BootOnly) {
         -netdev user,id=net0 `
         -device e1000,netdev=net0 `
         -device ich9-intel-hda `
+        -device hda-duplex `
         -device qemu-xhci `
+        -device usb-tablet `
+        -device usb-kbd `
         -drive if=pflash,format=raw,readonly=on,file="$OvmfPath" `
         @MediaArgs `
         -serial stdio `

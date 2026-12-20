@@ -56,6 +56,18 @@ pub const KEY_SNAP_LEFT: char = '\u{E019}';
 pub const KEY_SNAP_RIGHT: char = '\u{E01A}';
 pub const KEY_SNAP_UP: char = '\u{E01B}';
 pub const KEY_SNAP_DOWN: char = '\u{E01C}';
+/// Phase 17D: PrintScreen (`Full`) & `Shift+PrintScreen` (`Region`) screenshot triggers.
+pub const KEY_PRINTSCREEN: char = '\u{E01D}';
+pub const KEY_SHIFT_PRINTSCREEN: char = '\u{E01E}';
+/// Phase 19A: Standard editor/app Ctrl+Key shortcuts (Unicode PUA — zero collision with ASCII/Nav).
+pub const KEY_CTRL_S: char = '\u{E020}';
+pub const KEY_CTRL_F: char = '\u{E021}';
+pub const KEY_CTRL_Z: char = '\u{E022}';
+pub const KEY_CTRL_Y: char = '\u{E023}';
+pub const KEY_CTRL_O: char = '\u{E024}';
+pub const KEY_CTRL_N: char = '\u{E025}';
+pub const KEY_CTRL_W: char = '\u{E026}';
+pub const KEY_CTRL_H: char = '\u{E027}';
 
 /// Supported Phase 12 keyboard layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +322,13 @@ pub fn process_scancode_byte(scancode: u8) {
                     0x47 => Some(KEY_HOME),
                     0x4F => Some(KEY_END),
                     0x53 => Some(KEY_DELETE),
+                    0x37 => Some(if SHIFT_HELD.load(Ordering::Relaxed) {
+                        KEY_SHIFT_PRINTSCREEN
+                    } else {
+                        KEY_PRINTSCREEN
+                    }),
+                    0x35 => Some('/'),
+                    0x1C => Some('\n'),
                     _ => None,
                 };
                 if let Some(ch) = nav {
@@ -362,6 +381,16 @@ pub fn process_scancode_byte(scancode: u8) {
             let prev = CAPS_LOCK.load(Ordering::Relaxed);
             CAPS_LOCK.store(!prev, Ordering::Relaxed);
         }
+        // Numpad arithmetic operators (`*`, `-`, `+`) work identically across all keyboard layouts.
+        0x37 => {
+            push_char('*');
+        }
+        0x4A => {
+            push_char('-');
+        }
+        0x4E => {
+            push_char('+');
+        }
         // Ignore key-release (break) codes (`bit 7 == 1`)
         0x80..=0xFF => {}
         // Tab (0x0F) while Alt is held -> emit `Alt+Tab` / `Alt+Shift+Tab` switcher control codes
@@ -407,6 +436,14 @@ pub fn process_scancode_byte(scancode: u8) {
                         'c' | 'C' => push_char(KEY_CTRL_C),
                         'x' | 'X' => push_char(KEY_CTRL_X),
                         'v' | 'V' => push_char(KEY_CTRL_V),
+                        's' | 'S' => push_char(KEY_CTRL_S),
+                        'f' | 'F' => push_char(KEY_CTRL_F),
+                        'z' | 'Z' => push_char(KEY_CTRL_Z),
+                        'y' | 'Y' => push_char(KEY_CTRL_Y),
+                        'o' | 'O' => push_char(KEY_CTRL_O),
+                        'n' | 'N' => push_char(KEY_CTRL_N),
+                        'w' | 'W' => push_char(KEY_CTRL_W),
+                        'h' | 'H' => push_char(KEY_CTRL_H),
                         _ => {}
                     }
                 } else {
@@ -444,6 +481,115 @@ pub fn pop_char() -> Option<char> {
 #[inline]
 pub fn irq_count() -> u64 {
     KEY_IRQS.load(Ordering::Relaxed)
+}
+
+/// Processes a standard 8-byte USB HID Boot Keyboard report (`Phase 16B`), routing through
+/// Artan OS's active TR-Q / TR-F / US layout, modifiers, and global desktop shortcuts!
+pub fn inject_usb_hid_report(prev_mods: u8, prev_keys: &[u8; 6], report: &[u8; 8]) {
+    let mods = report[0];
+    // Sync modifier transitions (`bit0=LCtrl, bit1=LShift, bit2=LAlt, bit3=LGui, bit4=RCtrl, bit5=RShift, bit6=RAlt, bit7=RGui`)
+    let changed_mods = mods ^ prev_mods;
+    if (changed_mods & 0x11) != 0 {
+        CTRL_HELD.store((mods & 0x11) != 0, Ordering::Relaxed);
+    }
+    if (changed_mods & 0x22) != 0 {
+        SHIFT_HELD.store((mods & 0x22) != 0, Ordering::Relaxed);
+    }
+    if (changed_mods & 0x04) != 0 {
+        let now_alt = (mods & 0x04) != 0;
+        let was_alt = ALT_HELD.swap(now_alt, Ordering::Relaxed);
+        if was_alt && !now_alt {
+            push_char(KEY_ALT_RELEASE);
+        }
+    }
+    if (changed_mods & 0x40) != 0 {
+        ALTGR_HELD.store((mods & 0x40) != 0, Ordering::Relaxed);
+    }
+    if (changed_mods & 0x88) != 0 {
+        SUPER_HELD.store((mods & 0x88) != 0, Ordering::Relaxed);
+    }
+
+    // Emit newly pressed USB HID Usage IDs (present in `report[2..8]` and absent from `prev_keys`)
+    for &usage in &report[2..8] {
+        if usage < 4 || prev_keys.contains(&usage) {
+            continue;
+        }
+        KEY_IRQS.fetch_add(1, Ordering::Relaxed);
+        if let Some((extended, scancode)) = usb_hid_usage_to_set1(usage) {
+            if extended {
+                process_scancode_byte(0xE0);
+            }
+            process_scancode_byte(scancode);
+        }
+    }
+}
+
+/// Maps standard USB HID Keyboard/Keypad Page (0x07) Usage IDs -> `(is_extended_e0, set1_make_code)`.
+fn usb_hid_usage_to_set1(u: u8) -> Option<(bool, u8)> {
+    let pair = match u {
+        0x04 => (false, 0x1E), // A
+        0x05 => (false, 0x30), // B
+        0x06 => (false, 0x2E), // C
+        0x07 => (false, 0x20), // D
+        0x08 => (false, 0x12), // E
+        0x09 => (false, 0x21), // F
+        0x0A => (false, 0x22), // G
+        0x0B => (false, 0x23), // H
+        0x0C => (false, 0x17), // I
+        0x0D => (false, 0x24), // J
+        0x0E => (false, 0x25), // K
+        0x0F => (false, 0x26), // L
+        0x10 => (false, 0x32), // M
+        0x11 => (false, 0x31), // N
+        0x12 => (false, 0x18), // O
+        0x13 => (false, 0x19), // P
+        0x14 => (false, 0x10), // Q
+        0x15 => (false, 0x13), // R
+        0x16 => (false, 0x1F), // S
+        0x17 => (false, 0x14), // T
+        0x18 => (false, 0x16), // U
+        0x19 => (false, 0x2F), // V
+        0x1A => (false, 0x11), // W
+        0x1B => (false, 0x2D), // X
+        0x1C => (false, 0x15), // Y
+        0x1D => (false, 0x2C), // Z
+        0x1E..=0x27 => (false, 0x02 + (u - 0x1E)), // 1..0
+        0x28 => (false, 0x1C), // Enter
+        0x29 => (false, 0x01), // Esc
+        0x2A => (false, 0x0E), // Backspace
+        0x2B => (false, 0x0F), // Tab
+        0x2C => (false, 0x39), // Space
+        0x2D => (false, 0x0C), // -
+        0x2E => (false, 0x0D), // =
+        0x2F => (false, 0x1A), // [
+        0x30 => (false, 0x1B), // ]
+        0x31 => (false, 0x2B), // \
+        0x33 => (false, 0x27), // ;
+        0x34 => (false, 0x28), // '
+        0x35 => (false, 0x29), // `
+        0x36 => (false, 0x33), // ,
+        0x37 => (false, 0x34), // .
+        0x38 => (false, 0x35), // /
+        0x39 => (false, 0x3A), // CapsLock
+        0x41 => (false, 0x42), // F8
+        0x42 => (false, 0x43), // F9
+        0x46 => (true, 0x37),  // PrintScreen
+        0x4A => (true, 0x47),  // Home
+        0x4C => (true, 0x53),  // Delete
+        0x4D => (true, 0x4F),  // End
+        0x4F => (true, 0x4D),  // Right
+        0x50 => (true, 0x4B),  // Left
+        0x51 => (true, 0x50),  // Down
+        0x52 => (true, 0x48),  // Up
+        0x54 => (true, 0x35),  // KP /
+        0x55 => (false, 0x37), // KP *
+        0x56 => (false, 0x4A), // KP -
+        0x57 => (false, 0x4E), // KP +
+        0x58 => (true, 0x1C),  // KP Enter
+        0x64 => (false, 0x56), // Non-US \ / < >
+        _ => return None,
+    };
+    Some(pair)
 }
 
 /// Translates an IBM PC Set 1 make code using US QWERTY layout rules.

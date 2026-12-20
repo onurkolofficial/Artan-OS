@@ -61,12 +61,12 @@ if (-not (Test-Path $LocalesDir)) { $LocalesDir = "" }
 if ($OutDir -eq "") { $OutDir = Join-Path $RootDir "build\apps" }
 $OutFile = Join-Path $OutDir "$entryBin.artapp"
 
-$apPath = Join-Path $PSScriptRoot "ArtAppPacker.cs"
+$apPath = Join-Path $PSScriptRoot "dotnet\ArtAppPacker.cs"
 $apHash = (Get-FileHash -Path $apPath -Algorithm SHA256).Hash.Substring(0, 8)
 $PackerTypeName = "ArtAppPacker_$apHash"
 if (-not ($PackerTypeName -as [type])) {
     $apSrc = [System.IO.File]::ReadAllText($apPath) -replace "public static class ArtAppPacker\b", "public static class $PackerTypeName"
-    Add-Type -TypeDefinition $apSrc
+    Add-Type -ReferencedAssemblies System.Numerics -TypeDefinition $apSrc
 }
 $PackerType = $PackerTypeName -as [type]
 

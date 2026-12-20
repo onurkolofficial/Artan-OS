@@ -18,17 +18,20 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_BRK, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET, SYS_DND_BEGIN, SYS_DND_TAKE_DROP,
-    SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH,
-    SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR,
-    SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
-    SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS,
-    SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_WIN_CLOSE,
-    SYS_WIN_CREATE, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_WRITE,
-    SYS_WRITE_FILE, SYS_YIELD,
+    SYSCALL_ERR, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET,
+    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
+    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
+    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
+    SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
+    SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
+    SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE,
+    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_IMAGE_OP, SYS_NET_OP,
+    SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot, WinCreateDesc, WinEvent,
+    audio_op, capture_cmd, image_op, net_op, video_op, AudioOpDesc, CaptureActionDesc,
+    CaptureStatusDesc, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime, SharedGlyphMetrics,
+    SharedThemeInfo, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
 use crate::arch::gdt::KERNEL_CODE_SELECTOR;
@@ -37,6 +40,10 @@ use crate::drivers::{rtc, timer};
 use crate::fs::VfsNodeKind;
 use crate::memory::vmm;
 use crate::serial_println;
+
+/// Single-slot animated image cache for fast O(1) GIF/WebP frame playback in `SYS_IMAGE_OP`.
+static IMAGE_ANIM_CACHE: crate::sync::IrqSpinLock<Option<(String, crate::image::AnimatedImage)>> =
+    crate::sync::IrqSpinLock::new(None);
 
 /// MSR address: Extended Feature Enable Register (`IA32_EFER`).
 const MSR_EFER: u32 = 0xC000_0080;
@@ -486,6 +493,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 desc.min_width,
                 desc.min_height,
                 desc.shm_id,
+                desc.flags,
             ) {
                 Ok(handle) => handle,
                 Err(_) => SYSCALL_ERR,
@@ -636,14 +644,23 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let mut out = String::new();
             match arg0 {
                 0 => {
-                    // Tab 0: CPU & Power
+                    // Tab 0: CPU, SMP/APIC & Power
                     let c = crate::drivers::cpu::info();
+                    let s = crate::drivers::apic::snapshot();
                     let bat = crate::drivers::battery::snapshot();
                     out.push_str(&format!("CPU Vendor: {}\n", c.vendor));
                     out.push_str(&format!("CPU Brand: {}\n", c.brand));
                     out.push_str(&format!(
-                        "Cores: {} logical | APIC={} | AVX={} | SSE2={}\n",
-                        c.logical_cores, c.has_apic, c.has_avx, c.has_sse2
+                        "SMP Cores: {}/{} Online | IRQ: {} | HPET: {} ({} MHz)\n",
+                        s.online_cores,
+                        s.total_cores,
+                        if s.apic_active { "LAPIC+IOAPIC" } else { "8259A PIC" },
+                        if s.hpet_active { "Active" } else { "Fallback" },
+                        s.hpet_freq_mhz
+                    ));
+                    out.push_str(&format!(
+                        "Features: APIC={} x2APIC={} AVX={} SSE2={}\n",
+                        c.has_apic, c.has_x2apic, c.has_avx, c.has_sse2
                     ));
                     out.push_str(&format!(
                         "Battery: {}% ({}) | Profile: {}\n",
@@ -656,8 +673,6 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     // Tab 1: Net, Bluetooth & Audio
                     let n = crate::drivers::net::snapshot();
                     let bt = crate::drivers::bluetooth::snapshot();
-                    let vol = crate::drivers::audio::volume();
-                    let muted = crate::drivers::audio::is_muted();
                     out.push_str(&format!(
                         "Ethernet: {} | Link={} | IP={}.{}.{}.{}\n",
                         if n.hardware_present { n.adapter_name.as_str() } else { "None" },
@@ -674,20 +689,24 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                         if bt.powered { "ON" } else { "OFF" },
                         if bt.discoverable { "Yes" } else { "No" }
                     ));
+                    let aud = crate::drivers::audio::snapshot();
                     out.push_str(&format!(
-                        "Audio: Intel HDA | Volume={}% | Muted={}\n",
-                        vol,
-                        if muted { "Yes" } else { "No" }
+                        "Audio: {} | {} | Volume={}% | Muted={}\n",
+                        aud.controller_name,
+                        aud.backend.label(),
+                        aud.volume,
+                        if aud.muted { "Yes" } else { "No" }
                     ));
                 }
                 2 => {
                     // Tab 2: Display & GPU
                     let d = crate::drivers::display::snapshot();
                     out.push_str(&format!(
-                        "Display: {}x{} @ {}Hz | Brightness={}% | NightLight={}\n",
+                        "Display: {}x{} @ {}Hz ({}) | Brightness={}% | NightLight={}\n",
                         d.width,
                         d.height,
                         d.refresh_hz,
+                        d.modeset_backend,
                         d.brightness,
                         if d.night_light { "ON" } else { "OFF" }
                     ));
@@ -702,10 +721,29 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             ));
                         }
                     }
-                    out.push_str(&format!(
-                        "Input: PS/2 Keyboard ({}) + IntelliMouse Wheel\n",
-                        crate::drivers::keyboard::layout().display_name()
-                    ));
+                    let hids = crate::drivers::usb_xhci::hid_devices();
+                    if hids.is_empty() {
+                        out.push_str(&format!(
+                            "Input: PS/2 Keyboard ({}) + IntelliMouse Wheel\n",
+                            crate::drivers::keyboard::layout().display_name()
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "Input: PS/2 + {} USB HID device(s) ({})\n",
+                            hids.len(),
+                            crate::drivers::keyboard::layout().display_name()
+                        ));
+                        for h in &hids {
+                            out.push_str(&format!(
+                                "  - {} [{:04x}:{:04x}] ({}, port {})\n",
+                                h.kind.label(),
+                                h.vendor_id,
+                                h.product_id,
+                                h.speed_str,
+                                h.port
+                            ));
+                        }
+                    }
                 }
                 _ => {
                     // Tab 3: Storage, USB & PCI Bus Inventory
@@ -717,8 +755,18 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     }
                     for u in crate::drivers::usb_xhci::controllers() {
                         out.push_str(&format!(
-                            "[USB] {} ({}) v{}.{:02x} {} ports @{}\n",
-                            u.kind, u.vendor, u.hci_version.0, u.hci_version.1, u.max_ports, u.pci_addr
+                            "[USB] {} ({}) v{}.{:02x} {} ports ({} active) @{}\n",
+                            u.kind, u.vendor, u.hci_version.0, u.hci_version.1, u.max_ports, u.connected_ports, u.pci_addr
+                        ));
+                    }
+                    for h in crate::drivers::usb_xhci::hid_devices() {
+                        out.push_str(&format!(
+                            "  [USB-HID] {} {:04x}:{:04x} port={} ({} pkts)\n",
+                            h.kind.label(),
+                            h.vendor_id,
+                            h.product_id,
+                            h.port,
+                            h.packets
                         ));
                     }
                     for dev in crate::drivers::pci::enumerate_all() {
@@ -1155,6 +1203,808 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 f.rax = n as u64;
             } else {
                 f.rax = 0;
+            }
+            frame
+        }
+        SYS_NOTIFY => {
+            if !vmm::is_user_range_accessible(arg0, size_of::<NotifyDesc>(), false) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let desc = unsafe { *(arg0 as *const NotifyDesc) };
+            let tlen = (desc.title_len as usize).min(128);
+            let blen = (desc.body_len as usize).min(256);
+            if (tlen > 0 && !vmm::is_user_range_accessible(desc.title_ptr, tlen, false))
+                || (blen > 0 && !vmm::is_user_range_accessible(desc.body_ptr, blen, false))
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let title = if tlen > 0 {
+                let b = unsafe { core::slice::from_raw_parts(desc.title_ptr as *const u8, tlen) };
+                core::str::from_utf8(b).unwrap_or("Notification")
+            } else {
+                "Notification"
+            };
+            let body = if blen > 0 {
+                let b = unsafe { core::slice::from_raw_parts(desc.body_ptr as *const u8, blen) };
+                core::str::from_utf8(b).unwrap_or("")
+            } else {
+                ""
+            };
+            let (pid, name, _, _) = crate::task::current_task_meta();
+            let src = if name.is_empty() {
+                format!("PID {}", pid)
+            } else {
+                name
+            };
+            let tone = crate::ui::notifications::NotifyTone::from_u32(desc.tone);
+            crate::ui::notifications::push(&src, title, body, tone);
+            f.rax = 0;
+            frame
+        }
+        SYS_CAPTURE_CTL => {
+            use crate::ui::theme::Rect;
+            use crate::video::{self, CaptureRequest};
+            match arg0 {
+                capture_cmd::STATUS => {
+                    if !vmm::is_user_range_accessible(arg1, size_of::<CaptureStatusDesc>(), true) {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    let snap = video::snapshot_status();
+                    let mut out = CaptureStatusDesc {
+                        recording: if snap.recording { 1 } else { 0 },
+                        selecting_region: if snap.selecting_region { 1 } else { 0 },
+                        elapsed_ms: snap.elapsed_ms,
+                        frame_count: snap.frame_count,
+                        est_bytes: snap.est_bytes,
+                        fps: snap.fps,
+                        has_region: if snap.selected_region.is_some() { 1 } else { 0 },
+                        region_x: snap.selected_region.map(|r| r.x).unwrap_or(0),
+                        region_y: snap.selected_region.map(|r| r.y).unwrap_or(0),
+                        region_w: snap.selected_region.map(|r| r.w).unwrap_or(0),
+                        region_h: snap.selected_region.map(|r| r.h).unwrap_or(0),
+                        last_is_video: if snap.last_saved_is_video { 1 } else { 0 },
+                        last_path_len: 0,
+                        last_path: [0u8; 128],
+                    };
+                    let pb = snap.last_saved_path.as_bytes();
+                    let n = pb.len().min(128);
+                    out.last_path[..n].copy_from_slice(&pb[..n]);
+                    out.last_path_len = n as u32;
+                    unsafe {
+                        core::ptr::write_unaligned(arg1 as *mut CaptureStatusDesc, out);
+                    }
+                    f.rax = 0;
+                }
+                capture_cmd::TAKE_SCREENSHOT => {
+                    let act = if arg1 != 0
+                        && vmm::is_user_range_accessible(arg1, size_of::<CaptureActionDesc>(), false)
+                    {
+                        unsafe { core::ptr::read_unaligned(arg1 as *const CaptureActionDesc) }
+                    } else {
+                        CaptureActionDesc::default()
+                    };
+                    let hide = act.hide_self != 0;
+                    if act.use_region != 0 {
+                        let explicit = if act.w >= 8 && act.h >= 8 {
+                            Some(Rect::new(act.x, act.y, act.w, act.h))
+                        } else {
+                            video::snapshot_status().selected_region
+                        };
+                        if let Some(r) = explicit {
+                            video::queue_request(CaptureRequest::TakeScreenshot {
+                                region: Some(r),
+                                hide_capture_win: hide,
+                            });
+                        } else {
+                            video::queue_request(CaptureRequest::SelectRegion {
+                                after_action: 1,
+                                fps: act.fps.clamp(4, 15),
+                                hide_capture_win: hide,
+                            });
+                        }
+                    } else {
+                        video::queue_request(CaptureRequest::TakeScreenshot {
+                            region: None,
+                            hide_capture_win: hide,
+                        });
+                    }
+                    f.rax = 0;
+                }
+                capture_cmd::START_RECORD => {
+                    let act = if arg1 != 0
+                        && vmm::is_user_range_accessible(arg1, size_of::<CaptureActionDesc>(), false)
+                    {
+                        unsafe { core::ptr::read_unaligned(arg1 as *const CaptureActionDesc) }
+                    } else {
+                        CaptureActionDesc {
+                            fps: 8,
+                            ..CaptureActionDesc::default()
+                        }
+                    };
+                    let fps = if act.fps == 0 { 8 } else { act.fps.clamp(4, 15) };
+                    if act.use_region != 0 {
+                        let explicit = if act.w >= 8 && act.h >= 8 {
+                            Some(Rect::new(act.x, act.y, act.w, act.h))
+                        } else {
+                            video::snapshot_status().selected_region
+                        };
+                        if let Some(r) = explicit {
+                            video::queue_request(CaptureRequest::StartRecording {
+                                region: Some(r),
+                                fps,
+                            });
+                        } else {
+                            video::queue_request(CaptureRequest::SelectRegion {
+                                after_action: 2,
+                                fps,
+                                hide_capture_win: false,
+                            });
+                        }
+                    } else {
+                        video::queue_request(CaptureRequest::StartRecording { region: None, fps });
+                    }
+                    f.rax = 0;
+                }
+                capture_cmd::STOP_RECORD => {
+                    video::queue_request(CaptureRequest::StopRecording);
+                    f.rax = 0;
+                }
+                capture_cmd::SELECT_REGION => {
+                    let act = if arg1 != 0
+                        && vmm::is_user_range_accessible(arg1, size_of::<CaptureActionDesc>(), false)
+                    {
+                        unsafe { core::ptr::read_unaligned(arg1 as *const CaptureActionDesc) }
+                    } else {
+                        CaptureActionDesc::default()
+                    };
+                    let fps = if act.fps == 0 { 8 } else { act.fps.clamp(4, 15) };
+                    video::queue_request(CaptureRequest::SelectRegion {
+                        after_action: (act.auto_action as u8).min(2),
+                        fps,
+                        hide_capture_win: act.hide_self != 0,
+                    });
+                    f.rax = 0;
+                }
+                capture_cmd::CLEAR_REGION => {
+                    video::clear_selected_region();
+                    f.rax = 0;
+                }
+                _ => {
+                    f.rax = SYSCALL_ERR;
+                }
+            }
+            frame
+        }
+        SYS_VIDEO_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<VideoOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const VideoOpDesc) };
+            let plen = (desc.path_len as usize).min(256);
+            if plen == 0 || !vmm::is_user_range_accessible(desc.path_ptr, plen, false) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let pbytes = unsafe { core::slice::from_raw_parts(desc.path_ptr as *const u8, plen) };
+            let Ok(path_str) = core::str::from_utf8(pbytes) else {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            };
+
+            match arg0 {
+                video_op::PROBE => {
+                    match crate::video::probe_video_vfs(path_str) {
+                        Ok(info) => {
+                            desc.width = info.width;
+                            desc.height = info.height;
+                            desc.orig_width = info.width;
+                            desc.orig_height = info.height;
+                            desc.fps = info.fps;
+                            desc.frame_count = info.frame_count;
+                            desc.duration_ms = info.duration_ms;
+                            desc.playable = if info.playable { 1 } else { 0 };
+                            let cb = info.codec.as_bytes();
+                            let cl = cb.len().min(16);
+                            desc.codec.fill(0);
+                            desc.codec[..cl].copy_from_slice(&cb[..cl]);
+                            desc.codec_len = cl as u32;
+                            unsafe {
+                                core::ptr::write_unaligned(arg1 as *mut VideoOpDesc, desc);
+                            }
+                            f.rax = 0;
+                        }
+                        Err(_) => {
+                            f.rax = SYSCALL_ERR;
+                        }
+                    }
+                }
+                video_op::DECODE_FRAME => {
+                    let max_w = desc.max_w.clamp(16, 1280);
+                    let max_h = desc.max_h.clamp(16, 720);
+                    match crate::video::decode_video_frame_vfs(
+                        path_str,
+                        desc.frame_idx as usize,
+                        max_w,
+                        max_h,
+                    ) {
+                        Ok(img) => {
+                            let need_px = (img.width as usize).saturating_mul(img.height as usize);
+                            let byte_len = need_px.saturating_mul(4);
+                            if (need_px as u64) > desc.out_pixels_cap
+                                || desc.out_pixels_ptr == 0
+                                || !vmm::is_user_range_accessible(desc.out_pixels_ptr, byte_len, true)
+                            {
+                                f.rax = SYSCALL_ERR;
+                                return frame;
+                            }
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    img.pixels.as_ptr(),
+                                    desc.out_pixels_ptr as *mut u32,
+                                    need_px,
+                                );
+                            }
+                            desc.width = img.width;
+                            desc.height = img.height;
+                            desc.orig_width = img.orig_width;
+                            desc.orig_height = img.orig_height;
+                            unsafe {
+                                core::ptr::write_unaligned(arg1 as *mut VideoOpDesc, desc);
+                            }
+                            f.rax = 0;
+                        }
+                        Err(_) => {
+                            f.rax = SYSCALL_ERR;
+                        }
+                    }
+                }
+                _ => {
+                    f.rax = SYSCALL_ERR;
+                }
+            }
+            frame
+        }
+        SYS_AUDIO_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<AudioOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const AudioOpDesc) };
+            let copy_tag = |src: &str, dst: &mut [u8]| -> u32 {
+                let b = src.as_bytes();
+                let n = b.len().min(dst.len());
+                dst.fill(0);
+                dst[..n].copy_from_slice(&b[..n]);
+                n as u32
+            };
+            match arg0 {
+                audio_op::PLAY_TONE => {
+                    crate::drivers::audio::play_tone(desc.freq_hz, desc.duration_ms_req as u64);
+                    f.rax = 0;
+                }
+                audio_op::PROBE | audio_op::PLAY_FILE => {
+                    let plen = (desc.path_len as usize).min(256);
+                    if plen == 0 || !vmm::is_user_range_accessible(desc.path_ptr, plen, false) {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    let pbytes =
+                        unsafe { core::slice::from_raw_parts(desc.path_ptr as *const u8, plen) };
+                    let Ok(path_str) = core::str::from_utf8(pbytes) else {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    };
+                    let res = if arg0 == audio_op::PROBE {
+                        crate::audio::probe_audio_vfs(path_str).map(|i| (i, 0u64))
+                    } else {
+                        crate::audio::play_audio_vfs(path_str)
+                    };
+                    match res {
+                        Ok((info, frames)) => {
+                            desc.sample_rate = info.sample_rate;
+                            desc.channels = info.channels as u32;
+                            desc.bits_per_sample = info.bits_per_sample as u32;
+                            desc.bitrate_kbps = info.bitrate_kbps;
+                            desc.duration_ms = info.duration_ms;
+                            desc.frames_played = frames;
+                            desc.playable = if info.playable { 1 } else { 0 };
+                            desc.format_len = copy_tag(info.format.as_str(), &mut desc.format);
+                            desc.codec_len = copy_tag(info.codec, &mut desc.codec);
+                            desc.title_len = copy_tag(&info.title, &mut desc.title);
+                            desc.artist_len = copy_tag(&info.artist, &mut desc.artist);
+                            unsafe {
+                                core::ptr::write_unaligned(arg1 as *mut AudioOpDesc, desc);
+                            }
+                            f.rax = 0;
+                        }
+                        Err(_) => {
+                            f.rax = SYSCALL_ERR;
+                        }
+                    }
+                }
+                _ => {
+                    f.rax = SYSCALL_ERR;
+                }
+            }
+            frame
+        }
+        SYS_WIN_CTL => {
+            let pid = crate::task::current_pid();
+            f.rax = match crate::ui::ipc::push_win_ctl(pid, arg0, arg1, arg2) {
+                Ok(()) => 0,
+                Err(_) => SYSCALL_ERR,
+            };
+            frame
+        }
+        SYS_IMAGE_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<ImageOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const ImageOpDesc) };
+            let plen = (desc.path_len as usize).min(256);
+            if plen == 0 || !vmm::is_user_range_accessible(desc.path_ptr, plen, false) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let pbytes = unsafe { core::slice::from_raw_parts(desc.path_ptr as *const u8, plen) };
+            let Ok(path_str) = core::str::from_utf8(pbytes) else {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            };
+            let copy_fmt = |src: &str, dst: &mut [u8; 16]| -> u32 {
+                let b = src.as_bytes();
+                let n = b.len().min(16);
+                dst.fill(0);
+                dst[..n].copy_from_slice(&b[..n]);
+                n as u32
+            };
+
+            match arg0 {
+                image_op::PROBE => {
+                    let mut cache = IMAGE_ANIM_CACHE.lock();
+                    let need_load = match cache.as_ref() {
+                        Some((p, _)) => p != path_str,
+                        None => true,
+                    };
+                    if need_load {
+                        drop(cache);
+                        match crate::image::AnimatedImage::load_from_vfs(path_str) {
+                            Ok(anim) => {
+                                let mut c = IMAGE_ANIM_CACHE.lock();
+                                *c = Some((String::from(path_str), anim));
+                            }
+                            Err(_) => {
+                                f.rax = SYSCALL_ERR;
+                                return frame;
+                            }
+                        }
+                        cache = IMAGE_ANIM_CACHE.lock();
+                    }
+                    if let Some((_, anim)) = cache.as_ref() {
+                        let first = anim.frames.first();
+                        desc.width = anim.width;
+                        desc.height = anim.height;
+                        desc.orig_width = first.map(|fr| fr.image.orig_width).unwrap_or(anim.width);
+                        desc.orig_height = first.map(|fr| fr.image.orig_height).unwrap_or(anim.height);
+                        desc.frame_count = anim.frames.len().max(1) as u32;
+                        desc.delay_ms = first.map(|fr| fr.delay_ms).unwrap_or(0);
+                        desc.has_alpha = first.map(|fr| if fr.image.has_alpha { 1 } else { 0 }).unwrap_or(0);
+                        desc.format_len = copy_fmt(anim.format.as_str(), &mut desc.format);
+                        unsafe {
+                            core::ptr::write_unaligned(arg1 as *mut ImageOpDesc, desc);
+                        }
+                        f.rax = 0;
+                    } else {
+                        f.rax = SYSCALL_ERR;
+                    }
+                }
+                image_op::DECODE | image_op::DECODE_ANIM_FRAME => {
+                    let max_w = if desc.max_w == 0 { 1600 } else { desc.max_w.clamp(16, 1920) };
+                    let max_h = if desc.max_h == 0 { 1000 } else { desc.max_h.clamp(16, 1080) };
+
+                    if arg0 == image_op::DECODE {
+                        let Ok(bytes) = crate::fs::read_file(path_str) else {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        };
+                        let Ok(img) = crate::image::ImageBuffer::decode_bounded(&bytes, max_w, max_h) else {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        };
+                        let need_px = (img.width as usize).saturating_mul(img.height as usize);
+                        let byte_len = need_px.saturating_mul(4);
+                        if (need_px as u64) > desc.out_pixels_cap
+                            || desc.out_pixels_ptr == 0
+                            || !vmm::is_user_range_accessible(desc.out_pixels_ptr, byte_len, true)
+                        {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        }
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                img.pixels.as_ptr(),
+                                desc.out_pixels_ptr as *mut u32,
+                                need_px,
+                            );
+                        }
+                        desc.width = img.width;
+                        desc.height = img.height;
+                        desc.orig_width = img.orig_width;
+                        desc.orig_height = img.orig_height;
+                        desc.frame_count = 1;
+                        desc.delay_ms = 0;
+                        desc.has_alpha = if img.has_alpha { 1 } else { 0 };
+                        desc.format_len = copy_fmt(img.format.as_str(), &mut desc.format);
+                        unsafe {
+                            core::ptr::write_unaligned(arg1 as *mut ImageOpDesc, desc);
+                        }
+                        f.rax = 0;
+                    } else {
+                        // DECODE_ANIM_FRAME: uses single-slot cache for zero-reparse GIF/WebP animation.
+                        let mut cache = IMAGE_ANIM_CACHE.lock();
+                        let need_load = match cache.as_ref() {
+                            Some((p, _)) => p != path_str,
+                            None => true,
+                        };
+                        if need_load {
+                            drop(cache);
+                            match crate::image::AnimatedImage::load_from_vfs(path_str) {
+                                Ok(anim) => {
+                                    let mut c = IMAGE_ANIM_CACHE.lock();
+                                    *c = Some((String::from(path_str), anim));
+                                }
+                                Err(_) => {
+                                    f.rax = SYSCALL_ERR;
+                                    return frame;
+                                }
+                            }
+                            cache = IMAGE_ANIM_CACHE.lock();
+                        }
+                        let Some((_, anim)) = cache.as_ref() else {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        };
+                        if anim.frames.is_empty() {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        }
+                        let fidx = (desc.frame_idx as usize) % anim.frames.len();
+                        let fr = &anim.frames[fidx];
+                        let delay_ms = fr.delay_ms;
+                        let frame_count = anim.frames.len() as u32;
+                        let fmt_str = anim.format.as_str();
+                        let scaled = if fr.image.width > max_w || fr.image.height > max_h {
+                            let (tw, th) = crate::image::fit_dimensions(
+                                fr.image.width,
+                                fr.image.height,
+                                max_w,
+                                max_h,
+                            );
+                            Some(fr.image.scale_smooth(tw, th))
+                        } else {
+                            None
+                        };
+                        let img = scaled.as_ref().unwrap_or(&fr.image);
+                        let need_px = (img.width as usize).saturating_mul(img.height as usize);
+                        let byte_len = need_px.saturating_mul(4);
+                        if (need_px as u64) > desc.out_pixels_cap
+                            || desc.out_pixels_ptr == 0
+                            || !vmm::is_user_range_accessible(desc.out_pixels_ptr, byte_len, true)
+                        {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        }
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                img.pixels.as_ptr(),
+                                desc.out_pixels_ptr as *mut u32,
+                                need_px,
+                            );
+                        }
+                        desc.width = img.width;
+                        desc.height = img.height;
+                        desc.orig_width = img.orig_width;
+                        desc.orig_height = img.orig_height;
+                        desc.frame_count = frame_count;
+                        desc.delay_ms = delay_ms;
+                        desc.has_alpha = if img.has_alpha { 1 } else { 0 };
+                        desc.format_len = copy_fmt(fmt_str, &mut desc.format);
+                        unsafe {
+                            core::ptr::write_unaligned(arg1 as *mut ImageOpDesc, desc);
+                        }
+                        f.rax = 0;
+                    }
+                }
+                _ => {
+                    f.rax = SYSCALL_ERR;
+                }
+            }
+            frame
+        }
+        SYS_NET_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<NetOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const NetOpDesc) };
+            let pid = crate::task::current_pid();
+            let copy_info = |src: &str, dst: &mut [u8; 48]| -> u32 {
+                let b = src.as_bytes();
+                let n = b.len().min(48);
+                dst.fill(0);
+                dst[..n].copy_from_slice(&b[..n]);
+                n as u32
+            };
+
+            let result_ok: bool = match arg0 {
+                net_op::STATUS => {
+                    crate::drivers::net::poll_rx_all();
+                    let s = crate::drivers::net::snapshot();
+                    desc.ip = s.ip;
+                    desc.gateway = s.gateway;
+                    desc.dns = s.dns;
+                    desc.mac = s.mac;
+                    desc.flags = (if s.hardware_present { 1 } else { 0 })
+                        | (if s.link_up { 2 } else { 0 })
+                        | (if s.dhcp_leased { 4 } else { 0 });
+                    desc.aux_i64 = s.speed_mbps as i64;
+                    desc.port_or_status = s.active_tcp_sockets as u32;
+                    desc.info_len = copy_info(&s.adapter_name, &mut desc.info);
+                    true
+                }
+                net_op::DHCP => {
+                    if crate::drivers::net::run_dhcp().is_ok() {
+                        let s = crate::drivers::net::snapshot();
+                        desc.ip = s.ip;
+                        desc.gateway = s.gateway;
+                        desc.dns = s.dns;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                net_op::PING => match crate::drivers::net::ping(desc.ip) {
+                    Ok(ms) => {
+                        desc.timeout_or_rtt = ms as u32;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                net_op::DNS_RESOLVE => {
+                    let hlen = (desc.in_len as usize).min(253);
+                    if hlen == 0 || !vmm::is_user_range_accessible(desc.in_ptr, hlen, false) {
+                        false
+                    } else {
+                        let hb = unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, hlen) };
+                        if let Ok(host) = core::str::from_utf8(hb) {
+                            match crate::drivers::net::dns::resolve(host) {
+                                Ok((ip, cached, rtt)) => {
+                                    desc.ip = ip;
+                                    desc.flags = if cached { 1 } else { 0 };
+                                    desc.timeout_or_rtt = rtt as u32;
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                }
+                net_op::TCP_CONNECT => {
+                    let tmo = if desc.timeout_or_rtt == 0 {
+                        4000
+                    } else {
+                        (desc.timeout_or_rtt as u64).clamp(200, 15_000)
+                    };
+                    match crate::drivers::net::tcp::connect(
+                        desc.ip,
+                        desc.port_or_status as u16,
+                        pid,
+                        tmo,
+                    ) {
+                        Ok(h) => {
+                            desc.handle = h;
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+                net_op::TCP_SEND => {
+                    let len = (desc.in_len as usize).min(65_536);
+                    if len > 0 && !vmm::is_user_range_accessible(desc.in_ptr, len, false) {
+                        false
+                    } else {
+                        let data = if len == 0 {
+                            &[][..]
+                        } else {
+                            unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, len) }
+                        };
+                        match crate::drivers::net::tcp::send(desc.handle, pid, data) {
+                            Ok(n) => {
+                                desc.out_len = n as u64;
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    }
+                }
+                net_op::TCP_RECV => {
+                    let cap = (desc.out_cap as usize).min(65_536);
+                    if cap == 0 || !vmm::is_user_range_accessible(desc.out_ptr, cap, true) {
+                        false
+                    } else {
+                        let tmo = if desc.timeout_or_rtt == 0 {
+                            3000
+                        } else {
+                            (desc.timeout_or_rtt as u64).clamp(10, 15_000)
+                        };
+                        let mut kbuf = alloc::vec![0u8; cap];
+                        match crate::drivers::net::tcp::recv(desc.handle, pid, &mut kbuf, tmo) {
+                            Ok(n) => {
+                                if n > 0 {
+                                    unsafe {
+                                        core::ptr::copy_nonoverlapping(
+                                            kbuf.as_ptr(),
+                                            desc.out_ptr as *mut u8,
+                                            n,
+                                        );
+                                    }
+                                }
+                                desc.out_len = n as u64;
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    }
+                }
+                net_op::TCP_CLOSE => {
+                    crate::drivers::net::tcp::close(desc.handle, pid).is_ok()
+                }
+                net_op::UDP_EXCHANGE => {
+                    let in_len = (desc.in_len as usize).min(1400);
+                    let out_cap = (desc.out_cap as usize).min(4096);
+                    if (in_len > 0 && !vmm::is_user_range_accessible(desc.in_ptr, in_len, false))
+                        || (out_cap > 0 && !vmm::is_user_range_accessible(desc.out_ptr, out_cap, true))
+                    {
+                        false
+                    } else {
+                        let payload = if in_len == 0 {
+                            &[][..]
+                        } else {
+                            unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, in_len) }
+                        };
+                        let tmo = if desc.timeout_or_rtt == 0 {
+                            2000
+                        } else {
+                            (desc.timeout_or_rtt as u64).clamp(100, 10_000)
+                        };
+                        match crate::drivers::net::udp_exchange(
+                            desc.ip,
+                            desc.port_or_status as u16,
+                            payload,
+                            tmo,
+                        ) {
+                            Ok(reply) => {
+                                let take = reply.len().min(out_cap);
+                                if take > 0 {
+                                    unsafe {
+                                        core::ptr::copy_nonoverlapping(
+                                            reply.as_ptr(),
+                                            desc.out_ptr as *mut u8,
+                                            take,
+                                        );
+                                    }
+                                }
+                                desc.out_len = take as u64;
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    }
+                }
+                net_op::HTTP_GET => {
+                    let ulen = (desc.in_len as usize).min(512);
+                    let out_cap = (desc.out_cap as usize).min(512 * 1024);
+                    if ulen == 0
+                        || !vmm::is_user_range_accessible(desc.in_ptr, ulen, false)
+                        || (out_cap > 0 && !vmm::is_user_range_accessible(desc.out_ptr, out_cap, true))
+                    {
+                        false
+                    } else {
+                        let ub = unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, ulen) };
+                        if let Ok(url) = core::str::from_utf8(ub) {
+                            match crate::drivers::net::http::get(url) {
+                                Ok(resp) => {
+                                    let take = resp.body.len().min(out_cap);
+                                    if take > 0 {
+                                        unsafe {
+                                            core::ptr::copy_nonoverlapping(
+                                                resp.body.as_ptr(),
+                                                desc.out_ptr as *mut u8,
+                                                take,
+                                            );
+                                        }
+                                    }
+                                    desc.port_or_status = resp.status as u32;
+                                    desc.ip = resp.resolved_ip;
+                                    desc.out_len = take as u64;
+                                    desc.flags = if resp.tls_cipher.is_some() { 1 << 3 } else { 0 };
+                                    desc.info_len = copy_info(
+                                        resp.tls_cipher.unwrap_or("HTTP/1.1"),
+                                        &mut desc.info,
+                                    );
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                }
+                net_op::NTP_SYNC => {
+                    let srv_opt = if desc.in_len > 0
+                        && vmm::is_user_range_accessible(desc.in_ptr, (desc.in_len as usize).min(128), false)
+                    {
+                        let sb = unsafe {
+                            core::slice::from_raw_parts(
+                                desc.in_ptr as *const u8,
+                                (desc.in_len as usize).min(128),
+                            )
+                        };
+                        core::str::from_utf8(sb).ok()
+                    } else {
+                        None
+                    };
+                    match crate::drivers::net::ntp::sync_clock(srv_opt) {
+                        Ok(res) => {
+                            desc.ip = res.server_ip;
+                            desc.aux_i64 = res.delta_secs;
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+                net_op::CRYPTO_VERIFY_PKG => {
+                    let plen = (desc.in_len as usize).min(256);
+                    if plen == 0 || !vmm::is_user_range_accessible(desc.in_ptr, plen, false) {
+                        false
+                    } else {
+                        let pb = unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, plen) };
+                        if let Ok(path) = core::str::from_utf8(pb) {
+                            if let Ok(bytes) = crate::fs::read_file(path) {
+                                match crate::crypto::pkg_sign::verify_artapp_bytes(&bytes) {
+                                    Ok(st) => {
+                                        desc.aux_i64 = st.status_code() as i64;
+                                        desc.info_len = copy_info(st.short_label(), &mut desc.info);
+                                        true
+                                    }
+                                    Err(_) => false,
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                }
+                _ => false,
+            };
+
+            if result_ok {
+                unsafe {
+                    core::ptr::write_unaligned(arg1 as *mut NetOpDesc, desc);
+                }
+                f.rax = 0;
+            } else {
+                f.rax = SYSCALL_ERR;
             }
             frame
         }

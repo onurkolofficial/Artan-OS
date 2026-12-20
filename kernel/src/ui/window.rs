@@ -25,7 +25,7 @@ use crate::ui::animation::{
 use crate::ui::compositor::{Compositor, CursorShape};
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons;
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::lifecycle::{
     AppContext, AppMouseEvent, AppState, DesktopAction, DesktopApp, WindowId,
 };
@@ -33,7 +33,7 @@ use crate::ui::panel::PanelWindowEntry;
 use crate::ui::theme::{scale_color, ArtanTheme, Rect};
 
 /// Height of each window's draggable frosted header bar in pixels (Artan 1.0 chrome).
-pub const TITLE_BAR_H: i32 = 36;
+pub const TITLE_BAR_H: i32 = 44;
 
 /// Client-area horizontal padding inside window frame borders.
 const CLIENT_PAD_X: i32 = 8;
@@ -140,102 +140,9 @@ enum DragOperation {
 /// Number of Virtual Workspaces supported by Artan UI (`1..=4`, Phase 17C).
 pub const WORKSPACE_COUNT: usize = 4;
 
-/// Distance from screen/work-area edges activating live mouse drag window snapping.
-const SNAP_EDGE_PX: i32 = 14;
-const SNAP_TOP_EDGE_PX: i32 = 10;
-const SNAP_CORNER_PX: i32 = 96;
-
-/// Target layout zone for interactive Window Snapping (`Super+Arrows`, edge drag, or Snap Layouts Flyout).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SnapZone {
-    LeftHalf,
-    RightHalf,
-    LeftWide,
-    RightNarrow,
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    Maximized,
-}
-
-impl SnapZone {
-    /// Computes the exact pixel rectangle inside `wa` for this snap zone with subtle `4px` inner gaps.
-    pub fn rect_for(self, wa: Rect) -> Rect {
-        let gap = 4;
-        let half_w = ((wa.w - gap * 3) / 2).max(160);
-        let half_h = ((wa.h - gap * 3) / 2).max(120);
-        let full_h = (wa.h - gap * 2).max(120);
-        let left_x = wa.x + gap;
-        let right_x = left_x + half_w + gap;
-        let right_w = (wa.right() - gap - right_x).max(160);
-
-        let wide_w = (((wa.w - gap * 3) * 2) / 3).max(200);
-        let narrow_x = left_x + wide_w + gap;
-        let narrow_w = (wa.right() - gap - narrow_x).max(160);
-
-        let top_y = wa.y + gap;
-        let bot_y = top_y + half_h + gap;
-        let bot_h = (wa.bottom() - gap - bot_y).max(120);
-
-        match self {
-            Self::LeftHalf => Rect::new(left_x, top_y, half_w, full_h),
-            Self::RightHalf => Rect::new(right_x, top_y, right_w, full_h),
-            Self::LeftWide => Rect::new(left_x, top_y, wide_w, full_h),
-            Self::RightNarrow => Rect::new(narrow_x, top_y, narrow_w, full_h),
-            Self::TopLeft => Rect::new(left_x, top_y, half_w, half_h),
-            Self::TopRight => Rect::new(right_x, top_y, right_w, half_h),
-            Self::BottomLeft => Rect::new(left_x, bot_y, half_w, bot_h),
-            Self::BottomRight => Rect::new(right_x, bot_y, right_w, bot_h),
-            Self::Maximized => wa,
-        }
-    }
-
-    /// Detects whether cursor `(mx, my)` is inside an edge or corner snap zone of `wa`.
-    pub fn detect_at(mx: i32, my: i32, wa: Rect) -> Option<Self> {
-        let near_left = mx <= wa.x + SNAP_EDGE_PX;
-        let near_right = mx >= wa.right() - SNAP_EDGE_PX;
-        let near_top = my <= wa.y + SNAP_TOP_EDGE_PX;
-        let near_top_corner = my <= wa.y + SNAP_CORNER_PX;
-        let near_bot_corner = my >= wa.bottom() - SNAP_CORNER_PX;
-
-        if near_left {
-            if near_top_corner {
-                Some(Self::TopLeft)
-            } else if near_bot_corner {
-                Some(Self::BottomLeft)
-            } else {
-                Some(Self::LeftHalf)
-            }
-        } else if near_right {
-            if near_top_corner {
-                Some(Self::TopRight)
-            } else if near_bot_corner {
-                Some(Self::BottomRight)
-            } else {
-                Some(Self::RightHalf)
-            }
-        } else if near_top {
-            Some(Self::Maximized)
-        } else {
-            None
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::LeftHalf => "Left",
-            Self::RightHalf => "Right",
-            Self::LeftWide => "Left 2/3",
-            Self::RightNarrow => "Right 1/3",
-            Self::TopLeft => "Top-Left",
-            Self::TopRight => "Top-Right",
-            Self::BottomLeft => "Bottom-Left",
-            Self::BottomRight => "Bottom-Right",
-            Self::Maximized => "Max",
-        }
-    }
-}
+/// Logical desktop snap target selected via edge/corner drag, `Win+Arrows`, or Snap Layouts Flyout,
+/// re-exported directly from the unified [`artan_ui`] framework.
+pub use artan_ui::SnapZone;
 
 /// Read-only diagnostic summary of an open window for shell inspection (`wm` / `windows`).
 pub struct WindowDiagnostic {
@@ -269,6 +176,10 @@ pub struct Window {
     pub app_state: AppState,
     pub workspace: u8,
     pub always_on_top: bool,
+    pub borderless: bool,
+    pub hide_titlebar: bool,
+    pub resizable: bool,
+    pub skip_taskbar: bool,
     pub snap_zone: Option<SnapZone>,
     pub rect_tween: RectTween,
     pub opacity_tween: ScalarTween,
@@ -292,22 +203,37 @@ impl Window {
     /// Computes the logical inner client rectangle where `DesktopApp` layout is anchored.
     #[inline]
     pub fn client_rect(&self) -> Rect {
-        Self::client_rect_for(self.rect)
+        if self.borderless {
+            self.rect
+        } else if self.hide_titlebar {
+            if self.win_state.is_maximized() {
+                self.rect
+            } else {
+                Rect::new(
+                    self.rect.x + 1,
+                    self.rect.y + 1,
+                    (self.rect.w - 2).max(1),
+                    (self.rect.h - 2).max(1),
+                )
+            }
+        } else {
+            Self::client_rect_for(self.rect)
+        }
     }
 
     #[inline]
     fn close_btn_for(outer: Rect) -> Rect {
-        Rect::new(outer.right() - 34, outer.y + 6, 24, 24)
+        Rect::new(outer.right() - 38, outer.y + 8, 28, 28)
     }
 
     #[inline]
     fn max_btn_for(outer: Rect) -> Rect {
-        Rect::new(outer.right() - 64, outer.y + 6, 24, 24)
+        Rect::new(outer.right() - 72, outer.y + 8, 28, 28)
     }
 
     #[inline]
     fn min_btn_for(outer: Rect) -> Rect {
-        Rect::new(outer.right() - 94, outer.y + 6, 24, 24)
+        Rect::new(outer.right() - 106, outer.y + 8, 28, 28)
     }
 
     #[inline]
@@ -326,6 +252,9 @@ impl Window {
     }
 
     fn hit_title_button(&self, mx: i32, my: i32) -> Option<TitleButton> {
+        if self.borderless || self.hide_titlebar {
+            return None;
+        }
         if self.close_btn_rect().contains(mx, my) {
             Some(TitleButton::Close)
         } else if self.max_btn_rect().contains(mx, my) {
@@ -339,7 +268,7 @@ impl Window {
 
     /// Hit-tests all 4 edges and 4 corners on a `WindowState::Normal` window.
     fn hit_resize_edge(&self, mx: i32, my: i32) -> Option<ResizeEdge> {
-        if self.win_state != WindowState::Normal {
+        if self.win_state != WindowState::Normal || !self.resizable {
             return None;
         }
 
@@ -430,6 +359,7 @@ pub struct WindowManager {
     last_title_click: Option<(WindowId, u64)>,
     title_hover: HoverTransition<(WindowId, TitleButton)>,
     hovered_client_win: Option<WindowId>,
+    exclude_render_app: Option<&'static str>,
 }
 
 impl WindowManager {
@@ -452,7 +382,33 @@ impl WindowManager {
             last_title_click: None,
             title_hover: HoverTransition::new(7, 10),
             hovered_client_win: None,
+            exclude_render_app: None,
         }
+    }
+
+    /// Temporarily hides windows matching `app_id` during a clean single-frame screenshot capture.
+    pub fn set_render_exclude_app(&mut self, app_id: Option<&'static str>) {
+        self.exclude_render_app = app_id;
+    }
+
+    /// Focuses and restores the first open window matching `app_id` (switching workspace if needed).
+    /// Returns `Some(actions)` if found, or `None` if no such app is running.
+    pub fn focus_window_by_app_id(
+        &mut self,
+        app_id: &str,
+        work_area: Rect,
+    ) -> Option<Vec<DesktopAction>> {
+        let (wid, target_ws) = self
+            .windows
+            .iter()
+            .find(|w| w.app.app_id() == app_id)
+            .map(|w| (w.id, w.workspace))?;
+        let mut actions = Vec::new();
+        if target_ws != self.active_workspace {
+            actions.extend(self.switch_workspace(target_ws, work_area));
+        }
+        actions.extend(self.focus_window(wid, work_area));
+        Some(actions)
     }
 
     /// Returns the active Virtual Workspace index (`0..4`, shown as `1..=4`).
@@ -494,7 +450,11 @@ impl WindowManager {
                 continue;
             };
             let win = &self.windows[idx];
-            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
+            if win.workspace != self.active_workspace
+                || win.win_state.is_minimized()
+                || win.borderless
+                || win.hide_titlebar
+            {
                 continue;
             }
             if win.rect.contains(mx, my) {
@@ -629,7 +589,7 @@ impl WindowManager {
         if win.win_state == WindowState::Normal && win.snap_zone.is_none() {
             win.saved_rect = win.rect;
         }
-        let target_rect = zone.rect_for(work_area);
+        let target_rect = crate::ui::bridge::from_ui_rect(zone.rect_for(crate::ui::bridge::to_ui_rect(work_area)));
         if zone == SnapZone::Maximized {
             win.win_state = WindowState::Maximized;
             win.snap_zone = Some(SnapZone::Maximized);
@@ -858,7 +818,10 @@ impl WindowManager {
         for &id in self.z_order.iter().rev() {
             if let Some(idx) = self.idx_of(id) {
                 let w = &self.windows[idx];
-                if w.workspace == self.active_workspace && !w.win_state.is_minimized() {
+                if w.workspace == self.active_workspace
+                    && !w.win_state.is_minimized()
+                    && !w.skip_taskbar
+                {
                     out.push(make_entry(w));
                 }
             }
@@ -867,7 +830,10 @@ impl WindowManager {
         for &id in self.z_order.iter().rev() {
             if let Some(idx) = self.idx_of(id) {
                 let w = &self.windows[idx];
-                if w.workspace == self.active_workspace && w.win_state.is_minimized() {
+                if w.workspace == self.active_workspace
+                    && w.win_state.is_minimized()
+                    && !w.skip_taskbar
+                {
                     out.push(make_entry(w));
                 }
             }
@@ -902,12 +868,25 @@ impl WindowManager {
     }
 
     /// Spawns a new window hosting `app` at `initial_rect`, running `onCreate -> onResize -> onStart -> (onResume | onPause)`.
+    #[allow(dead_code)]
     pub fn spawn_window(
         &mut self,
         app: Box<dyn DesktopApp>,
         initial_rect: Rect,
         focus: bool,
         work_area: Rect,
+    ) -> (WindowId, Vec<DesktopAction>) {
+        self.spawn_window_with_flags(app, initial_rect, focus, work_area, 0)
+    }
+
+    /// Spawns a window with explicit [`artan_shared::win_flags`] (e.g. `BORDERLESS | ALWAYS_ON_TOP | TOP_CENTER`).
+    pub fn spawn_window_with_flags(
+        &mut self,
+        app: Box<dyn DesktopApp>,
+        initial_rect: Rect,
+        focus: bool,
+        work_area: Rect,
+        flags: u32,
     ) -> (WindowId, Vec<DesktopAction>) {
         let mut actions = Vec::new();
         let now = timer::ticks();
@@ -918,7 +897,19 @@ impl WindowManager {
             self.pause_currently_resumed(&mut actions);
         }
 
-        let (min_w, min_h) = app.min_size();
+        let borderless = (flags & artan_shared::win_flags::BORDERLESS) != 0;
+        let hide_titlebar = !borderless && (flags & artan_shared::win_flags::HIDE_TITLEBAR) != 0;
+        let always_on_top = (flags & artan_shared::win_flags::ALWAYS_ON_TOP) != 0;
+        let resizable = (flags & artan_shared::win_flags::NO_RESIZE) == 0 && !borderless;
+        let skip_taskbar = (flags & artan_shared::win_flags::SKIP_TASKBAR) != 0;
+        let top_center = (flags & artan_shared::win_flags::TOP_CENTER) != 0;
+
+        let (raw_min_w, raw_min_h) = app.min_size();
+        let (min_w, min_h) = if borderless {
+            (raw_min_w.min(initial_rect.w).max(120), raw_min_h.min(initial_rect.h).max(40))
+        } else {
+            (raw_min_w, raw_min_h)
+        };
         let clamped_w = initial_rect.w.max(min_w).min(work_area.w.max(min_w));
         let clamped_h = initial_rect.h.max(min_h).min(work_area.h.max(min_h));
         let clamped_x = initial_rect
@@ -928,7 +919,11 @@ impl WindowManager {
             .y
             .clamp(work_area.y, (work_area.bottom() - clamped_h).max(work_area.y));
         let rect = Rect::new(clamped_x, clamped_y, clamped_w, clamped_h);
-        let launch_from = scaled_centered_rect(rect, 88, 12);
+        let launch_from = if top_center {
+            Rect::new(rect.x, rect.y - 22, rect.w, rect.h)
+        } else {
+            scaled_centered_rect(rect, 88, 12)
+        };
 
         let title = String::from(app.default_title());
         let mut win = Window {
@@ -941,7 +936,11 @@ impl WindowManager {
             win_state: WindowState::Normal,
             app_state: AppState::Created,
             workspace: self.active_workspace,
-            always_on_top: false,
+            always_on_top,
+            borderless,
+            hide_titlebar,
+            resizable,
+            skip_taskbar,
             snap_zone: None,
             rect_tween: RectTween::animate(launch_from, rect, now, 18, Easing::SpringOut),
             opacity_tween: ScalarTween::animate(28, 255, now, 14, Easing::CubicOut),
@@ -1422,7 +1421,7 @@ impl WindowManager {
         let focused = self.focused_window_id();
         self.windows
             .iter()
-            .filter(|w| w.workspace == self.active_workspace)
+            .filter(|w| w.workspace == self.active_workspace && !w.skip_taskbar)
             .map(|w| PanelWindowEntry {
                 id: w.id,
                 app_id: String::from(w.app.app_id()),
@@ -1452,10 +1451,13 @@ impl WindowManager {
             .collect()
     }
 
-    /// Determines the appropriate mouse cursor shape at `(mx, my)` (arrow vs 8-way resize arrows).
+    /// Determines the appropriate mouse cursor shape at `(mx, my)` (resize arrows or Ring 3 app cursor).
     pub fn cursor_shape_at(&self, mx: i32, my: i32) -> CursorShape {
         if let Some(DragOperation::Resize { edge, .. }) = self.drag_op {
             return edge.cursor_shape();
+        }
+        if matches!(self.drag_op, Some(DragOperation::Move { .. })) {
+            return CursorShape::Arrow;
         }
 
         for &wid in self.z_order.iter().rev() {
@@ -1470,10 +1472,87 @@ impl WindowManager {
                 return edge.cursor_shape();
             }
             if win.rect.contains(mx, my) {
+                if let Some(handle) = win.app.ipc_handle() {
+                    if win.client_rect().contains(mx, my) {
+                        return match crate::ui::ipc::window_cursor_kind(handle) {
+                            artan_shared::cursor_kind::IBEAM => CursorShape::IBeam,
+                            artan_shared::cursor_kind::HAND => CursorShape::Hand,
+                            artan_shared::cursor_kind::RESIZE_H => CursorShape::ResizeHorizontal,
+                            artan_shared::cursor_kind::RESIZE_V => CursorShape::ResizeVertical,
+                            artan_shared::cursor_kind::RESIZE_NWSE => CursorShape::ResizeDiagNWSE,
+                            artan_shared::cursor_kind::RESIZE_NESW => CursorShape::ResizeDiagNESW,
+                            _ => CursorShape::Arrow,
+                        };
+                    }
+                }
                 return CursorShape::Arrow;
             }
         }
         CursorShape::Arrow
+    }
+
+    /// Executes a Ring 3 `SYS_WIN_CTL` window-control command (free-area drag, minimize, maximize, close, pin, menu).
+    pub fn handle_win_ctl(
+        &mut self,
+        handle: u64,
+        op: u64,
+        _arg: u64,
+        mouse: MouseState,
+        work_area: Rect,
+    ) -> (bool, Vec<DesktopAction>) {
+        let Some(wid) = self
+            .windows
+            .iter()
+            .find(|w| w.app.ipc_handle() == Some(handle))
+            .map(|w| w.id)
+        else {
+            return (false, Vec::new());
+        };
+
+        use artan_shared::win_ctl;
+        match op {
+            win_ctl::BEGIN_DRAG => {
+                if !mouse.left {
+                    return (false, Vec::new());
+                }
+                let mut actions = self.focus_window(wid, work_area);
+                if let Some(idx) = self.idx_of(wid) {
+                    let win_rect = self.windows[idx].rect;
+                    self.client_capture = None;
+                    self.drag_op = Some(DragOperation::Move {
+                        id: wid,
+                        grab_dx: mouse.x - win_rect.x,
+                        grab_dy: mouse.y - win_rect.y,
+                        start_mx: mouse.x,
+                        start_my: mouse.y,
+                    });
+                    return (true, actions);
+                }
+                actions.clear();
+                (false, actions)
+            }
+            win_ctl::MINIMIZE => {
+                let actions = self.minimize_window(wid, work_area);
+                (true, actions)
+            }
+            win_ctl::TOGGLE_MAXIMIZE => {
+                let actions = self.toggle_maximize_window(wid, work_area);
+                (true, actions)
+            }
+            win_ctl::CLOSE => {
+                let actions = self.close_window(wid, work_area);
+                (true, actions)
+            }
+            win_ctl::TOGGLE_ALWAYS_ON_TOP => {
+                let ok = self.toggle_always_on_top(wid);
+                (ok, Vec::new())
+            }
+            win_ctl::OPEN_WINDOW_MENU => {
+                self.pending_title_ctx_menu = Some((wid, mouse.x, mouse.y));
+                (true, Vec::new())
+            }
+            _ => (false, Vec::new()),
+        }
     }
 
     /// Delivers a keyboard character to the focused (`Resumed`) window.
@@ -1601,14 +1680,20 @@ impl WindowManager {
                     }
 
                     // Phase 17C: Live edge/corner snap-zone preview detection while dragging!
-                    let detected_zone = SnapZone::detect_at(mouse.x, mouse.y, work_area);
+                    let detected_zone = SnapZone::detect_at(
+                        mouse.x,
+                        mouse.y,
+                        crate::ui::bridge::to_ui_rect(work_area),
+                    );
                     let mut snap_changed = false;
                     if detected_zone != self.snap_preview {
                         let win_now = win.rect;
                         self.snap_preview = detected_zone;
                         snap_changed = true;
                         if let Some(z) = detected_zone {
-                            let target = z.rect_for(work_area);
+                            let target = crate::ui::bridge::from_ui_rect(
+                                z.rect_for(crate::ui::bridge::to_ui_rect(work_area)),
+                            );
                             if self.snap_preview_alpha.value(tick) <= 12 {
                                 self.snap_preview_tween =
                                     RectTween::animate(win_now, target, tick, 12, Easing::CubicOut);
@@ -1883,31 +1968,37 @@ impl WindowManager {
                 return (true, true, actions);
             }
 
-            // 3c. Title-bar double-click maximize OR drag move start.
-            let win_rect = self.windows[idx].rect;
-            if mouse.y < win_rect.y + TITLE_BAR_H {
-                if let Some((prev_id, prev_tick)) = self.last_title_click {
-                    if prev_id == wid && tick.saturating_sub(prev_tick) <= DOUBLE_CLICK_TICKS {
-                        self.last_title_click = None;
-                        actions.extend(self.toggle_maximize_window(wid, work_area));
-                        return (true, true, actions);
+            // 3c. Title-bar double-click maximize OR drag move start (disabled for borderless & CSD windows).
+            if !self.windows[idx].borderless && !self.windows[idx].hide_titlebar {
+                let win_rect = self.windows[idx].rect;
+                if mouse.y < win_rect.y + TITLE_BAR_H {
+                    if let Some((prev_id, prev_tick)) = self.last_title_click {
+                        if prev_id == wid && tick.saturating_sub(prev_tick) <= DOUBLE_CLICK_TICKS {
+                            self.last_title_click = None;
+                            actions.extend(self.toggle_maximize_window(wid, work_area));
+                            return (true, true, actions);
+                        }
                     }
+                    self.last_title_click = Some((wid, tick));
+                    self.drag_op = Some(DragOperation::Move {
+                        id: wid,
+                        grab_dx: mouse.x - win_rect.x,
+                        grab_dy: mouse.y - win_rect.y,
+                        start_mx: mouse.x,
+                        start_my: mouse.y,
+                    });
+                    return (true, true, actions);
                 }
-                self.last_title_click = Some((wid, tick));
-                self.drag_op = Some(DragOperation::Move {
-                    id: wid,
-                    grab_dx: mouse.x - win_rect.x,
-                    grab_dy: mouse.y - win_rect.y,
-                    start_mx: mouse.x,
-                    start_my: mouse.y,
-                });
-                return (true, true, actions);
             }
         }
 
         // 3d. Phase 17C: Right-clicking any window titlebar opens Window Actions Context Menu
         //     (Snap Left/Right, Maximize/Restore, Always on Top, Move to Workspace 1-4, Close).
-        if just_right_pressed && maybe_edge.is_none() {
+        if just_right_pressed
+            && maybe_edge.is_none()
+            && !self.windows[idx].borderless
+            && !self.windows[idx].hide_titlebar
+        {
             let win_rect = self.windows[idx].rect;
             if mouse.y < win_rect.y + TITLE_BAR_H {
                 self.pending_title_ctx_menu = Some((wid, mouse.x, mouse.y));
@@ -1971,6 +2062,11 @@ impl WindowManager {
                 || self.windows[idx].win_state.is_minimized()
             {
                 continue;
+            }
+            if let Some(ex) = self.exclude_render_app {
+                if self.windows[idx].app.app_id() == ex {
+                    continue;
+                }
             }
             // Draw glowing translucent Snap Preview right behind the actively dragged window!
             if dragged_wid == Some(wid) {
@@ -2083,7 +2179,7 @@ impl WindowManager {
         if op >= 96 && r.w > 72 && title_h >= 20 {
             comp.draw_text_clipped(
                 r.x + 12,
-                r.y + 6,
+                r.y + ((title_h - 16) / 2).max(4),
                 &ghost.title,
                 caption_fg,
                 (r.w - 32).max(16),
@@ -2106,6 +2202,31 @@ impl WindowManager {
 
         let r = win.rect_tween.value(tick);
         let f_blend = win.focus_tween.value(tick).clamp(0, 256);
+
+        // Borderless floating panel/toolbar window (e.g. Top Floating Artan Capture Bar).
+        if win.borderless {
+            let mut pill_glass =
+                GlassStyle::popup_menu(theme.surface, theme.border_inactive, theme.is_light());
+            pill_glass.corner_radius = 16;
+            pill_glass.tint_alpha = modulate_alpha(if theme.is_light() { 236 } else { 224 }, op);
+            pill_glass.border_alpha = modulate_alpha(150, op);
+            pill_glass.highlight_alpha = modulate_alpha(pill_glass.highlight_alpha, op);
+
+            comp.draw_soft_shadow(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                pill_glass.corner_radius,
+                14,
+                modulate_alpha(theme.shadow_focused, op),
+            );
+            comp.draw_glass_surface(r.x, r.y, r.w, r.h, pill_glass);
+            if op >= 80 && r.w >= 48 && r.h >= 24 {
+                win.app.onRender(comp, theme, r, is_focused, tick);
+            }
+            return;
+        }
 
         let fx = effects::config();
         let border = blend_rgb(theme.border_inactive, theme.border_active, f_blend);
@@ -2136,7 +2257,24 @@ impl WindowManager {
         // 2. Frosted backdrop blur + translucent glass surface + specular border.
         comp.draw_glass_surface(r.x, r.y, r.w, r.h, glass);
 
-        // 3. Seamless Artan 1.0 unified frosted header (`36px`) blending cleanly into window surface (zero inset seam).
+        // Phase 19A Client-Side Decorations (CSD): app draws its own custom header/tabs across full interior.
+        if win.hide_titlebar {
+            if op >= 96 && r.h >= 40 && r.w >= 140 {
+                let client = if win.win_state.is_maximized() && !win.rect_tween.is_active(tick) {
+                    r
+                } else {
+                    Rect::new(r.x + 1, r.y + 1, (r.w - 2).max(1), (r.h - 2).max(1))
+                };
+                win.app.onRender(comp, theme, client, is_focused, tick);
+            }
+            if f_blend > 24 && op >= 96 && (!win.win_state.is_maximized() || win.rect_tween.is_active(tick)) {
+                let a = modulate_alpha(((f_blend * 145) >> 8).min(255) as u8, op);
+                comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, glass.corner_radius, theme.border_active, a);
+            }
+            return;
+        }
+
+        // 3. Seamless Artan 1.0 unified frosted header (`44px`) blending cleanly into window surface (zero inset seam).
         let header_top = blend_rgb(
             theme.title_inactive,
             if theme.is_light() {
@@ -2169,20 +2307,20 @@ impl WindowManager {
                 theme,
                 win.app.app_icon(),
                 r.x + 12,
-                r.y + 9,
-                18,
+                r.y + 12,
+                20,
                 op,
             );
             let max_title_w = if win.always_on_top {
-                (r.w - 186).max(24)
+                (r.w - 196).max(24)
             } else {
-                (r.w - 140).max(24)
+                (r.w - 152).max(24)
             };
-            comp.draw_text_clipped(r.x + 38, r.y + 10, &win.title, caption_fg, max_title_w);
+            comp.draw_text_clipped(r.x + 40, r.y + 14, &win.title, caption_fg, max_title_w);
 
             // Phase 17C: Compact cyan Always-on-Top indicator pill beside window controls.
-            if win.always_on_top && r.w >= 210 {
-                let pin_r = Rect::new(r.right() - 134, r.y + 8, 34, 20);
+            if win.always_on_top && r.w >= 220 {
+                let pin_r = Rect::new(r.right() - 148, r.y + 12, 34, 20);
                 comp.fill_rounded_rect_alpha(
                     pin_r.x,
                     pin_r.y,
@@ -2234,7 +2372,7 @@ impl WindowManager {
                 );
             }
             let min_fg = blend_rgb_u8(ctl_fg, hov_fg_std, min_t);
-            comp.fill_rect(min_r.x + 7, min_r.y + 12, 10, if min_t >= 128 { 2 } else { 1 }, min_fg);
+            comp.fill_rect(min_r.x + 9, min_r.y + 14, 10, if min_t >= 128 { 2 } else { 1 }, min_fg);
 
             let max_r = Window::max_btn_for(r);
             let max_t = self
@@ -2253,10 +2391,10 @@ impl WindowManager {
             }
             let max_fg = blend_rgb_u8(ctl_fg, hov_fg_std, max_t);
             if win.win_state.is_maximized() {
-                comp.stroke_rect(max_r.x + 8, max_r.y + 6, 8, 8, theme.accent);
-                comp.stroke_rect(max_r.x + 6, max_r.y + 8, 8, 8, max_fg);
+                comp.stroke_rect(max_r.x + 10, max_r.y + 8, 8, 8, theme.accent);
+                comp.stroke_rect(max_r.x + 8, max_r.y + 10, 8, 8, max_fg);
             } else {
-                comp.stroke_rect(max_r.x + 7, max_r.y + 7, 10, 10, max_fg);
+                comp.stroke_rect(max_r.x + 9, max_r.y + 9, 10, 10, max_fg);
             }
 
             let cls_r = Window::close_btn_for(r);
@@ -2275,8 +2413,8 @@ impl WindowManager {
             let base_close_fg = blend_rgb(ctl_fg, RgbColor::new(248, 113, 113), f_blend / 3);
             let close_fg = blend_rgb_u8(base_close_fg, RgbColor::new(255, 255, 255), cls_t);
             for i in 0..8 {
-                comp.fill_rect(cls_r.x + 8 + i, cls_r.y + 8 + i, 1, 2, close_fg);
-                comp.fill_rect(cls_r.x + 15 - i, cls_r.y + 8 + i, 1, 2, close_fg);
+                comp.fill_rect(cls_r.x + 10 + i, cls_r.y + 10 + i, 1, 2, close_fg);
+                comp.fill_rect(cls_r.x + 17 - i, cls_r.y + 10 + i, 1, 2, close_fg);
             }
         }
 

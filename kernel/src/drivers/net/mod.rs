@@ -1,13 +1,24 @@
-//! # Pure `#![no_std]` Network Stack & Wi-Fi Manager (`kernel/src/drivers/net/mod.rs`)
+//! # Pure `#![no_std]` TCP/IP Network Stack & Multi-NIC Subsystem (`kernel/src/drivers/net/mod.rs`)
 //!
-//! Phase 13A networking subsystem implementing:
-//! - PCI NIC discovery (`Intel e1000` DMA driver + `VirtIO-Net` / Wi-Fi detection),
+//! Phase 13A + Phase 18A + Phase 18B networking stack implementing:
+//! - Multi-NIC PCI discovery & unified `NicBackend`:
+//!   - **Intel `e1000`** (`e1000.rs`, Gigabit DMA)
+//!   - **VirtIO-Net** (`virtio_net.rs`, Paravirtualized Split Virtqueues)
+//!   - **Realtek `RTL8139` / `RTL8169` / `RTL8168`** (`rtl81xx.rs`, DMA)
 //! - Ethernet II, ARP request/reply + cache, IPv4, ICMP Echo (`ping`),
-//! - UDP + live DHCP client (`DISCOVER -> OFFER -> REQUEST -> ACK`) + DNS query,
-//! - Basic TCP SYN/ACK connectivity probe,
+//! - UDP sockets + DHCP client + **RFC 1035 DNS resolver (`dns.rs`)** + **SNTP (`ntp.rs`)**,
+//! - **Stateful RFC 793 TCP engine (`tcp.rs`)**,
+//! - **TLS 1.3 (`tls.rs`)** & **HTTP/1.1 + HTTPS client (`http.rs`)**,
 //! - Persistent IPv4 & Wi-Fi profile config (`/Data/System/network.cfg`).
 
+pub mod dns;
 pub mod e1000;
+pub mod http;
+pub mod ntp;
+pub mod rtl81xx;
+pub mod tcp;
+pub mod tls;
+pub mod virtio_net;
 
 use alloc::format;
 use alloc::string::String;
@@ -15,8 +26,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::drivers::net::e1000::E1000Driver;
+use crate::drivers::net::rtl81xx::Rtl81xxDriver;
+use crate::drivers::net::virtio_net::VirtioNetDriver;
 use crate::drivers::pci::{self, PCI_CLASS_NETWORK};
-use crate::drivers::timer;
 use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
@@ -27,6 +39,63 @@ const ETH_TYPE_ARP: u16 = 0x0806;
 const IP_PROTO_ICMP: u8 = 1;
 const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
+
+/// Unified bare-metal NIC hardware backend.
+enum NicBackend {
+    E1000(E1000Driver),
+    Virtio(VirtioNetDriver),
+    Rtl81xx(Rtl81xxDriver),
+}
+
+impl NicBackend {
+    fn mac(&self) -> [u8; 6] {
+        match self {
+            Self::E1000(d) => d.mac,
+            Self::Virtio(d) => d.mac,
+            Self::Rtl81xx(d) => d.mac,
+        }
+    }
+
+    fn link_up(&self) -> bool {
+        match self {
+            Self::E1000(d) => d.link_up(),
+            Self::Virtio(d) => d.link_up(),
+            Self::Rtl81xx(d) => d.link_up(),
+        }
+    }
+
+    fn speed_mbps(&self) -> u32 {
+        match self {
+            Self::E1000(d) => d.speed_mbps(),
+            Self::Virtio(d) => d.speed_mbps(),
+            Self::Rtl81xx(d) => d.speed_mbps(),
+        }
+    }
+
+    fn counters(&self) -> (u64, u64, u64, u64) {
+        match self {
+            Self::E1000(d) => (d.tx_packets, d.rx_packets, d.tx_bytes, d.rx_bytes),
+            Self::Virtio(d) => (d.tx_packets, d.rx_packets, d.tx_bytes, d.rx_bytes),
+            Self::Rtl81xx(d) => (d.tx_packets, d.rx_packets, d.tx_bytes, d.rx_bytes),
+        }
+    }
+
+    fn send_frame(&mut self, frame: &[u8]) -> Result<(), &'static str> {
+        match self {
+            Self::E1000(d) => d.send_frame(frame),
+            Self::Virtio(d) => d.send_frame(frame),
+            Self::Rtl81xx(d) => d.send_frame(frame),
+        }
+    }
+
+    fn poll_rx(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Self::E1000(d) => d.poll_rx(),
+            Self::Virtio(d) => d.poll_rx(),
+            Self::Rtl81xx(d) => d.poll_rx(),
+        }
+    }
+}
 
 /// Live network adapter and IPv4 stack snapshot for UI & CLI.
 #[derive(Debug, Clone)]
@@ -47,6 +116,7 @@ pub struct NetSnapshot {
     pub rx_packets: u64,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
+    pub active_tcp_sockets: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -55,8 +125,13 @@ struct ArpEntry {
     mac: [u8; 6],
 }
 
+struct UdpWaiter {
+    local_port: u16,
+    reply: Option<Vec<u8>>,
+}
+
 struct NetState {
-    e1000: Option<E1000Driver>,
+    nic: Option<NicBackend>,
     adapter_name: String,
     ip: [u8; 4],
     netmask: [u8; 4],
@@ -67,13 +142,15 @@ struct NetState {
     wifi_ssid: String,
     arp_cache: Vec<ArpEntry>,
     ping_seq: u16,
+    ip_id: u16,
+    udp_ephemeral: u16,
     last_pong: Option<(u16, [u8; 4], u64)>,
 }
 
 impl NetState {
     const fn new() -> Self {
         Self {
-            e1000: None,
+            nic: None,
             adapter_name: String::new(),
             ip: [10, 0, 2, 15],
             netmask: [255, 255, 255, 0],
@@ -84,14 +161,16 @@ impl NetState {
             wifi_ssid: String::new(),
             arp_cache: Vec::new(),
             ping_seq: 1,
+            ip_id: 1,
+            udp_ephemeral: 50_000,
             last_pong: None,
         }
     }
 
     fn mac(&self) -> [u8; 6] {
-        self.e1000
+        self.nic
             .as_ref()
-            .map(|d| d.mac)
+            .map(|d| d.mac())
             .unwrap_or([0x52, 0x54, 0x00, 0xA4, 0x7A, 0x01])
     }
 
@@ -112,8 +191,9 @@ impl NetState {
 }
 
 static NET: IrqSpinLock<NetState> = IrqSpinLock::new(NetState::new());
+static UDP_WAITERS: IrqSpinLock<Vec<UdpWaiter>> = IrqSpinLock::new(Vec::new());
 
-/// Probes PCI network controllers (`e1000`, `VirtIO-Net`, Wi-Fi) and initializes the stack.
+/// Probes PCI network controllers (`Intel e1000`, `VirtIO-Net`, `Realtek RTL8139/8169`) and initializes the stack.
 pub fn init() {
     let devs = pci::enumerate_all();
     let mut st = NET.lock();
@@ -123,34 +203,76 @@ pub fn init() {
         if dev.class_code != PCI_CLASS_NETWORK {
             continue;
         }
-        if E1000Driver::matches(&dev) && st.e1000.is_none() {
-            match E1000Driver::init(dev) {
-                Ok(drv) => {
-                    serial_println!(
-                        "[NET] Intel e1000 {:02x}:{:02x}.{} MAC={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} link={} speed={}Mbps",
-                        dev.bus,
-                        dev.device,
-                        dev.function,
-                        drv.mac[0],
-                        drv.mac[1],
-                        drv.mac[2],
-                        drv.mac[3],
-                        drv.mac[4],
-                        drv.mac[5],
-                        drv.link_up(),
-                        drv.speed_mbps()
-                    );
-                    st.adapter_name = format!(
-                        "Intel e1000 ({:04x}:{:04x})",
-                        dev.vendor_id, dev.device_id
-                    );
-                    st.e1000 = Some(drv);
+        if st.nic.is_none() {
+            if E1000Driver::matches(&dev) {
+                match E1000Driver::init(dev) {
+                    Ok(drv) => {
+                        serial_println!(
+                            "[NET] Intel e1000 {:02x}:{:02x}.{} MAC={} link={} speed={}Mbps",
+                            dev.bus,
+                            dev.device,
+                            dev.function,
+                            fmt_mac(drv.mac),
+                            drv.link_up(),
+                            drv.speed_mbps()
+                        );
+                        st.adapter_name = format!(
+                            "Intel e1000 ({:04x}:{:04x})",
+                            dev.vendor_id, dev.device_id
+                        );
+                        st.nic = Some(NicBackend::E1000(drv));
+                        continue;
+                    }
+                    Err(e) => serial_println!("[NET] e1000 init failed: {}", e),
                 }
-                Err(e) => {
-                    serial_println!("[NET] e1000 init failed: {}", e);
+            } else if VirtioNetDriver::matches(&dev) {
+                match VirtioNetDriver::init(dev) {
+                    Ok(drv) => {
+                        serial_println!(
+                            "[NET] VirtIO-Net {:02x}:{:02x}.{} MAC={} link={} speed={}Mbps",
+                            dev.bus,
+                            dev.device,
+                            dev.function,
+                            fmt_mac(drv.mac),
+                            drv.link_up(),
+                            drv.speed_mbps()
+                        );
+                        st.adapter_name = format!(
+                            "VirtIO-Net ({:04x}:{:04x})",
+                            dev.vendor_id, dev.device_id
+                        );
+                        st.nic = Some(NicBackend::Virtio(drv));
+                        continue;
+                    }
+                    Err(e) => serial_println!("[NET] VirtIO-Net init failed: {}", e),
+                }
+            } else if Rtl81xxDriver::matches(&dev) {
+                match Rtl81xxDriver::init(dev) {
+                    Ok(drv) => {
+                        serial_println!(
+                            "[NET] {} {:02x}:{:02x}.{} MAC={} link={} speed={}Mbps",
+                            drv.variant_name(),
+                            dev.bus,
+                            dev.device,
+                            dev.function,
+                            fmt_mac(drv.mac),
+                            drv.link_up(),
+                            drv.speed_mbps()
+                        );
+                        st.adapter_name = format!(
+                            "{} ({:04x}:{:04x})",
+                            drv.variant_name(),
+                            dev.vendor_id,
+                            dev.device_id
+                        );
+                        st.nic = Some(NicBackend::Rtl81xx(drv));
+                        continue;
+                    }
+                    Err(e) => serial_println!("[NET] Realtek NIC init failed: {}", e),
                 }
             }
-        } else if st.adapter_name.is_empty() {
+        }
+        if st.adapter_name.is_empty() {
             st.adapter_name = format!(
                 "{} {} ({:04x}:{:04x})",
                 dev.vendor_name(),
@@ -161,10 +283,13 @@ pub fn init() {
         }
     }
 
+    let mac_seed = st.mac();
     if st.adapter_name.is_empty() {
         st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
         serial_println!("[NET] No PCI NIC detected; virtual loopback profile ready.");
     }
+    drop(st);
+    crate::crypto::rng::mix_entropy(&mac_seed);
 }
 
 /// Loads persisted network & Wi-Fi preferences from `/Data/System/network.cfg`.
@@ -204,7 +329,7 @@ pub fn load_config() {
 fn save_config_locked(st: &NetState) {
     let nk = &crate::constants::DRIVER.NET.KEY;
     let body = format!(
-        "# Artan OS Network Configuration (Phase 13A)\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
+        "# Artan OS Network Configuration (Phase 18A)\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
         nk.IP,
         fmt_ip(st.ip),
         nk.GATEWAY,
@@ -226,22 +351,32 @@ pub fn set_wifi_enabled(enabled: bool) {
     save_config_locked(&st);
 }
 
+#[inline]
+pub fn now_ms() -> u64 {
+    crate::drivers::apic::hpet_ns() / 1_000_000
+}
+
+#[inline]
+pub fn local_ip() -> [u8; 4] {
+    NET.lock().ip
+}
+
+#[inline]
+pub fn dns_server() -> [u8; 4] {
+    NET.lock().dns
+}
+
 /// Returns a thread-safe snapshot of network adapter state and IPv4 configuration.
 pub fn snapshot() -> NetSnapshot {
     let st = NET.lock();
-    let (hw, link, speed, tx_p, rx_p, tx_b, rx_b) = match &st.e1000 {
-        Some(d) => (
-            true,
-            d.link_up(),
-            d.speed_mbps(),
-            d.tx_packets,
-            d.rx_packets,
-            d.tx_bytes,
-            d.rx_bytes,
-        ),
+    let (hw, link, speed, tx_p, rx_p, tx_b, rx_b) = match &st.nic {
+        Some(d) => {
+            let (tp, rp, tb, rb) = d.counters();
+            (true, d.link_up(), d.speed_mbps(), tp, rp, tb, rb)
+        }
         None => (false, false, 0, 0, 0, 0, 0),
     };
-    NetSnapshot {
+    let snap = NetSnapshot {
         adapter_name: st.adapter_name.clone(),
         hardware_present: hw,
         link_up: link,
@@ -258,6 +393,12 @@ pub fn snapshot() -> NetSnapshot {
         rx_packets: rx_p,
         tx_bytes: tx_b,
         rx_bytes: rx_b,
+        active_tcp_sockets: 0,
+    };
+    drop(st);
+    NetSnapshot {
+        active_tcp_sockets: tcp::active_count(),
+        ..snap
     }
 }
 
@@ -288,7 +429,7 @@ pub fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
 }
 
 /// Computes standard RFC 1071 16-bit one's-complement Internet checksum.
-fn internet_checksum(data: &[u8]) -> u16 {
+pub fn internet_checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
     let mut i = 0;
     while i + 1 < data.len() {
@@ -298,6 +439,30 @@ fn internet_checksum(data: &[u8]) -> u16 {
     }
     if i < data.len() {
         sum += (data[i] as u32) << 8;
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Computes RFC 793 / RFC 768 TCP/UDP checksum including the IPv4 pseudo-header.
+pub fn transport_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    sum += u16::from_be_bytes([src_ip[0], src_ip[1]]) as u32;
+    sum += u16::from_be_bytes([src_ip[2], src_ip[3]]) as u32;
+    sum += u16::from_be_bytes([dst_ip[0], dst_ip[1]]) as u32;
+    sum += u16::from_be_bytes([dst_ip[2], dst_ip[3]]) as u32;
+    sum += proto as u32;
+    sum += payload.len() as u32;
+
+    let mut i = 0;
+    while i + 1 < payload.len() {
+        sum += u16::from_be_bytes([payload[i], payload[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < payload.len() {
+        sum += (payload[i] as u32) << 8;
     }
     while (sum >> 16) != 0 {
         sum = (sum & 0xFFFF) + (sum >> 16);
@@ -318,7 +483,6 @@ fn send_arp_request_locked(st: &mut NetState, target_ip: [u8; 4]) -> Result<(), 
     let src_ip = st.ip;
     let mut pkt = vec![0u8; 42];
     pkt[0..14].copy_from_slice(&build_eth_header([0xFF; 6], src_mac, ETH_TYPE_ARP));
-    // ARP Header: HTYPE=1, PTYPE=0x0800, HLEN=6, PLEN=4, OPER=1 (Request)
     pkt[14..16].copy_from_slice(&1u16.to_be_bytes());
     pkt[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
     pkt[18] = 6;
@@ -328,14 +492,158 @@ fn send_arp_request_locked(st: &mut NetState, target_ip: [u8; 4]) -> Result<(), 
     pkt[28..32].copy_from_slice(&src_ip);
     pkt[32..38].copy_from_slice(&[0u8; 6]);
     pkt[38..42].copy_from_slice(&target_ip);
-    if let Some(drv) = &mut st.e1000 {
-        drv.send_frame(&pkt)
+    if let Some(nic) = &mut st.nic {
+        nic.send_frame(&pkt)
     } else {
         Err("No active NIC hardware")
     }
 }
 
-fn process_rx_frame_locked(st: &mut NetState, frame: &[u8]) {
+/// Resolves the next-hop Ethernet MAC address for `target_ip` via ARP cache or live ARP request.
+pub fn resolve_next_hop_mac(target_ip: [u8; 4]) -> Result<[u8; 6], &'static str> {
+    let next_hop = {
+        let st = NET.lock();
+        if st.nic.is_none() {
+            return Err("No active network adapter found");
+        }
+        let same_subnet =
+            (0..4).all(|i| (target_ip[i] & st.netmask[i]) == (st.ip[i] & st.netmask[i]));
+        if same_subnet { target_ip } else { st.gateway }
+    };
+
+    if let Some(m) = NET.lock().lookup_arp(next_hop) {
+        return Ok(m);
+    }
+
+    for _attempt in 0..2 {
+        {
+            let mut st = NET.lock();
+            send_arp_request_locked(&mut st, next_hop)?;
+        }
+        let deadline = now_ms() + 600;
+        while now_ms() < deadline {
+            poll_rx_all();
+            if let Some(m) = NET.lock().lookup_arp(next_hop) {
+                return Ok(m);
+            }
+            core::hint::spin_loop();
+        }
+    }
+    Err("ARP timeout (gateway unreachable)")
+}
+
+/// Encapsulates and transmits an IPv4 packet (`proto` = ICMP/TCP/UDP) over the active NIC.
+pub fn send_ipv4_packet(
+    dst_ip: [u8; 4],
+    dst_mac: [u8; 6],
+    proto: u8,
+    payload: &[u8],
+) -> Result<(), &'static str> {
+    let mut st = NET.lock();
+    let ip_len = 20 + payload.len();
+    if ip_len > 1500 {
+        return Err("IPv4 packet exceeds 1500-byte MTU");
+    }
+    let id = st.ip_id;
+    st.ip_id = st.ip_id.wrapping_add(1);
+    let src_mac = st.mac();
+    let src_ip = st.ip;
+
+    let mut frame = vec![0u8; 14 + ip_len];
+    frame[0..14].copy_from_slice(&build_eth_header(dst_mac, src_mac, ETH_TYPE_IPV4));
+    let ip = &mut frame[14..34];
+    ip[0] = 0x45;
+    ip[2..4].copy_from_slice(&(ip_len as u16).to_be_bytes());
+    ip[4..6].copy_from_slice(&id.to_be_bytes());
+    ip[6..8].copy_from_slice(&0x4000u16.to_be_bytes()); // DF bit
+    ip[8] = 64;
+    ip[9] = proto;
+    ip[12..16].copy_from_slice(&src_ip);
+    ip[16..20].copy_from_slice(&dst_ip);
+    let csum = internet_checksum(ip);
+    ip[10..12].copy_from_slice(&csum.to_be_bytes());
+    frame[34..].copy_from_slice(payload);
+
+    if let Some(nic) = &mut st.nic {
+        nic.send_frame(&frame)
+    } else {
+        Err("No active NIC hardware")
+    }
+}
+
+/// Sends a single UDP datagram to `dst_ip:dst_port` and waits up to `timeout_ms` for one UDP reply.
+pub fn udp_exchange(
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    payload: &[u8],
+    timeout_ms: u64,
+) -> Result<Vec<u8>, &'static str> {
+    let dst_mac = resolve_next_hop_mac(dst_ip)?;
+
+    let (local_port, src_ip) = {
+        let mut st = NET.lock();
+        let p = st.udp_ephemeral;
+        st.udp_ephemeral = if st.udp_ephemeral >= 62_000 {
+            50_000
+        } else {
+            st.udp_ephemeral + 1
+        };
+        (p, st.ip)
+    };
+
+    {
+        let mut waiters = UDP_WAITERS.lock();
+        waiters.retain(|w| w.local_port != local_port);
+        waiters.push(UdpWaiter {
+            local_port,
+            reply: None,
+        });
+    }
+
+    let udp_len = (8 + payload.len()) as u16;
+    let mut udp = vec![0u8; udp_len as usize];
+    udp[0..2].copy_from_slice(&local_port.to_be_bytes());
+    udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+    udp[4..6].copy_from_slice(&udp_len.to_be_bytes());
+    udp[8..].copy_from_slice(payload);
+    let csum = transport_checksum(src_ip, dst_ip, IP_PROTO_UDP, &udp);
+    udp[6..8].copy_from_slice(&(if csum == 0 { 0xFFFF } else { csum }).to_be_bytes());
+
+    if let Err(e) = send_ipv4_packet(dst_ip, dst_mac, IP_PROTO_UDP, &udp) {
+        UDP_WAITERS.lock().retain(|w| w.local_port != local_port);
+        return Err(e);
+    }
+
+    let deadline = now_ms() + timeout_ms.max(200);
+    while now_ms() < deadline {
+        poll_rx_all();
+        let got = {
+            let mut waiters = UDP_WAITERS.lock();
+            if let Some(pos) = waiters
+                .iter()
+                .position(|w| w.local_port == local_port && w.reply.is_some())
+            {
+                waiters.remove(pos).reply
+            } else {
+                None
+            }
+        };
+        if let Some(data) = got {
+            return Ok(data);
+        }
+        core::hint::spin_loop();
+    }
+
+    UDP_WAITERS.lock().retain(|w| w.local_port != local_port);
+    Err("UDP reply timeout")
+}
+
+fn process_rx_frame_locked(
+    st: &mut NetState,
+    frame: &[u8],
+    udp_inbox: &mut Vec<(u16, Vec<u8>)>,
+    tcp_inbox: &mut Vec<([u8; 4], Vec<u8>)>,
+) {
     if frame.len() < 14 {
         return;
     }
@@ -351,7 +659,6 @@ fn process_rx_frame_locked(st: &mut NetState, frame: &[u8]) {
             tpa.copy_from_slice(&frame[38..42]);
             st.insert_arp(spa, sha);
 
-            // Auto-reply to ARP requests targeting our IPv4 address!
             if oper == 1 && tpa == st.ip {
                 let my_mac = st.mac();
                 let mut reply = vec![0u8; 42];
@@ -365,38 +672,43 @@ fn process_rx_frame_locked(st: &mut NetState, frame: &[u8]) {
                 reply[28..32].copy_from_slice(&st.ip);
                 reply[32..38].copy_from_slice(&sha);
                 reply[38..42].copy_from_slice(&spa);
-                if let Some(drv) = &mut st.e1000 {
-                    let _ = drv.send_frame(&reply);
+                if let Some(nic) = &mut st.nic {
+                    let _ = nic.send_frame(&reply);
                 }
             }
         }
         ETH_TYPE_IPV4 if frame.len() >= 34 => {
             let ihl = ((frame[14] & 0x0F) as usize) * 4;
-            if ihl < 20 || frame.len() < 14 + ihl {
+            let ip_total = u16::from_be_bytes([frame[14 + 2], frame[14 + 3]]) as usize;
+            if ihl < 20 || ip_total < ihl || frame.len() < 14 + ihl {
                 return;
             }
+            let ip_end = (14 + ip_total).min(frame.len());
             let proto = frame[14 + 9];
             let mut src_ip = [0u8; 4];
             src_ip.copy_from_slice(&frame[14 + 12..14 + 16]);
-            let payload = &frame[14 + ihl..];
+            let payload = &frame[14 + ihl..ip_end];
 
             if proto == IP_PROTO_ICMP && payload.len() >= 8 {
-                let icmp_type = payload[0];
-                if icmp_type == 0 {
-                    // ICMP Echo Reply
+                if payload[0] == 0 {
                     let seq = u16::from_be_bytes([payload[6], payload[7]]);
-                    st.last_pong = Some((seq, src_ip, timer::ticks()));
+                    st.last_pong = Some((seq, src_ip, now_ms()));
                 }
             } else if proto == IP_PROTO_UDP && payload.len() >= 8 {
                 let dst_port = u16::from_be_bytes([payload[2], payload[3]]);
-                let udp_data = &payload[8..];
+                let udp_len = u16::from_be_bytes([payload[4], payload[5]]) as usize;
+                let data_end = udp_len.min(payload.len());
+                if data_end < 8 {
+                    return;
+                }
+                let udp_data = &payload[8..data_end];
+
                 // BOOTP / DHCP client port 68 response parsing
                 if dst_port == 68 && udp_data.len() >= 244 && udp_data[0] == 2 {
                     let yiaddr = [udp_data[16], udp_data[17], udp_data[18], udp_data[19]];
                     if yiaddr != [0, 0, 0, 0] {
                         st.ip = yiaddr;
                         st.dhcp_leased = true;
-                        // Parse DHCP options after magic cookie `99.130.83.99`
                         if udp_data[236..240] == [99, 130, 83, 99] {
                             let mut idx = 240;
                             while idx + 2 <= udp_data.len() {
@@ -424,25 +736,49 @@ fn process_rx_frame_locked(st: &mut NetState, frame: &[u8]) {
                         }
                         save_config_locked(st);
                     }
+                } else {
+                    udp_inbox.push((dst_port, udp_data.to_vec()));
                 }
+            } else if proto == IP_PROTO_TCP && payload.len() >= 20 {
+                tcp_inbox.push((src_ip, payload.to_vec()));
             }
         }
         _ => {}
     }
 }
 
-/// Drains incoming frames from the NIC and processes ARP/ICMP/DHCP replies.
+/// Drains incoming frames from the active NIC and dispatches ARP, ICMP, DHCP, UDP, and TCP packets.
 pub fn poll_rx_all() {
-    let mut st = NET.lock();
-    for _ in 0..16 {
-        let frame = match &mut st.e1000 {
-            Some(drv) => drv.poll_rx(),
-            None => None,
-        };
-        let Some(pkt) = frame else {
-            break;
-        };
-        process_rx_frame_locked(&mut st, &pkt);
+    let mut udp_inbox: Vec<(u16, Vec<u8>)> = Vec::new();
+    let mut tcp_inbox: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    {
+        let mut st = NET.lock();
+        for _ in 0..32 {
+            let frame = match &mut st.nic {
+                Some(nic) => nic.poll_rx(),
+                None => None,
+            };
+            let Some(pkt) = frame else {
+                break;
+            };
+            process_rx_frame_locked(&mut st, &pkt, &mut udp_inbox, &mut tcp_inbox);
+        }
+    }
+
+    if !udp_inbox.is_empty() {
+        let mut waiters = UDP_WAITERS.lock();
+        for (dst_port, data) in udp_inbox {
+            if let Some(w) = waiters
+                .iter_mut()
+                .find(|w| w.local_port == dst_port && w.reply.is_none())
+            {
+                w.reply = Some(data);
+            }
+        }
+    }
+
+    for (src_ip, seg) in tcp_inbox {
+        tcp::on_rx_segment(src_ip, &seg);
     }
 }
 
@@ -450,21 +786,21 @@ pub fn poll_rx_all() {
 pub fn run_dhcp() -> Result<String, &'static str> {
     {
         let mut st = NET.lock();
-        if st.e1000.is_none() {
-            return Err("Network adapter (e1000) not found");
+        if st.nic.is_none() {
+            return Err("No active network adapter found");
         }
         let mac = st.mac();
         let mut dhcp = vec![0u8; 260];
         dhcp[0] = 1; // BOOTREQUEST
         dhcp[1] = 1; // Ethernet
         dhcp[2] = 6; // HLEN
-        dhcp[4..8].copy_from_slice(&0xA47A_1301u32.to_be_bytes());
-        dhcp[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // Broadcast flag
+        dhcp[4..8].copy_from_slice(&0xA47A_1801u32.to_be_bytes());
+        dhcp[10..12].copy_from_slice(&0x8000u16.to_be_bytes());
         dhcp[28..34].copy_from_slice(&mac);
-        dhcp[236..240].copy_from_slice(&[99, 130, 83, 99]); // Magic cookie
-        dhcp[240..243].copy_from_slice(&[53, 1, 1]); // DHCP Discover
-        dhcp[243..249].copy_from_slice(&[55, 4, 1, 3, 6, 15]); // Parameter request list
-        dhcp[249] = 255; // End
+        dhcp[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        dhcp[240..243].copy_from_slice(&[53, 1, 1]);
+        dhcp[243..249].copy_from_slice(&[55, 4, 1, 3, 6, 15]);
+        dhcp[249] = 255;
 
         let frame = build_ipv4_udp_frame(
             mac,
@@ -475,13 +811,13 @@ pub fn run_dhcp() -> Result<String, &'static str> {
             67,
             &dhcp,
         );
-        if let Some(drv) = &mut st.e1000 {
-            drv.send_frame(&frame)?;
+        if let Some(nic) = &mut st.nic {
+            nic.send_frame(&frame)?;
         }
     }
 
-    let deadline = timer::ticks() + 120; // 1.2s at 100 Hz
-    while timer::ticks() < deadline {
+    let deadline = now_ms() + 1200;
+    while now_ms() < deadline {
         poll_rx_all();
         let snap = snapshot();
         if snap.dhcp_leased {
@@ -526,7 +862,7 @@ fn build_ipv4_udp_frame(
     ip[0] = 0x45;
     ip[2..4].copy_from_slice(&ip_len.to_be_bytes());
     ip[4..6].copy_from_slice(&0x1234u16.to_be_bytes());
-    ip[8] = 64; // TTL
+    ip[8] = 64;
     ip[9] = IP_PROTO_UDP;
     ip[12..16].copy_from_slice(&src_ip);
     ip[16..20].copy_from_slice(&dst_ip);
@@ -537,44 +873,15 @@ fn build_ipv4_udp_frame(
     udp[0..2].copy_from_slice(&src_port.to_be_bytes());
     udp[2..4].copy_from_slice(&dst_port.to_be_bytes());
     udp[4..6].copy_from_slice(&udp_len.to_be_bytes());
-    udp[6..8].copy_from_slice(&0u16.to_be_bytes()); // Optional IPv4 UDP checksum
+    udp[6..8].copy_from_slice(&0u16.to_be_bytes());
     frame[42..].copy_from_slice(payload);
     frame
 }
 
 /// Sends an ICMP Echo Request (`ping`) to `target_ip`, resolving next-hop MAC via ARP first.
 pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
-    // 1. Determine next-hop IP (local subnet vs gateway).
-    let next_hop = {
-        let st = NET.lock();
-        if st.e1000.is_none() {
-            return Err("Network adapter (e1000) not found");
-        }
-        let same_subnet = (0..4).all(|i| (target_ip[i] & st.netmask[i]) == (st.ip[i] & st.netmask[i]));
-        if same_subnet { target_ip } else { st.gateway }
-    };
-
-    // 2. Resolve ARP for `next_hop` if not cached yet.
-    let mut dst_mac = NET.lock().lookup_arp(next_hop);
-    if dst_mac.is_none() {
-        {
-            let mut st = NET.lock();
-            send_arp_request_locked(&mut st, next_hop)?;
-        }
-        let arp_deadline = timer::ticks() + 80;
-        while timer::ticks() < arp_deadline {
-            poll_rx_all();
-            if let Some(m) = NET.lock().lookup_arp(next_hop) {
-                dst_mac = Some(m);
-                break;
-            }
-            core::hint::spin_loop();
-        }
-    }
-    let dst_mac = dst_mac.ok_or("ARP timeout (gateway unreachable)")?;
-
-    // 3. Build & transmit ICMP Echo Request frame.
-    let start_tick = timer::ticks();
+    let dst_mac = resolve_next_hop_mac(target_ip)?;
+    let start_ms = now_ms();
     let seq = {
         let mut st = NET.lock();
         let seq = st.ping_seq;
@@ -582,7 +889,7 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
         st.last_pong = None;
 
         let mut icmp = [0u8; 16];
-        icmp[0] = 8; // Echo Request
+        icmp[0] = 8;
         icmp[4..6].copy_from_slice(&0xA47Au16.to_be_bytes());
         icmp[6..8].copy_from_slice(&seq.to_be_bytes());
         icmp[8..16].copy_from_slice(b"ARTAN-OS");
@@ -604,19 +911,18 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
         ip[10..12].copy_from_slice(&csum.to_be_bytes());
         frame[34..].copy_from_slice(&icmp);
 
-        if let Some(drv) = &mut st.e1000 {
-            drv.send_frame(&frame)?;
+        if let Some(nic) = &mut st.nic {
+            nic.send_frame(&frame)?;
         }
         seq
     };
 
-    // 4. Wait up to `1200 ms` for matching ICMP Echo Reply.
-    let deadline = start_tick + 120;
-    while timer::ticks() < deadline {
+    let deadline = start_ms + 1200;
+    while now_ms() < deadline {
         poll_rx_all();
-        if let Some((rseq, rip, rtick)) = NET.lock().last_pong {
+        if let Some((rseq, rip, r_ms)) = NET.lock().last_pong {
             if rseq == seq && rip == target_ip {
-                let ms = rtick.saturating_sub(start_tick) * 10;
+                let ms = r_ms.saturating_sub(start_ms);
                 serial_println!(
                     "[NET] ICMP Echo Reply from {} seq={} rtt={}ms",
                     fmt_ip(target_ip),
@@ -629,40 +935,4 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
         core::hint::spin_loop();
     }
     Err("ICMP echo timeout")
-}
-
-/// Sends a TCP SYN probe packet to `target_ip:port` to validate TCP header transmission.
-#[allow(dead_code)]
-pub fn send_tcp_syn_probe(target_ip: [u8; 4], dst_port: u16) -> Result<(), &'static str> {
-    let mut st = NET.lock();
-    let dst_mac = st
-        .lookup_arp(st.gateway)
-        .unwrap_or([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-    let mut tcp = [0u8; 20];
-    tcp[0..2].copy_from_slice(&49152u16.to_be_bytes());
-    tcp[2..4].copy_from_slice(&dst_port.to_be_bytes());
-    tcp[4..8].copy_from_slice(&1u32.to_be_bytes());
-    tcp[12] = 0x50; // Data offset = 5 (20 bytes)
-    tcp[13] = 0x02; // SYN flag
-    tcp[14..16].copy_from_slice(&8192u16.to_be_bytes());
-
-    let ip_len: u16 = 40;
-    let mut frame = vec![0u8; 14 + ip_len as usize];
-    frame[0..14].copy_from_slice(&build_eth_header(dst_mac, st.mac(), ETH_TYPE_IPV4));
-    let ip = &mut frame[14..34];
-    ip[0] = 0x45;
-    ip[2..4].copy_from_slice(&ip_len.to_be_bytes());
-    ip[8] = 64;
-    ip[9] = IP_PROTO_TCP;
-    ip[12..16].copy_from_slice(&st.ip);
-    ip[16..20].copy_from_slice(&target_ip);
-    let csum = internet_checksum(ip);
-    ip[10..12].copy_from_slice(&csum.to_be_bytes());
-    frame[34..].copy_from_slice(&tcp);
-
-    if let Some(drv) = &mut st.e1000 {
-        drv.send_frame(&frame)
-    } else {
-        Err("No active NIC")
-    }
 }

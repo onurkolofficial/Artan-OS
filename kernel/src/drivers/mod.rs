@@ -4,6 +4,8 @@
 //! keyboard, and dual 8259A PICs) and dispatches hardware IRQs (`0..=15`).
 
 pub mod ahci;
+pub mod apic;
+pub mod ata_ide;
 pub mod audio;
 pub mod battery;
 pub mod bluetooth;
@@ -13,6 +15,7 @@ pub mod gpu;
 pub mod keyboard;
 pub mod mouse;
 pub mod net;
+pub mod nvme;
 pub mod pci;
 pub mod pic;
 pub mod rtc;
@@ -62,8 +65,11 @@ pub fn init(boot_info: &BootInfo) {
 
     ahci::register_live_ram_disk(boot_info.live_disk_addr, boot_info.live_disk_len);
 
+    // Phase 16C Unified Storage Probing: AHCI SATA -> PCIe NVMe -> Legacy ATA/IDE -> Live ISO RAM Disk
+    let mut ahci_ok = false;
     match ahci::init() {
         Ok(disk) => {
+            ahci_ok = true;
             serial_println!(
                 "[DRV] AHCI SATA {:02x}:{:02x}.{} port={} model='{}' sectors={} ({} MiB, LBA48={})",
                 disk.pci.bus,
@@ -77,15 +83,54 @@ pub fn init(boot_info: &BootInfo) {
             );
         }
         Err(err) => {
-            serial_println!("[DRV] AHCI warning: {}", err);
-            if let Some(ram) = ahci::activate_live_ram_disk() {
+            serial_println!("[DRV] AHCI probe: {}", err);
+        }
+    }
+
+    let mut nvme_ok = false;
+    match nvme::init() {
+        Ok(ndisk) => {
+            nvme_ok = true;
+            if !ahci_ok {
+                ahci::select_root_backend(ahci::RootBackend::Nvme);
                 serial_println!(
-                    "[DRV] Live ISO RAM Disk active: '{}' sectors={} ({} MiB, writable in-memory).",
-                    ram.model,
-                    ram.total_sectors,
-                    (ram.total_sectors * 512) / (1024 * 1024)
+                    "[DRV] Selected PCIe NVMe '{}' ({} MiB) as primary root block device.",
+                    ndisk.model,
+                    (ndisk.total_sectors_512 * 512) / (1024 * 1024)
                 );
             }
+        }
+        Err(err) => {
+            serial_println!("[DRV] NVMe probe: {}", err);
+        }
+    }
+
+    let mut ide_ok = false;
+    match ata_ide::init() {
+        Ok(idisk) => {
+            ide_ok = true;
+            if !ahci_ok && !nvme_ok {
+                ahci::select_root_backend(ahci::RootBackend::AtaIde);
+                serial_println!(
+                    "[DRV] Selected Legacy ATA/IDE '{}' ({} MiB) as primary root block device.",
+                    idisk.model,
+                    (idisk.total_sectors * 512) / (1024 * 1024)
+                );
+            }
+        }
+        Err(err) => {
+            serial_println!("[DRV] ATA/IDE probe: {}", err);
+        }
+    }
+
+    if !ahci_ok && !nvme_ok && !ide_ok {
+        if let Some(ram) = ahci::activate_live_ram_disk() {
+            serial_println!(
+                "[DRV] Live ISO RAM Disk active: '{}' sectors={} ({} MiB, writable in-memory).",
+                ram.model,
+                ram.total_sectors,
+                (ram.total_sectors * 512) / (1024 * 1024)
+            );
         }
     }
 
@@ -98,12 +143,14 @@ pub fn init(boot_info: &BootInfo) {
     gpu::init();
     storage::init();
     cpu::init(boot_info.rsdp_addr);
+    apic::init();
     usb_xhci::init();
 }
 
-/// Dispatches a remapped 8259A hardware interrupt (`irq` in `0..=15`).
+/// Dispatches a hardware interrupt (`irq` in `0..=15`) delivered via Local APIC + I/O APIC (or 8259A PIC fallback).
 pub fn on_hardware_irq(irq: u8) {
-    if pic::is_spurious_irq(irq) {
+    let use_apic = apic::is_active();
+    if !use_apic && pic::is_spurious_irq(irq) {
         return;
     }
 
@@ -114,5 +161,9 @@ pub fn on_hardware_irq(irq: u8) {
         _ => {}
     }
 
-    pic::send_eoi(irq);
+    if use_apic {
+        apic::send_eoi();
+    } else {
+        pic::send_eoi(irq);
+    }
 }

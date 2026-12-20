@@ -23,7 +23,7 @@ use artan_shared::{clipboard_mime, win_event, SharedThemeInfo, WinEvent};
 use crate::memory::shm;
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::theme::ArtanTheme;
 
 /// Maximum queued input events per Ring 3 window before dropping stale motion events.
@@ -249,6 +249,7 @@ pub struct PendingRemoteSpawn {
     pub height: i32,
     pub min_width: i32,
     pub min_height: i32,
+    pub flags: u32,
     pub custom_icon: Option<ImageBuffer>,
 }
 
@@ -261,6 +262,7 @@ struct RemoteWindowSlot {
     initial_h: u32,
     min_w: u32,
     min_h: u32,
+    flags: u32,
     shm_id: u64,
     buf_w: u32,
     buf_h: u32,
@@ -271,7 +273,81 @@ struct RemoteWindowSlot {
     closed_by_wm: bool,
     events: VecDeque<WinEvent>,
     pending_drop: Option<(String, u32)>,
+    cursor_kind: u32,
     custom_icon: Option<ImageBuffer>,
+}
+
+/// Asynchronous window-control command queued by a Ring 3 application (`SYS_WIN_CTL`).
+#[derive(Debug, Clone, Copy)]
+pub struct WinCtlReq {
+    pub handle: u64,
+    pub op: u64,
+    pub arg: u64,
+}
+
+static PENDING_WIN_CTL: IrqSpinLock<Vec<WinCtlReq>> = IrqSpinLock::new(Vec::new());
+static HAS_CURSOR_UPDATE: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` and clears the flag if any Ring 3 window changed its cursor shape.
+#[inline]
+pub fn take_cursor_flag() -> bool {
+    HAS_CURSOR_UPDATE.swap(false, Ordering::AcqRel)
+}
+
+/// Queues a `SYS_WIN_CTL` window-management request (drag, minimize, maximize, close, cursor).
+pub fn push_win_ctl(owner_pid: u64, handle: u64, op: u64, arg: u64) -> Result<(), &'static str> {
+    if op == artan_shared::win_ctl::SET_CURSOR {
+        let mut tbl = IPC_WINDOWS.lock();
+        let slot = tbl
+            .slots
+            .iter_mut()
+            .find(|s| s.handle == handle && s.owner_pid == owner_pid && !s.closed_by_wm)
+            .ok_or("IPC: Invalid window handle")?;
+        let next = arg as u32;
+        if slot.cursor_kind != next {
+            slot.cursor_kind = next;
+            HAS_CURSOR_UPDATE.store(true, Ordering::Release);
+        }
+        return Ok(());
+    }
+
+    // Verify ownership before enqueueing WM command.
+    {
+        let tbl = IPC_WINDOWS.lock();
+        if !tbl
+            .slots
+            .iter()
+            .any(|s| s.handle == handle && s.owner_pid == owner_pid && !s.closed_by_wm)
+        {
+            return Err("IPC: Invalid window handle");
+        }
+    }
+
+    let mut q = PENDING_WIN_CTL.lock();
+    if q.len() < 64 {
+        q.push(WinCtlReq { handle, op, arg });
+    }
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Drains all queued `SYS_WIN_CTL` requests for execution on `PID 0` inside `WindowManager`.
+pub fn take_pending_win_ctl() -> Vec<WinCtlReq> {
+    let mut q = PENDING_WIN_CTL.lock();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    core::mem::take(&mut *q)
+}
+
+/// Returns the active [`artan_shared::cursor_kind`] requested by Ring 3 window `handle`.
+pub fn window_cursor_kind(handle: u64) -> u32 {
+    let tbl = IPC_WINDOWS.lock();
+    tbl.slots
+        .iter()
+        .find(|s| s.handle == handle)
+        .map(|s| s.cursor_kind)
+        .unwrap_or(artan_shared::cursor_kind::ARROW)
 }
 
 struct IpcWindowTable {
@@ -441,11 +517,17 @@ pub fn create_window(
     min_w: u32,
     min_h: u32,
     shm_id: u64,
+    flags: u32,
 ) -> Result<u64, &'static str> {
-    let w = width.clamp(160, 1240);
-    let h = height.clamp(120, 680);
+    let min_h_floor = if (flags & (artan_shared::win_flags::BORDERLESS | artan_shared::win_flags::HIDE_TITLEBAR)) != 0 {
+        40
+    } else {
+        120
+    };
+    let w = width.clamp(160, 1900);
+    let h = height.clamp(min_h_floor, 1060);
     let mw = min_w.clamp(160, w);
-    let mh = min_h.clamp(120, h);
+    let mh = min_h.clamp(min_h_floor, h);
 
     if shm_id != 0 && !shm::retain_kernel(owner_pid, shm_id) {
         return Err("IPC: Invalid or unauthorized shm_id");
@@ -482,6 +564,7 @@ pub fn create_window(
         initial_h: h,
         min_w: mw,
         min_h: mh,
+        flags,
         shm_id,
         buf_w: w,
         buf_h: h,
@@ -492,6 +575,7 @@ pub fn create_window(
         closed_by_wm: false,
         events: VecDeque::new(),
         pending_drop: None,
+        cursor_kind: artan_shared::cursor_kind::ARROW,
         custom_icon,
     });
     Ok(handle)
@@ -505,8 +589,8 @@ pub fn present_window(
     width: u32,
     height: u32,
 ) -> Result<(), &'static str> {
-    let w = width.clamp(1, 1280);
-    let h = height.clamp(1, 720);
+    let w = width.clamp(1, 1920);
+    let h = height.clamp(1, 1080);
 
     // Check if shm_id changed; retain new SHM before taking IPC lock to avoid lock nesting.
     let old_shm = {
@@ -647,6 +731,7 @@ pub fn take_pending_spawns() -> Vec<PendingRemoteSpawn> {
                 height: slot.initial_h as i32,
                 min_width: slot.min_w as i32,
                 min_height: slot.min_h as i32,
+                flags: slot.flags,
                 custom_icon: slot.custom_icon.take(),
             });
         }

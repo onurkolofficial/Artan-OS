@@ -1,8 +1,8 @@
 # Artan OS — Phase 7A: Unified Image Codec Suite & Artan UI Effects Engine
 
-This document describes the zero-dependency, pure-integer `#![no_std]` **8-Format Unified Image Codec Suite (`kernel/src/ui/image/`)** and the **Per-Surface Artan UI Effects Engine (`kernel/src/ui/effects.rs`)**.
+This document describes the zero-dependency, pure-integer `#![no_std]` **8-Format Unified Image Codec Suite (`kernel/src/image/`)** and the **Per-Surface Artan UI Effects Engine (`kernel/src/ui/effects.rs`)**.
 
-## 1. Unified Image Codec & Resampler (`kernel/src/ui/image/`)
+## 1. Unified Image Codec & Resampler (`kernel/src/image/`)
 
 `ImageBuffer::decode_bounded` and `AnimatedImage::decode` auto-detect container format directly from file magic bytes:
 

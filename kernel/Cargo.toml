@@ -8,3 +8,4 @@ description = "64-bit bare-metal kernel for Artan OS."
 
 [dependencies]
 artan-shared = { path = "../shared" }
+artan-ui = { path = "../artan-ui" }

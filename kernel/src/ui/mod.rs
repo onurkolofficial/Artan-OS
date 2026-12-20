@@ -10,6 +10,7 @@
 pub mod animation;
 pub mod apps;
 pub mod boot_splash;
+pub mod bridge;
 pub mod calendar_popup;
 pub mod compositor;
 pub mod constants;
@@ -19,11 +20,10 @@ pub mod dialog;
 pub mod dock_preview;
 pub mod effects;
 pub mod icons;
-pub mod image;
 pub mod ipc;
-pub mod kit;
 pub mod lifecycle;
 pub mod lock_screen;
+pub mod notifications;
 pub mod panel;
 pub mod quick_settings;
 pub mod snap_flyout;
@@ -45,6 +45,7 @@ use crate::drivers::{keyboard, mouse, timer};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::task;
+use crate::video;
 use crate::ui::compositor::Compositor;
 use crate::ui::desktop::{ArtanDesktop, TickDirty};
 use crate::ui::lifecycle::BuiltinAppKind;
@@ -97,6 +98,18 @@ static PENDING_CALENDAR_TOGGLE: AtomicBool = AtomicBool::new(false);
 
 /// Pending Quick Settings popup toggle requested from shell (`quick` / `hizli`).
 static PENDING_QUICK_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Pending Notification Center drawer toggle requested from shell (`notify toggle`).
+static PENDING_NOTIFY_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Pending Screenshot capture (`0=none`, `1=full`, `2=region`) requested from shell (`screenshot`).
+static PENDING_SCREENSHOT: AtomicU8 = AtomicU8::new(0);
+
+/// Pending request to open or focus `/System/Apps/capture.artapp` with optional args (`capture` / `video play`).
+static PENDING_OPEN_CAPTURE: IrqSpinLock<Option<String>> = IrqSpinLock::new(None);
+
+/// Pending display resolution switch requested from shell / Settings (`display mode WxH`).
+static PENDING_DISPLAY_MODE: IrqSpinLock<Option<(u32, u32)>> = IrqSpinLock::new(None);
 
 /// Pending built-in app window spawn requests from shell (`open terminal|filemanager|monitor|settings`).
 static PENDING_APP_SPAWNS: IrqSpinLock<Vec<BuiltinAppKind>> = IrqSpinLock::new(Vec::new());
@@ -184,6 +197,11 @@ pub fn request_enter_recovery() {
 /// Schedules a live preview of Boot (`1`), Update (`2`), Welcome (`3`), Shutdown (`4`), or Reboot (`5`).
 pub fn request_bootscreen_preview(mode: u8) {
     PENDING_BOOTSCREEN_PREVIEW.store(mode, Ordering::Release);
+}
+
+/// Schedules a live hardware display resolution switch (`Phase 16D`, e.g. `1600x900` or `1920x1080`).
+pub fn request_display_mode(width: u32, height: u32) {
+    *PENDING_DISPLAY_MODE.lock() = Some((width, height));
 }
 
 /// Schedules a clean desktop shutdown (`save_all_states` -> `"Shutting down..."` -> ACPI power-off).
@@ -275,6 +293,21 @@ pub fn request_toggle_calendar() {
 /// Schedules toggling the Artan 1.0 frosted Quick Settings Control Center popup.
 pub fn request_toggle_quick_settings() {
     PENDING_QUICK_TOGGLE.store(true, Ordering::Relaxed);
+}
+
+/// Schedules toggling the Phase 17B Notification Center drawer.
+pub fn request_toggle_notifications() {
+    PENDING_NOTIFY_TOGGLE.store(true, Ordering::Relaxed);
+}
+
+/// Schedules a Phase 17D PNG screenshot (`region=false` = full screen, `region=true` = interactive drag).
+pub fn request_screenshot(region: bool) {
+    PENDING_SCREENSHOT.store(if region { 2 } else { 1 }, Ordering::Release);
+}
+
+/// Schedules opening or focusing `/System/Apps/capture.artapp` with optional arguments (`""`, `"--region"`, or video path).
+pub fn request_open_capture(args: &str) {
+    *PENDING_OPEN_CAPTURE.lock() = Some(String::from(args));
 }
 
 /// Schedules spawning a new window hosting `kind` (`open <app>`).
@@ -473,6 +506,25 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
+    if PENDING_NOTIFY_TOGGLE.swap(false, Ordering::Relaxed) {
+        desktop.toggle_notifications();
+        dirty = true;
+    }
+
+    let ss_req = PENDING_SCREENSHOT.swap(0, Ordering::AcqRel);
+    if ss_req == 1 {
+        desktop.request_screenshot(false);
+        dirty = true;
+    } else if ss_req == 2 {
+        desktop.request_screenshot(true);
+        dirty = true;
+    }
+
+    if let Some(cap_args) = PENDING_OPEN_CAPTURE.lock().take() {
+        desktop.open_capture_app(&cap_args);
+        dirty = true;
+    }
+
     let spawns: Vec<BuiltinAppKind> = {
         let mut q = PENDING_APP_SPAWNS.lock();
         if q.is_empty() {
@@ -569,7 +621,21 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
 }
 
 /// Launches the Artan UI graphical desktop environment and enters the main UI loop.
-pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
+pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
+    // Register Ring 0 kernel runtime bridge for the unified `artan-ui` framework.
+    bridge::init_runtime();
+
+    // Apply saved preferred resolution on startup if hardware modesetting is available.
+    if !crate::recovery::is_safe_mode() && crate::drivers::display::supports_modesetting() {
+        if let Some((pw, ph)) = crate::drivers::display::saved_preferred_mode() {
+            if pw != fb_info.width || ph != fb_info.height {
+                if let Ok(new_fb) = crate::drivers::display::set_mode(pw, ph) {
+                    fb_info = new_fb;
+                }
+            }
+        }
+    }
+
     mouse::set_bounds(fb_info.width, fb_info.height);
 
     let mut desktop = ArtanDesktop::new(fb_info.width as i32, fb_info.height as i32);
@@ -633,6 +699,42 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             arch::power::reboot();
         }
 
+        // Phase 16D: Apply runtime hardware display resolution switch cleanly (`display mode WxH`).
+        if let Some((req_w, req_h)) = PENDING_DISPLAY_MODE.lock().take() {
+            match crate::drivers::display::set_mode(req_w, req_h) {
+                Ok(new_fb) => {
+                    fb_info = new_fb;
+                    mouse::set_bounds(fb_info.width, fb_info.height);
+                    comp.resize(fb_info, desktop.theme_mode());
+                    desktop.resize(fb_info.width as i32, fb_info.height as i32, &mut comp);
+                    notifications::push(
+                        "Display",
+                        "Display Resolution Updated",
+                        &format!("{}x{} @ 60Hz", fb_info.width, fb_info.height),
+                        notifications::NotifyTone::Success,
+                    );
+                    let cur = mouse::state();
+                    let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+                    desktop.render_scene(&mut comp, timer::ticks());
+                    comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+                    comp.present_diff();
+                    prev_cx = cur.x;
+                    prev_cy = cur.y;
+                    prev_shape = cur_shape;
+                    last_scene_tick = timer::ticks();
+                    continue;
+                }
+                Err(err) => {
+                    notifications::push(
+                        "Display",
+                        "Display Modeset Failed",
+                        err,
+                        notifications::NotifyTone::Error,
+                    );
+                }
+            }
+        }
+
         // Phase 15B: Live preview of Boot Splash, System Update screen, Welcome, or Power screens (`bootscreen`).
         let preview_mode = PENDING_BOOTSCREEN_PREVIEW.swap(0, Ordering::AcqRel);
         if preview_mode != 0 {
@@ -659,6 +761,9 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
         if apply_shell_ui_requests(&mut desktop, &mut comp) {
             scene_dirty = true;
         }
+        if notifications::take_dirty() {
+            scene_dirty = true;
+        }
 
         // 1b. Poll Ring 3 application crash reports, persist logs to `/Data/Logs/crashes/`, and show UI dialog.
         if let Some(report) = crate::crash::poll_pending_crash() {
@@ -673,6 +778,23 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             scene_dirty = true;
         }
 
+        // 1c-2. Process Ring 3 `SYS_WIN_CTL` window actions (free-area drag, CSD minimize/maximize/close/menu).
+        let ctl_reqs = ipc::take_pending_win_ctl();
+        if !ctl_reqs.is_empty() {
+            let cur_m = mouse::state();
+            for req in ctl_reqs {
+                if desktop.handle_win_ctl(req, cur_m) {
+                    scene_dirty = true;
+                }
+            }
+            if scene_dirty {
+                publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
+            }
+        }
+        if ipc::take_cursor_flag() {
+            cursor_moved = true;
+        }
+
         // 1d. Fast-path frame sync whenever a Ring 3 GUI app calls `SYS_WIN_PRESENT`.
         if ipc::take_present_flag() {
             if desktop.handle_tick(now_ticks) {
@@ -682,7 +804,10 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
 
         // 2. Ring 3 `terminal.artapp` drains `task::take_console_output()` via `SYS_POLL_CONSOLE`.
 
-        // 3. Process all queued PS/2 keyboard events.
+        // 2b. Poll USB 3.x xHCI Event Ring for live USB HID Keyboard, Mouse & Seamless USB Tablet reports.
+        crate::drivers::usb_xhci::poll();
+
+        // 3. Process all queued PS/2 & USB HID keyboard events.
         while let Some(ch) = keyboard::pop_char() {
             if desktop.handle_key(ch) {
                 scene_dirty = true;
@@ -758,6 +883,150 @@ pub fn run_desktop(fb_info: FramebufferInfo) -> ! {
             prev_shape = cur_shape;
             last_scene_tick = timer::ticks();
             continue;
+        }
+
+        // Execute pending Capture Service commands (`SYS_CAPTURE_CTL`, Top Bar `● REC`, or `screenshot` CLI).
+        let mut screenshot_job: Option<(Option<theme::Rect>, bool)> = desktop
+            .take_pending_screenshot()
+            .map(|r| (r, false));
+
+        match video::take_pending_request() {
+            video::CaptureRequest::None => {}
+            video::CaptureRequest::TakeScreenshot {
+                region,
+                hide_capture_win,
+            } => {
+                screenshot_job = Some((region, hide_capture_win));
+            }
+            video::CaptureRequest::StartRecording { region, fps } => {
+                video::begin_recording(region, fps, now_ticks);
+                notifications::push(
+                    "Capture",
+                    &crate::i18n::tr("capture.rec_started_title", "Screen Recording Started"),
+                    &crate::i18n::tr(
+                        "capture.rec_started_body",
+                        "Click REC in top bar or Stop in Capture to save .avi",
+                    ),
+                    notifications::NotifyTone::Info,
+                );
+                scene_dirty = true;
+            }
+            video::CaptureRequest::StopRecording => {
+                match video::finish_and_save_recording() {
+                    Ok((out_path, frames, bytes_len)) => {
+                        let short_label = out_path.rsplit('/').next().unwrap_or(&out_path);
+                        let kb = (bytes_len + 512) / 1024;
+                        notifications::push(
+                            "Videos",
+                            &crate::i18n::tr("capture.rec_saved_title", "Screen Recording Saved"),
+                            &format!("{} ({} f, {} KB)", short_label, frames, kb),
+                            notifications::NotifyTone::Success,
+                        );
+                    }
+                    Err(err) => {
+                        notifications::push(
+                            "Capture",
+                            &crate::i18n::tr("capture.rec_failed_title", "Recording Failed"),
+                            err,
+                            notifications::NotifyTone::Error,
+                        );
+                    }
+                }
+                scene_dirty = true;
+            }
+            video::CaptureRequest::SelectRegion {
+                after_action,
+                fps,
+                hide_capture_win,
+            } => {
+                desktop.begin_region_selection(after_action, fps, hide_capture_win);
+                scene_dirty = true;
+            }
+        }
+
+        if let Some((region_opt, hide_capture_win)) = screenshot_job {
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            if hide_capture_win {
+                desktop.set_capture_hide_self(true);
+            }
+            desktop.render_scene(&mut comp, now_ticks);
+            comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+            if hide_capture_win {
+                desktop.set_capture_hide_self(false);
+            }
+            if let Some(png_bytes) = comp.capture_png(region_opt) {
+                let home = crate::security::active_user().home_dir;
+                let pic_dir = format!("{}/Pictures", home);
+                let _ = crate::fs::create_dir(&pic_dir);
+                let dt = crate::drivers::rtc::now_local();
+                let mut out_path = format!(
+                    "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
+                    pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+                );
+                if crate::fs::read_file(&out_path).is_ok() {
+                    for n in 1..=99u32 {
+                        let cand = format!(
+                            "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.png",
+                            pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n
+                        );
+                        if crate::fs::read_file(&cand).is_err() {
+                            out_path = cand;
+                            break;
+                        }
+                    }
+                }
+                match crate::fs::write_file(&out_path, &png_bytes) {
+                    Ok(()) => {
+                        serial_println!(
+                            "[SCREENSHOT] Saved '{}' ({} bytes).",
+                            out_path,
+                            png_bytes.len()
+                        );
+                        video::record_saved_file(&out_path, false);
+                        desktop.trigger_shutter_flash(now_ticks);
+                        let short_label = out_path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&out_path);
+                        notifications::push(
+                            "Pictures",
+                            &crate::i18n::tr("screenshot.saved_title", "Screenshot Saved"),
+                            short_label,
+                            notifications::NotifyTone::Success,
+                        );
+                    }
+                    Err(err) => {
+                        serial_println!("[SCREENSHOT] Save failed '{}': {}", out_path, err);
+                        notifications::push(
+                            "Screenshot",
+                            &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
+                            err,
+                            notifications::NotifyTone::Error,
+                        );
+                    }
+                }
+            } else {
+                notifications::push(
+                    "Screenshot",
+                    &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
+                    "Could not encode framebuffer PNG",
+                    notifications::NotifyTone::Error,
+                );
+            }
+            scene_dirty = true;
+        }
+
+        // Periodic RIFF AVI MJPEG frame capture whenever Screen Recording is active.
+        if let Some(rec_region) = video::due_recording_frame(now_ticks) {
+            if let Some((jpg, ew, eh)) = comp.capture_jpeg(rec_region, 640, 74) {
+                let hit_cap = video::push_recorded_frame(jpg, ew, eh, now_ticks);
+                if hit_cap {
+                    video::queue_request(video::CaptureRequest::StopRecording);
+                }
+            }
+            // Refresh Top Bar pulsing `● REC` dot cleanly
+            scene_dirty = true;
         }
 
         if scene_dirty {

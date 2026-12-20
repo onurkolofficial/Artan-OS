@@ -1,0 +1,12 @@
+id=artan.capture
+name=Artan Capture
+name_key=capture.title
+version=1.0.0
+category=Utilities
+author=Artan OS Team
+description=Floating top capture bar for PNG screenshots and AVI screen recording
+description_key=app.capture.desc
+entry=capture
+min_os_version=1.0
+icon=assets/icon.png
+permissions=none

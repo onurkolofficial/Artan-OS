@@ -20,8 +20,8 @@ use crate::memory::{pmm, vmm::PAGE_SIZE};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
-/// Maximum size of a single Ring 3 SHM allocation (`8 MiB`, plenty for 1280x720x4 ARGB).
-pub const MAX_SHM_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum size of a single Ring 3 SHM allocation (`12 MiB`, comfortably holds 1920x1080x4 ARGB).
+pub const MAX_SHM_BYTES: usize = 12 * 1024 * 1024;
 
 /// Maximum concurrent active SHM regions across the system.
 const MAX_SHM_REGIONS: usize = 64;

@@ -14,9 +14,10 @@ use alloc::vec::Vec;
 use crate::arch::power;
 use crate::drivers::{
     keyboard::{
-        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
-        KEY_SNAP_DOWN, KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP, KEY_UP, KEY_WS_1, KEY_WS_2,
-        KEY_WS_3, KEY_WS_4, KEY_WS_MOVE_1, KEY_WS_MOVE_2, KEY_WS_MOVE_3, KEY_WS_MOVE_4,
+        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_DOWN, KEY_LEFT, KEY_PRINTSCREEN,
+        KEY_RIGHT, KEY_SHIFT_PRINTSCREEN, KEY_SNAP_DOWN, KEY_SNAP_LEFT, KEY_SNAP_RIGHT,
+        KEY_SNAP_UP, KEY_UP, KEY_WS_1, KEY_WS_2, KEY_WS_3, KEY_WS_4, KEY_WS_MOVE_1,
+        KEY_WS_MOVE_2, KEY_WS_MOVE_3, KEY_WS_MOVE_4,
     },
     mouse::MouseState,
     timer,
@@ -24,6 +25,7 @@ use crate::drivers::{
 use crate::framebuffer::RgbColor;
 use crate::security;
 use crate::serial_println;
+use crate::ui::animation::{Easing, ScalarTween};
 use crate::ui::apps;
 use crate::ui::calendar_popup::{CalendarClick, CalendarPopup};
 use crate::ui::compositor::{Compositor, CursorShape};
@@ -32,9 +34,10 @@ use crate::ui::dialog::{DialogManager, DialogRequest, DialogResult, DialogTone};
 use crate::ui::dock_preview::{DockPreview, DockPreviewClick};
 use crate::ui::effects;
 use crate::ui::icons::{AppIcon, IconId};
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::lifecycle::{BuiltinAppKind, DesktopAction};
 use crate::ui::lock_screen::{LockScreen, LockScreenEvent};
+use crate::ui::notifications::{self, NotificationCenter, NotifyClick, NotifyTone};
 use crate::ui::panel::{
     DockAlignment, DockDisplayMode, DockDragUpdate, DockWidthMode, PanelHit, PanelManager, PanelMode,
 };
@@ -67,12 +70,17 @@ pub struct ArtanDesktop {
     start_menu: StartMenu,
     calendar_popup: CalendarPopup,
     quick_settings: QuickSettingsPopup,
+    notifications: NotificationCenter,
     dock_preview: DockPreview,
     snap_flyout: SnapLayoutsFlyout,
     context_menu: ContextMenu,
     task_switcher: TaskSwitcher,
     dialog: DialogManager,
     lock_screen: LockScreen,
+    screenshot_region_mode: bool,
+    screenshot_drag: Option<(i32, i32, i32, i32)>,
+    pending_screenshot: Option<Option<Rect>>,
+    shutter_flash: ScalarTween,
     pending_crash_restart: Option<(String, String)>,
     pending_wallpaper_sync: Option<Option<String>>,
     prev_left_btn: bool,
@@ -155,12 +163,17 @@ impl ArtanDesktop {
             start_menu,
             calendar_popup: CalendarPopup::new(),
             quick_settings: QuickSettingsPopup::new(),
+            notifications: NotificationCenter::new(),
             dock_preview,
             snap_flyout,
             context_menu,
             task_switcher,
             dialog,
             lock_screen,
+            screenshot_region_mode: false,
+            screenshot_drag: None,
+            pending_screenshot: None,
+            shutter_flash: ScalarTween::settled(0),
             pending_crash_restart: None,
             pending_wallpaper_sync: initial_wp,
             prev_left_btn: false,
@@ -198,6 +211,27 @@ impl ArtanDesktop {
     #[inline]
     pub const fn theme_mode(&self) -> ThemeMode {
         self.theme.mode
+    }
+
+    /// Re-layouts the desktop, wallpaper, panels, icons, and open windows after a live Phase 16D resolution change.
+    pub fn resize(&mut self, new_w: i32, new_h: i32, comp: &mut Compositor) {
+        self.screen_w = new_w;
+        self.screen_h = new_h;
+        let now = timer::ticks();
+        self.start_menu.close(now);
+        self.calendar_popup.close(now);
+        self.quick_settings.close(now);
+        self.notifications.close(now);
+        self.context_menu.close(now);
+        self.snap_flyout.dismiss(now);
+
+        let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        self.surface.onWorkAreaChanged(new_wa);
+        let actions = self.wm.on_work_area_changed(new_wa);
+        self.process_actions(actions);
+
+        self.pending_wallpaper_sync = Some(self.config.wallpaper_path.clone());
+        let _ = self.sync_compositor(comp);
     }
 
     /// Synchronizes any pending wallpaper or procedural Light/Dark backdrop change onto `comp`.
@@ -267,9 +301,12 @@ impl ArtanDesktop {
         self.start_menu.close(now);
         let _ = self.calendar_popup.close(now);
         let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
         let _ = self.dock_preview.dismiss(now);
         let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
+        self.screenshot_region_mode = false;
+        self.screenshot_drag = None;
         let _ = self.panel.clear_hover(now);
         let _ = self.wm.clear_hover();
         let _ = self.surface.clear_hover();
@@ -323,11 +360,14 @@ impl ArtanDesktop {
         self.start_menu.close(now);
         let _ = self.calendar_popup.close(now);
         let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
         let _ = self.dock_preview.dismiss(now);
         let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
         let _ = self.task_switcher.cancel(now);
         let _ = self.panel.cancel_dock_drag();
+        self.screenshot_region_mode = false;
+        self.screenshot_drag = None;
         let _ = self.panel.clear_hover(now);
         let _ = self.wm.clear_hover();
         let _ = self.surface.clear_hover();
@@ -538,6 +578,31 @@ impl ArtanDesktop {
                             body: String::from(err),
                         }),
                     }
+                } else if tag == "desktop_new_folder" {
+                    let clean = value.trim().trim_matches('/');
+                    if !clean.is_empty() && !clean.contains('/') && !clean.contains("..") {
+                        let home = security::active_user().home_dir;
+                        let target = alloc::format!("{}/Desktop/{}", home, clean);
+                        match crate::fs::create_dir(&target) {
+                            Ok(()) => {
+                                self.surface.sync_from_desktop_dir();
+                                notifications::push(
+                                    "Desktop",
+                                    &crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
+                                    &target,
+                                    NotifyTone::Success,
+                                );
+                            }
+                            Err(err) => {
+                                notifications::push(
+                                    "Desktop",
+                                    &crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
+                                    err,
+                                    NotifyTone::Error,
+                                );
+                            }
+                        }
+                    }
                 } else {
                     self.push_async_output(&alloc::format!("[Dialog '{}'] Input: {}\n", tag, value));
                 }
@@ -561,6 +626,7 @@ impl ArtanDesktop {
         let _ = self.dock_preview.dismiss(now);
         let _ = self.calendar_popup.close(now);
         let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
         let _ = self.context_menu.close(now);
         self.start_menu.toggle(now);
     }
@@ -572,6 +638,7 @@ impl ArtanDesktop {
             let _ = self.dock_preview.dismiss(now);
             let _ = self.calendar_popup.close(now);
             let _ = self.quick_settings.close(now);
+            let _ = self.notifications.close(now);
             let _ = self.context_menu.close(now);
             self.start_menu.open(now);
         } else {
@@ -607,6 +674,7 @@ impl ArtanDesktop {
         let now = timer::ticks();
         self.start_menu.close(now);
         let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
         let _ = self.dock_preview.dismiss(now);
         let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
@@ -618,9 +686,94 @@ impl ArtanDesktop {
         let now = timer::ticks();
         self.start_menu.close(now);
         let _ = self.calendar_popup.close(now);
+        let _ = self.notifications.close(now);
         let _ = self.dock_preview.dismiss(now);
         let _ = self.context_menu.close(now);
         self.quick_settings.toggle(now);
+    }
+
+    /// Phase 17B: Toggles the frosted-glass Notification Center drawer.
+    pub fn toggle_notifications(&mut self) {
+        let now = timer::ticks();
+        self.start_menu.close(now);
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
+        let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
+        let _ = self.context_menu.close(now);
+        self.notifications.toggle(now);
+    }
+
+    /// Phase 17D: Requests a full-screen (`region=false`) or interactive region (`region=true`) PNG screenshot.
+    pub fn request_screenshot(&mut self, region: bool) {
+        if region {
+            self.begin_region_selection(1, 8, false);
+        } else {
+            let now = timer::ticks();
+            self.start_menu.close(now);
+            let _ = self.calendar_popup.close(now);
+            let _ = self.quick_settings.close(now);
+            let _ = self.notifications.close(now);
+            let _ = self.dock_preview.dismiss(now);
+            let _ = self.snap_flyout.dismiss(now);
+            let _ = self.context_menu.close(now);
+            self.screenshot_region_mode = false;
+            self.screenshot_drag = None;
+            self.pending_screenshot = Some(None);
+        }
+    }
+
+    /// Opens or focuses `/System/Apps/capture.artapp` (triggered by `PrintScreen`, Spotlight, or Video Player).
+    pub fn open_capture_app(&mut self, args: &str) {
+        let now = timer::ticks();
+        self.start_menu.close(now);
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
+        let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
+        let _ = self.context_menu.close(now);
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+        if args.is_empty() {
+            if let Some(actions) = self.wm.focus_window_by_app_id("artan.capture", wa) {
+                self.process_actions(actions);
+                return;
+            }
+        }
+        let _ = crate::task::artapp::spawn_artapp_from_vfs("/System/Apps/capture.artapp", args);
+    }
+
+    /// Starts interactive crosshair screen region selection (`after_action: 0=store, 1=screenshot, 2=record`).
+    pub fn begin_region_selection(&mut self, after_action: u8, fps: u32, hide_capture: bool) {
+        let now = timer::ticks();
+        self.start_menu.close(now);
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
+        let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
+        let _ = self.context_menu.close(now);
+        crate::video::set_selecting_region(true, after_action, fps, hide_capture);
+        self.screenshot_region_mode = true;
+        self.screenshot_drag = None;
+        self.set_capture_hide_self(true);
+    }
+
+    /// Temporarily excludes `artan.capture` window during a clean full-screen PNG snapshot.
+    pub fn set_capture_hide_self(&mut self, hide: bool) {
+        self.wm
+            .set_render_exclude_app(if hide { Some("artan.capture") } else { None });
+    }
+
+    /// Pops any pending PNG screenshot capture request (`Some(None)` = full screen, `Some(Some(r))` = region).
+    pub fn take_pending_screenshot(&mut self) -> Option<Option<Rect>> {
+        self.pending_screenshot.take()
+    }
+
+    /// Plays a brief subtle white camera shutter flash after saving a screenshot.
+    pub fn trigger_shutter_flash(&mut self, now_tick: u64) {
+        self.shutter_flash = ScalarTween::animate(140, 0, now_tick, 18, Easing::CubicOut);
     }
 
     /// Returns `true` if any window, popup, menu, morph, or hover animation is currently in flight.
@@ -635,6 +788,8 @@ impl ArtanDesktop {
             || self.start_menu.is_animating(now_tick)
             || self.calendar_popup.is_animating(now_tick)
             || self.quick_settings.is_animating(now_tick)
+            || self.notifications.is_animating(now_tick)
+            || self.shutter_flash.is_active(now_tick)
             || self.context_menu.is_animating(now_tick)
             || self.dock_preview.is_animating(now_tick)
             || self.snap_flyout.is_animating(now_tick)
@@ -656,20 +811,46 @@ impl ArtanDesktop {
         let fm_y = wa.y + 16 + mon_h + 14;
         let fm_h = (wa.bottom() - fm_y - 16).max(240);
 
+        let is_borderless = (spawn.flags & artan_shared::win_flags::BORDERLESS) != 0;
+        let is_csd = !is_borderless && (spawn.flags & artan_shared::win_flags::HIDE_TITLEBAR) != 0;
+        let no_chrome = is_borderless || is_csd;
+        let is_top_center = (spawn.flags & artan_shared::win_flags::TOP_CENTER) != 0;
         let is_boot_phase = timer::ticks() < 350;
-        let (target_rect, should_focus) = if spawn.app_id == "artan.terminal" && !self.startup_term_placed {
+        let (target_rect, should_focus) = if is_top_center {
+            let outer_w = if no_chrome {
+                spawn.width.clamp(160, wa.w - 16)
+            } else {
+                (spawn.width + 16).clamp(220, wa.w - 16)
+            };
+            let outer_h = if no_chrome {
+                spawn.height.clamp(40, wa.h - 16)
+            } else {
+                (spawn.height + 46).clamp(120, wa.h - 16)
+            };
+            let x = wa.x + (wa.w - outer_w) / 2;
+            let y = wa.y + 12;
+            (Rect::new(x, y, outer_w, outer_h), true)
+        } else if spawn.app_id == "artan.terminal" && !self.startup_term_placed && is_boot_phase {
             self.startup_term_placed = true;
             (Rect::new(term_x, wa.y + 16, term_w, term_h), true)
-        } else if spawn.app_id == "artan.monitor" && !self.startup_mon_placed {
+        } else if spawn.app_id == "artan.monitor" && !self.startup_mon_placed && is_boot_phase {
             self.startup_mon_placed = true;
-            (Rect::new(right_col_x, wa.y + 16, right_col_w, mon_h), !is_boot_phase)
-        } else if spawn.app_id == "artan.filemanager" && !self.startup_fm_placed {
+            (Rect::new(right_col_x, wa.y + 16, right_col_w, mon_h), false)
+        } else if spawn.app_id == "artan.filemanager" && !self.startup_fm_placed && is_boot_phase {
             self.startup_fm_placed = true;
-            (Rect::new(right_col_x, fm_y, right_col_w, fm_h), !is_boot_phase)
+            (Rect::new(right_col_x, fm_y, right_col_w, fm_h), false)
         } else {
             let cascade = ((self.wm.window_count() as i32) % 6) * 26;
-            let outer_w = (spawn.width + 16).clamp(220, wa.w - 32);
-            let outer_h = (spawn.height + 46).clamp(180, wa.h - 32);
+            let outer_w = if no_chrome {
+                (spawn.width + 2).clamp(160, wa.w - 32)
+            } else {
+                (spawn.width + 16).clamp(220, wa.w - 32)
+            };
+            let outer_h = if no_chrome {
+                (spawn.height + 2).clamp(40, wa.h - 32)
+            } else {
+                (spawn.height + 46).clamp(180, wa.h - 32)
+            };
             let x = (wa.x + (wa.w - outer_w) / 2 + cascade - 30)
                 .clamp(wa.x + left_margin, (wa.right() - outer_w - 8).max(wa.x + 12));
             let y = (wa.y + (wa.h - outer_h) / 2 + cascade - 24)
@@ -684,11 +865,35 @@ impl ArtanDesktop {
             spawn.title,
             spawn.min_width,
             spawn.min_height,
+            is_csd,
             spawn.custom_icon,
         ));
-        let (_, actions) = self.wm.spawn_window(app, target_rect, should_focus, wa);
+        let (_, actions) =
+            self.wm
+                .spawn_window_with_flags(app, target_rect, should_focus, wa, spawn.flags);
         self.process_actions(actions);
         self.sync_surface_focus();
+    }
+
+    /// Executes a Ring 3 `SYS_WIN_CTL` window-control command (free-area drag, minimize, maximize, close, pin, menu).
+    pub fn handle_win_ctl(
+        &mut self,
+        req: crate::ui::ipc::WinCtlReq,
+        mouse: MouseState,
+    ) -> bool {
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+        let (dirty, actions) = self.wm.handle_win_ctl(req.handle, req.op, req.arg, mouse, wa);
+        if !actions.is_empty() {
+            self.process_actions(actions);
+        }
+        if let Some((wid, cx, cy)) = self.wm.take_title_context_menu() {
+            self.open_window_context_menu(wid, cx, cy);
+            return true;
+        }
+        if dirty {
+            self.sync_surface_focus();
+        }
+        dirty
     }
 
     /// Spawns a system application window by launching its isolated Ring 3 `.artapp` package.
@@ -893,17 +1098,124 @@ impl ArtanDesktop {
                         }
                     }
                 }
+                DesktopAction::ToggleNotifications => {
+                    self.toggle_notifications();
+                }
+                DesktopAction::TakeScreenshot { region } => {
+                    self.request_screenshot(region);
+                }
+                DesktopAction::CopyToClipboard(text) => {
+                    crate::ui::ipc::clipboard_set(&text, artan_shared::clipboard_mime::TEXT_UTF8);
+                    notifications::push(
+                        "Spotlight",
+                        &crate::i18n::tr("spotlight.cat.calc", "Calculate"),
+                        &crate::i18n::tr_fmt(
+                            "spotlight.copied",
+                            "Copied to clipboard: {val}",
+                            &[("val", &text)],
+                        ),
+                        NotifyTone::Success,
+                    );
+                }
+                DesktopAction::OpenVfsPath(path) => {
+                    let low = path.to_ascii_lowercase();
+                    if low.ends_with(".artapp") {
+                        queue.push(DesktopAction::LaunchArtApp {
+                            path,
+                            args: String::new(),
+                        });
+                    } else if low.ends_with(".artcut") {
+                        if let Ok(bytes) = crate::fs::read_file(&path) {
+                            if let Ok(text) = core::str::from_utf8(&bytes) {
+                                if let Some(cut) = artan_shared::artcut::ArtCutRef::parse(text) {
+                                    match cut.kind {
+                                        artan_shared::artcut::ArtCutKind::App => {
+                                            queue.push(DesktopAction::LaunchArtApp {
+                                                path: String::from(cut.target),
+                                                args: String::from(cut.args),
+                                            });
+                                        }
+                                        artan_shared::artcut::ArtCutKind::Folder
+                                        | artan_shared::artcut::ArtCutKind::File => {
+                                            queue.push(DesktopAction::OpenVfsPath(String::from(
+                                                cut.target,
+                                            )));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if crate::fs::dir_exists(&path) {
+                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                            crate::constants::PATH.APP.FILE_MANAGER,
+                            &path,
+                        );
+                    } else if crate::audio::is_audio_extension(&path) {
+                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                            crate::constants::PATH.APP.MEDIA,
+                            &path,
+                        );
+                    } else if crate::video::is_video_extension(&path) {
+                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                            crate::constants::PATH.APP.VIDEO,
+                            &path,
+                        );
+                    } else if crate::image::is_supported_extension(&path) {
+                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                            crate::constants::PATH.APP.PHOTOS,
+                            &path,
+                        );
+                    } else if low.ends_with(".zip") || low.ends_with(".tar") {
+                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                            crate::constants::PATH.APP.ARCHIVE,
+                            &path,
+                        );
+                    } else if low.ends_with(".txt")
+                        || low.ends_with(".cfg")
+                        || low.ends_with(".md")
+                        || low.ends_with(".log")
+                        || low.ends_with(".rs")
+                        || low.ends_with(".toml")
+                        || low.ends_with(".json")
+                        || low.ends_with(".ini")
+                        || low.ends_with(".csv")
+                        || low.ends_with(".artloc")
+                        || low.ends_with(".manifest")
+                        || low.ends_with(".afnt")
+                    {
+                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                            crate::constants::PATH.APP.NOTEPAD,
+                            &path,
+                        );
+                    } else if let Ok(bytes) = crate::fs::read_file(&path) {
+                        if core::str::from_utf8(&bytes).is_ok() {
+                            let _ = crate::task::artapp::spawn_artapp_from_vfs(
+                                crate::constants::PATH.APP.NOTEPAD,
+                                &path,
+                            );
+                        } else {
+                            let body = alloc::format!("Path: {}\nBinary file ({} bytes)", path, bytes.len());
+                            self.show_dialog(DialogRequest::Message {
+                                tag: String::from("vfs_file_preview"),
+                                tone: DialogTone::Info,
+                                title: path,
+                                body,
+                            });
+                        }
+                    }
+                }
             }
         }
         self.sync_surface_focus();
     }
 
-    /// Returns `true` if a window move/resize drag, desktop pointer capture, dockbar drag, or cross-app DnD is active.
+    /// Returns `true` if a window move/resize drag, desktop pointer capture, dockbar drag, region capture, or cross-app DnD is active.
     #[inline]
     pub fn is_dragging(&self) -> bool {
         self.wm.is_dragging()
             || self.surface.is_pointer_captured()
             || self.panel.is_dock_dragging()
+            || self.screenshot_drag.is_some()
             || crate::ui::ipc::dnd_is_active()
     }
 
@@ -911,10 +1223,19 @@ impl ArtanDesktop {
     pub fn cursor_shape_at(&self, mx: i32, my: i32) -> CursorShape {
         if self.lock_screen.is_locked()
             || self.dialog.is_open()
+            || self.screenshot_region_mode
             || self.context_menu.is_open()
             || self.snap_flyout.contains_point(mx, my)
             || self.calendar_popup.is_open()
             || self.quick_settings.is_open()
+            || self.notifications.contains_point(
+                mx,
+                my,
+                self.panel.mode(),
+                self.panel.floating(),
+                self.screen_w,
+                self.screen_h,
+            )
             || self.panel.has_dock_drag()
         {
             return CursorShape::Arrow;
@@ -988,12 +1309,35 @@ impl ArtanDesktop {
             return dirty;
         }
 
+        // 0c. Phase 17D interactive Screenshot/Video Region Selection cancels on Esc.
+        if self.screenshot_region_mode {
+            if ch == '\x1b' {
+                self.screenshot_region_mode = false;
+                self.screenshot_drag = None;
+                self.set_capture_hide_self(false);
+                let _ = crate::video::finish_region_selection(None);
+                return true;
+            }
+            return false;
+        }
+
+        // Global PrintScreen / Shift+PrintScreen -> open Artan Capture (Screenshot + Screen Video Recorder).
+        if ch == KEY_PRINTSCREEN {
+            self.open_capture_app("");
+            return true;
+        }
+        if ch == KEY_SHIFT_PRINTSCREEN {
+            self.open_capture_app("--region");
+            return true;
+        }
+
         if ch == '\x1b' {
             if crate::ui::ipc::dnd_cancel()
                 || self.snap_flyout.dismiss(now)
                 || self.context_menu.close(now)
                 || self.calendar_popup.close(now)
                 || self.quick_settings.close(now)
+                || self.notifications.close(now)
             {
                 return true;
             }
@@ -1149,6 +1493,12 @@ impl ArtanDesktop {
         ) {
             full_dirty = true;
         }
+        if self.notifications.on_tick(tick) {
+            full_dirty = true;
+        }
+        if self.surface.poll_fs_sync() {
+            full_dirty = true;
+        }
 
         let cur_fx = (
             crate::drivers::display::brightness(),
@@ -1178,6 +1528,10 @@ impl ArtanDesktop {
             && !self.start_menu.is_open()
             && !self.calendar_popup.is_open()
             && !self.quick_settings.is_open()
+            && !self.notifications.is_open()
+            && !self.notifications.has_visible_toasts()
+            && !self.screenshot_region_mode
+            && !crate::video::is_recording()
             && !self.context_menu.is_open()
             && !self.task_switcher.is_open()
             && !self.dialog.is_open()
@@ -1202,6 +1556,7 @@ impl ArtanDesktop {
         self.start_menu.close(now);
         let _ = self.calendar_popup.close(now);
         let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
         let _ = self.dock_preview.dismiss(now);
         let _ = self.snap_flyout.dismiss(now);
         let _ = self.context_menu.close(now);
@@ -1257,6 +1612,7 @@ impl ArtanDesktop {
             self.start_menu.is_open(),
             self.calendar_popup.is_open(),
             self.quick_settings.is_open(),
+            self.notifications.is_open(),
             self.dock_preview.hovered_pill_id(),
             tick,
         );
@@ -1296,6 +1652,7 @@ impl ArtanDesktop {
                 just_pressed,
                 mouse.left,
                 just_released,
+                mouse.scroll_y as i32,
                 self.screen_w,
                 self.screen_h,
             );
@@ -1303,6 +1660,47 @@ impl ArtanDesktop {
                 self.handle_dialog_result(r);
             }
             return dirty;
+        }
+
+        // 0b2. Interactive Screenshot / Video Region Selection overlay (`Layer 5`).
+        if self.screenshot_region_mode {
+            if just_right_pressed {
+                self.screenshot_region_mode = false;
+                self.screenshot_drag = None;
+                self.set_capture_hide_self(false);
+                let _ = crate::video::finish_region_selection(None);
+                return true;
+            }
+            if just_pressed {
+                self.screenshot_drag = Some((mouse.x, mouse.y, mouse.x, mouse.y));
+                return true;
+            }
+            if let Some((sx, sy, _, _)) = self.screenshot_drag {
+                if just_released || !mouse.left {
+                    let x0 = sx.min(mouse.x).clamp(0, self.screen_w);
+                    let y0 = sy.min(mouse.y).clamp(0, self.screen_h);
+                    let x1 = sx.max(mouse.x).clamp(0, self.screen_w);
+                    let y1 = sy.max(mouse.y).clamp(0, self.screen_h);
+                    self.screenshot_region_mode = false;
+                    self.screenshot_drag = None;
+                    self.set_capture_hide_self(false);
+                    if x1 - x0 >= 8 && y1 - y0 >= 8 {
+                        let sel = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                        let follow = crate::video::finish_region_selection(Some(sel));
+                        if follow != crate::video::CaptureRequest::None {
+                            crate::video::queue_request(follow);
+                        } else if let Some(acts) = self.wm.focus_window_by_app_id("artan.capture", wa) {
+                            self.process_actions(acts);
+                        }
+                    } else {
+                        let _ = crate::video::finish_region_selection(None);
+                    }
+                    return true;
+                }
+                self.screenshot_drag = Some((sx, sy, mouse.x, mouse.y));
+                return true;
+            }
+            return false;
         }
 
         // 0c. Right-click Context Menu (`Layer 4`) when open.
@@ -1510,7 +1908,10 @@ impl ArtanDesktop {
             }
         }
 
-        // 3. Check Start Menu (`Layer 4`) scroll wheel, Full-Screen exclusive capture, and `ARTAN OS` Brand Button!
+        // 3. Check Notification Center & Start Menu (`Layer 4`) scroll wheel, Full-Screen exclusive capture, and `ARTAN OS` Brand Button!
+        if self.notifications.is_open() && mouse.scroll_y != 0 {
+            return self.notifications.handle_scroll(mouse.scroll_y);
+        }
         if self.start_menu.is_open() && mouse.scroll_y != 0 {
             let scrolled = self.start_menu.handle_scroll(
                 mouse.scroll_y,
@@ -1575,6 +1976,7 @@ impl ArtanDesktop {
                 let _ = self.dock_preview.dismiss(tick);
                 let _ = self.calendar_popup.close(tick);
                 let _ = self.quick_settings.close(tick);
+                let _ = self.notifications.close(tick);
                 self.start_menu.toggle(tick);
                 return true;
             }
@@ -1586,6 +1988,7 @@ impl ArtanDesktop {
                 let _ = self.dock_preview.dismiss(tick);
                 self.start_menu.close(tick);
                 let _ = self.quick_settings.close(tick);
+                let _ = self.notifications.close(tick);
                 self.calendar_popup.toggle(tick);
                 return true;
             }
@@ -1593,8 +1996,40 @@ impl ArtanDesktop {
                 let _ = self.dock_preview.dismiss(tick);
                 self.start_menu.close(tick);
                 let _ = self.calendar_popup.close(tick);
+                let _ = self.notifications.close(tick);
                 self.quick_settings.toggle(tick);
                 return true;
+            }
+            if phit == PanelHit::NotificationBell {
+                let _ = self.dock_preview.dismiss(tick);
+                self.start_menu.close(tick);
+                let _ = self.calendar_popup.close(tick);
+                let _ = self.quick_settings.close(tick);
+                self.notifications.toggle(tick);
+                return true;
+            }
+            if phit == PanelHit::StopRecording {
+                crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
+                return true;
+            }
+
+            if self.notifications.is_open() || self.notifications.has_visible_toasts() {
+                match self.notifications.handle_click(
+                    mouse.x,
+                    mouse.y,
+                    self.panel.mode(),
+                    self.panel.floating(),
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
+                    NotifyClick::Consumed => return true,
+                    NotifyClick::Outside => {
+                        if !self.notifications.is_open() {
+                            menu_closed_dirty = true;
+                        }
+                    }
+                }
             }
 
             if self.calendar_popup.is_open() {
@@ -1674,7 +2109,9 @@ impl ArtanDesktop {
                 | PanelHit::BrandButton
                 | PanelHit::Workspace(_)
                 | PanelHit::Clock
-                | PanelHit::QuickTray => {}
+                | PanelHit::QuickTray
+                | PanelHit::NotificationBell
+                | PanelHit::StopRecording => {}
                 PanelHit::PanelBackground => {
                     let _ = self.dock_preview.dismiss(tick);
                     return menu_closed_dirty;
@@ -1733,7 +2170,10 @@ impl ArtanDesktop {
                 self.start_menu.close(tick);
                 menu_closed_dirty = true;
             }
-            if self.calendar_popup.close(tick) || self.quick_settings.close(tick) {
+            if self.calendar_popup.close(tick)
+                || self.quick_settings.close(tick)
+                || self.notifications.close(tick)
+            {
                 menu_closed_dirty = true;
             }
         } else if !mouse.left {
@@ -1803,6 +2243,31 @@ impl ArtanDesktop {
                     pmode,
                     pfloat,
                     tray_anchor,
+                    self.screen_w,
+                    self.screen_h,
+                ) {
+                    popup_consumed_hover = true;
+                }
+            }
+            if !popup_consumed_hover
+                && (self.notifications.is_open() || self.notifications.has_visible_toasts())
+            {
+                if self.notifications.on_mouse_move(
+                    mouse.x,
+                    mouse.y,
+                    pmode,
+                    pfloat,
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
+                    hover_dirty = true;
+                }
+                if self.notifications.contains_point(
+                    mouse.x,
+                    mouse.y,
+                    pmode,
+                    pfloat,
                     self.screen_w,
                     self.screen_h,
                 ) {
@@ -1929,6 +2394,25 @@ impl ArtanDesktop {
             });
             items.push(ContextMenuItem::Separator);
         }
+        items.push(ContextMenuItem::Action {
+            icon: IconId::Folder,
+            label: crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
+            action: ContextMenuCommand::NewDesktopFolder,
+        });
+        items.push(ContextMenuItem::Action {
+            icon: IconId::Capture,
+            label: crate::i18n::tr("desktop.ctx.capture_app", "Screen Capture & Record"),
+            action: ContextMenuCommand::Desktop(DesktopAction::LaunchArtApp {
+                path: String::from("/System/Apps/capture.artapp"),
+                args: String::new(),
+            }),
+        });
+        items.push(ContextMenuItem::Action {
+            icon: IconId::FileImage,
+            label: crate::i18n::tr("desktop.ctx.screenshot", "Take Screenshot (PNG)"),
+            action: ContextMenuCommand::Desktop(DesktopAction::TakeScreenshot { region: false }),
+        });
+        items.push(ContextMenuItem::Separator);
         items.push(ContextMenuItem::Action {
             icon: IconId::Terminal,
             label: crate::i18n::tr("desktop.ctx.new_terminal", "Open Terminal"),
@@ -2072,6 +2556,20 @@ impl ArtanDesktop {
                 let acts = self.surface.launch_selected();
                 self.process_actions(acts);
             }
+            ContextMenuCommand::NewDesktopFolder => {
+                self.show_dialog(DialogRequest::Input {
+                    tag: String::from("desktop_new_folder"),
+                    tone: DialogTone::Info,
+                    title: crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
+                    prompt: crate::i18n::tr(
+                        "desktop.ctx.new_folder_prompt",
+                        "Folder name (in Desktop):",
+                    ),
+                    initial: String::from("New Folder"),
+                    password: false,
+                    ok_label: crate::i18n::tr("common.ok", "OK"),
+                });
+            }
             ContextMenuCommand::ResetDesktopShortcuts => {
                 self.surface.reset_shortcuts();
             }
@@ -2160,6 +2658,7 @@ impl ArtanDesktop {
                 self.start_menu.is_open(),
                 self.calendar_popup.is_open(),
                 self.quick_settings.is_open(),
+                self.notifications.is_open(),
                 self.dock_preview.hovered_pill_id(),
                 tick,
             );
@@ -2189,6 +2688,20 @@ impl ArtanDesktop {
                 tray_anchor,
                 tick,
             );
+            self.notifications.render_drawer(
+                comp,
+                &self.theme,
+                self.panel.mode(),
+                self.panel.floating(),
+                tick,
+            );
+            self.notifications.render_toasts(
+                comp,
+                &self.theme,
+                self.panel.mode(),
+                self.panel.floating(),
+                tick,
+            );
             self.context_menu.render(comp, &self.theme, tick);
             self.snap_flyout.render(comp, &self.theme, tick);
             self.task_switcher.render(
@@ -2198,6 +2711,56 @@ impl ArtanDesktop {
                 tick,
             );
             self.dialog.render(comp, &self.theme, tick);
+
+            // Phase 17D: Interactive Screenshot Region Selection Overlay (`Layer 5`).
+            if self.screenshot_region_mode {
+                let veil = RgbColor::new(6, 10, 18);
+                if let Some((sx, sy, cx, cy)) = self.screenshot_drag {
+                    let x0 = sx.min(cx).clamp(0, self.screen_w);
+                    let y0 = sy.min(cy).clamp(0, self.screen_h);
+                    let x1 = sx.max(cx).clamp(0, self.screen_w);
+                    let y1 = sy.max(cy).clamp(0, self.screen_h);
+                    comp.fill_rect_alpha(0, 0, self.screen_w, y0, veil, 128);
+                    comp.fill_rect_alpha(0, y1, self.screen_w, self.screen_h - y1, veil, 128);
+                    comp.fill_rect_alpha(0, y0, x0, y1 - y0, veil, 128);
+                    comp.fill_rect_alpha(x1, y0, self.screen_w - x1, y1 - y0, veil, 128);
+                    let rw = (x1 - x0).max(2);
+                    let rh = (y1 - y0).max(2);
+                    comp.stroke_rounded_rect_alpha(x0, y0, rw, rh, 2, self.theme.accent, 250);
+                    let dim_txt = alloc::format!("{} x {} px", rw, rh);
+                    let dw = Compositor::measure_text_px(&dim_txt) + 18;
+                    let dx = x0.clamp(8, (self.screen_w - dw - 8).max(8));
+                    let dy = if y0 >= 34 { y0 - 30 } else { (y1 + 6).min(self.screen_h - 30) };
+                    comp.fill_rounded_rect_alpha(dx, dy, dw, 24, 8, self.theme.surface, 232);
+                    comp.draw_text_clipped(dx + 9, dy + 4, &dim_txt, self.theme.text_primary, dw - 12);
+                } else {
+                    comp.fill_rect_alpha(0, 0, self.screen_w, self.screen_h, veil, 96);
+                }
+                let hint = crate::i18n::tr(
+                    "screenshot.region_hint",
+                    "Drag to capture screen region  |  Esc or Right-Click to cancel",
+                );
+                let hw = (Compositor::measure_text_px(&hint) + 32).min(self.screen_w - 24);
+                let hx = (self.screen_w - hw) / 2;
+                let hy = 52;
+                comp.draw_soft_shadow(hx, hy, hw, 32, 12, 8, self.theme.shadow_focused);
+                comp.fill_rounded_rect_alpha(hx, hy, hw, 32, 12, self.theme.surface, 236);
+                comp.stroke_rounded_rect_alpha(hx, hy, hw, 32, 12, self.theme.accent, 180);
+                comp.draw_text_clipped(hx + 16, hy + 8, &hint, self.theme.text_primary, hw - 24);
+            }
+
+            // Phase 17D: Subtle camera shutter flash right after saving a PNG screenshot.
+            let flash_a = self.shutter_flash.value(tick).clamp(0, 255) as u8;
+            if flash_a > 4 {
+                comp.fill_rect_alpha(
+                    0,
+                    0,
+                    self.screen_w,
+                    self.screen_h,
+                    RgbColor::new(255, 255, 255),
+                    flash_a,
+                );
+            }
 
             // Phase 17A: Floating frosted-glass Drag-and-Drop Ghost Pill following the cursor.
             if let Some((dnd_label, dnd_mime)) = crate::ui::ipc::dnd_active_badge() {

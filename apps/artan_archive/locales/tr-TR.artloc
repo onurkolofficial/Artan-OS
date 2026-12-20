@@ -1,0 +1,19 @@
+# Artan Arşiv Yöneticisi Yerelleştirme (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[archive]
+title=Artan Arşiv Yöneticisi
+open=Aç
+extract_all=Tümünü Çıkar
+extract_one=Seçiliyi Çıkar
+create_zip=ZIP Oluştur
+create_tar=TAR Oluştur
+open_prompt=VFS .zip veya .tar arşiv dosya yolunu girin:
+extract_prompt=Arşivin çıkarılacağı hedef klasörü girin:
+pack_prompt=Arşivlenecek VFS dosya veya klasör yolunu girin:
+empty=İncelemek ve çıkarmak için bir .zip (Stored/DEFLATE) veya .tar arşivi açın veya sürükleyin.
+extracted=Başarıyla çıkarıldı
+created=Arşiv oluşturuldu

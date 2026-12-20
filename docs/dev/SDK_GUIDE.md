@@ -86,6 +86,16 @@ fn run(_args: &str) -> i32 {
 
 `onCreate`, `onStart`, `onResume`, `onPause`, `onResize`, `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`, `onThemeChanged`, `onFontChanged`, `onLanguageChanged`, `onTick`, `onRender`, `onSaveState`, `onClose`.
 
+### Unified Cross-Ring Artan UI Framework (`artan-ui/`)
+
+All visual Artan UI components, theming, integer animation, and vector icons live in a single `#![no_std]` + `alloc` source-of-truth crate (**`artan-ui`**) shared by both **Ring 0 kernel shell features** (`kernel/src/ui/bridge.rs` → `KernelPainter`) and **Ring 3 applications** (`sdk/libartan-ui` → `Canvas: UiPainter`), with one dedicated file per component:
+
+- Core modules (`artan-ui/src/`): `color.rs` (`ThemeMode`, `Theme`, `Color`, `Rect`), `animation.rs` (`Easing`, `ScalarTween`, `RectTween`, `HoverTransition`), `icons.rs` (`IconId`, `draw_icon`), `painter.rs` (`UiPainter`), `runtime.rs` (`UiRuntime`), `state.rs` (`UiContext`, `UiState`, `MouseInput`, `PointerEvent`, `WidgetEvent`), `keys.rs`
+- Component kit (`artan-ui/src/kit/`): `button.rs`, `card.rs`, `label.rs`, `layout.rs`, `toggle.rs` (`44px`), `progressbar.rs`, `tabbar.rs` (`44px`), `scrollview.rs`, `listview.rs` (`44px` rows), `tableview.rs`, `textinput.rs`, `textbox.rs`, `textview.rs`, `contextmenu.rs`, `dialog.rs`, `modal.rs`, `toast.rs`, `snapflyout.rs`, `imageview.rs`
+- `sdk/libartan-ui/src/chrome.rs`: Ring 3 Client-Side Decorations (`ArtanApp::run_csd`, `CsdState`, `DragRegionState`, `CSD_HEADER_H`)
+
+> **Note:** Keep `canvas.clear(Color::TRANSPARENT)` without filling an opaque background rectangle so the kernel compositor's live blurred frosted glass (`window_blur` & `window_alpha`) shines naturally through your application window.
+
 ---
 
 ## 3. Localization with `.artloc` (`libartan::locale`)

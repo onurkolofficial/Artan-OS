@@ -16,7 +16,7 @@ use artan_shared::{win_event, WinEvent};
 use crate::task;
 use crate::ui::compositor::Compositor;
 use crate::ui::icons::{AppIcon, IconId};
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::ipc;
 use crate::ui::lifecycle::{AppContext, AppMouseEvent, DesktopAction, DesktopApp};
 use crate::ui::theme::{ArtanTheme, Rect};
@@ -29,6 +29,7 @@ pub struct RemoteWindowApp {
     title: String,
     min_w: i32,
     min_h: i32,
+    hide_titlebar: bool,
     icon_id: Option<u32>,
     last_present_seq: u64,
     buf_w: u32,
@@ -48,6 +49,7 @@ impl RemoteWindowApp {
         title: String,
         min_w: i32,
         min_h: i32,
+        hide_titlebar: bool,
         custom_icon: Option<ImageBuffer>,
     ) -> Self {
         let icon_id = custom_icon.map(crate::ui::icons::register_dynamic_icon);
@@ -56,8 +58,9 @@ impl RemoteWindowApp {
             owner_pid,
             app_id,
             title,
-            min_w: min_w.max(200),
-            min_h: min_h.max(150),
+            min_w: min_w.max(160),
+            min_h: min_h.max(40),
+            hide_titlebar,
             icon_id,
             last_present_seq: 0,
             buf_w: 0,
@@ -99,7 +102,11 @@ impl DesktopApp for RemoteWindowApp {
     }
 
     fn min_size(&self) -> (i32, i32) {
-        (self.min_w + 16, self.min_h + 46)
+        if self.hide_titlebar {
+            (self.min_w + 2, self.min_h + 2)
+        } else {
+            (self.min_w + 16, self.min_h + 46)
+        }
     }
 
     fn onCreate(&mut self, ctx: &mut AppContext) {
@@ -213,8 +220,9 @@ impl DesktopApp for RemoteWindowApp {
                 WinEvent {
                     kind: win_event::MOUSE_SCROLL,
                     a: ev.x,
-                    b: ev.scroll_y as i32,
-                    c: buttons,
+                    b: ev.y,
+                    c: ev.scroll_y as i32,
+                    d: buttons,
                     ..WinEvent::default()
                 },
             );
@@ -276,7 +284,12 @@ impl DesktopApp for RemoteWindowApp {
             return;
         }
 
-        comp.blit_argb_buffer(
+        let rad = if self.hide_titlebar && client.w < comp.width() {
+            11
+        } else {
+            0
+        };
+        comp.blit_argb_buffer_rounded(
             client.x,
             client.y,
             client.w,
@@ -284,6 +297,7 @@ impl DesktopApp for RemoteWindowApp {
             self.buf_w as i32,
             self.buf_h as i32,
             &self.pixels,
+            rad,
         );
     }
 }

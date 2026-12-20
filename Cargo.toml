@@ -9,6 +9,7 @@
 resolver = "2"
 members = [
     "shared",
+    "artan-ui",
     "boot",
     "kernel",
 ]
@@ -23,6 +24,13 @@ exclude = [
     "apps/artan_settings",
     "apps/artan_terminal",
     "apps/artan_installer",
+    "apps/artan_capture",
+    "apps/artan_notepad",
+    "apps/artan_photos",
+    "apps/artan_clock",
+    "apps/artan_video",
+    "apps/artan_media",
+    "apps/artan_archive",
     "apps/artan_cli",
     "tools/artapp-pack",
 ]

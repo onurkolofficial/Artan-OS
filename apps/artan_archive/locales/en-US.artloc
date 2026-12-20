@@ -1,0 +1,19 @@
+# Artan Archive Manager Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[archive]
+title=Artan Archive Manager
+open=Open
+extract_all=Extract All
+extract_one=Extract File
+create_zip=Create ZIP
+create_tar=Create TAR
+open_prompt=Enter VFS .zip or .tar archive path:
+extract_prompt=Extract archive entries into destination folder:
+pack_prompt=Enter VFS file or folder path to archive:
+empty=Open or drop any .zip (Stored/DEFLATE) or .tar archive to inspect and extract.
+extracted=Extracted successfully
+created=Archive created

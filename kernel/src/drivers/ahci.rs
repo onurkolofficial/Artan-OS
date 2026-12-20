@@ -14,12 +14,65 @@
 
 use alloc::string::String;
 use core::ptr;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use artan_shared::HHDM_OFFSET;
 
 use crate::drivers::pci::{self, PciDeviceInfo};
 use crate::memory::{pmm, vmm};
 use crate::sync::IrqSpinLock;
+
+/// Active root block-device backend serving Artan OS's `/` FAT filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RootBackend {
+    None = 0,
+    Ahci = 1,
+    Nvme = 2,
+    AtaIde = 3,
+    LiveRam = 4,
+}
+
+impl RootBackend {
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Ahci,
+            2 => Self::Nvme,
+            3 => Self::AtaIde,
+            4 => Self::LiveRam,
+            _ => Self::None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ahci => "persistent AHCI SATA",
+            Self::Nvme => "persistent PCIe NVMe",
+            Self::AtaIde => "persistent ATA/IDE",
+            Self::LiveRam => "Live ISO RAM-Disk",
+            Self::None => "none",
+        }
+    }
+}
+
+static ACTIVE_ROOT_BACKEND: AtomicU8 = AtomicU8::new(RootBackend::None as u8);
+
+/// Selects the active root block backend (`Ahci`, `Nvme`, `AtaIde`, or `LiveRam`).
+pub fn select_root_backend(backend: RootBackend) {
+    ACTIVE_ROOT_BACKEND.store(backend as u8, Ordering::Release);
+}
+
+/// Returns the currently active root block backend.
+#[inline]
+pub fn active_root_backend() -> RootBackend {
+    RootBackend::from_u8(ACTIVE_ROOT_BACKEND.load(Ordering::Acquire))
+}
+
+/// Returns a human-readable label for the currently active root block backend.
+#[inline]
+pub fn active_backend_label() -> &'static str {
+    active_root_backend().label()
+}
 
 /// Standard ATA logical sector size in bytes.
 pub const SECTOR_SIZE: usize = 512;
@@ -470,7 +523,41 @@ pub fn has_live_ram_disk() -> bool {
 /// Returns `true` if block I/O is currently backed by the in-memory Live ISO RAM Disk.
 #[inline]
 pub fn is_live_ram_disk() -> bool {
-    AHCI_DRIVE.lock().ram_disk_active
+    active_root_backend() == RootBackend::LiveRam
+}
+
+/// Returns `true` if a physical AHCI SATA drive was successfully initialized.
+#[inline]
+pub fn has_physical_ahci() -> bool {
+    let drv = AHCI_DRIVE.lock();
+    drv.initialized && !drv.ram_disk_active && drv.port_mmio_virt != 0
+}
+
+/// Returns metadata of the physical AHCI SATA drive (ignoring NVMe/IDE/RAM fallbacks).
+pub fn physical_disk_info() -> Option<AhciDiskInfo> {
+    let drv = AHCI_DRIVE.lock();
+    if drv.initialized && drv.port_mmio_virt != 0 {
+        drv.info.clone()
+    } else {
+        None
+    }
+}
+
+/// Reads sectors directly from the physical AHCI SATA port regardless of active root backend.
+pub fn read_physical_sectors(
+    start_lba: u64,
+    sector_count: usize,
+    out_buf: &mut [u8],
+) -> Result<(), &'static str> {
+    let mut drv = AHCI_DRIVE.lock();
+    if !drv.initialized || drv.port_mmio_virt == 0 {
+        return Err("AHCI: Physical SATA drive not present");
+    }
+    let was_ram = drv.ram_disk_active;
+    drv.ram_disk_active = false;
+    let res = unsafe { drv.read_sectors_internal(start_lba, sector_count, out_buf) };
+    drv.ram_disk_active = was_ram;
+    res
 }
 
 /// Activates the preloaded Live ISO RAM Disk as the active block device for `fs::fat`.
@@ -495,7 +582,10 @@ pub fn activate_live_ram_disk() -> Option<AhciDiskInfo> {
     };
     drv.ram_disk_active = true;
     drv.initialized = true;
-    drv.info = Some(info.clone());
+    if drv.port_mmio_virt == 0 {
+        drv.info = Some(info.clone());
+    }
+    ACTIVE_ROOT_BACKEND.store(RootBackend::LiveRam as u8, Ordering::Release);
     Some(info)
 }
 
@@ -593,6 +683,7 @@ pub fn init() -> Result<AhciDiskInfo, &'static str> {
             };
             drv.info = Some(disk_info.clone());
             drv.initialized = true;
+            ACTIVE_ROOT_BACKEND.store(RootBackend::Ahci as u8, Ordering::Release);
             return Ok(disk_info);
         }
     }
@@ -617,10 +708,25 @@ fn decode_ata_string(words: &[u16]) -> String {
     String::from(s.trim())
 }
 
-/// Reads `sector_count` 512-byte sectors from `start_lba` into `out_buf`.
+/// Reads `sector_count` 512-byte sectors from the active root block backend (`AHCI`, `NVMe`, `ATA/IDE`, or `Live RAM`).
 pub fn read_sectors(start_lba: u64, sector_count: usize, out_buf: &mut [u8]) -> Result<(), &'static str> {
-    let mut drv = AHCI_DRIVE.lock();
-    unsafe { drv.read_sectors_internal(start_lba, sector_count, out_buf) }
+    match active_root_backend() {
+        RootBackend::Nvme => crate::drivers::nvme::read_sectors(start_lba, sector_count, out_buf),
+        RootBackend::AtaIde => {
+            crate::drivers::ata_ide::read_sectors(start_lba, sector_count, out_buf)
+        }
+        RootBackend::Ahci => {
+            let mut drv = AHCI_DRIVE.lock();
+            drv.ram_disk_active = false;
+            unsafe { drv.read_sectors_internal(start_lba, sector_count, out_buf) }
+        }
+        RootBackend::LiveRam => {
+            let mut drv = AHCI_DRIVE.lock();
+            drv.ram_disk_active = true;
+            unsafe { drv.read_sectors_internal(start_lba, sector_count, out_buf) }
+        }
+        RootBackend::None => Err("Block: No root storage backend active"),
+    }
 }
 
 /// Convenience helper reading a single 512-byte sector at `lba`.
@@ -628,10 +734,25 @@ pub fn read_sector(lba: u64, out_sector: &mut [u8; SECTOR_SIZE]) -> Result<(), &
     read_sectors(lba, 1, out_sector)
 }
 
-/// Writes `sector_count` 512-byte sectors starting at `start_lba` from `in_buf`.
+/// Writes `sector_count` 512-byte sectors to the active root block backend (`AHCI`, `NVMe`, `ATA/IDE`, or `Live RAM`).
 pub fn write_sectors(start_lba: u64, sector_count: usize, in_buf: &[u8]) -> Result<(), &'static str> {
-    let mut drv = AHCI_DRIVE.lock();
-    unsafe { drv.write_sectors_internal(start_lba, sector_count, in_buf) }
+    match active_root_backend() {
+        RootBackend::Nvme => crate::drivers::nvme::write_sectors(start_lba, sector_count, in_buf),
+        RootBackend::AtaIde => {
+            crate::drivers::ata_ide::write_sectors(start_lba, sector_count, in_buf)
+        }
+        RootBackend::Ahci => {
+            let mut drv = AHCI_DRIVE.lock();
+            drv.ram_disk_active = false;
+            unsafe { drv.write_sectors_internal(start_lba, sector_count, in_buf) }
+        }
+        RootBackend::LiveRam => {
+            let mut drv = AHCI_DRIVE.lock();
+            drv.ram_disk_active = true;
+            unsafe { drv.write_sectors_internal(start_lba, sector_count, in_buf) }
+        }
+        RootBackend::None => Err("Block: No root storage backend active"),
+    }
 }
 
 /// Convenience helper writing a single 512-byte sector at `lba`.
@@ -639,23 +760,108 @@ pub fn write_sector(lba: u64, sector: &[u8; SECTOR_SIZE]) -> Result<(), &'static
     write_sectors(lba, 1, sector)
 }
 
-/// Flushes the SATA drive's hardware write cache to persistent storage.
+/// Flushes the active root block device's hardware write cache to persistent storage.
 pub fn flush() -> Result<(), &'static str> {
-    let mut drv = AHCI_DRIVE.lock();
-    unsafe { drv.flush_internal() }
-}
-
-/// Returns cumulative AHCI read/write/flush counters since boot.
-pub fn io_stats() -> AhciIoStats {
-    let drv = AHCI_DRIVE.lock();
-    AhciIoStats {
-        sectors_read: drv.sectors_read,
-        sectors_written: drv.sectors_written,
-        flushes: drv.flushes,
+    match active_root_backend() {
+        RootBackend::Nvme => crate::drivers::nvme::flush(),
+        RootBackend::AtaIde => crate::drivers::ata_ide::flush(),
+        RootBackend::Ahci => {
+            let mut drv = AHCI_DRIVE.lock();
+            drv.ram_disk_active = false;
+            unsafe { drv.flush_internal() }
+        }
+        RootBackend::LiveRam => {
+            let mut drv = AHCI_DRIVE.lock();
+            drv.ram_disk_active = true;
+            unsafe { drv.flush_internal() }
+        }
+        RootBackend::None => Err("Block: No root storage backend active"),
     }
 }
 
-/// Returns metadata about the active AHCI SATA drive, if present.
+/// Returns cumulative root block-device read/write/flush counters since boot.
+pub fn io_stats() -> AhciIoStats {
+    match active_root_backend() {
+        RootBackend::Nvme => {
+            let s = crate::drivers::nvme::io_stats();
+            AhciIoStats {
+                sectors_read: s.sectors_read,
+                sectors_written: s.sectors_written,
+                flushes: s.flushes,
+            }
+        }
+        RootBackend::AtaIde => {
+            let s = crate::drivers::ata_ide::io_stats();
+            AhciIoStats {
+                sectors_read: s.sectors_read,
+                sectors_written: s.sectors_written,
+                flushes: s.flushes,
+            }
+        }
+        _ => {
+            let drv = AHCI_DRIVE.lock();
+            AhciIoStats {
+                sectors_read: drv.sectors_read,
+                sectors_written: drv.sectors_written,
+                flushes: drv.flushes,
+            }
+        }
+    }
+}
+
+/// Returns metadata summary of the currently active root block device (AHCI, NVMe, ATA/IDE, or Live RAM Disk).
 pub fn disk_info() -> Option<AhciDiskInfo> {
-    AHCI_DRIVE.lock().info.clone()
+    match active_root_backend() {
+        RootBackend::Ahci => AHCI_DRIVE.lock().info.clone(),
+        RootBackend::Nvme => crate::drivers::nvme::disk_info().map(|n| AhciDiskInfo {
+            pci: PciDeviceInfo {
+                bus: 0,
+                device: 0,
+                function: 0,
+                vendor_id: n.vendor_id,
+                device_id: n.device_id,
+                bar5_phys: 0,
+            },
+            port_index: n.nsid as u8,
+            model: n.model,
+            total_sectors: n.total_sectors_512,
+            lba48: true,
+        }),
+        RootBackend::AtaIde => crate::drivers::ata_ide::disk_info().map(|a| AhciDiskInfo {
+            pci: PciDeviceInfo {
+                bus: 0,
+                device: 0,
+                function: 0,
+                vendor_id: 0,
+                device_id: 0,
+                bar5_phys: 0,
+            },
+            port_index: if a.is_slave { 1 } else { 0 },
+            model: a.model,
+            total_sectors: a.total_sectors,
+            lba48: a.lba48,
+        }),
+        RootBackend::LiveRam => {
+            let drv = AHCI_DRIVE.lock();
+            if drv.ram_disk_sectors == 0 {
+                None
+            } else {
+                Some(AhciDiskInfo {
+                    pci: PciDeviceInfo {
+                        bus: 0,
+                        device: 0,
+                        function: 0,
+                        vendor_id: 0,
+                        device_id: 0,
+                        bar5_phys: 0,
+                    },
+                    port_index: 0,
+                    model: String::from("Artan Live ISO RAM Disk"),
+                    total_sectors: drv.ram_disk_sectors,
+                    lba48: true,
+                })
+            }
+        }
+        RootBackend::None => None,
+    }
 }

@@ -32,6 +32,9 @@ pub const ARTAPP_ARCH_X86_64: u16 = 1;
 /// `ArtAppHeader::flags` bit 0: package is an interactive setup/installer wizard bundle (`setup.exe` style).
 pub const ARTAPP_FLAG_INSTALLER: u32 = 1 << 0;
 
+/// `ArtAppHeader::flags` bit 1: package carries an RFC 8032 Ed25519 digital signature (`section_kind::SIGNATURE`).
+pub const ARTAPP_FLAG_SIGNED: u32 = 1 << 1;
+
 /// Section kinds embedded inside an `.artapp` container.
 pub mod section_kind {
     /// UTF-8 `key=value` application manifest (`id`, `name`, `version`, `category`, ...).
@@ -46,6 +49,8 @@ pub mod section_kind {
     pub const LOCALES: u16 = 5;
     /// Complete inner runnable `.artapp` binary embedded inside an installer `.artapp` package.
     pub const INSTALL_PAYLOAD: u16 = 6;
+    /// 96-byte Ed25519 digital signature (`pubkey[32] || signature[64]`) over canonical section digest.
+    pub const SIGNATURE: u16 = 7;
 }
 
 /// Fixed 32-byte `.artapp` file header at byte offset `0`.
@@ -96,6 +101,7 @@ pub const fn section_kind_name(kind: u16) -> &'static str {
         section_kind::ASSETS => "Assets",
         section_kind::LOCALES => "Locales",
         section_kind::INSTALL_PAYLOAD => "InstallPkg",
+        section_kind::SIGNATURE => "Signature",
         _ => "Unknown",
     }
 }

@@ -1,0 +1,26 @@
+[package]
+name = "artan-media"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Standalone Ring 3 Artan OS Multi-Format Audio Player & Playlist Manager (.artapp)."
+
+[[bin]]
+name = "media"
+path = "src/main.rs"
+
+[dependencies]
+libartan = { path = "../../sdk/libartan" }
+libartan-ui = { path = "../../sdk/libartan-ui" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+strip = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+strip = true

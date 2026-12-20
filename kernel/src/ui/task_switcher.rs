@@ -21,7 +21,7 @@ use crate::ui::animation::{
 use crate::ui::compositor::{Compositor, UI_CHAR_W};
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons;
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::lifecycle::WindowId;
 use crate::ui::panel::PanelWindowEntry;
 use crate::ui::theme::{ArtanTheme, Rect};

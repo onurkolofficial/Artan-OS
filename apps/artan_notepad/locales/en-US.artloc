@@ -1,0 +1,27 @@
+# Artan Notepad Localization (.artloc v1)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[notepad]
+title=Artan Notepad
+untitled=Untitled
+new=New
+open=Open
+save=Save
+save_as=Save As
+undo=Undo
+redo=Redo
+find=Find
+replace=Replace
+next=Next
+replace_all=Replace All
+line_nums=Ln #
+open_prompt=Enter VFS file path to open:
+save_prompt=Enter VFS file path to save:
+saved=Saved
+opened=Opened
+not_found=No matches found
+replaced=Replaced
+ready=Ready

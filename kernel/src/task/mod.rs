@@ -497,6 +497,7 @@ pub fn exit_current_task_from_frame(
         crate::crash::unregister_pid(exited_pid);
         crate::ui::ipc::on_pid_exit(exited_pid);
         crate::memory::shm::cleanup_for_pid(exited_pid);
+        crate::drivers::net::tcp::cleanup_owner(exited_pid);
     }
     next_frame
 }
@@ -631,6 +632,7 @@ pub fn kill_pid(pid: u64) -> bool {
         crate::crash::unregister_pid(pid);
         crate::ui::ipc::on_pid_exit(pid);
         crate::memory::shm::cleanup_for_pid(pid);
+        crate::drivers::net::tcp::cleanup_owner(pid);
         serial_println!("[TASK] Force-terminated Ring 3 PID={}.", pid);
     }
     killed

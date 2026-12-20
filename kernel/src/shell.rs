@@ -345,6 +345,10 @@ fn execute_command_internal(
                     "  ws [1..4 | move <1..4>]    - Switch/move virtual workspaces",
                     "  snap <left|right|tl..|pin> - Snap or pin focused window",
                     "  clip [set <text> | clear]  - Inspect or set system clipboard",
+                    "  notify [title|body|dnd|clear|toggle] - Notifications & DND",
+                    "  capture | screenshot [full|region] - Screen capture & PNG",
+                    "  record [start [full|region] [fps]|stop] - Screen video (.avi)",
+                    "  video info <path>          - Inspect video container & codec",
                     "  font [list|next|prev|set]  - Switch active TrueType font",
                     "  start | calendar | quick   - Toggle desktop popups",
                     "  lock | logout | switchuser - Lock, sign out or switch user",
@@ -381,7 +385,10 @@ fn execute_command_internal(
                 let _ = writeln!(SinkWriter(sink), "[Hardware & Network]");
                 sink.set_color(text_primary);
                 for line in [
-                    "  net | dhcp | ping <ip>     - Network status & ICMP ping",
+                    "  net | dhcp | ping <host>   - Network status, DHCP & ICMP ping",
+                    "  dns <host> | ntp [server]  - RFC 1035 DNS lookup & SNTP clock sync",
+                    "  curl <http://|https://...> - HTTP/1.1 & TLS 1.3 HTTPS fetch",
+                    "  crypto <test|sha256|verify|sign|keys|trust> - Crypto & Ed25519",
                     "  audio [0..100|mute]        - Master audio volume control",
                     "  bt [on|off|scan]           - Bluetooth controller",
                     "  battery [profile]          - Power & battery status",
@@ -726,21 +733,98 @@ fn execute_command_internal(
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Usage: open <terminal | filemanager | monitor | settings | uikit>"
+                    "Usage: open <app | /vfs/path>  (apps: terminal, filemanager, monitor, settings, devices, uikit, notepad, photos, clock, video, media, archive, capture, calculator)"
                 );
                 return None;
             }
-            if let Some(kind) = ui::lifecycle::BuiltinAppKind::from_name(rest) {
+            let (first, tail) = match rest.split_once(' ') {
+                Some((a, b)) => (a.trim(), b.trim()),
+                None => (rest.trim(), ""),
+            };
+            let apps = &crate::constants::PATH.APP;
+            let direct_app = match first.to_ascii_lowercase().as_str() {
+                "notepad" | "editor" => Some(apps.NOTEPAD),
+                "photos" | "image" => Some(apps.PHOTOS),
+                "clock" => Some(apps.CLOCK),
+                "video" => Some(apps.VIDEO),
+                "media" | "music" => Some(apps.MEDIA),
+                "archive" | "zip" | "tar" => Some(apps.ARCHIVE),
+                "capture" => Some(apps.CAPTURE),
+                "calculator" | "calc" => Some("/Artan/Apps/calculator.artapp"),
+                _ => None,
+            };
+            if let Some(pkg) = direct_app {
+                let resolved_arg = if tail.is_empty() {
+                    String::new()
+                } else {
+                    resolve_path(tail)
+                };
+                match crate::task::artapp::spawn_artapp_from_vfs(pkg, &resolved_arg) {
+                    Ok((pid, _)) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Opened {} (PID={})", pkg, pid);
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Failed to open {}: {}", pkg, e);
+                    }
+                }
+            } else if let Some(kind) = ui::lifecycle::BuiltinAppKind::from_name(rest) {
                 ui::request_spawn_app(kind);
                 sink.set_color(ok_green);
                 let _ = writeln!(SinkWriter(sink), "Opening window: {:?}", kind);
             } else {
-                sink.set_color(warn_amber);
-                let _ = writeln!(
-                    SinkWriter(sink),
-                    "Unknown desktop app '{}'. Try: terminal, filemanager, monitor, settings, uikit",
-                    rest
-                );
+                // Phase 19D: MIME file-type association launch for any VFS file or directory path!
+                let path = resolve_path(rest);
+                let low = path.to_ascii_lowercase();
+                let assoc: Option<(&'static str, &str)> = if low.ends_with(".artapp") {
+                    None
+                } else if fs::dir_exists(&path) {
+                    Some((apps.FILE_MANAGER, path.as_str()))
+                } else if crate::image::is_supported_extension(&path) {
+                    Some((apps.PHOTOS, path.as_str()))
+                } else if crate::video::is_video_extension(&path) {
+                    Some((apps.VIDEO, path.as_str()))
+                } else if crate::audio::is_audio_extension(&path) {
+                    Some((apps.MEDIA, path.as_str()))
+                } else if low.ends_with(".zip") || low.ends_with(".tar") {
+                    Some((apps.ARCHIVE, path.as_str()))
+                } else if fs::read_file(&path).is_ok() {
+                    Some((apps.NOTEPAD, path.as_str()))
+                } else {
+                    None
+                };
+
+                if low.ends_with(".artapp") {
+                    match crate::task::artapp::spawn_artapp_from_vfs(&path, "") {
+                        Ok((pid, _)) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Launched {} (PID={})", path, pid);
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Launch error: {}", e);
+                        }
+                    }
+                } else if let Some((pkg, arg)) = assoc {
+                    match crate::task::artapp::spawn_artapp_from_vfs(pkg, arg) {
+                        Ok((pid, _)) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Opened '{}' via {} (PID={})", path, pkg, pid);
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "MIME launch error: {}", e);
+                        }
+                    }
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Unknown app or file '{}'. Try: notepad, photos, clock, video, media, archive, settings, terminal, filemanager, devices",
+                        rest
+                    );
+                }
             }
         }
         "theme" | "tema" => {
@@ -836,6 +920,195 @@ fn execute_command_internal(
             ui::request_toggle_quick_settings();
             sink.set_color(ok_green);
             let _ = writeln!(SinkWriter(sink), "Toggled Artan Quick Settings.");
+        }
+        "notify" | "bildirim" => {
+            let arg = rest.trim();
+            if arg.is_empty() || arg.eq_ignore_ascii_case("toggle") {
+                ui::request_toggle_notifications();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Toggled Notification Center (unread={}, dnd={}).",
+                    ui::notifications::unread_count(),
+                    ui::notifications::is_dnd()
+                );
+            } else if arg.eq_ignore_ascii_case("clear") {
+                ui::notifications::clear_all();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Cleared all notifications.");
+            } else if arg.eq_ignore_ascii_case("dnd") {
+                let state = ui::notifications::toggle_dnd();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Do Not Disturb -> {}",
+                    if state { "ON" } else { "OFF" }
+                );
+            } else if let Some(val) = arg.strip_prefix("dnd ") {
+                if let Some(en) = ui::constants::parse_bool_flag(val) {
+                    ui::notifications::set_dnd(en);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Do Not Disturb -> {}",
+                        if en { "ON" } else { "OFF" }
+                    );
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: notify dnd <on | off>");
+                }
+            } else {
+                let (title, body) = match arg.find('|') {
+                    Some(pos) => (arg[..pos].trim(), arg[pos + 1..].trim()),
+                    None => ("Artan OS", arg),
+                };
+                let id = ui::notifications::push(
+                    "Shell",
+                    if title.is_empty() { "Artan OS" } else { title },
+                    body,
+                    ui::notifications::NotifyTone::Info,
+                );
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Notification #{} sent.", id);
+            }
+        }
+        "capture" => {
+            ui::request_open_capture(rest.trim());
+            sink.set_color(ok_green);
+            let _ = writeln!(SinkWriter(sink), "Opening Artan Capture (Screenshot & Screen Recorder).");
+        }
+        "record" | "rec" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("status");
+            if sub.eq_ignore_ascii_case("stop") {
+                crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Stopping screen recording and saving .avi...");
+            } else if sub.eq_ignore_ascii_case("start") {
+                let mut region = false;
+                let mut fps = 8u32;
+                for tok in parts {
+                    if tok.eq_ignore_ascii_case("region") || tok.eq_ignore_ascii_case("area") {
+                        region = true;
+                    } else if let Ok(v) = tok.parse::<u32>() {
+                        fps = v.clamp(4, 15);
+                    }
+                }
+                if region {
+                    crate::video::queue_request(crate::video::CaptureRequest::SelectRegion {
+                        after_action: 2,
+                        fps,
+                        hide_capture_win: false,
+                    });
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Drag on screen to select recording region ({} FPS .avi)...",
+                        fps
+                    );
+                } else {
+                    crate::video::queue_request(crate::video::CaptureRequest::StartRecording {
+                        region: None,
+                        fps,
+                    });
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Started full-screen .avi recording at {} FPS (run 'record stop' or click REC pill to save).",
+                        fps
+                    );
+                }
+            } else {
+                let st = crate::video::snapshot_status();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Recorder: active={} | elapsed={}ms | frames={} | est={}KB | last='{}'",
+                    st.recording,
+                    st.elapsed_ms,
+                    st.frame_count,
+                    (st.est_bytes + 512) / 1024,
+                    st.last_saved_path
+                );
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: record <start [full|region] [fps] | stop | status>"
+                );
+            }
+        }
+        "video" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("");
+            let path_raw = parts.next().unwrap_or("");
+            if sub.eq_ignore_ascii_case("info") && !path_raw.is_empty() {
+                let full = resolve_path(path_raw);
+                match crate::video::probe_video_vfs(&full) {
+                    Ok(info) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Video '{}': {} ({}) {}x{} @ {} FPS | {} frames ({} ms) | playable={}",
+                            full,
+                            info.format.as_str(),
+                            info.codec,
+                            info.width,
+                            info.height,
+                            info.fps,
+                            info.frame_count,
+                            info.duration_ms,
+                            info.playable
+                        );
+                        serial_println!(
+                            "[VIDEO] '{}' -> {} ({}) {}x{} @ {}fps frames={} playable={}",
+                            full,
+                            info.format.as_str(),
+                            info.codec,
+                            info.width,
+                            info.height,
+                            info.fps,
+                            info.frame_count,
+                            info.playable
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "video info error: {}", e);
+                    }
+                }
+            } else {
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Supported extensions: .avi (MJPG/RGB), .mjpeg/.mjpg, .y4m, .artvid, .mp4/.mov/.mkv/.webm"
+                );
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: video info <path>  (Dedicated video.artapp player planned for Phase 19B)"
+                );
+            }
+        }
+        "screenshot" | "ss" => {
+            let arg = rest.trim();
+            if arg.eq_ignore_ascii_case("region") || arg.eq_ignore_ascii_case("area") {
+                ui::request_screenshot(true);
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Drag on screen to capture region PNG (Esc / Right-Click to cancel)."
+                );
+            } else if arg.is_empty() || arg.eq_ignore_ascii_case("full") {
+                ui::request_screenshot(false);
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Capturing full-screen PNG to {}/Pictures/...",
+                    crate::security::active_user().home_dir
+                );
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: screenshot [full | region]");
+            }
         }
         "dialog" => {
             let sub = rest.split_whitespace().next().unwrap_or("");
@@ -1371,23 +1644,20 @@ fn execute_command_internal(
         "disk" => {
             sink.set_color(text_primary);
             let io = ahci::io_stats();
+            let backend = ahci::active_backend_label();
             if let Some(d) = ahci::disk_info() {
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "AHCI {:02x}:{:02x}.{} [{:04x}:{:04x}] p{} '{}' ({} MiB) | R:{}s W:{}s",
-                    d.pci.bus,
-                    d.pci.device,
-                    d.pci.function,
-                    d.pci.vendor_id,
-                    d.pci.device_id,
-                    d.port_index,
+                    "Root [{}] '{}' ({} MiB) | R:{}s W:{}s F:{}",
+                    backend,
                     d.model,
                     (d.total_sectors * 512) / (1024 * 1024),
                     io.sectors_read,
-                    io.sectors_written
+                    io.sectors_written,
+                    io.flushes
                 );
             } else {
-                let _ = writeln!(SinkWriter(sink), "AHCI: No SATA disk detected.");
+                let _ = writeln!(SinkWriter(sink), "Disk: No active root block device.");
             }
             if let Some(f) = fat::mount_info() {
                 let free_mib =
@@ -1692,10 +1962,10 @@ fn execute_command_internal(
             let t0 = timer::ticks();
             match fs::read_file(&target) {
                 Ok(bytes) => {
-                    let detected = ui::image::ImageFormat::detect(&bytes);
+                    let detected = crate::image::ImageFormat::detect(&bytes);
                     let res = match detected {
-                        Some(ui::image::ImageFormat::Gif | ui::image::ImageFormat::WebP) => {
-                            ui::image::AnimatedImage::decode(&bytes).map(|anim| {
+                        Some(crate::image::ImageFormat::Gif | crate::image::ImageFormat::WebP) => {
+                            crate::image::AnimatedImage::decode(&bytes).map(|anim| {
                                 let frames = anim.frames.len();
                                 let dur = anim.total_duration_ms();
                                 let loops = anim.loop_count;
@@ -1710,7 +1980,7 @@ fn execute_command_internal(
                                 (first, frames, dur, loops, is_anim)
                             })
                         }
-                        _ => ui::image::ImageBuffer::decode_bounded(&bytes, 320, 180)
+                        _ => crate::image::ImageBuffer::decode_bounded(&bytes, 320, 180)
                             .map(|img| (img, 1usize, 0u32, 0u16, false)),
                     };
                     match res {
@@ -2335,9 +2605,21 @@ fn execute_command_internal(
             crate::drivers::net::poll_rx_all();
             let s = crate::drivers::net::snapshot();
             sink.set_color(ok_green);
-            let _ = writeln!(SinkWriter(sink), "Ag Karti : {} (hw={}, link={})", s.adapter_name, s.hardware_present, s.link_up);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Adapter  : {} (hw={}, link={})",
+                s.adapter_name,
+                s.hardware_present,
+                s.link_up
+            );
             sink.set_color(text_primary);
-            let _ = writeln!(SinkWriter(sink), "MAC      : {} | Hiz: {} Mbps", crate::drivers::net::fmt_mac(s.mac), s.speed_mbps);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "MAC      : {} | Speed: {} Mbps | TCP Sockets: {}",
+                crate::drivers::net::fmt_mac(s.mac),
+                s.speed_mbps,
+                s.active_tcp_sockets
+            );
             let _ = writeln!(
                 SinkWriter(sink),
                 "IPv4     : {} / {} | GW: {} | DNS: {} (DHCP={})",
@@ -2350,7 +2632,7 @@ fn execute_command_internal(
             let _ = writeln!(
                 SinkWriter(sink),
                 "Wi-Fi    : {} (SSID: {}) | TX={} pkt ({} B) | RX={} pkt ({} B)",
-                if s.wifi_enabled { "Acik" } else { "Kapali" },
+                if s.wifi_enabled { "On" } else { "Off" },
                 s.wifi_ssid,
                 s.tx_packets,
                 s.tx_bytes,
@@ -2366,26 +2648,311 @@ fn execute_command_internal(
                 }
                 Err(e) => {
                     sink.set_color(warn_amber);
-                    let _ = writeln!(SinkWriter(sink), "DHCP hatasi: {}", e);
+                    let _ = writeln!(SinkWriter(sink), "DHCP error: {}", e);
                 }
             }
         }
         "ping" => {
-            let target = if rest.is_empty() { "10.0.2.2" } else { rest };
-            match crate::drivers::net::parse_ipv4(target) {
-                Some(ip) => match crate::drivers::net::ping(ip) {
+            let target = if rest.is_empty() { "10.0.2.2" } else { rest.trim() };
+            let resolved = match crate::drivers::net::parse_ipv4(target) {
+                Some(ip) => Ok(ip),
+                None => crate::drivers::net::dns::resolve(target).map(|(ip, _, _)| ip),
+            };
+            match resolved {
+                Ok(ip) => match crate::drivers::net::ping(ip) {
                     Ok(ms) => {
                         sink.set_color(ok_green);
-                        let _ = writeln!(SinkWriter(sink), "ICMP yanit: {} -> {} ms", target, ms);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "ICMP reply from {} ({}): time={} ms",
+                            target,
+                            crate::drivers::net::fmt_ip(ip),
+                            ms
+                        );
                     }
                     Err(e) => {
                         sink.set_color(warn_amber);
-                        let _ = writeln!(SinkWriter(sink), "Ping basarisiz ({}): {}", target, e);
+                        let _ = writeln!(SinkWriter(sink), "Ping failed ({}): {}", target, e);
                     }
                 },
-                None => {
+                Err(e) => {
                     sink.set_color(warn_amber);
-                    let _ = writeln!(SinkWriter(sink), "Kullanim: ping <a.b.c.d> (ornek: ping 10.0.2.2)");
+                    let _ = writeln!(SinkWriter(sink), "ping '{}': {}", target, e);
+                }
+            }
+        }
+        "dns" | "nslookup" => {
+            let host = rest.trim();
+            if host.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: dns <hostname> (e.g. dns example.com)");
+            } else {
+                match crate::drivers::net::dns::resolve(host) {
+                    Ok((ip, cached, rtt)) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "DNS {} -> {} ({}, {} ms)",
+                            host,
+                            crate::drivers::net::fmt_ip(ip),
+                            if cached { "cached" } else { "live" },
+                            rtt
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "DNS error for '{}': {}", host, e);
+                    }
+                }
+            }
+        }
+        "ntp" => {
+            let srv = rest.trim();
+            let srv_opt = if srv.is_empty() { None } else { Some(srv) };
+            match crate::drivers::net::ntp::sync_clock(srv_opt) {
+                Ok(res) => {
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "NTP synced via {} -> {:04}-{:02}-{:02} {:02}:{:02}:{:02} (delta={:+}s)",
+                        crate::drivers::net::fmt_ip(res.server_ip),
+                        res.local_time.year,
+                        res.local_time.month,
+                        res.local_time.day,
+                        res.local_time.hour,
+                        res.local_time.minute,
+                        res.local_time.second,
+                        res.delta_secs
+                    );
+                }
+                Err(e) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "NTP sync failed: {}", e);
+                }
+            }
+        }
+        "curl" | "http" | "https" => {
+            let url = rest.trim();
+            if url.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: curl <http://...|https://...> (e.g. curl https://example.com)"
+                );
+            } else {
+                match crate::drivers::net::http::get(url) {
+                    Ok(resp) => {
+                        sink.set_color(ok_green);
+                        let tls_lbl = resp.tls_cipher.unwrap_or("Plain HTTP/1.1");
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "HTTP {} | {} | IP={} | {} B",
+                            resp.status,
+                            tls_lbl,
+                            crate::drivers::net::fmt_ip(resp.resolved_ip),
+                            resp.body.len()
+                        );
+                        if !resp.peer_cert_cn.is_empty() {
+                            sink.set_color(dir_cyan);
+                            let _ = writeln!(SinkWriter(sink), "TLS Cert CN: {}", resp.peer_cert_cn);
+                        }
+                        if !resp.content_type.is_empty() {
+                            sink.set_color(text_primary);
+                            let _ = writeln!(SinkWriter(sink), "Content-Type: {}", resp.content_type);
+                        }
+                        sink.set_color(text_primary);
+                        let preview_len = resp.body.len().min(600);
+                        match core::str::from_utf8(&resp.body[..preview_len]) {
+                            Ok(txt) => {
+                                for ln in txt.lines().take(12) {
+                                    let _ = writeln!(SinkWriter(sink), "  {}", ln.trim_end());
+                                }
+                                if resp.body.len() > preview_len {
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "  ... ({} total bytes)",
+                                        resp.body.len()
+                                    );
+                                }
+                            }
+                            Err(_) => {
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  [Binary body: {} bytes]",
+                                    resp.body.len()
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "curl failed: {}", e);
+                    }
+                }
+            }
+        }
+        "crypto" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("test");
+            match sub {
+                "test" => {
+                    let rep = crate::crypto::run_self_tests();
+                    sink.set_color(if rep.all_ok() { ok_green } else { warn_amber });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Artan OS Crypto Self-Tests (RFC/NIST): {}",
+                        if rep.all_ok() { "ALL PASS" } else { "FAILED" }
+                    );
+                    sink.set_color(text_primary);
+                    let _ = writeln!(SinkWriter(sink), "  SHA-256 / SHA-512 / HKDF : {}", rep.sha_hkdf);
+                    let _ = writeln!(SinkWriter(sink), "  ChaCha20-Poly1305 AEAD   : {}", rep.chacha20_poly1305);
+                    let _ = writeln!(SinkWriter(sink), "  AES-128-GCM AEAD         : {}", rep.aes128_gcm);
+                    let _ = writeln!(SinkWriter(sink), "  X25519 ECDHE             : {}", rep.x25519);
+                    let _ = writeln!(SinkWriter(sink), "  Ed25519 Sign & Verify    : {}", rep.ed25519);
+                }
+                "sha256" => {
+                    let arg = rest.strip_prefix("sha256").unwrap_or("").trim();
+                    if arg.is_empty() {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: crypto sha256 <text | /vfs/path>");
+                    } else if arg.starts_with('/') {
+                        match fs::read_file(arg) {
+                            Ok(bytes) => {
+                                let d = crate::crypto::sha256::sha256(&bytes);
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "{}  {} ({} B)",
+                                    crate::crypto::hex_encode(&d),
+                                    arg,
+                                    bytes.len()
+                                );
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "crypto sha256 '{}': {}", arg, e);
+                            }
+                        }
+                    } else {
+                        let d = crate::crypto::sha256::sha256(arg.as_bytes());
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "{}", crate::crypto::hex_encode(&d));
+                    }
+                }
+                "verify" => {
+                    if let Some(target) = parts.next() {
+                        let resolved = locate_elf_binary(target).unwrap_or_else(|| resolve_path(target));
+                        match fs::read_file(&resolved) {
+                            Ok(bytes) => match crate::crypto::pkg_sign::verify_artapp_bytes(&bytes) {
+                                Ok(st) => {
+                                    sink.set_color(if st.is_trusted() { ok_green } else { warn_amber });
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "Verify '{}' -> {}",
+                                        resolved,
+                                        st.short_label()
+                                    );
+                                }
+                                Err(e) => {
+                                    sink.set_color(warn_amber);
+                                    let _ = writeln!(SinkWriter(sink), "Verify failed '{}': {}", resolved, e);
+                                }
+                            },
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Cannot read '{}': {}", resolved, e);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: crypto verify <path.artapp>");
+                    }
+                }
+                "sign" => {
+                    if let Some(target) = parts.next() {
+                        let resolved = resolve_path(target);
+                        match fs::read_file(&resolved).and_then(|b| {
+                            crate::crypto::pkg_sign::sign_artapp_bytes(
+                                &b,
+                                &crate::crypto::pkg_sign::ARTAN_DEV_SEED,
+                            )
+                        }) {
+                            Ok(signed) => match fs::write_file(&resolved, &signed) {
+                                Ok(()) => {
+                                    sink.set_color(ok_green);
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "Signed '{}' with Artan Official Ed25519 key ({} B)",
+                                        resolved,
+                                        signed.len()
+                                    );
+                                }
+                                Err(e) => {
+                                    sink.set_color(warn_amber);
+                                    let _ = writeln!(SinkWriter(sink), "Write failed: {}", e);
+                                }
+                            },
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Sign failed '{}': {}", resolved, e);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: crypto sign <path.artapp>");
+                    }
+                }
+                "keys" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Artan Official Ed25519: {}",
+                        crate::crypto::hex_encode(&crate::crypto::pkg_sign::ARTAN_OFFICIAL_PUBKEY)
+                    );
+                    let custom = crate::crypto::pkg_sign::list_trusted_keys();
+                    sink.set_color(text_primary);
+                    if custom.is_empty() {
+                        let _ = writeln!(SinkWriter(sink), "Custom trusted keys: (none)");
+                    } else {
+                        for (lbl, pk) in custom {
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "  {:<16} {}",
+                                lbl,
+                                crate::crypto::hex_encode(&pk)
+                            );
+                        }
+                    }
+                }
+                "trust" => {
+                    if let (Some(lbl), Some(hex)) = (parts.next(), parts.next()) {
+                        match crate::crypto::hex_decode_32(hex) {
+                            Some(pk) => match crate::crypto::pkg_sign::add_trusted_key(lbl, pk) {
+                                Ok(()) => {
+                                    sink.set_color(ok_green);
+                                    let _ = writeln!(SinkWriter(sink), "Added trusted key '{}'.", lbl);
+                                }
+                                Err(e) => {
+                                    sink.set_color(warn_amber);
+                                    let _ = writeln!(SinkWriter(sink), "trust failed: {}", e);
+                                }
+                            },
+                            None => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Invalid 64-hex Ed25519 public key.");
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: crypto trust <label> <64-hex-pubkey>");
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: crypto <test | sha256 <text|path> | verify <pkg> | sign <pkg> | keys | trust <name> <hex>>"
+                    );
                 }
             }
         }
@@ -2397,31 +2964,142 @@ fn execute_command_internal(
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Ses: {} | Seviye: {}% | Sessiz: {} (codec=0x{:04x})",
+                        "Audio  : {} | Volume: {}% | Muted: {}",
                         s.controller_name,
                         s.volume,
-                        s.muted,
-                        s.codec_mask
+                        s.muted
+                    );
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Backend: {} | DMA={} | Codecs=0x{:04x} (DAC=0x{:02x}, Pin=0x{:02x}) | Frames={}",
+                        s.backend.label(),
+                        s.dma_ready,
+                        s.codec_mask,
+                        s.dac_nid,
+                        s.pin_nid,
+                        s.pcm_frames_played
                     );
                 }
                 Some("mute") => {
                     crate::drivers::audio::set_muted(!crate::drivers::audio::is_muted());
                     sink.set_color(ok_green);
-                    let _ = writeln!(SinkWriter(sink), "Sessiz modu: {}", crate::drivers::audio::is_muted());
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Audio muted: {}",
+                        crate::drivers::audio::is_muted()
+                    );
                 }
                 Some("beep") | Some("chime") => {
                     crate::drivers::audio::play_chime();
+                    let s = crate::drivers::audio::snapshot();
                     sink.set_color(ok_green);
-                    let _ = writeln!(SinkWriter(sink), "Test sesi calindi.");
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Played Artan chime via {} (total PCM frames: {}).",
+                        s.backend.label(),
+                        s.pcm_frames_played
+                    );
+                }
+                Some("tone") => {
+                    let hz = it.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(440);
+                    let ms = it.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(150);
+                    crate::drivers::audio::play_tone(hz, ms);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Played {} Hz tone for {} ms.", hz, ms);
+                }
+                Some("info") | Some("probe") => {
+                    if let Some(p) = it.next() {
+                        let resolved = resolve_path(p);
+                        match crate::audio::probe_audio_vfs(&resolved) {
+                            Ok(info) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "{} ({}) | {} Hz {}ch {}-bit | {} kbps | {}.{:03}s | Playable={}",
+                                    info.format.as_str(),
+                                    info.codec,
+                                    info.sample_rate,
+                                    info.channels,
+                                    info.bits_per_sample,
+                                    info.bitrate_kbps,
+                                    info.duration_ms / 1000,
+                                    info.duration_ms % 1000,
+                                    info.playable
+                                );
+                                if !info.title.is_empty() || !info.artist.is_empty() || !info.album.is_empty() {
+                                    sink.set_color(dir_cyan);
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "  Tags: Title='{}' | Artist='{}' | Album='{}'",
+                                        info.title, info.artist, info.album
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Audio probe failed '{}': {}", resolved, err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: audio info <path>");
+                    }
+                }
+                Some("formats") => {
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Playable : .wav (PCM 8/16/24/32, Float32, A-Law, u-Law, IMA ADPCM), .flac (Lossless), .aiff/.aif, .au/.snd, .artau, .ogg (Ogg-FLAC)"
+                    );
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Metadata : .mp3/.mp2 (ID3v2/v1 + Xing/VBRI), .ogg/.oga (Vorbis + Comments), .opus (OpusHead/Tags), .m4a (ISO BMFF), .aac (ADTS)"
+                    );
+                }
+                Some("play") => {
+                    if let Some(p) = it.next() {
+                        let resolved = resolve_path(p);
+                        match crate::audio::play_audio_vfs(&resolved) {
+                            Ok((info, frames)) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Played '{}' [{} / {} | {} Hz {}ch] -> {} PCM frames @ 48 kHz.",
+                                    resolved,
+                                    info.format.as_str(),
+                                    info.codec,
+                                    info.sample_rate,
+                                    info.channels,
+                                    frames
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Cannot play '{}': {}", resolved, err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: audio play <path.wav|.flac|.aiff|.au|.artau>");
+                    }
                 }
                 Some(num) => {
                     if let Ok(v) = num.parse::<u8>() {
                         crate::drivers::audio::set_volume(v);
                         sink.set_color(ok_green);
-                        let _ = writeln!(SinkWriter(sink), "Ses seviyesi: {}%", crate::drivers::audio::volume());
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Audio volume: {}%",
+                            crate::drivers::audio::volume()
+                        );
                     } else {
                         sink.set_color(warn_amber);
-                        let _ = writeln!(SinkWriter(sink), "Kullanim: audio [0..100 | mute | beep]");
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Usage: audio [0..100 | mute | chime | tone <hz> <ms> | info <file> | play <file> | formats]"
+                        );
                     }
                 }
             }
@@ -2495,7 +3173,7 @@ fn execute_command_internal(
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Ekran: {} | {}x{} @{}Hz ({}) | Parlaklik: {}% | Gece Isigi: {}",
+                        "Display: {} | {}x{} @{}Hz ({}) | Brightness: {}% | Night Light: {}",
                         s.monitor_name,
                         s.width,
                         s.height,
@@ -2504,26 +3182,97 @@ fn execute_command_internal(
                         s.brightness,
                         s.night_light
                     );
+                    sink.set_color(text_primary);
+                    let mut modes_str = alloc::string::String::new();
+                    for (idx, (mw, mh)) in crate::drivers::display::SUPPORTED_MODES.iter().enumerate() {
+                        if idx > 0 {
+                            modes_str.push_str(", ");
+                        }
+                        let _ = write!(modes_str, "{}x{}", mw, mh);
+                    }
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Backend: {} | Runtime Modeset: {} | Modes: {}",
+                        s.modeset_backend,
+                        if s.supports_modeset { "Supported" } else { "Fixed GOP" },
+                        modes_str
+                    );
+                }
+                Some("mode") | Some("res") | Some("resolution") => {
+                    if let Some(arg) = it.next() {
+                        let parsed = arg
+                            .split_once('x')
+                            .or_else(|| arg.split_once('X'))
+                            .and_then(|(ws, hs)| {
+                                Some((ws.parse::<u32>().ok()?, hs.parse::<u32>().ok()?))
+                            });
+                        if let Some((w, h)) = parsed {
+                            if !crate::drivers::display::supports_modesetting() {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Runtime modesetting unavailable on fixed UEFI GOP adapter."
+                                );
+                            } else if !(640..=1920).contains(&w)
+                                || !(480..=1200).contains(&h)
+                                || (w & 1) != 0
+                            {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Unsupported mode {}x{}. Try: 1024x768, 1280x720, 1600x900, 1920x1080",
+                                    w, h
+                                );
+                            } else {
+                                crate::ui::request_display_mode(w, h);
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Switching display resolution to {}x{}...",
+                                    w, h
+                                );
+                            }
+                        } else {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Usage: display mode <1024x768 | 1280x720 | 1600x900 | 1920x1080>"
+                            );
+                        }
+                    } else {
+                        sink.set_color(text_primary);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Supported modes: 1024x768, 1280x720, 1600x900, 1920x1080"
+                        );
+                    }
                 }
                 Some("brightness") | Some("bright") => {
                     if let Some(v) = it.next().and_then(|s| s.parse::<u8>().ok()) {
                         crate::drivers::display::set_brightness(v);
                         sink.set_color(ok_green);
-                        let _ = writeln!(SinkWriter(sink), "Parlaklik: {}%", crate::drivers::display::brightness());
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Brightness: {}%",
+                            crate::drivers::display::brightness()
+                        );
                     } else {
                         sink.set_color(warn_amber);
-                        let _ = writeln!(SinkWriter(sink), "Kullanim: display brightness <40..100>");
+                        let _ = writeln!(SinkWriter(sink), "Usage: display brightness <40..100>");
                     }
                 }
                 Some("night") => {
                     let next = !crate::drivers::display::night_light();
                     crate::drivers::display::set_night_light(next);
                     sink.set_color(ok_green);
-                    let _ = writeln!(SinkWriter(sink), "Gece isigi: {}", next);
+                    let _ = writeln!(SinkWriter(sink), "Night Light: {}", next);
                 }
                 _ => {
                     sink.set_color(warn_amber);
-                    let _ = writeln!(SinkWriter(sink), "Kullanim: display [brightness <40..100> | night]");
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: display [mode <WxH> | brightness <40..100> | night]"
+                    );
                 }
             }
         }
@@ -2565,21 +3314,67 @@ fn execute_command_internal(
                 );
             }
         }
-        "cpuinfo" => {
+        "cpuinfo" | "smp" => {
+            if cmd == "smp" && rest.trim().eq_ignore_ascii_case("ping") {
+                let (acked, expected) = crate::drivers::apic::dispatch_smp_ping();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "SMP IPI Broadcast: {}/{} AP core(s) acknowledged wakeup IPI (Vector 0xFE).",
+                    acked,
+                    expected
+                );
+            }
             let c = crate::drivers::cpu::info();
+            let s = crate::drivers::apic::snapshot();
             sink.set_color(ok_green);
             let _ = writeln!(SinkWriter(sink), "CPU     : {} ({})", c.brand, c.vendor);
             sink.set_color(text_primary);
             let _ = writeln!(
                 SinkWriter(sink),
-                "SMP     : {} cekirdek | APIC IDs: {:?} | LAPIC=0x{:x}",
-                c.logical_cores, c.apic_ids, c.lapic_base_phys
+                "SMP     : {}/{} core(s) online | APIC IDs: {:?} | Self-Test={}",
+                s.online_cores,
+                s.total_cores,
+                c.apic_ids,
+                if s.smp_self_test_ok { "OK" } else { "PARTIAL" }
             );
             let _ = writeln!(
                 SinkWriter(sink),
-                "Ozellik : SSE2={} SSE4.2={} AVX={} APIC={} x2APIC={} RDRAND={} HV={}",
+                "IRQ/Clk : {} | BSP=APIC#{} | LAPIC=0x{:x} ({} Hz, {} ticks/10ms) | IOAPIC=0x{:x} ({})",
+                if s.apic_active { "Local APIC + I/O APIC" } else { "Legacy 8259A PIC" },
+                s.bsp_apic_id,
+                c.lapic_base_phys,
+                s.lapic_timer_hz,
+                s.lapic_ticks_10ms,
+                c.ioapic_base_phys,
+                if s.ioapic_active { "Active" } else { "Off" }
+            );
+            let _ = writeln!(
+                SinkWriter(sink),
+                "HPET    : {} | Base=0x{:x} ({} MHz) | Monotonic={} ms",
+                if s.hpet_active { "Active" } else { "Unavailable (PIT fallback)" },
+                c.hpet_base_phys,
+                s.hpet_freq_mhz,
+                crate::drivers::apic::hpet_ns() / 1_000_000
+            );
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Flags   : SSE2={} SSE4.2={} AVX={} APIC={} x2APIC={} RDRAND={} HV={}",
                 c.has_sse2, c.has_sse42, c.has_avx, c.has_apic, c.has_x2apic, c.has_rdrand, c.has_hypervisor
             );
+            for p in &s.per_cpu {
+                sink.set_color(if p.online { dir_cyan } else { warn_amber });
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "  Core #{} ({}) | APIC ID={} | {} | TimerTicks={} | IPIJobs={}",
+                    p.cpu_index,
+                    if p.is_bsp { "BSP" } else { "AP " },
+                    p.apic_id,
+                    if p.online { "ONLINE" } else { "OFFLINE" },
+                    p.timer_ticks,
+                    p.ipi_jobs
+                );
+            }
         }
         "usb" => {
             let list = crate::drivers::usb_xhci::controllers();
@@ -2601,6 +3396,33 @@ fn execute_command_internal(
                         u.max_ports,
                         u.connected_ports,
                         u.bar0_phys
+                    );
+                }
+                let hids = crate::drivers::usb_xhci::hid_devices();
+                if hids.is_empty() {
+                    sink.set_color(text_primary);
+                    let _ = writeln!(SinkWriter(sink), "  USB HID: no active HID endpoints bound.");
+                } else {
+                    for h in hids {
+                        sink.set_color(dir_cyan);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "  [HID] {} | port={} slot={} {:04x}:{:04x} ({}, max={}B, pkts={})",
+                            h.kind.label(),
+                            h.port,
+                            h.slot_id,
+                            h.vendor_id,
+                            h.product_id,
+                            h.speed_str,
+                            h.max_packet,
+                            h.packets
+                        );
+                    }
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  Total USB HID events processed: {}",
+                        crate::drivers::usb_xhci::hid_event_count()
                     );
                 }
             }
@@ -2638,12 +3460,13 @@ fn execute_command_internal(
                         sink.set_color(ok_green);
                         let _ = writeln!(
                             SinkWriter(sink),
-                            "  {:<16} v{:<6} [{:<10}] {} ({} B)",
+                            "  {:<16} v{:<6} [{:<10}] {} ({} B) [{}]",
                             a.manifest.name,
                             a.manifest.version,
                             a.manifest.category,
                             a.path,
-                            a.file_size
+                            a.file_size,
+                            a.signature.short_label()
                         );
                     }
                 }
@@ -2697,6 +3520,13 @@ fn execute_command_internal(
                                     insp.manifest.category,
                                     insp.manifest.author
                                 );
+                                sink.set_color(if insp.signature.is_trusted() { ok_green } else { warn_amber });
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  Signature: {}",
+                                    insp.signature.short_label()
+                                );
+                                sink.set_color(text_primary);
                                 if let Some((iw, ih)) = insp.icon_info {
                                     let _ = writeln!(SinkWriter(sink), "  Embedded PNG Icon: {}x{}", iw, ih);
                                 }

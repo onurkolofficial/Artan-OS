@@ -178,6 +178,23 @@ pub fn init(hhdm_offset: u64) -> usize {
     cleared_entries
 }
 
+/// Clears any temporary lower-half identity entries (`PML4[0..256]`) on the kernel PML4
+/// (used to clean up the temporary `0x8000` AP trampoline mapping after SMP bring-up).
+pub fn clear_low_identity() {
+    let _guard = VMM_LOCK.lock();
+    let pml4_phys = kernel_pml4_phys();
+    if pml4_phys == 0 {
+        return;
+    }
+    unsafe {
+        let pml4 = &mut *phys_to_table(pml4_phys);
+        for idx in 0..256 {
+            pml4.entries[idx] = 0;
+        }
+    }
+    flush_tlb_all();
+}
+
 /// Returns the child `PageTable` referenced by `entry`, allocating a new zeroed frame if missing.
 unsafe fn next_table_or_alloc(
     entry: &mut u64,

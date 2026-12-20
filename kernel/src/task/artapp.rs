@@ -21,7 +21,7 @@ use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::task::elf_loader;
 use crate::ui::icons::{self, AppIcon, IconId};
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 use crate::ui::ipc;
 
 /// Parsed UTF-8 `key=value` manifest embedded inside a `.artapp` package's `Manifest` section.
@@ -94,6 +94,7 @@ pub struct InstalledArtApp {
     pub icon_id: Option<u32>,
     pub locales_bundle: Option<String>,
     pub file_size: usize,
+    pub signature: crate::crypto::pkg_sign::SignatureStatus,
 }
 
 impl InstalledArtApp {
@@ -179,6 +180,7 @@ pub struct ArtAppInspection {
     pub manifest: ArtAppManifest,
     pub sections: Vec<ArtAppSection>,
     pub icon_info: Option<(u32, u32)>,
+    pub signature: crate::crypto::pkg_sign::SignatureStatus,
 }
 
 static INSTALLED_APPS: IrqSpinLock<Vec<InstalledArtApp>> = IrqSpinLock::new(Vec::new());
@@ -219,12 +221,15 @@ pub fn inspect_artapp(vfs_path: &str) -> Result<ArtAppInspection, &'static str> 
     let icon_info = find_section(&bytes, section_kind::ICON_PNG)
         .and_then(|png| ImageBuffer::decode_bounded(png, 64, 64).ok())
         .map(|img| (img.orig_width, img.orig_height));
+    let signature = crate::crypto::pkg_sign::verify_artapp_bytes(&bytes)
+        .unwrap_or(crate::crypto::pkg_sign::SignatureStatus::InvalidTampered);
 
     Ok(ArtAppInspection {
         header,
         manifest,
         sections,
         icon_info,
+        signature,
     })
 }
 
@@ -246,8 +251,15 @@ pub fn scan_installed_apps() -> usize {
             let Ok(bytes) = fs::read_file(&full_path) else {
                 continue;
             };
-            if verify_package(&bytes).is_err() {
+            let Ok(sig_status) = crate::crypto::pkg_sign::verify_artapp_bytes(&bytes) else {
                 serial_println!("[ARTAPP] Skipping invalid/corrupt package '{}'.", full_path);
+                continue;
+            };
+            if sig_status.is_tampered() {
+                serial_println!(
+                    "[ARTAPP] REJECTED tampered Ed25519 signature on '{}'.",
+                    full_path
+                );
                 continue;
             }
 
@@ -273,13 +285,14 @@ pub fn scan_installed_apps() -> usize {
                 .map(String::from);
 
             serial_println!(
-                "[ARTAPP] Discovered '{}' (id='{}', v{}, {} B, icon={}, locales={})",
+                "[ARTAPP] Discovered '{}' (id='{}', v{}, {} B, icon={}, locales={}, sig='{}')",
                 manifest.name,
                 manifest.id,
                 manifest.version,
                 bytes.len(),
                 icon_id.is_some(),
-                locales_bundle.is_some()
+                locales_bundle.is_some(),
+                sig_status.short_label()
             );
 
             discovered.push(InstalledArtApp {
@@ -288,6 +301,7 @@ pub fn scan_installed_apps() -> usize {
                 icon_id,
                 locales_bundle,
                 file_size: bytes.len(),
+                signature: sig_status,
             });
         }
     }

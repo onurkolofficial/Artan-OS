@@ -19,6 +19,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use artan_shared::artcut::{ArtCutKind, ArtCutRef, ARTCUT_EXT};
+
 use crate::drivers::{keyboard::KEY_DELETE, mouse::MouseState, timer};
 use crate::framebuffer::RgbColor;
 use crate::fs;
@@ -57,6 +59,7 @@ pub enum FocusTarget {
 pub enum ShortcutTarget {
     Builtin(BuiltinAppKind),
     ArtApp { path: String, args: String },
+    VfsPath(String),
 }
 
 /// Single draggable shortcut anchored to a `(col, row)` grid cell on the desktop.
@@ -66,6 +69,8 @@ pub struct DesktopShortcut {
     pub label: String,
     /// Optional `.artloc` translation key (e.g. `"shortcut.files"`) resolved live on render.
     pub label_key: Option<String>,
+    /// Real backing path inside `/Artan/Users/<user>/Desktop/...` (e.g. `Terminal.artcut` or user file/folder).
+    pub source_file: Option<String>,
     pub icon: AppIcon,
     pub target: ShortcutTarget,
     pub col: usize,
@@ -99,6 +104,7 @@ impl DesktopShortcut {
                 path: path.clone(),
                 args: args.clone(),
             },
+            ShortcutTarget::VfsPath(path) => DesktopAction::OpenVfsPath(path.clone()),
         }
     }
 }
@@ -120,7 +126,7 @@ enum DesktopDrag {
     },
 }
 
-/// Interactive desktop surface managing workspace focus, shortcuts, marquee selection, and persistence.
+/// Interactive desktop surface managing workspace focus, `.artcut` + real Desktop folder sync, marquee selection, and persistence.
 pub struct DesktopSurface {
     work_area: Rect,
     focused: bool,
@@ -128,21 +134,300 @@ pub struct DesktopSurface {
     drag: Option<DesktopDrag>,
     last_click: Option<(usize, u64)>,
     hover: HoverTransition<usize>,
+    last_fs_gen: u64,
 }
 
 impl DesktopSurface {
-    /// Creates a new `DesktopSurface` spanning `work_area` and restores saved shortcuts.
+    /// Creates a new `DesktopSurface` spanning `work_area` and syncs live with `/Artan/Users/<user>/Desktop`.
     pub fn new(work_area: Rect) -> Self {
         let mut s = Self {
             work_area,
             focused: false,
-            shortcuts: Self::default_shortcuts(),
+            shortcuts: Vec::new(),
             drag: None,
             last_click: None,
             hover: HoverTransition::new(8, 11),
+            last_fs_gen: 0,
         };
-        s.load_positions();
+        s.ensure_desktop_seeded_and_sync();
         s
+    }
+
+    fn active_user_desktop_dir() -> String {
+        let user = crate::security::active_user();
+        format!("/Artan/Users/{}/Desktop", user.username)
+    }
+
+    fn icon_from_name(name: &str, target: &str, kind: ArtCutKind) -> AppIcon {
+        let low = name.trim().to_ascii_lowercase();
+        match low.as_str() {
+            "terminal" => return BuiltinAppKind::Terminal.icon(),
+            "filemanager" | "files" => return BuiltinAppKind::FileManager.icon(),
+            "monitor" | "systemmonitor" => return BuiltinAppKind::SystemMonitor.icon(),
+            "settings" | "appearance" => return BuiltinAppKind::Appearance.icon(),
+            "uikit" => return BuiltinAppKind::UiKitDemo.icon(),
+            "devices" | "devicemanager" => return BuiltinAppKind::DeviceManager.icon(),
+            "notes" => return AppIcon::Pack(IconId::Notes),
+            "calculator" => return AppIcon::Pack(IconId::Calculator),
+            "installer" => return AppIcon::Pack(IconId::Installer),
+            "folder" => return AppIcon::Pack(IconId::Folder),
+            "image" => return AppIcon::Pack(IconId::FileImage),
+            "file" | "text" => return AppIcon::Pack(IconId::FileText),
+            "video" => return AppIcon::Pack(IconId::FileVideo),
+            "capture" | "camera" => return AppIcon::Pack(IconId::Capture),
+            _ => {}
+        }
+        if kind == ArtCutKind::Folder {
+            return AppIcon::Pack(IconId::Folder);
+        }
+        if target.to_ascii_lowercase().ends_with(".artapp") {
+            if let Some(pkg) = crate::task::artapp::installed_apps()
+                .into_iter()
+                .find(|p| p.path.eq_ignore_ascii_case(target))
+            {
+                return pkg.app_icon();
+            }
+            return AppIcon::Pack(IconId::Package);
+        }
+        Self::icon_for_filename(target, false)
+    }
+
+    fn icon_for_filename(name: &str, is_dir: bool) -> AppIcon {
+        if is_dir {
+            return AppIcon::Pack(IconId::Folder);
+        }
+        let low = name.to_ascii_lowercase();
+        if low.ends_with(".png")
+            || low.ends_with(".jpg")
+            || low.ends_with(".jpeg")
+            || low.ends_with(".gif")
+            || low.ends_with(".webp")
+            || low.ends_with(".bmp")
+            || low.ends_with(".ico")
+            || low.ends_with(".tga")
+        {
+            AppIcon::Pack(IconId::FileImage)
+        } else if crate::video::is_video_extension(&low) {
+            AppIcon::Pack(IconId::FileVideo)
+        } else if crate::audio::is_audio_extension(&low) {
+            AppIcon::Pack(IconId::Audio)
+        } else if low.ends_with(".artapp") || low.ends_with(".zip") || low.ends_with(".tar") {
+            AppIcon::Pack(IconId::Package)
+        } else if low.ends_with(".txt") || low.ends_with(".cfg") || low.ends_with(".md") || low.ends_with(".log") {
+            AppIcon::Pack(IconId::FileText)
+        } else {
+            AppIcon::Pack(IconId::FileBinary)
+        }
+    }
+
+    fn seed_default_artcuts(desktop_dir: &str) {
+        let _ = fs::create_dir(desktop_dir);
+        let defaults: &[(&str, &str, &str, &str, &str, usize, usize)] = &[
+            ("Terminal.artcut", "Terminal", "shortcut.terminal", "/System/Apps/terminal.artapp", "terminal", 0, 0),
+            ("Files.artcut", "Files", "shortcut.files", "/System/Apps/filemanager.artapp", "filemanager", 0, 1),
+            ("Monitor.artcut", "Monitor", "shortcut.monitor", "/System/Apps/monitor.artapp", "monitor", 0, 2),
+            ("Settings.artcut", "Settings", "shortcut.settings", "/System/Apps/settings.artapp", "settings", 0, 3),
+            ("ArtanUI.artcut", "Artan UI", "shortcut.uikit", "/System/Apps/uikit.artapp", "uikit", 0, 4),
+            ("Notepad.artcut", "Notepad", "shortcut.notepad", "/System/Apps/notepad.artapp", "notes", 1, 0),
+            ("Devices.artcut", "Devices", "shortcut.devices", "/System/Apps/devices.artapp", "devices", 1, 1),
+        ];
+        for &(fname, name, nkey, target, icon, col, row) in defaults {
+            let cut = ArtCutRef {
+                version: 1,
+                name,
+                name_key: Some(nkey),
+                kind: ArtCutKind::App,
+                target,
+                icon,
+                args: "",
+                col: Some(col),
+                row: Some(row),
+            };
+            let mut body = String::new();
+            let _ = cut.write_to(&mut body);
+            let path = format!("{}/{}", desktop_dir, fname);
+            let _ = fs::write_file(&path, body.as_bytes());
+        }
+    }
+
+    fn ensure_desktop_seeded_and_sync(&mut self) {
+        let desktop_dir = Self::active_user_desktop_dir();
+        let _ = fs::create_dir(&desktop_dir);
+        let empty = fs::list_dir(&desktop_dir)
+            .map(|v| v.is_empty())
+            .unwrap_or(true);
+        if empty {
+            Self::seed_default_artcuts(&desktop_dir);
+        }
+        self.sync_from_desktop_dir();
+    }
+
+    /// Reads `/Artan/Users/<user>/Desktop` and synchronizes all `.artcut` shortcuts, folders, and real files onto the grid.
+    pub fn sync_from_desktop_dir(&mut self) {
+        let desktop_dir = Self::active_user_desktop_dir();
+        let _ = fs::create_dir(&desktop_dir);
+        let (cols, rows) = self.grid_dimensions();
+        let max_c = cols.max(1);
+        let max_r = rows.max(1);
+
+        // Preserve any saved grid positions from `desktop_icons.cfg` for real files/folders too.
+        let mut saved_pos: Vec<(String, usize, usize)> = Vec::new();
+        let user_path = Self::active_user_icons_path();
+        if let Ok(bytes) = fs::read_file(&user_path).or_else(|_| fs::read_file(DESKTOP_ICONS_PATH)) {
+            if let Ok(txt) = core::str::from_utf8(&bytes) {
+                for line in txt.lines() {
+                    let parts: Vec<&str> = line.trim().split(',').collect();
+                    if parts.len() == 3 {
+                        if let (Ok(c), Ok(r)) = (parts[1].parse::<usize>(), parts[2].parse::<usize>()) {
+                            saved_pos.push((String::from(parts[0]), c, r));
+                        }
+                    }
+                }
+            }
+        }
+
+        let prev_selected: Vec<String> = self
+            .shortcuts
+            .iter()
+            .filter(|s| s.selected)
+            .map(|s| s.id.clone())
+            .collect();
+
+        let entries = match fs::list_dir(&desktop_dir) {
+            Ok(v) => v,
+            Err(_) => {
+                self.shortcuts = Self::default_shortcuts();
+                self.load_positions();
+                self.last_fs_gen = fs::desktop_dir_generation();
+                return;
+            }
+        };
+
+        let mut next_list: Vec<DesktopShortcut> = Vec::new();
+        let mut pending_unplaced: Vec<DesktopShortcut> = Vec::new();
+
+        for ent in entries {
+            let full_path = format!("{}/{}", desktop_dir, ent.name);
+            let low = ent.name.to_ascii_lowercase();
+            let id = format!("fs:{}", ent.name);
+            let was_sel = prev_selected.iter().any(|p| p == &id);
+
+            let saved_cell = saved_pos
+                .iter()
+                .find(|(k, _, _)| k == &id || k.eq_ignore_ascii_case(&ent.name))
+                .map(|(_, c, r)| ((*c).min(max_c - 1), (*r).min(max_r - 1)));
+
+            if ent.kind == fs::VfsNodeKind::File && low.ends_with(ARTCUT_EXT) {
+                if let Ok(bytes) = fs::read_file(&full_path) {
+                    if let Ok(txt) = core::str::from_utf8(&bytes) {
+                        if let Some(cut) = ArtCutRef::parse(txt) {
+                            let target = match cut.kind {
+                                ArtCutKind::App => ShortcutTarget::ArtApp {
+                                    path: String::from(cut.target),
+                                    args: String::from(cut.args),
+                                },
+                                ArtCutKind::File | ArtCutKind::Folder => {
+                                    ShortcutTarget::VfsPath(String::from(cut.target))
+                                }
+                            };
+                            let icon = Self::icon_from_name(cut.icon, cut.target, cut.kind);
+                            let cell = saved_cell.or_else(|| match (cut.col, cut.row) {
+                                (Some(c), Some(r)) => Some((c.min(max_c - 1), r.min(max_r - 1))),
+                                _ => None,
+                            });
+                            let sc = DesktopShortcut {
+                                id,
+                                label: String::from(cut.name),
+                                label_key: cut.name_key.map(String::from),
+                                source_file: Some(full_path),
+                                icon,
+                                target,
+                                col: cell.map(|p| p.0).unwrap_or(0),
+                                row: cell.map(|p| p.1).unwrap_or(0),
+                                selected: was_sel,
+                            };
+                            if cell.is_some() {
+                                next_list.push(sc);
+                            } else {
+                                pending_unplaced.push(sc);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Real file or folder inside `/Artan/Users/<user>/Desktop/`!
+            let is_dir = ent.kind == fs::VfsNodeKind::Directory;
+            let icon = Self::icon_for_filename(&ent.name, is_dir);
+            let target = if !is_dir && low.ends_with(".artapp") {
+                ShortcutTarget::ArtApp {
+                    path: full_path.clone(),
+                    args: String::new(),
+                }
+            } else {
+                ShortcutTarget::VfsPath(full_path.clone())
+            };
+            let sc = DesktopShortcut {
+                id,
+                label: ent.name,
+                label_key: None,
+                source_file: Some(full_path),
+                icon,
+                target,
+                col: saved_cell.map(|p| p.0).unwrap_or(0),
+                row: saved_cell.map(|p| p.1).unwrap_or(0),
+                selected: was_sel,
+            };
+            if saved_cell.is_some() {
+                next_list.push(sc);
+            } else {
+                pending_unplaced.push(sc);
+            }
+        }
+
+        // Deduplicate any accidental cell collisions and place newly created files into first free grid cells.
+        let mut placed: Vec<DesktopShortcut> = Vec::with_capacity(next_list.len() + pending_unplaced.len());
+        let find_free = |existing: &[DesktopShortcut]| -> (usize, usize) {
+            for c in 0..max_c {
+                for r in 0..max_r {
+                    if !existing.iter().any(|s| s.col == c && s.row == r) {
+                        return (c, r);
+                    }
+                }
+            }
+            (0, 0)
+        };
+        for mut sc in next_list {
+            if placed.iter().any(|s| s.col == sc.col && s.row == sc.row) {
+                let (fc, fr) = find_free(&placed);
+                sc.col = fc;
+                sc.row = fr;
+            }
+            placed.push(sc);
+        }
+        for mut sc in pending_unplaced {
+            let (fc, fr) = find_free(&placed);
+            sc.col = fc;
+            sc.row = fr;
+            placed.push(sc);
+        }
+
+        self.shortcuts = placed;
+        self.last_fs_gen = fs::desktop_dir_generation();
+    }
+
+    /// O(1) atomic generation check: reloads desktop icons instantly whenever `/Artan/Users/<user>/Desktop` changes externally.
+    pub fn poll_fs_sync(&mut self) -> bool {
+        if self.drag.is_some() {
+            return false;
+        }
+        let gen = fs::desktop_dir_generation();
+        if gen != self.last_fs_gen {
+            self.sync_from_desktop_dir();
+            return true;
+        }
+        false
     }
 
     /// Clears shortcut hover highlight smoothly (e.g. when pointer moves onto a window, panel, or popup).
@@ -162,6 +447,7 @@ impl DesktopSurface {
                 id: String::from("terminal"),
                 label: String::from("Terminal"),
                 label_key: Some(String::from("shortcut.terminal")),
+                source_file: None,
                 icon: BuiltinAppKind::Terminal.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::Terminal),
                 col: 0,
@@ -172,6 +458,7 @@ impl DesktopSurface {
                 id: String::from("filemanager"),
                 label: String::from("Files"),
                 label_key: Some(String::from("shortcut.files")),
+                source_file: None,
                 icon: BuiltinAppKind::FileManager.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::FileManager),
                 col: 0,
@@ -182,6 +469,7 @@ impl DesktopSurface {
                 id: String::from("monitor"),
                 label: String::from("Monitor"),
                 label_key: Some(String::from("shortcut.monitor")),
+                source_file: None,
                 icon: BuiltinAppKind::SystemMonitor.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::SystemMonitor),
                 col: 0,
@@ -192,6 +480,7 @@ impl DesktopSurface {
                 id: String::from("settings"),
                 label: String::from("Settings"),
                 label_key: Some(String::from("shortcut.settings")),
+                source_file: None,
                 icon: BuiltinAppKind::Appearance.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::Appearance),
                 col: 0,
@@ -202,6 +491,7 @@ impl DesktopSurface {
                 id: String::from("uikit"),
                 label: String::from("Artan UI"),
                 label_key: Some(String::from("shortcut.uikit")),
+                source_file: None,
                 icon: BuiltinAppKind::UiKitDemo.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::UiKitDemo),
                 col: 0,
@@ -209,12 +499,13 @@ impl DesktopSurface {
                 selected: false,
             },
             DesktopShortcut {
-                id: String::from("notes"),
-                label: String::from("Notes"),
-                label_key: Some(String::from("shortcut.notes")),
+                id: String::from("notepad"),
+                label: String::from("Notepad"),
+                label_key: Some(String::from("shortcut.notepad")),
+                source_file: None,
                 icon: AppIcon::Pack(IconId::Notes),
                 target: ShortcutTarget::ArtApp {
-                    path: String::from("/Artan/Apps/note.artapp"),
+                    path: String::from("/System/Apps/notepad.artapp"),
                     args: String::new(),
                 },
                 col: 1,
@@ -225,6 +516,7 @@ impl DesktopSurface {
                 id: String::from("devices"),
                 label: String::from("Devices"),
                 label_key: Some(String::from("shortcut.devices")),
+                source_file: None,
                 icon: BuiltinAppKind::DeviceManager.icon(),
                 target: ShortcutTarget::Builtin(BuiltinAppKind::DeviceManager),
                 col: 1,
@@ -234,42 +526,37 @@ impl DesktopSurface {
         ]
     }
 
-    /// Adds (or updates) a desktop shortcut for a newly installed `.artapp` application.
-    pub fn add_artapp_shortcut(&mut self, id: String, label: String, icon: AppIcon, path: String) {
-        if let Some(existing) = self.shortcuts.iter_mut().find(|s| s.id == id) {
-            existing.label = label;
-            existing.label_key = None;
-            existing.icon = icon;
-            existing.target = ShortcutTarget::ArtApp {
-                path,
-                args: String::new(),
-            };
-            return;
-        }
-        let (cols, rows) = self.grid_dimensions();
-        let mut target_cell = (0usize, 0usize);
-        'outer: for c in 0..cols.max(1) {
-            for r in 0..rows.max(1) {
-                if !self.shortcuts.iter().any(|s| s.col == c && s.row == r) {
-                    target_cell = (c, r);
-                    break 'outer;
-                }
+    /// Adds (or updates) a desktop `.artcut` shortcut file for a newly installed `.artapp` application.
+    pub fn add_artapp_shortcut(&mut self, id: String, label: String, _icon: AppIcon, path: String) {
+        let desktop_dir = Self::active_user_desktop_dir();
+        let _ = fs::create_dir(&desktop_dir);
+        let mut safe_name = String::new();
+        for ch in label.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                safe_name.push(ch);
+            } else if ch == ' ' {
+                safe_name.push('_');
             }
         }
-        self.shortcuts.push(DesktopShortcut {
-            id,
-            label,
-            label_key: None,
-            icon,
-            target: ShortcutTarget::ArtApp {
-                path,
-                args: String::new(),
-            },
-            col: target_cell.0,
-            row: target_cell.1,
-            selected: false,
-        });
-        self.save_positions();
+        if safe_name.is_empty() {
+            safe_name = id;
+        }
+        let file_path = format!("{}/{}{}", desktop_dir, safe_name, ARTCUT_EXT);
+        let cut = ArtCutRef {
+            version: 1,
+            name: &label,
+            name_key: None,
+            kind: ArtCutKind::App,
+            target: &path,
+            icon: "",
+            args: "",
+            col: None,
+            row: None,
+        };
+        let mut body = String::new();
+        let _ = cut.write_to(&mut body);
+        let _ = fs::write_file(&file_path, body.as_bytes());
+        self.sync_from_desktop_dir();
     }
 
     fn active_user_icons_path() -> String {
@@ -310,18 +597,20 @@ impl DesktopSurface {
         }
     }
 
-    /// Reloads desktop shortcut layout cleanly for the newly signed-in user session.
+    /// Reloads desktop icons cleanly from `/Artan/Users/<user>/Desktop` for the newly signed-in user session.
     pub fn reload_for_active_user(&mut self) {
         self.drag = None;
         self.last_click = None;
         self.hover.snap_clear();
-        self.shortcuts = Self::default_shortcuts();
-        self.load_positions();
+        self.ensure_desktop_seeded_and_sync();
     }
 
-    /// Resets and tidies all desktop shortcuts into column-major grid order.
+    /// Re-seeds default `.artcut` shortcuts into `/Artan/Users/<user>/Desktop` and tidies icon grid order.
     pub fn reset_shortcuts(&mut self) {
-        self.shortcuts = Self::default_shortcuts();
+        let desktop_dir = Self::active_user_desktop_dir();
+        Self::seed_default_artcuts(&desktop_dir);
+        let _ = fs::remove(&Self::active_user_icons_path());
+        self.sync_from_desktop_dir();
         self.save_positions();
     }
 
@@ -715,13 +1004,24 @@ impl DesktopSurface {
                 (changed, Vec::new())
             }
             KEY_DELETE => {
-                let before = self.shortcuts.len();
-                self.shortcuts.retain(|s| !s.selected);
-                if self.shortcuts.len() != before {
-                    self.save_positions();
-                    return (true, Vec::new());
+                let to_delete: Vec<Option<String>> = self
+                    .shortcuts
+                    .iter()
+                    .filter(|s| s.selected)
+                    .map(|s| s.source_file.clone())
+                    .collect();
+                if to_delete.is_empty() {
+                    return (false, Vec::new());
                 }
-                (false, Vec::new())
+                for maybe_path in to_delete {
+                    if let Some(p) = maybe_path {
+                        let _ = fs::remove(&p);
+                    }
+                }
+                self.shortcuts.retain(|s| !s.selected);
+                self.save_positions();
+                self.last_fs_gen = fs::desktop_dir_generation();
+                (true, Vec::new())
             }
             _ => (false, Vec::new()),
         }

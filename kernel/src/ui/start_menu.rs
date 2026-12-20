@@ -12,6 +12,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use artan_ui::{TextInput, UiContext, WidgetEvent, WidgetId};
+
 use crate::drivers::keyboard::{KEY_DOWN, KEY_UP};
 use crate::drivers::timer;
 use crate::framebuffer::RgbColor;
@@ -20,11 +22,11 @@ use crate::serial_println;
 use crate::ui::animation::{
     blend_rgb, blend_rgb_u8, lerp_u8, modulate_alpha, Easing, HoverTransition, ScalarTween,
 };
+use crate::ui::bridge::{to_mouse_input, to_ui_rect, to_ui_theme, KernelPainter};
 use crate::ui::compositor::Compositor;
 use crate::ui::constants::{matches_any, APPS, LAUNCHER};
 use crate::ui::effects::{self, GlassStyle};
 use crate::ui::icons::{self, AppIcon, IconId};
-use crate::ui::kit::{TextBox, UiContext, WidgetEvent, WidgetId};
 use crate::ui::lifecycle::{AppMouseEvent, DesktopAction};
 use crate::ui::panel::{
     PanelMode, BOTTOM_BAR_H, DUAL_TOP_BAR_H, PANEL_FLOAT_MARGIN_X, PANEL_FLOAT_MARGIN_Y,
@@ -287,7 +289,7 @@ pub struct StartMenu {
     reveal: ScalarTween,
     /// `0` = Panel Mode, `256` = Full-Screen Mode (smoothly morphs container, padding & veil).
     mode_tween: ScalarTween,
-    search: TextBox,
+    search: TextInput,
     search_ui: UiContext,
     hover: HoverTransition<StartHover>,
     tooltip_tween: ScalarTween,
@@ -301,14 +303,12 @@ impl StartMenu {
     pub fn new(initial: LauncherConfig) -> Self {
         let mut search_ui = UiContext::new();
         search_ui.set_focus(Some(ID_START_SEARCH));
-        let mut search = TextBox::new(
-            ID_START_SEARCH,
-            &crate::i18n::tr(
-                "startmenu.search_placeholder",
-                "Search applications, settings, or commands...",
-            ),
-            48,
-        );
+        let mut search = TextInput::new(&crate::i18n::tr(
+            "startmenu.search_placeholder",
+            "Search applications, settings, or commands...",
+        ))
+        .with_max_len(48);
+        search.show_clear_btn = true;
         search.leading_icon = Some("search");
         let init_mode = if initial.display == LauncherDisplayMode::FullScreen {
             256
@@ -596,17 +596,323 @@ impl StartMenu {
 
     fn filtered_entries(&self) -> Vec<StartEntry> {
         let all = Self::all_entries();
-        let q = Self::fold_for_search(self.search.value.trim());
+        let raw_q = self.search.text.trim();
+        let q = Self::fold_for_search(raw_q);
         if q.is_empty() {
             return all;
         }
-        all.into_iter()
-            .filter(|e| {
-                Self::fold_for_search(&e.title).contains(&q)
-                    || Self::fold_for_search(&e.subtitle).contains(&q)
-                    || Self::fold_for_search(&e.category).contains(&q)
-            })
-            .collect()
+
+        let mut results = Vec::new();
+
+        // 1. Phase 17D Spotlight: Live Inline Math Evaluator (e.g. `256 * 4`, `(120+80)/5`, `= 42+8`).
+        if let Some((expr_clean, ans)) = Self::eval_spotlight_math(raw_q) {
+            results.push(StartEntry {
+                icon: AppIcon::Pack(IconId::Calculator),
+                title: alloc::format!("= {}", ans),
+                subtitle: crate::i18n::tr_fmt(
+                    "spotlight.math.copy",
+                    "{expr}  (Click or Enter to copy)",
+                    &[("expr", &expr_clean)],
+                ),
+                category: crate::i18n::tr("spotlight.cat.calc", "Calculate"),
+                action: DesktopAction::CopyToClipboard(ans),
+            });
+        }
+
+        // 2. Installed `.artapp` applications matching title, description, or category.
+        for e in all {
+            if Self::fold_for_search(&e.title).contains(&q)
+                || Self::fold_for_search(&e.subtitle).contains(&q)
+                || Self::fold_for_search(&e.category).contains(&q)
+            {
+                results.push(e);
+            }
+        }
+
+        // 3. Spotlight Quick System Actions & Settings shortcuts (when query >= 2 chars).
+        if q.chars().count() >= 2 {
+            let sys_cat = crate::i18n::tr("spotlight.cat.action", "Action");
+            let quick_actions: [(&str, &str, IconId, &str, DesktopAction); 6] = [
+                (
+                    "capture record video screen ekran kayit goruntu prtsc",
+                    "desktop.ctx.capture_app",
+                    IconId::Capture,
+                    "Screen Capture & Record",
+                    DesktopAction::LaunchArtApp {
+                        path: String::from("/System/Apps/capture.artapp"),
+                        args: String::new(),
+                    },
+                ),
+                (
+                    "screenshot capture ekran goruntu png",
+                    "spotlight.act.screenshot",
+                    IconId::FileImage,
+                    "Take Full Screenshot (PNG)",
+                    DesktopAction::TakeScreenshot { region: false },
+                ),
+                (
+                    "region area bolge sec ekran goruntu screenshot",
+                    "spotlight.act.screenshot_region",
+                    IconId::FileImage,
+                    "Capture Screen Region (PNG)",
+                    DesktopAction::TakeScreenshot { region: true },
+                ),
+                (
+                    "notification bildirim dnd bell",
+                    "spotlight.act.notifications",
+                    IconId::Bell,
+                    "Open Notification Center",
+                    DesktopAction::ToggleNotifications,
+                ),
+                (
+                    "lock kilit oturum",
+                    "desktop.ctx.lock",
+                    IconId::Lock,
+                    "Lock Session",
+                    DesktopAction::LockSession,
+                ),
+                (
+                    "dark light theme tema koyu aydinlik",
+                    "desktop.ctx.toggle_theme",
+                    IconId::Palette,
+                    "Toggle Dark / Light Theme",
+                    DesktopAction::SetThemeMode(crate::ui::theme::current_theme_mode().toggle()),
+                ),
+            ];
+            for (kw, tkey, icon, fallback, act) in &quick_actions {
+                let title = crate::i18n::tr(tkey, fallback);
+                if kw.contains(&q) || Self::fold_for_search(&title).contains(&q) {
+                    results.push(StartEntry {
+                        icon: AppIcon::Pack(*icon),
+                        title,
+                        subtitle: crate::i18n::tr("spotlight.act.hint", "Artan OS System Action"),
+                        category: sys_cat.clone(),
+                        action: act.clone(),
+                    });
+                }
+            }
+
+            // 4. Spotlight Live VFS User File & Shortcut Search (up to 6 results, zero lag).
+            let user_home = crate::security::active_user().home_dir;
+            let search_dirs = [
+                alloc::format!("{}/Desktop", user_home),
+                alloc::format!("{}/Documents", user_home),
+                alloc::format!("{}/Music", user_home),
+                alloc::format!("{}/Pictures", user_home),
+                alloc::format!("{}/Videos", user_home),
+                alloc::format!("{}/Downloads", user_home),
+            ];
+            let file_cat = crate::i18n::tr("spotlight.cat.files", "Files");
+            let mut file_hits = 0usize;
+            for dir in &search_dirs {
+                if file_hits >= 6 {
+                    break;
+                }
+                if let Ok(entries) = crate::fs::list_dir(dir) {
+                    for ent in entries {
+                        if file_hits >= 6 {
+                            break;
+                        }
+                        if Self::fold_for_search(&ent.name).contains(&q) {
+                            let full_path = alloc::format!("{}/{}", dir, ent.name);
+                            let low = ent.name.to_ascii_lowercase();
+                            let icon = if ent.kind == crate::fs::VfsNodeKind::Directory {
+                                IconId::Folder
+                            } else if low.ends_with(".png")
+                                || low.ends_with(".jpg")
+                                || low.ends_with(".jpeg")
+                                || low.ends_with(".gif")
+                                || low.ends_with(".webp")
+                                || low.ends_with(".bmp")
+                            {
+                                IconId::FileImage
+                            } else if crate::video::is_video_extension(&low) {
+                                IconId::FileVideo
+                            } else if crate::audio::is_audio_extension(&low) {
+                                IconId::Audio
+                            } else if low.ends_with(".artapp") || low.ends_with(".artcut") {
+                                IconId::Package
+                            } else {
+                                IconId::FileText
+                            };
+                            results.push(StartEntry {
+                                icon: AppIcon::Pack(icon),
+                                title: ent.name,
+                                subtitle: full_path.clone(),
+                                category: file_cat.clone(),
+                                action: DesktopAction::OpenVfsPath(full_path),
+                            });
+                            file_hits += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        results
+    }
+
+    /// Pure-integer Spotlight expression evaluator (scaled by 100 for 2-decimal precision, zero FP).
+    /// Supports `+`, `-`, `*`, `/`, `%`, parentheses, and unary minus. Requires at least one operator.
+    fn eval_spotlight_math(raw: &str) -> Option<(String, String)> {
+        let s = raw.trim().strip_prefix('=').unwrap_or(raw.trim()).trim();
+        if s.is_empty() || s.len() > 64 {
+            return None;
+        }
+        let mut has_digit = false;
+        let mut has_op = false;
+        for b in s.bytes() {
+            match b {
+                b'0'..=b'9' => has_digit = true,
+                b'+' | b'-' | b'*' | b'/' | b'%' => has_op = true,
+                b'(' | b')' | b' ' | b'.' => {}
+                _ => return None,
+            }
+        }
+        if !has_digit || !has_op {
+            return None;
+        }
+
+        struct Parser<'a> {
+            bytes: &'a [u8],
+            pos: usize,
+        }
+        impl<'a> Parser<'a> {
+            fn skip_ws(&mut self) {
+                while self.pos < self.bytes.len() && self.bytes[self.pos] == b' ' {
+                    self.pos += 1;
+                }
+            }
+            fn peek(&mut self) -> Option<u8> {
+                self.skip_ws();
+                self.bytes.get(self.pos).copied()
+            }
+            fn parse_expr(&mut self) -> Option<i64> {
+                let mut v = self.parse_term()?;
+                loop {
+                    match self.peek() {
+                        Some(b'+') => {
+                            self.pos += 1;
+                            v = v.checked_add(self.parse_term()?)?;
+                        }
+                        Some(b'-') => {
+                            self.pos += 1;
+                            v = v.checked_sub(self.parse_term()?)?;
+                        }
+                        _ => break,
+                    }
+                }
+                Some(v)
+            }
+            fn parse_term(&mut self) -> Option<i64> {
+                let mut v = self.parse_factor()?;
+                loop {
+                    match self.peek() {
+                        Some(b'*') => {
+                            self.pos += 1;
+                            let r = self.parse_factor()?;
+                            v = v.checked_mul(r)? / 100;
+                        }
+                        Some(b'/') => {
+                            self.pos += 1;
+                            let r = self.parse_factor()?;
+                            if r == 0 {
+                                return None;
+                            }
+                            v = v.checked_mul(100)? / r;
+                        }
+                        Some(b'%') => {
+                            self.pos += 1;
+                            let r = self.parse_factor()?;
+                            if r == 0 {
+                                return None;
+                            }
+                            v %= r;
+                        }
+                        _ => break,
+                    }
+                }
+                Some(v)
+            }
+            fn parse_factor(&mut self) -> Option<i64> {
+                match self.peek()? {
+                    b'-' => {
+                        self.pos += 1;
+                        self.parse_factor()?.checked_neg()
+                    }
+                    b'+' => {
+                        self.pos += 1;
+                        self.parse_factor()
+                    }
+                    b'(' => {
+                        self.pos += 1;
+                        let inner = self.parse_expr()?;
+                        if self.peek() != Some(b')') {
+                            return None;
+                        }
+                        self.pos += 1;
+                        Some(inner)
+                    }
+                    b'0'..=b'9' => {
+                        let mut int_part: i64 = 0;
+                        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                            int_part = int_part
+                                .checked_mul(10)?
+                                .checked_add((self.bytes[self.pos] - b'0') as i64)?;
+                            self.pos += 1;
+                        }
+                        let mut frac: i64 = 0;
+                        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
+                            self.pos += 1;
+                            let mut scale = 10i64;
+                            while self.pos < self.bytes.len()
+                                && self.bytes[self.pos].is_ascii_digit()
+                            {
+                                if scale > 0 {
+                                    frac += ((self.bytes[self.pos] - b'0') as i64) * scale;
+                                    scale /= 10;
+                                }
+                                self.pos += 1;
+                            }
+                        }
+                        int_part.checked_mul(100)?.checked_add(frac)
+                    }
+                    _ => None,
+                }
+            }
+        }
+
+        let mut p = Parser {
+            bytes: s.as_bytes(),
+            pos: 0,
+        };
+        let scaled = p.parse_expr()?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            return None;
+        }
+        let neg = scaled < 0;
+        let abs = scaled.unsigned_abs();
+        let whole = abs / 100;
+        let rem = abs % 100;
+        let formatted = if rem == 0 {
+            if neg {
+                alloc::format!("-{}", whole)
+            } else {
+                alloc::format!("{}", whole)
+            }
+        } else if rem % 10 == 0 {
+            if neg {
+                alloc::format!("-{}.{}", whole, rem / 10)
+            } else {
+                alloc::format!("{}.{}", whole, rem / 10)
+            }
+        } else if neg {
+            alloc::format!("-{}.{:02}", whole, rem)
+        } else {
+            alloc::format!("{}.{:02}", whole, rem)
+        };
+        Some((String::from(s), formatted))
     }
 
     fn mode_btn_label(&self) -> (&'static str, String) {
@@ -952,8 +1258,11 @@ impl StartMenu {
         let outer = self.bounds(panel_mode, floating, screen_w, screen_h);
         let geom = self.compute_geometry(outer, screen_w);
         self.search_ui.set_focus(Some(ID_START_SEARCH));
-        let sr_local = Self::search_local_rect(&geom);
-        match self.search.handle_key(&mut self.search_ui, sr_local, ch) {
+        let sr_local = to_ui_rect(Self::search_local_rect(&geom));
+        match self
+            .search
+            .handle_key_ctx(ID_START_SEARCH, &mut self.search_ui, sr_local, ch)
+        {
             WidgetEvent::Submitted => {
                 let first = self.filtered_entries().into_iter().next().map(|e| e.action);
                 if let Some(act) = first {
@@ -1079,9 +1388,12 @@ impl StartMenu {
             right_pressed: false,
             scroll_y: 0,
         };
-        let _ = self
-            .search
-            .handle_mouse(&mut self.search_ui, Self::search_local_rect(&geom), ev);
+        let _ = self.search.handle_mouse_ctx(
+            ID_START_SEARCH,
+            &mut self.search_ui,
+            to_ui_rect(Self::search_local_rect(&geom)),
+            to_mouse_input(ev),
+        );
         if self.search_ui.end_mouse(false) {
             dirty = true;
         }
@@ -1140,9 +1452,12 @@ impl StartMenu {
             right_pressed: false,
             scroll_y: 0,
         };
-        let _ = self
-            .search
-            .handle_mouse(&mut self.search_ui, Self::search_local_rect(&geom), ev);
+        let _ = self.search.handle_mouse_ctx(
+            ID_START_SEARCH,
+            &mut self.search_ui,
+            to_ui_rect(Self::search_local_rect(&geom)),
+            to_mouse_input(ev),
+        );
         self.search_ui.end_mouse(left_released)
     }
 
@@ -1177,9 +1492,12 @@ impl StartMenu {
                 right_pressed: false,
                 scroll_y: 0,
             };
-            let res = self
-                .search
-                .handle_mouse(&mut self.search_ui, Self::search_local_rect(&geom), ev);
+            let res = self.search.handle_mouse_ctx(
+                ID_START_SEARCH,
+                &mut self.search_ui,
+                to_ui_rect(Self::search_local_rect(&geom)),
+                to_mouse_input(ev),
+            );
             let _ = self.search_ui.end_mouse(false);
             if res == WidgetEvent::TextChanged {
                 self.scroll_y = 0;
@@ -1483,13 +1801,16 @@ impl StartMenu {
 
         let geom = self.compute_geometry_morphed(outer, sw, m, inner_dy);
 
-        // 1. Sleek Top Search Capsule (`leading_icon = "search"`, cyan focus outline)
+        // 1. Sleek Top Search Capsule (`leading_icon = "search"`, unified `artan_ui::TextInput`)
         if op >= 96 {
-            self.search.render(
-                comp,
-                theme,
+            let ui_theme = to_ui_theme(theme);
+            let mut painter = KernelPainter(comp);
+            self.search.render_ctx(
+                ID_START_SEARCH,
+                &mut painter,
+                &ui_theme,
                 &self.search_ui,
-                Self::search_local_rect(&geom),
+                to_ui_rect(Self::search_local_rect(&geom)),
                 outer.x,
                 outer.y,
                 true,
@@ -1576,7 +1897,7 @@ impl StartMenu {
         } else {
             let (list_icon_px, _, _) = self.config.icon_size.list_metrics();
             let (grid_icon_px, _, _, _, _) = self.config.icon_size.grid_metrics();
-            let has_query = !self.search.value.trim().is_empty();
+            let has_query = !self.search.text.trim().is_empty();
 
             for node in &nodes {
                 match *node {

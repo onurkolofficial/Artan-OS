@@ -21,7 +21,7 @@ use crate::drivers::timer;
 use crate::font::{self, glyph_16_for, GLYPH_HEIGHT_16, GLYPH_WIDTH};
 use crate::framebuffer::RgbColor;
 use crate::ui::effects::{self, GlassStyle};
-use crate::ui::image::{ImageBuffer, ImageFormat};
+use crate::image::{ImageBuffer, ImageFormat};
 use crate::ui::theme::{Rect, ThemeMode};
 
 /// Maximum number of merged dirty rectangles tracked per frame before promoting to full-screen diff.
@@ -167,10 +167,12 @@ pub const UI_LINE_H: i32 = 18;
 const CURSOR_W: usize = 16;
 const CURSOR_H: usize = 18;
 
-/// Visual pointer shape rendered by the compositor (switches automatically on resize edges/corners).
+/// Visual pointer shape rendered by the compositor (switches automatically on resize edges, text inputs, and links).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Arrow,
+    IBeam,
+    Hand,
     ResizeHorizontal,
     ResizeVertical,
     ResizeDiagNWSE,
@@ -178,11 +180,13 @@ pub enum CursorShape {
 }
 
 impl CursorShape {
-    /// `(hotspot_x, hotspot_y)` offset subtracted from `(mouse.x, mouse.y)` when drawing centered resize cursors.
+    /// `(hotspot_x, hotspot_y)` offset subtracted from `(mouse.x, mouse.y)` when drawing cursors.
     #[inline]
     pub const fn hotspot(&self) -> (i32, i32) {
         match self {
             Self::Arrow => (0, 0),
+            Self::IBeam => (4, 8),
+            Self::Hand => (5, 1),
             Self::ResizeHorizontal
             | Self::ResizeVertical
             | Self::ResizeDiagNWSE
@@ -301,6 +305,50 @@ static RESIZE_NESW_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 ];
 
+#[rustfmt::skip]
+static IBEAM_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
+    [0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 2, 2, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+#[rustfmt::skip]
+static HAND_CURSOR: [[u8; CURSOR_W]; CURSOR_H] = [
+    [0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 1, 2, 2, 1, 1, 0, 0, 0, 0, 0],
+    [0, 1, 1, 1, 2, 2, 1, 2, 2, 1, 2, 1, 1, 0, 0, 0],
+    [1, 2, 2, 1, 2, 2, 2, 2, 2, 1, 2, 1, 2, 1, 0, 0],
+    [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0],
+    [0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0],
+    [0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0],
+    [0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0],
+    [0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0],
+    [0, 0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
 /// Double-buffered surface managing offscreen composition, glass effects, dirty-rect tracking, and GOP presentation.
 pub struct Compositor {
     info: FramebufferInfo,
@@ -342,6 +390,33 @@ impl Compositor {
         };
         comp.reset_procedural_wallpaper(initial_theme);
         comp
+    }
+
+    /// Dynamically reallocates all offscreen surfaces for a live Phase 16D hardware resolution change.
+    pub fn resize(&mut self, info: FramebufferInfo, theme: ThemeMode) {
+        // Release previous buffers first so peak heap stays well within limits at 1920x1080.
+        self.wallpaper = Vec::new();
+        self.scene_cache = Vec::new();
+        self.backbuffer = Vec::new();
+        self.vram_shadow = Vec::new();
+        self.blur_scratch = Vec::new();
+
+        let width = info.width as i32;
+        let height = info.height as i32;
+        let total_pixels = (width as usize) * (height as usize);
+
+        self.info = info;
+        self.width = width;
+        self.height = height;
+        self.wallpaper = vec![0u32; total_pixels];
+        self.custom_wallpaper_active = false;
+        self.scene_cache = vec![0u32; total_pixels];
+        self.backbuffer = vec![0u32; total_pixels];
+        self.vram_shadow = vec![u32::MAX; total_pixels];
+        self.blur_scratch = Vec::with_capacity((width as usize) * 64);
+        self.clip = None;
+        self.dirty.mark_full();
+        self.reset_procedural_wallpaper(theme);
     }
 
     /// Returns `true` if a decoded VFS image wallpaper is currently active instead of procedural Artan UI.
@@ -1208,6 +1283,8 @@ impl Compositor {
 
         let sprite = match shape {
             CursorShape::Arrow => &ARROW_CURSOR,
+            CursorShape::IBeam => &IBEAM_CURSOR,
+            CursorShape::Hand => &HAND_CURSOR,
             CursorShape::ResizeHorizontal => &RESIZE_H_CURSOR,
             CursorShape::ResizeVertical => &RESIZE_V_CURSOR,
             CursorShape::ResizeDiagNWSE => &RESIZE_NWSE_CURSOR,
@@ -1233,12 +1310,10 @@ impl Compositor {
         }
     }
 
-    /// Blits a Ring 3 SHM `0xAARRGGBB` pixel buffer into the clipped client area `(dst_x, dst_y, clip_w, clip_h)`.
-    ///
-    /// Supports full per-pixel alpha blending over Artan 1.0's frosted-glass window surface
-    /// (`alpha == 255` takes the opaque fast path; `alpha == 0` preserves the blurred glass behind).
+    /// Blits a Ring 3 SHM `0xAARRGGBB` pixel buffer into `(dst_x, dst_y, clip_w, clip_h)` with optional
+    /// rounded-corner clipping (`corner_radius > 0` for Client-Side Decorated windows).
     #[allow(clippy::too_many_arguments)]
-    pub fn blit_argb_buffer(
+    pub fn blit_argb_buffer_rounded(
         &mut self,
         dst_x: i32,
         dst_y: i32,
@@ -1247,6 +1322,7 @@ impl Compositor {
         src_w: i32,
         src_h: i32,
         pixels: &[u32],
+        corner_radius: i32,
     ) {
         if clip_w <= 0 || clip_h <= 0 || src_w <= 0 || src_h <= 0 {
             return;
@@ -1256,6 +1332,8 @@ impl Compositor {
         let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr | PixelFormat::Unknown);
         let dst_stride = self.width as usize;
         let src_stride = src_w as usize;
+        let rad = corner_radius.max(0).min(draw_w / 2).min(draw_h / 2);
+        let r2 = rad * rad;
 
         for ry in 0..draw_h {
             let py = dst_y + ry;
@@ -1268,7 +1346,23 @@ impl Compositor {
             }
             let dst_row = (py as usize) * dst_stride;
 
-            for rx in 0..draw_w {
+            // Corner horizontal inset for rounded CSD windows.
+            let mut rx_start = 0;
+            let mut rx_end = draw_w;
+            if rad > 0 && (ry < rad || ry >= draw_h - rad) {
+                let dy = if ry < rad { rad - 1 - ry } else { ry - (draw_h - rad) };
+                let dy2 = dy * dy;
+                while rx_start < rad {
+                    let dx = rad - 1 - rx_start;
+                    if dx * dx + dy2 < r2 {
+                        break;
+                    }
+                    rx_start += 1;
+                }
+                rx_end = (draw_w - rx_start).max(rx_start);
+            }
+
+            for rx in rx_start..rx_end {
                 let px = dst_x + rx;
                 if px < 0 || px >= self.width {
                     continue;
@@ -1308,6 +1402,21 @@ impl Compositor {
                 }
             }
         }
+    }
+
+    /// Blits a Ring 3 SHM `0xAARRGGBB` pixel buffer into the clipped client area `(dst_x, dst_y, clip_w, clip_h)`.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub fn blit_argb_buffer(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        clip_w: i32,
+        clip_h: i32,
+        src_w: i32,
+        src_h: i32,
+        pixels: &[u32],
+    ) {
+        self.blit_argb_buffer_rounded(dst_x, dst_y, clip_w, clip_h, src_w, src_h, pixels, 0);
     }
 
     /// Snapshots the composed cursor-free desktop into `scene_cache`, draws `shape` at `(cx, cy)`,
@@ -1543,5 +1652,65 @@ impl Compositor {
             self.dirty.mark_full();
         }
         self.present_dirty();
+    }
+
+    /// Phase 17D: Encodes the clean cursor-free `scene_cache` (full screen or `region`) into a valid RGB24 PNG.
+    pub fn capture_png(&self, region: Option<Rect>) -> Option<Vec<u8>> {
+        let r = match region {
+            Some(req) => {
+                let x0 = req.x.clamp(0, self.width);
+                let y0 = req.y.clamp(0, self.height);
+                let x1 = req.right().clamp(0, self.width);
+                let y1 = req.bottom().clamp(0, self.height);
+                if x1 <= x0 || y1 <= y0 {
+                    return None;
+                }
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+            None => Rect::new(0, 0, self.width, self.height),
+        };
+        crate::image::png_encode::encode_framebuffer_png(
+            &self.scene_cache,
+            self.width as usize,
+            self.info.pixel_format,
+            r.x as usize,
+            r.y as usize,
+            r.w as usize,
+            r.h as usize,
+        )
+    }
+
+    /// Encodes the clean cursor-free `scene_cache` (full screen or `region`) into a compressed Baseline JPEG frame
+    /// for the RIFF AVI MJPEG Screen Recorder. Returns `(jpeg_bytes, encoded_width, encoded_height)`.
+    pub fn capture_jpeg(
+        &self,
+        region: Option<Rect>,
+        max_w: usize,
+        quality: u8,
+    ) -> Option<(Vec<u8>, usize, usize)> {
+        let r = match region {
+            Some(req) => {
+                let x0 = req.x.clamp(0, self.width);
+                let y0 = req.y.clamp(0, self.height);
+                let x1 = req.right().clamp(0, self.width);
+                let y1 = req.bottom().clamp(0, self.height);
+                if x1 - x0 < 8 || y1 - y0 < 8 {
+                    return None;
+                }
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+            None => Rect::new(0, 0, self.width, self.height),
+        };
+        crate::image::jpeg_encode::encode_framebuffer_jpeg(
+            &self.scene_cache,
+            self.width as usize,
+            self.info.pixel_format,
+            r.x as usize,
+            r.y as usize,
+            r.w as usize,
+            r.h as usize,
+            max_w,
+            quality,
+        )
     }
 }

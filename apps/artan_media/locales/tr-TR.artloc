@@ -1,0 +1,20 @@
+# Artan Medya Oynatıcı Yerelleştirme (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[media]
+title=Artan Medya Oynatıcı
+play=Parçayı Çal
+prev=Önceki
+next=Sonraki
+open=Aç
+refresh=Müziği Tara
+tone=Ton Testi
+mute=Sessiz
+playlist=Müzik Kitaplığı ve Çalma Listesi
+open_prompt=VFS ses dosyası veya klasör yolunu girin:
+empty=/Artan/Users/artan/Music içinde ses bulunamadı — bir .wav/.flac/.mp3/.ogg dosyası sürükleyin.
+playing=Donanımsal DMA Ses ile Çalınıyor
+meta_only=Üst veri okundu (WAV/FLAC/AIFF/AU/ARTAu HDA/AC'97 DMA ile canlı çalınır)

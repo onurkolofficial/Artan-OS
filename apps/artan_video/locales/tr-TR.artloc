@@ -1,0 +1,15 @@
+# Artan Video Oynatıcı Yerelleştirme (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[video]
+title=Artan Video Oynatıcı
+play=Oynat
+pause=Duraklat
+loop=Döngü
+open=Aç
+open_prompt=VFS video dosya yolunu girin (.avi, .mjpeg, .y4m, .artvid, .mp4):
+empty=Video yüklü değil — PrtSc ile ekran kaydedin veya Aç'a tıklayın.
+meta_only=Kapsayıcı meta verisi okundu (yazılım çözücü AVI/MJPEG/Y4M/ARTVid destekler).

@@ -1,0 +1,18 @@
+# Artan Fotoğraflar Yerelleştirme (.artloc v1)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[photos]
+title=Artan Fotoğraflar
+open=Aç
+prev=Önceki
+next=Sonraki
+fit=Sığdır
+slideshow=Slayt
+stop=Durdur
+set_wallpaper=Duvar Kağıdı Yap
+wallpaper_done=Masaüstü duvar kağıdı güncellendi
+open_prompt=Görsel dosya veya klasör yolunu girin:
+empty=Görsel bulunamadı — Aç'a tıklayın veya bir görsel sürükleyin.

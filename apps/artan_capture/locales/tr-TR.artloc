@@ -1,0 +1,12 @@
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+
+[capture]
+title=Ekran Yakalama
+area.fullscreen=Tam Ekran
+area.region=Alan Seç
+btn.capture=Yakala (PNG)
+btn.record=Kaydet
+btn.stop=Durdur
+rec.meta={frames} kare  |  {kb} KB  (AVI)

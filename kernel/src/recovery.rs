@@ -1375,6 +1375,7 @@ pub fn run_environment(fb_info: FramebufferInfo) -> RecoveryOutcome {
             dirty = true;
         }
 
+        crate::drivers::usb_xhci::poll();
         while let Some(ch) = keyboard::pop_char() {
             dirty = true;
             match view {

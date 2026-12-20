@@ -18,13 +18,13 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use artan_shared::PixelFormat;
 
 use crate::framebuffer::RgbColor;
-use crate::ui::image::ImageBuffer;
+use crate::image::ImageBuffer;
 
 /// Default per-surface Artan UI visual effect constants.
 pub const DEFAULT_PANEL_BLUR: u8 = 8;
 pub const DEFAULT_PANEL_ALPHA: u8 = 198;
-pub const DEFAULT_WINDOW_BLUR: u8 = 8;
-pub const DEFAULT_WINDOW_ALPHA: u8 = 216;
+pub const DEFAULT_WINDOW_BLUR: u8 = 10;
+pub const DEFAULT_WINDOW_ALPHA: u8 = 196;
 pub const DEFAULT_LAUNCHER_BLUR: u8 = 8;
 pub const DEFAULT_LAUNCHER_ALPHA: u8 = 214;
 pub const DEFAULT_SHADOW_SPREAD: u8 = 10;

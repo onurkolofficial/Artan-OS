@@ -86,6 +86,17 @@ pub fn is_spurious_irq(irq: u8) -> bool {
     false
 }
 
+/// Masks all 8259A PIC IRQ lines (`0xFF` on Master and Slave) when transitioning
+/// to Local APIC + I/O APIC interrupt delivery (Phase 16A).
+pub fn disable_for_apic() {
+    unsafe {
+        outb(PIC1_DATA, 0xFF);
+        io_wait();
+        outb(PIC2_DATA, 0xFF);
+        io_wait();
+    }
+}
+
 /// Sends an End-of-Interrupt (`EOI`) acknowledgment to the appropriate 8259A controller(s).
 #[inline]
 pub fn send_eoi(irq: u8) {

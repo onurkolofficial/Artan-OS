@@ -19,9 +19,36 @@ pub mod ramfs;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::drivers::{ahci, rtc};
 use crate::serial_println;
+
+/// Monotonic generation counter bumped whenever any file/folder inside `/Artan/Users/.../Desktop` changes.
+/// Lets `DesktopSurface` stay live-synced with File Manager & Terminal in O(1) with zero polling disk I/O!
+static DESKTOP_DIR_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Returns the current Desktop folder mutation generation (`Phase 17E`).
+#[inline]
+pub fn desktop_dir_generation() -> u64 {
+    DESKTOP_DIR_GEN.load(Ordering::Acquire)
+}
+
+#[inline]
+fn maybe_bump_desktop_gen(rel: &str) {
+    // Match `Artan/Users/<user>/Desktop` or `Artan/Users/<user>/Desktop/...` (case-insensitive).
+    if has_path_prefix(rel, "Artan/Users") {
+        let mut parts = rel.split('/');
+        let _ = parts.next(); // Artan
+        let _ = parts.next(); // Users
+        let _ = parts.next(); // <username>
+        if let Some(sub) = parts.next() {
+            if sub.eq_ignore_ascii_case("Desktop") {
+                DESKTOP_DIR_GEN.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
 
 /// Node classification inside VFS directory listings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,21 +156,46 @@ fn is_core_skeleton_dir(rel_path: &str) -> bool {
 pub fn init() -> FsInitReport {
     ramfs::init();
 
+    // Try the primary selected block backend first, then automatically probe secondary physical
+    // backends (`AHCI -> NVMe -> ATA/IDE`) and finally fall back to Live ISO RAM Disk if attached
+    // physical disks are blank/unformatted (e.g., fresh VirtualBox VDI alongside Live ISO).
     let mount_res = match fat::init() {
         Ok(info) => Ok(info),
-        Err(err) => {
-            // If an attached physical SATA disk is blank/unformatted (e.g. a fresh VirtualBox VDI)
-            // and the bootloader preloaded a Live ISO FAT image into RAM, seamlessly mount Live ISO!
-            if ahci::has_live_ram_disk() && !ahci::is_live_ram_disk() {
+        Err(first_err) => {
+            let initial = ahci::active_root_backend();
+            let candidates = [
+                (ahci::RootBackend::Ahci, ahci::has_physical_ahci()),
+                (ahci::RootBackend::Nvme, crate::drivers::nvme::disk_info().is_some()),
+                (ahci::RootBackend::AtaIde, crate::drivers::ata_ide::disk_info().is_some()),
+            ];
+            let mut found = Err(first_err);
+            for (cand, avail) in candidates {
+                if !avail || cand == initial {
+                    continue;
+                }
                 serial_println!(
-                    "[VFS] Physical SATA drive has no FAT volume ({}); switching to Live ISO RAM Disk.",
-                    err
+                    "[VFS] Primary backend '{}' had no FAT volume ({}); probing '{}'.",
+                    initial.label(),
+                    first_err,
+                    cand.label()
+                );
+                ahci::select_root_backend(cand);
+                if let Ok(info) = fat::init() {
+                    crate::drivers::storage::init();
+                    found = Ok(info);
+                    break;
+                }
+            }
+            if found.is_err() && ahci::has_live_ram_disk() && !ahci::is_live_ram_disk() {
+                serial_println!(
+                    "[VFS] No physical disk contains a FAT volume ({}); switching to Live ISO RAM Disk.",
+                    first_err
                 );
                 let _ = ahci::activate_live_ram_disk();
-                fat::init()
-            } else {
-                Err(err)
+                crate::drivers::storage::init();
+                found = fat::init();
             }
+            found
         }
     };
 
@@ -156,11 +208,7 @@ pub fn init() -> FsInitReport {
             };
             let free_mib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64))
                 / (1024 * 1024);
-            let backing = if ahci::is_live_ram_disk() {
-                "Live ISO RAM-Disk"
-            } else {
-                "persistent AHCI"
-            };
+            let backing = ahci::active_backend_label();
             serial_println!(
                 "[VFS] Root '/' backed by {} {} '{}' (LBA={}, cluster={}B, free={}MiB).",
                 backing,
@@ -173,7 +221,7 @@ pub fn init() -> FsInitReport {
             (true, info.volume_label, kind_str)
         }
         Err(err) => {
-            serial_println!("[VFS] Warning: AHCI FAT base unavailable ({})", err);
+            serial_println!("[VFS] Warning: Root FAT filesystem unavailable ({})", err);
             (false, String::from("NONE"), "RamOnly")
         }
     };
@@ -333,11 +381,16 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
         return Err("Target system directory is write-protected");
     }
     if is_ephemeral_temp(rel) || !fat::is_writable_mounted() {
-        return ramfs::write_file(rel, data);
+        let res = ramfs::write_file(rel, data);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
     }
 
     fat::write_file(rel, data)?;
     ramfs::remove_file_if_present(rel);
+    maybe_bump_desktop_gen(rel);
     Ok(())
 }
 
@@ -351,9 +404,17 @@ pub fn create_dir(path: &str) -> Result<(), &'static str> {
         return Err("Target system directory is write-protected");
     }
     if is_ephemeral_temp(rel) || !fat::is_writable_mounted() {
-        return ramfs::create_dir(rel);
+        let res = ramfs::create_dir(rel);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
     }
-    fat::create_dir(rel)
+    let res = fat::create_dir(rel);
+    if res.is_ok() {
+        maybe_bump_desktop_gen(rel);
+    }
+    res
 }
 
 /// Removes a file or empty directory at `path` from either `/Data/Temp` or the persistent FAT disk.
@@ -366,12 +427,17 @@ pub fn remove(path: &str) -> Result<(), &'static str> {
         return Err("Target system directory is write-protected");
     }
     if is_ephemeral_temp(rel) || !fat::is_writable_mounted() {
-        return ramfs::remove(rel);
+        let res = ramfs::remove(rel);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
     }
 
     let disk_res = fat::remove(rel);
     let ram_res = ramfs::remove(rel);
     if disk_res.is_ok() || ram_res.is_ok() {
+        maybe_bump_desktop_gen(rel);
         Ok(())
     } else {
         disk_res

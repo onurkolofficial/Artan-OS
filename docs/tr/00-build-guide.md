@@ -8,10 +8,10 @@ Bu belge, **Artan OS** önyükleyicisinin (`artan-boot`), 64-bit yalın donanım
 
 | Bileşen | Gereksinim | Açıklama |
 | --- | --- | --- |
-| **İşletim Sistemi / Kabuk** | Windows 10/11 — PowerShell 5.1+ | `scripts\build.ps1` ve `scripts\build-app.ps1` |
+| **İşletim Sistemi / Kabuk** | Windows (`PowerShell`, `CMD`), Linux/macOS (`sh`/`bash`) veya `Python 3.8+` | `scripts/` altında `build.ps1`, `build.py`, `build.sh`, `build.bat` (ve tekil paket için `build-app.*`) |
 | **Rust Araç Zinciri** | `stable` (`rustup`) | Kök dizindeki `rust-toolchain.toml` otomatik olarak `rust-src`, `llvm-tools`, `x86_64-unknown-uefi` ve `x86_64-unknown-none` hedeflerini kurar |
-| **İmaj / ISO Paketleme** | Ek araç gerekmez | `FatDiskBuilder.cs`, `IsoImageBuilder.cs` ve `ArtAppPacker.cs` Windows yerleşik .NET/C# ile çalışır (`xorriso`, `oscdimg`, `mkisofs` veya Yönetici yetkisi gerekmez) |
-| **QEMU (Opsiyonel)** | `qemu-system-x86_64` + OVMF | `C:\Program Files\qemu\` içinde `edk2-x86_64-code.fd` veya `OVMF.fd` |
+| **İmaj / ISO Paketleme** | Ek araç gerekmez | `scripts/lib/*.py` (Python 3 standart kütüphanesi, çapraz platform) ve `scripts/dotnet/*.cs` (Windows yerleşik .NET/C#) ile çalışır (`xorriso`, `oscdimg`, `mkisofs`, `pip` veya Yönetici yetkisi gerekmez) |
+| **QEMU (Opsiyonel)** | `qemu-system-x86_64` + OVMF | Windows'ta `C:\Program Files\qemu\share`, Linux/macOS'ta sistem OVMF yolları otomatik bulunur (`--ovmf` ile özel yol verilebilir) |
 | **VirtualBox (Opsiyonel)** | Oracle VirtualBox 6.1 / 7.x | UEFI (`Enable EFI`) destekli |
 
 > **Sıfır Dış Crate Politikası:** Tüm çalışma alanı crate'leri (`shared`, `boot`, `kernel`, `sdk/*`, `apps/*`) tamamen `#![no_std]` olup hiçbir harici `crates.io` bağımlılığı kullanmaz; internet bağlantısı olmadan çevrimdışı derlenebilir.
@@ -20,10 +20,12 @@ Bu belge, **Artan OS** önyükleyicisinin (`artan-boot`), 64-bit yalın donanım
 
 ## 2. Hızlı Başlangıç Komutları
 
-Proje kök dizininde (`c:\Onur\Artan OS Core`) PowerShell üzerinden çalıştırın:
+Proje kök dizininde (`c:\Onur\Artan OS Core`) tercih ettiğiniz ortam üzerinden çalıştırabilirsiniz:
+
+### PowerShell (Windows)
 
 ```powershell
-# 1. Standart Release LTO derleme (boot + kernel + 12 .artapp + build\artan-disk.img)
+# 1. Standart Release LTO derleme (boot + kernel + 18 .artapp + build\artan-disk.img)
 .\scripts\build.ps1 -Release
 
 # 2. Derle ve QEMU (UEFI + WHPX) içinde hemen başlat
@@ -38,24 +40,50 @@ Proje kök dizininde (`c:\Onur\Artan OS Core`) PowerShell üzerinden çalıştı
 # 5. Mevcut kalıcı kullanıcı verilerini sıfırlayarak temiz disk imajı oluştur
 .\scripts\build.ps1 -Release -ResetDisk
 
-# 6. Yeniden derlemeden mevcut build\artan-disk.img ile QEMU'yu başlat
+# 6. Yeniden derlemeden mevcut build\artan-disk.img ile QEMU'yu başlat (isteğe bağlı -Display sdl)
 .\scripts\build.ps1 -BootOnly
+```
+
+### Python 3 (Windows / Linux / macOS)
+
+```bash
+python3 scripts/build.py --release --iso
+python3 scripts/build.py --release --run
+python3 scripts/build.py --boot-only --iso
+```
+
+### Windows CMD (`.bat`)
+
+```bat
+scripts\build.bat --release --iso
+scripts\build.bat --release --run
+scripts\build.bat -BootOnly -Display sdl
+```
+
+### POSIX `sh` / Bash (Linux / macOS / WSL / Git Bash)
+
+```sh
+./scripts/build.sh --release --iso
+./scripts/build.sh --release --run
+./scripts/build.sh --boot-only --iso
 ```
 
 ---
 
-## 3. `scripts\build.ps1` Parametre Referansı
+## 3. Derleme Parametre Referansı (`build.ps1` / `build.py` / `build.sh` / `build.bat`)
 
-| Parametre | Varsayılan | Açıklama |
-| --- | --- | --- |
-| `-Release` | `false` (`debug`) | LTO optimizasyonlu Release derleme profili (önerilen; kernel ve `.artapp` boyutlarını belirgin biçimde küçültür) |
-| `-Iso` | `false` | `build\artan-disk.img` yanında önyüklenebilir **UEFI Live ISO** (`build\artan-os.iso`) oluşturur; `-BootOnly` veya `-Run` ile birlikte verilirse QEMU'yu CD-ROM'dan başlatır |
-| `-Run` | `false` | Derleme tamamlandıktan sonra QEMU'yu otomatik başlatır |
-| `-BootOnly` | `false` | Derleme ve disk paketleme adımlarını atlayarak mevcut imajı doğrudan QEMU ile açar |
-| `-ResetDisk` | `false` | Mevcut `build\artan-disk.img` içindeki kullanıcı verilerini (`/Artan/Users`, `/Data/*`, `/System/Logs`) taşımadan sıfır disk üretir |
-| `-SoftwareTcg` | `false` | WHPX donanım sanallaştırması yerine çok çekirdekli yazılım TCG (`-accel tcg,thread=multi`) kullanır |
-| `-Memory <boyut>` | `"4G"` | QEMU sanal bellek miktarı (ör. `-Memory 2G`) |
-| `-Cpus <adet>` | `6` | QEMU sanal işlemci çekirdeği sayısı |
+| PowerShell | Python / `sh` / `bat` | Varsayılan | Açıklama |
+| --- | --- | --- | --- |
+| `-Release` | `--release` | `false` (`debug`) | LTO optimizasyonlu Release derleme profili (önerilen; kernel ve `.artapp` boyutlarını belirgin biçimde küçültür) |
+| `-Iso` | `--iso` | `false` | `build/artan-disk.img` yanında önyüklenebilir **UEFI Live ISO** (`build/artan-os.iso`) oluşturur; `-Run`/`--run` veya `-BootOnly`/`--boot-only` ile birlikte verilirse QEMU'yu CD-ROM'dan başlatır |
+| `-Run` | `--run` | `false` | Derleme tamamlandıktan sonra QEMU'yu otomatik başlatır |
+| `-BootOnly` | `--boot-only` | `false` | Derleme ve disk paketleme adımlarını atlayarak mevcut imajı doğrudan QEMU ile açar |
+| `-ResetDisk` | `--reset-disk` | `false` | Mevcut `build/artan-disk.img` içindeki kullanıcı verilerini (`/Artan/Users`, `/Data/*`, `/System/Logs`) taşımadan sıfır disk üretir |
+| `-SoftwareTcg` | `--software-tcg` | `false` | Donanım sanallaştırması (`WHPX`/`KVM`/`HVF`) yerine çok çekirdekli yazılım TCG (`-accel tcg,thread=multi`) kullanır |
+| `-Memory <boyut>` | `--memory <boyut>` | `"4G"` | QEMU sanal bellek miktarı (ör. `2G`) |
+| `-Cpus <adet>` | `--cpus <adet>` | `6` | QEMU sanal işlemci çekirdeği sayısı |
+| `-Display <ad>` | `--display <ad>` | *(varsayılan)* | İsteğe bağlı QEMU görüntü arka ucu (ör. `sdl`, `gtk`, `none`) |
+| — | `--ovmf <yol>` | *(otomatik)* | Python/`sh` çalıştırıcılarında özel OVMF/EDK2 UEFI yazılım dosyası yolu |
 
 ---
 
@@ -65,30 +93,38 @@ Proje kök dizininde (`c:\Onur\Artan OS Core`) PowerShell üzerinden çalıştı
 
 1. **UEFI Önyükleyici (`artan-boot`):** `x86_64-unknown-uefi` hedefiyle derlenir ve `/EFI/BOOT/BOOTX64.EFI` olarak yerleştirilir.
 2. **64-bit Çekirdek (`artan-kernel`):** `kernel\.cargo\config.toml` ve `kernel\linker.ld` ile üst-yarı (`0xFFFFFFFF80000000+`) ELF64 biçiminde derlenip `/Boot/kernel.elf` konumuna kopyalanır.
-3. **Bağımsız Ring 3 `.artapp` Uygulamaları:** `sdk/libartan` ve `sdk/libartan-ui` ile derlenen 8 grafik uygulama (`calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `installer`) ve 4 CLI/yardımcı araç (`note`, `crashtest`, `sysinfo`, `listdir`), `ArtAppPacker.cs` ile CRC32 doğrulamalı tek dosya `.artapp` konteynerlerine paketlenir. Ayrıca `/Artan/Users/calculator-setup.artapp` örnek kurulum paketi üretilir.
+3. **Bağımsız Ring 3 `.artapp` Uygulamaları:** `sdk/libartan` ve `sdk/libartan-ui` ile derlenen 15 sistem grafik uygulaması (`calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `installer`, `capture`, `notepad`, `photos`, `clock`, `video`, `media`, `archive`) `/System/Apps/*.artapp` altına ve 3 CLI/yardımcı araç (`crashtest`, `sysinfo`, `listdir`) `scripts/lib/artapp_packer.py` (veya Windows'ta `scripts/dotnet/ArtAppPacker.cs`) ile CRC32 doğrulamalı tek dosya `.artapp` konteynerlerine paketlenir.
 4. **Sistem Varlıklarının Hazırlanması (`build\esp`):**
    - `assets\Images\*` -> `/System/ui/Images/`
    - `assets\Wallpapers\*` -> `/System/ui/Wallpapers/`
    - `assets\Icons\*` (232 Artan SVG vektör simgesi) -> `/System/ui/Icons/`
    - `assets\Fonts\*.ttf` ve isteğe bağlı `assets\Fonts\local\*.ttf` -> `/System/Fonts/`
    - `assets\Languages\*.artloc` -> `/System/Languages/`
-5. **Kalıcı Veri Koruma:** `-ResetDisk` verilmedikçe önceki `build\artan-disk.img` içindeki `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System` ve `/System/Logs` dizinleri yeni imaja otomatik aktarılır.
+5. **Temiz ISO & Kalıcı SATA Veri Koruma:**
+   - **`build/artan-os.iso` (~30 MiB, `--iso` / `-Iso` verildiğinde):** Yerel test verileri eklenmeden **önce** sıfır fabrika `build/esp` dizininden oluşturulur; bu sayede ISO içinde eski loglar, değiştirilmiş ayarlar veya yerel test dosyaları kesinlikle yer almaz.
+   - **`build/artan-disk.img` (64 MiB):** `-ResetDisk` / `--reset-disk` verilmedikçe önceki `build/artan-disk.img` içindeki `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System` ve `/System/Logs` dizinleri yalnızca yerel geliştirme SATA diskine aktarılır.
 6. **Disk ve ISO Paketleme:**
-   - **`build\artan-disk.img` (64 MiB):** `FatDiskBuilder.cs` tarafından oluşturulan MBR (`0xEF` EFI Sistem Bölümü, LBA `2048`) + VFAT LFN destekli FAT16 sabit disk imajı.
-   - **`build\artan-os.iso` (~30 MiB, `-Iso` verildiğinde):** `IsoImageBuilder.cs` tarafından oluşturulan ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optik disk imajı. İçinde `/Boot/live.flag` işaretçisi bulunan 30 MiB saf FAT16 EFI bölümü gömülüdür.
+   - **`build/artan-disk.img` (64 MiB):** `scripts/lib/fat_disk.py` / `scripts/dotnet/FatDiskBuilder.cs` tarafından oluşturulan MBR (`0xEF` EFI Sistem Bölümü, LBA `2048`) + VFAT LFN destekli FAT16 sabit disk imajı.
+   - **`build/artan-os.iso` (~30 MiB):** `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs` tarafından oluşturulan ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optik disk imajı. İçinde `/Boot/live.flag` işaretçisi bulunan 30 MiB saf FAT16 EFI bölümü gömülüdür.
 
 ---
 
-## 5. Tekil `.artapp` Uygulama Derleme (`scripts\build-app.ps1`)
+## 5. Tekil `.artapp` Uygulama Derleme (`build-app.*`)
 
 Sadece tek bir Ring 3 uygulamasını veya kurulum paketini (`*-setup.artapp`) yeniden derlemek için:
 
 ```powershell
-# Uygulama paketi üret (build\apps\calculator.artapp)
-.\scripts\build-app.ps1 apps\artan_calculator -Release
-
-# Uygulama + Setup Yükleyici paketi üret (build\apps\calculator-setup.artapp)
+# PowerShell
 .\scripts\build-app.ps1 apps\artan_calculator -Release -Installer -OutDir build\apps
+
+# Python 3 (Windows / Linux / macOS)
+python3 scripts/build-app.py apps/artan_calculator --release --installer --out-dir build/apps
+
+# Windows CMD
+scripts\build-app.bat apps\artan_calculator --release --installer --out-dir build\apps
+
+# POSIX sh / Bash
+./scripts/build-app.sh apps/artan_calculator --release --installer --out-dir build/apps
 ```
 
 ---
@@ -118,15 +154,18 @@ Pop-Location
    - **Tür:** `Other` | **Sürüm:** `Other/Unknown (64-bit)`
 2. **Sistem -> Anakart:**
    - **EFI'yi Etkinleştir (Enable EFI):** **İşaretli** *(Zorunlu — Artan OS saf 64-bit UEFI önyükleyicisi kullanır)*
-   - **İşaret Aygıtı (Pointing Device):** **PS/2 Fare** *(Önerilen — Artan OS 8042 PS/2 fare ve kaydırma tekerleği sürücüsüyle tam uyumludur)*
+   - **İşaret Aygıtı (Pointing Device):** **USB Tablet** *(USB 3.0 xHCI seçiliyse fare yakalamasız Seamless kontrol)* veya **PS/2 Fare**
    - **Ana Bellek:** `2048 MB` veya `4096 MB`
-3. **Sistem -> İşlemci:** `2` veya `4` çekirdek.
+3. **Sistem -> İşlemci:** `2` veya `4` çekirdek *(Artan OS gerçek SMP + Local APIC / I/O APIC / HPET ile tüm çekirdekleri uyandırır)*.
 4. **Ekran:**
    - **Video Belleği:** `64 MB` – `128 MB`
-   - **Grafik Denetleyici:** `VMSVGA` veya `VBoxSVGA`
-5. **Depolama:**
+   - **Grafik Denetleyici:** `VMSVGA` veya `VBoxSVGA` *(her ikisinde de çalışma zamanı çoklu çözünürlük `display mode 1600x900` / `1920x1080` desteklenir)*
+5. **Ses & USB:**
+   - **Ses Denetleyici:** `Intel HD Audio` veya `ICH AC97` *(her ikisi de 48 kHz 16-bit Stereo DMA ile desteklenir)*
+   - **USB Denetleyici:** `USB 3.0 (xHCI)` *(Seamless USB Tablet ve USB klavye için önerilir)*
+6. **Depolama:**
    - **Optik Sürücüye (IDE veya SATA)** `build\artan-os.iso` dosyasını bağlayın.
-   - Sabit disk eklemeseniz **veya** VirtualBox'ın oluşturduğu boş/biçimlendirilmemiş bir `.vdi` sabit disk bağlı kalsa dahi sistem sorunsuz açılır.
+   - `AHCI SATA`, `PCIe NVMe` ve `PIIX4 IDE` sabit diskleri doğrudan desteklenir; disk eklenmese veya boş bir `.vdi` bağlı kalsa dahi sistem otomatik olarak `ARTAN_LIVE` RAM-Disk üzerinden sorunsuz açılır.
 
 ### 7.2. Live ISO RAM-Disk Çalışma Mantığı
 
@@ -145,6 +184,6 @@ Pop-Location
 - **VirtualBox "önyükleme medyası bulunamadı" (No bootable medium) hatası veriyorsa:**
   1. **Genel -> Temel -> Sürüm** ayarının `Other/Unknown` (32-bit) değil **`Other/Unknown (64-bit)`** olduğunu doğrulayın. 32-bit seçiliyse VirtualBox `VBoxEFI-x86.fd` (32-bit UEFI) yükler ve 64-bit `BOOTX64.EFI` önyükleyicisini görmez. Mevcut VM'i komutla düzeltmek için (64-bit Long Mode ve donanımsal NX dahil): `VBoxManage modifyvm "Artan OS Core" --ostype Other_64 --firmware efi64 --longmode on --pae on`
   2. **Sistem -> Anakart -> EFI'yi Etkinleştir (Enable EFI)** kutusunun işaretli olduğunu doğrulayın.
-- **VirtualBox'ta fare hareket etmiyorsa:** **Sistem -> Anakart -> İşaret Aygıtı** ayarını `USB Tablet` yerine **PS/2 Fare** olarak değiştirin.
+- **VirtualBox'ta USB Tablet fare hareket etmiyorsa:** **USB** ayarlarından **USB 3.0 (xHCI)** denetleyicisini etkinleştirin (OHCI 1.1 seçiliyse USB Tablet yerine **PS/2 Fare** kullanabilirsiniz).
 - **QEMU WHPX başlatılamıyorsa (Hyper-V/WHPX kapalı makinede):** `.\scripts\build.ps1 -Run -SoftwareTcg` parametresiyle yazılım hızlandırmalı QEMU kullanabilirsiniz.
 - **Kişisel TrueType yazı tipi eklemek için:** `.ttf` dosyalarını `assets\Fonts\local\` klasörüne koyup yeniden derlemeniz yeterlidir (`assets/Fonts/local/` git tarafından izlenmez).

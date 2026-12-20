@@ -7,3 +7,5 @@
 Thumbs.db
 .note.txt
 /assets/Fonts/local/
+__pycache__/
+*.pyc

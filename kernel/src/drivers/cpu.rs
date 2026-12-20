@@ -18,6 +18,14 @@ use crate::memory::vmm;
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
+/// ACPI MADT Interrupt Source Override (ISA IRQ -> Global System Interrupt).
+#[derive(Debug, Clone, Copy)]
+pub struct IsaIrqOverride {
+    pub irq: u8,
+    pub gsi: u32,
+    pub flags: u16,
+}
+
 #[derive(Debug, Clone)]
 pub struct CpuInfo {
     pub vendor: String,
@@ -25,6 +33,10 @@ pub struct CpuInfo {
     pub logical_cores: usize,
     pub apic_ids: Vec<u8>,
     pub lapic_base_phys: u64,
+    pub ioapic_base_phys: u64,
+    pub ioapic_gsi_base: u32,
+    pub isa_overrides: Vec<IsaIrqOverride>,
+    pub hpet_base_phys: u64,
     pub has_sse2: bool,
     pub has_sse42: bool,
     pub has_avx: bool,
@@ -102,17 +114,33 @@ fn read_brand() -> String {
     String::from(core::str::from_utf8(&bytes[..nul]).unwrap_or("x86_64 CPU").trim())
 }
 
-/// Parses ACPI `RSDP -> XSDT/RSDT -> MADT ("APIC")` to enumerate active SMP Local APIC IDs.
-fn discover_acpi_madt_cores(rsdp_phys: u64) -> (Vec<u8>, Option<u64>) {
-    let mut apic_ids = Vec::new();
+struct AcpiTablesInfo {
+    apic_ids: Vec<u8>,
+    lapic_base: Option<u64>,
+    ioapic_base: Option<u64>,
+    ioapic_gsi_base: u32,
+    isa_overrides: Vec<IsaIrqOverride>,
+    hpet_base: u64,
+}
+
+/// Parses ACPI `RSDP -> XSDT/RSDT -> MADT ("APIC") & HPET ("HPET")` for SMP, I/O APIC & HPET hardware bases.
+fn discover_acpi_platform(rsdp_phys: u64) -> AcpiTablesInfo {
+    let mut out = AcpiTablesInfo {
+        apic_ids: Vec::new(),
+        lapic_base: None,
+        ioapic_base: None,
+        ioapic_gsi_base: 0,
+        isa_overrides: Vec::new(),
+        hpet_base: 0,
+    };
     if rsdp_phys == 0 || vmm::ensure_mmio_mapped(rsdp_phys, 4096).is_err() {
-        return (apic_ids, None);
+        return out;
     }
 
     let rsdp = (HHDM_OFFSET + rsdp_phys) as *const u8;
     let sig = unsafe { core::slice::from_raw_parts(rsdp, 8) };
     if sig != b"RSD PTR " {
-        return (apic_ids, None);
+        return out;
     }
 
     let rev = unsafe { ptr::read_unaligned(rsdp.add(15)) };
@@ -128,18 +156,19 @@ fn discover_acpi_madt_cores(rsdp_phys: u64) -> (Vec<u8>, Option<u64>) {
     };
 
     if sdt_phys == 0 || vmm::ensure_mmio_mapped(sdt_phys, 8192).is_err() {
-        return (apic_ids, None);
+        return out;
     }
 
     let sdt = (HHDM_OFFSET + sdt_phys) as *const u8;
     let sdt_len = unsafe { ptr::read_unaligned(sdt.add(4) as *const u32) as usize };
     if sdt_len < 36 || sdt_len > 65536 {
-        return (apic_ids, None);
+        return out;
     }
     let entry_size = if is_xsdt { 8usize } else { 4usize };
     let count = (sdt_len - 36) / entry_size;
 
     let mut madt_phys: u64 = 0;
+    let mut hpet_tbl_phys: u64 = 0;
     for i in 0..count {
         let ptr_addr = if is_xsdt {
             unsafe { ptr::read_unaligned(sdt.add(36 + i * 8) as *const u64) }
@@ -153,21 +182,35 @@ fn discover_acpi_madt_cores(rsdp_phys: u64) -> (Vec<u8>, Option<u64>) {
         let tsig = unsafe { core::slice::from_raw_parts(tbl, 4) };
         if tsig == b"APIC" {
             madt_phys = ptr_addr;
-            break;
+        } else if tsig == b"HPET" {
+            hpet_tbl_phys = ptr_addr;
+        }
+    }
+
+    // Parse ACPI HPET table (`Base Address` GAS at offset 40 -> 64-bit physical address at offset 44).
+    if hpet_tbl_phys != 0 && vmm::ensure_mmio_mapped(hpet_tbl_phys, 4096).is_ok() {
+        let hpet = (HHDM_OFFSET + hpet_tbl_phys) as *const u8;
+        let hlen = unsafe { ptr::read_unaligned(hpet.add(4) as *const u32) as usize };
+        if hlen >= 52 {
+            let space_id = unsafe { ptr::read_unaligned(hpet.add(40)) };
+            let base_addr = unsafe { ptr::read_unaligned(hpet.add(44) as *const u64) };
+            if space_id == 0 && base_addr != 0 {
+                out.hpet_base = base_addr;
+            }
         }
     }
 
     if madt_phys == 0 || vmm::ensure_mmio_mapped(madt_phys, 8192).is_err() {
-        return (apic_ids, None);
+        return out;
     }
 
     let madt = (HHDM_OFFSET + madt_phys) as *const u8;
     let madt_len = unsafe { ptr::read_unaligned(madt.add(4) as *const u32) as usize };
     if madt_len < 44 || madt_len > 16384 {
-        return (apic_ids, None);
+        return out;
     }
     let lapic32 = unsafe { ptr::read_unaligned(madt.add(36) as *const u32) as u64 };
-    let madt_lapic_base = Some(lapic32);
+    out.lapic_base = Some(lapic32);
 
     let mut off = 44usize;
     while off + 2 <= madt_len {
@@ -176,22 +219,50 @@ fn discover_acpi_madt_cores(rsdp_phys: u64) -> (Vec<u8>, Option<u64>) {
         if rec_len < 2 || off + rec_len > madt_len {
             break;
         }
-        // Entry Type 0: Processor Local APIC (size 8 bytes)
-        if entry_type == 0 && rec_len >= 8 {
-            let apic_id = unsafe { ptr::read_unaligned(madt.add(off + 3)) };
-            let flags = unsafe { ptr::read_unaligned(madt.add(off + 4) as *const u32) };
-            // Bit 0: Processor Enabled, Bit 1: Online Capable
-            if (flags & 0x03) != 0 {
-                apic_ids.push(apic_id);
+        match entry_type {
+            // Entry Type 0: Processor Local APIC
+            0 if rec_len >= 8 => {
+                let apic_id = unsafe { ptr::read_unaligned(madt.add(off + 3)) };
+                let flags = unsafe { ptr::read_unaligned(madt.add(off + 4) as *const u32) };
+                if (flags & 0x03) != 0 {
+                    out.apic_ids.push(apic_id);
+                }
             }
+            // Entry Type 1: I/O APIC
+            1 if rec_len >= 12 => {
+                if out.ioapic_base.is_none() {
+                    let addr = unsafe { ptr::read_unaligned(madt.add(off + 4) as *const u32) as u64 };
+                    let gsi_base = unsafe { ptr::read_unaligned(madt.add(off + 8) as *const u32) };
+                    out.ioapic_base = Some(addr);
+                    out.ioapic_gsi_base = gsi_base;
+                }
+            }
+            // Entry Type 2: Interrupt Source Override (ISA IRQ -> GSI)
+            2 if rec_len >= 10 => {
+                let bus = unsafe { ptr::read_unaligned(madt.add(off + 2)) };
+                let irq = unsafe { ptr::read_unaligned(madt.add(off + 3)) };
+                let gsi = unsafe { ptr::read_unaligned(madt.add(off + 4) as *const u32) };
+                let flags = unsafe { ptr::read_unaligned(madt.add(off + 8) as *const u16) };
+                if bus == 0 {
+                    out.isa_overrides.push(IsaIrqOverride { irq, gsi, flags });
+                }
+            }
+            // Entry Type 5: Local APIC Address Override (64-bit)
+            5 if rec_len >= 12 => {
+                let addr64 = unsafe { ptr::read_unaligned(madt.add(off + 4) as *const u64) };
+                if addr64 != 0 {
+                    out.lapic_base = Some(addr64);
+                }
+            }
+            _ => {}
         }
         off += rec_len;
     }
 
-    (apic_ids, madt_lapic_base)
+    out
 }
 
-/// Initializes CPU identification, feature flags, APIC MSR, and ACPI MADT SMP core discovery.
+/// Initializes CPU identification, feature flags, APIC MSR, and ACPI MADT/HPET platform discovery.
 pub fn init(rsdp_addr: u64) {
     let vendor = read_vendor();
     let brand = read_brand();
@@ -211,22 +282,24 @@ pub fn init(rsdp_addr: u64) {
         0xFEE0_0000
     };
 
-    let (mut apic_ids, madt_base) = discover_acpi_madt_cores(rsdp_addr);
-    if apic_ids.is_empty() {
-        apic_ids.push(0);
+    let mut acpi = discover_acpi_platform(rsdp_addr);
+    if acpi.apic_ids.is_empty() {
+        acpi.apic_ids.push(0);
     }
-    let lapic_base_phys = madt_base.unwrap_or(msr_lapic);
-    let logical_cores = apic_ids.len();
+    let lapic_base_phys = acpi.lapic_base.unwrap_or(msr_lapic);
+    let ioapic_base_phys = acpi.ioapic_base.unwrap_or(0xFEC0_0000);
+    let logical_cores = acpi.apic_ids.len();
 
     serial_println!(
-        "[CPU] '{}' ({}) | cores={} (APIC IDs={:?}) | LAPIC=0x{:x} | SSE2={} SSE4.2={} AVX={} x2APIC={}",
+        "[CPU] '{}' ({}) | cores={} (APIC IDs={:?}) | LAPIC=0x{:x} IOAPIC=0x{:x} HPET=0x{:x} | SSE2={} AVX={} x2APIC={}",
         brand,
         vendor,
         logical_cores,
-        apic_ids,
+        acpi.apic_ids,
         lapic_base_phys,
+        ioapic_base_phys,
+        acpi.hpet_base,
         has_sse2,
-        has_sse42,
         has_avx,
         has_x2apic
     );
@@ -235,8 +308,12 @@ pub fn init(rsdp_addr: u64) {
         vendor,
         brand,
         logical_cores,
-        apic_ids,
+        apic_ids: acpi.apic_ids,
         lapic_base_phys,
+        ioapic_base_phys,
+        ioapic_gsi_base: acpi.ioapic_gsi_base,
+        isa_overrides: acpi.isa_overrides,
+        hpet_base_phys: acpi.hpet_base,
         has_sse2,
         has_sse42,
         has_avx,
@@ -255,6 +332,10 @@ pub fn info() -> CpuInfo {
         logical_cores: 1,
         apic_ids: alloc::vec![0],
         lapic_base_phys: 0xFEE0_0000,
+        ioapic_base_phys: 0xFEC0_0000,
+        ioapic_gsi_base: 0,
+        isa_overrides: Vec::new(),
+        hpet_base_phys: 0,
         has_sse2: true,
         has_sse42: false,
         has_avx: false,
