@@ -67,7 +67,7 @@ impl InstallerWindow {
             pkg_path: String::from(pkg_path.trim()),
             app_name: String::from("Artan Application"),
             app_name_key: String::new(),
-            app_version: String::from("1.0.0"),
+            app_version: String::from(libartan::ARTAN_OS_VERSION),
             app_author: String::from("Unknown"),
             app_category: String::from("Apps"),
             app_desc: String::from("Select a .artapp installer package to install."),

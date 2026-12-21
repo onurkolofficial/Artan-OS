@@ -50,13 +50,25 @@ fn main(_args: &str) -> i32 {
 
     if let Some(dt) = datetime() {
         println!(
-            "[sysinfo.artapp PID={}] {:04}-{:02}-{:02} {:02}:{:02}:{:02} | Uptime={}ms | Theme='{}'",
-            pid, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, up_ms, theme_name
+            "[sysinfo.artapp v{} PID={}] {:04}-{:02}-{:02} {:02}:{:02}:{:02} | Uptime={}ms | Theme='{}'",
+            libartan::ARTAN_OS_VERSION,
+            pid,
+            dt.year,
+            dt.month,
+            dt.day,
+            dt.hour,
+            dt.minute,
+            dt.second,
+            up_ms,
+            theme_name
         );
     } else {
         println!(
-            "[sysinfo.artapp PID={}] Uptime={}ms | Theme='{}'",
-            pid, up_ms, theme_name
+            "[sysinfo.artapp v{} PID={}] Uptime={}ms | Theme='{}'",
+            libartan::ARTAN_OS_VERSION,
+            pid,
+            up_ms,
+            theme_name
         );
     }
 

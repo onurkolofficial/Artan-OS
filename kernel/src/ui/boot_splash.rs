@@ -70,7 +70,7 @@ pub struct PendingUpdate {
 pub fn check_pending_update() -> Option<PendingUpdate> {
     let bytes = fs::read_file(PENDING_UPDATE_CFG_PATH).ok()?;
     let txt = core::str::from_utf8(&bytes).ok()?;
-    let mut version = String::from("1.1.0");
+    let mut version = String::from(artan_shared::ARTAN_OS_VERSION);
     let mut note = String::from("Artan OS Core & UI Update");
     let mut active = false;
     let uk = &SYSTEM.UPDATE;
@@ -1017,7 +1017,7 @@ pub fn run_live_preview(info: FramebufferInfo, mode: u8) {
         2 => {
             // Preview System Update Screen + Minimal Welcome Screen (non-destructive demo)
             let demo = PendingUpdate {
-                version: String::from("1.1.0"),
+                version: String::from(artan_shared::ARTAN_OS_VERSION),
                 note: String::from("Artan OS Core, Artan UI & .artloc Language Pack"),
             };
             splash.run_update_sequence(&demo, false);

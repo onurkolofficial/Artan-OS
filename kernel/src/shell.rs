@@ -300,9 +300,15 @@ fn execute_command_internal(
                     "  write <path> <text>        - Write text to a file",
                     "  mkdir <path>               - Create a directory",
                     "  rm <path>                  - Remove a file or directory",
-                    "  stat <path>                - Show file metadata & size",
-                    "  sync                       - Flush disk cache & app states",
-                    "  disk                       - Show SATA/FAT16 disk status",
+                    "  stat <path>                - Show FS type, inode, mode & symlink info",
+                    "  mount [img <mp>|list]      - List or mount AFS/FAT32/NTFS/ext4 volumes",
+                    "  unmount <mountpoint>       - Unmount & sync a mounted volume",
+                    "  mkfs afs <img_path> [kib] [label] - Format a journaled AFS v1 image",
+                    "  chmod <octal> <path>       - Set POSIX permissions (AFS/ext4)",
+                    "  chown <user> <path>        - Set file owner (AFS/ext4, Admin)",
+                    "  ln -s <target> <link>      - Create a symbolic link (AFS/ext4)",
+                    "  sync                       - Flush disk caches & all mounted volumes",
+                    "  disk                       - Show storage & root filesystem status",
                 ] {
                     let _ = writeln!(SinkWriter(sink), "{}", line);
                 }
@@ -366,7 +372,9 @@ fn execute_command_internal(
                     "  date | tz <offset> | datefmt - Clock, timezone & date format",
                     "  kbd [trq|trf|us]           - Switch keyboard layout",
                     "  lang [list|next|set|tr]    - Manage .artloc system languages",
-                    "  fsck [repair]              - Audit or repair FAT16/32 & VFS integrity",
+                    "  fsck [repair | afs <mp|img>] - Audit/repair FAT16/32 & AFS v1 volumes",
+                    "  secinfo | caps [pid]       - ASLR, W^X, guard pages & app capabilities",
+                    "  ver | uname                - Show Artan OS & kernel version",
                     "  recovery [enter|status|verify|safe-once|boot-once|normal]",
                     "  bootscreen [preview|update|welcome|stage-update [ver]]",
                     "  session [status|lock|logout|switch|bootlogin <on|off>]",
@@ -394,6 +402,7 @@ fn execute_command_internal(
                     "  battery [profile]          - Power & battery status",
                     "  display [brightness|night] - Display brightness & night light",
                     "  cpuinfo | gpu | storage | usb | lspci - Hardware inventory",
+                    "  drv <list|info|load|unload|scan|install|verify> - Modular .artdrv drivers",
                 ] {
                     let _ = writeln!(SinkWriter(sink), "{}", line);
                 }
@@ -450,6 +459,20 @@ fn execute_command_internal(
                                     sink.set_color(dir_cyan);
                                     let _ = writeln!(SinkWriter(sink), "  [DIR]  {}/", entry.name);
                                     serial_println!("[LS {}] DIR  {}/", target, entry.name);
+                                }
+                                VfsNodeKind::Symlink => {
+                                    sink.set_color(ok_green);
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "  [LINK] {:<20} ({} B)",
+                                        entry.name, entry.size
+                                    );
+                                    serial_println!(
+                                        "[LS {}] LINK {} ({} B)",
+                                        target,
+                                        entry.name,
+                                        entry.size
+                                    );
                                 }
                                 VfsNodeKind::File => {
                                     sink.set_color(text_primary);
@@ -750,7 +773,7 @@ fn execute_command_internal(
                 "media" | "music" => Some(apps.MEDIA),
                 "archive" | "zip" | "tar" => Some(apps.ARCHIVE),
                 "capture" => Some(apps.CAPTURE),
-                "calculator" | "calc" => Some("/Artan/Apps/calculator.artapp"),
+                "calculator" | "calc" => Some("/System/Apps/calculator.artapp"),
                 _ => None,
             };
             if let Some(pkg) = direct_app {
@@ -1901,40 +1924,283 @@ fn execute_command_internal(
                 return None;
             }
             let target = resolve_path(rest);
-            let stamp_str = match fs::modified_timestamp(&target) {
-                Some((yr, mo, da, hr, mi, sc)) => {
-                    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", yr, mo, da, hr, mi, sc)
+            match fs::stat(&target, false) {
+                Ok(meta) => {
+                    let mode_str = fs::format_mode_string(meta.kind, meta.mode);
+                    let owner = crate::security::uid_to_name(meta.uid);
+                    let stamp_str = match fs::modified_timestamp(&target) {
+                        Some((yr, mo, da, hr, mi, sc)) => {
+                            format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", yr, mo, da, hr, mi, sc)
+                        }
+                        None if meta.mtime_utc > 0 => format!("utc:{}", meta.mtime_utc),
+                        None => String::from("-"),
+                    };
+                    sink.set_color(if meta.kind == VfsNodeKind::Directory {
+                        dir_cyan
+                    } else {
+                        ok_green
+                    });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "{} | FS={} | {} ({:04o}) | {}:{} | Inode={} | {} B | MTime={}",
+                        target,
+                        meta.fs_kind.name(),
+                        mode_str,
+                        meta.mode,
+                        owner,
+                        meta.gid,
+                        meta.inode,
+                        meta.size,
+                        stamp_str
+                    );
+                    if let Some(ref sym) = meta.symlink_target {
+                        sink.set_color(text_primary);
+                        let _ = writeln!(SinkWriter(sink), "  -> symlink target: {}", sym);
+                    }
+                    serial_println!(
+                        "[STAT] {} fs={} mode={:04o} uid={} size={} ino={}",
+                        target,
+                        meta.fs_kind.name(),
+                        meta.mode,
+                        meta.uid,
+                        meta.size,
+                        meta.inode
+                    );
                 }
-                None => String::from("(in-memory / RamFS)"),
-            };
-            if fs::dir_exists(&target) {
+                Err(err) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "stat error ({}): {}", target, err);
+                }
+            }
+        }
+        "mount" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.is_empty() || parts[0].eq_ignore_ascii_case("list") {
                 sink.set_color(dir_cyan);
-                let _ = writeln!(SinkWriter(sink), "Directory: {} | Modified: {}", target, stamp_str);
-                serial_println!("[STAT] DIR {} mtime={}", target, stamp_str);
-            } else {
-                match fs::read_file(&target) {
-                    Ok(bytes) => {
+                let _ = writeln!(SinkWriter(sink), "Mounted Filesystems (AFS, FAT12/16/32, NTFS, ext4, RamFS):");
+                for m in fs::list_mounts() {
+                    sink.set_color(if m.writable { ok_green } else { warn_amber });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  {:<22} {:<6} [{}] {} ({})",
+                        m.mount_point,
+                        m.fs_kind.name(),
+                        if m.writable { "R/W" } else { "R/O" },
+                        m.source,
+                        m.summary
+                    );
+                }
+            } else if parts.len() >= 2 {
+                let img = resolve_path(parts[0]);
+                let mp = resolve_path(parts[1]);
+                match fs::mount_image(&img, &mp) {
+                    Ok(kind) => {
                         sink.set_color(ok_green);
                         let _ = writeln!(
                             SinkWriter(sink),
-                            "File: {} | Size: {} B | Modified: {}",
-                            target,
-                            bytes.len(),
-                            stamp_str
-                        );
-                        serial_println!(
-                            "[STAT] FILE {} size={} mtime={}",
-                            target,
-                            bytes.len(),
-                            stamp_str
+                            "Mounted {} ({}) at {}",
+                            img,
+                            kind.name(),
+                            mp
                         );
                     }
-                    Err(err) => {
+                    Err(e) => {
                         sink.set_color(warn_amber);
-                        let _ = writeln!(SinkWriter(sink), "stat error ({}): {}", target, err);
+                        let _ = writeln!(SinkWriter(sink), "mount error: {}", e);
+                    }
+                }
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: mount [list | <image_path> <mountpoint>]");
+            }
+        }
+        "unmount" | "umount" => {
+            if rest.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: unmount <mountpoint>");
+            } else {
+                let mp = resolve_path(rest);
+                match fs::unmount(&mp) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Unmounted {}", mp);
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "unmount error: {}", e);
                     }
                 }
             }
+        }
+        "mkfs" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 2 || !parts[0].eq_ignore_ascii_case("afs") {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: mkfs afs <image_path> [size_kib=512] [label=ARTAN_AFS]"
+                );
+            } else {
+                let img = resolve_path(parts[1]);
+                let size_kib = parts.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(512);
+                let label = parts.get(3).copied().unwrap_or("ARTAN_AFS");
+                match fs::format_afs_image(&img, size_kib, label) {
+                    Ok(summary) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Formatted {}: {}", img, summary);
+                        serial_println!("[MKFS] AFS created '{}' ({})", img, summary);
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "mkfs error: {}", e);
+                    }
+                }
+            }
+        }
+        "chmod" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 2 {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: chmod <octal_mode> <path>");
+            } else {
+                let mode_res = u16::from_str_radix(parts[0].trim_start_matches("0o"), 8);
+                let target = resolve_path(parts[1]);
+                match mode_res {
+                    Ok(mode) => match fs::chmod(&target, mode) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "chmod {:04o} -> {}", mode & 0o777, target);
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "chmod error: {}", e);
+                        }
+                    },
+                    Err(_) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "chmod: invalid octal mode '{}'", parts[0]);
+                    }
+                }
+            }
+        }
+        "chown" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() < 2 {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: chown <user|uid> <path>");
+            } else if let Some((uid, gid)) = crate::security::lookup_uid_gid(parts[0]) {
+                let target = resolve_path(parts[1]);
+                match fs::chown(&target, uid, gid) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "chown {}:{} -> {}", uid, gid, target);
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "chown error: {}", e);
+                    }
+                }
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "chown: unknown user '{}'", parts[0]);
+            }
+        }
+        "ln" => {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let (target_arg, link_arg) = if parts.len() >= 3 && parts[0] == "-s" {
+                (parts[1], parts[2])
+            } else if parts.len() >= 2 {
+                (parts[0], parts[1])
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: ln -s <target> <link_path>");
+                return None;
+            };
+            let link_path = resolve_path(link_arg);
+            match fs::create_symlink(&link_path, target_arg) {
+                Ok(()) => {
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Symlink created: {} -> {}", link_path, target_arg);
+                }
+                Err(e) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "ln error: {}", e);
+                }
+            }
+        }
+        "ver" | "uname" => {
+            sink.set_color(dir_cyan);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Artan OS {} (Kernel {}, x86_64 Bare-Metal Rust)",
+                artan_shared::ARTAN_OS_VERSION,
+                artan_shared::ARTAN_KERNEL_VERSION
+            );
+            sink.set_color(text_primary);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Filesystems: AFS v1 (WAL Journal), FAT12/16/32, NTFS 3.x, ext4, RamFS"
+            );
+            serial_println!(
+                "[VER] Artan OS {} (Kernel {})",
+                artan_shared::ARTAN_OS_VERSION,
+                artan_shared::ARTAN_KERNEL_VERSION
+            );
+        }
+        "secinfo" | "caps" => {
+            let (nx, wx_viols, kguards) = crate::memory::vmm::hardening_stats();
+            let cap_denials = crate::arch::syscall::capability_denials();
+            sink.set_color(dir_cyan);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Artan OS {} Security & Memory Hardening (Phase 20B):",
+                artan_shared::ARTAN_OS_VERSION
+            );
+            sink.set_color(ok_green);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "  Hardware NX={} | Strict W^X=ON (rejects={}) | ASLR=ON | Active Kernel Guards={} | Cap Denials={}",
+                nx, wx_viols, kguards, cap_denials
+            );
+            let filter_pid = rest.trim().parse::<u64>().ok();
+            for s in task::security_snapshots() {
+                if let Some(fp) = filter_pid {
+                    if s.pid != fp {
+                        continue;
+                    }
+                }
+                sink.set_color(text_primary);
+                if s.ring == 3 {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  PID={:<2} R3 {:<14} id={:<18} stack=0x{:X} (guard=0x{:X}) heap=0x{:X} shm=0x{:X} caps=[{}]",
+                        s.pid,
+                        s.name,
+                        s.app_id,
+                        s.stack_top,
+                        s.stack_guard,
+                        s.heap_base,
+                        s.shm_base,
+                        s.caps.describe()
+                    );
+                } else {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  PID={:<2} R0 {:<14} kguard=0x{:X} caps=[{}]",
+                        s.pid,
+                        s.name,
+                        s.kstack_guard,
+                        s.caps.describe()
+                    );
+                }
+            }
+            serial_println!(
+                "[SECINFO] nx={} wx_rejects={} kguards={} cap_denials={}",
+                nx,
+                wx_viols,
+                kguards,
+                cap_denials
+            );
         }
         "uptime" => {
             let (secs, tenths) = timer::uptime_parts();
@@ -2389,18 +2655,54 @@ fn execute_command_internal(
             }
         }
         "fsck" => {
-            let repair = rest.trim().eq_ignore_ascii_case("repair")
-                || rest.trim().eq_ignore_ascii_case("--repair")
-                || rest.trim().eq_ignore_ascii_case("-y");
-            for (tone, line) in crate::recovery::run_fsck(repair) {
-                sink.set_color(match tone {
-                    crate::recovery::TONE_ACCENT => dir_cyan,
-                    crate::recovery::TONE_OK => ok_green,
-                    crate::recovery::TONE_WARN => warn_amber,
-                    crate::recovery::TONE_ERR => RgbColor::new(248, 113, 113),
-                    _ => text_primary,
-                });
-                let _ = writeln!(SinkWriter(sink), "{}", line);
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("afs") {
+                let target = resolve_path(parts[1]);
+                match fs::fsck_afs(&target) {
+                    Ok(r) => {
+                        sink.set_color(if r.ok { ok_green } else { warn_amber });
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "AFS fsck '{}': ok={} | SB={} BackupSB={} | WAL_replayed={} | inodes={} (corrupt={}) | used_blks={} free={}/{}",
+                            target,
+                            r.ok,
+                            r.superblock_ok,
+                            r.backup_superblock_ok,
+                            r.journal_replayed,
+                            r.inodes_checked,
+                            r.corrupt_inodes,
+                            r.used_blocks_verified,
+                            r.free_blocks_actual,
+                            r.free_blocks_reported
+                        );
+                        serial_println!(
+                            "[FSCK-AFS] '{}' ok={} inodes={} free={}/{}",
+                            target,
+                            r.ok,
+                            r.inodes_checked,
+                            r.free_blocks_actual,
+                            r.free_blocks_reported
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "fsck afs error: {}", e);
+                    }
+                }
+            } else {
+                let repair = rest.trim().eq_ignore_ascii_case("repair")
+                    || rest.trim().eq_ignore_ascii_case("--repair")
+                    || rest.trim().eq_ignore_ascii_case("-y");
+                for (tone, line) in crate::recovery::run_fsck(repair) {
+                    sink.set_color(match tone {
+                        crate::recovery::TONE_ACCENT => dir_cyan,
+                        crate::recovery::TONE_OK => ok_green,
+                        crate::recovery::TONE_WARN => warn_amber,
+                        crate::recovery::TONE_ERR => RgbColor::new(248, 113, 113),
+                        _ => text_primary,
+                    });
+                    let _ = writeln!(SinkWriter(sink), "{}", line);
+                }
             }
         }
         "recovery" => {
@@ -3555,6 +3857,306 @@ fn execute_command_internal(
                 _ => {
                     sink.set_color(warn_amber);
                     let _ = writeln!(SinkWriter(sink), "Usage: artapp <list|info <pkg>|scan>");
+                }
+            }
+        }
+        "drv" | "driver" | "drivers" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("list");
+            match sub {
+                "list" | "ls" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Core Ring 0 Boot Drivers: uart, cpu/apic/hpet/smp, pit/rtc, pci, ps2, ahci, nvme, ata_ide, e1000/virtio/rtl81xx, usb_xhci, uefi_gop"
+                    );
+                    let drvs = crate::drivers::artdrv::snapshot_drivers();
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Modular .artdrv Drivers ({} discovered in /System/Drivers & /Artan/Drivers):",
+                        drvs.len()
+                    );
+                    if drvs.is_empty() {
+                        sink.set_color(text_primary);
+                        let _ = writeln!(SinkWriter(sink), "  (none found — run 'drv scan')");
+                    } else {
+                        for d in &drvs {
+                            let tier = if d.is_system { "SYS" } else { "3P " };
+                            let pid_str = d
+                                .pid
+                                .map(|p| format!("PID={}", p))
+                                .unwrap_or_else(|| String::from("-"));
+                            sink.set_color(match d.state {
+                                crate::drivers::artdrv::DriverState::Running => ok_green,
+                                crate::drivers::artdrv::DriverState::Crashed => warn_amber,
+                                _ => text_primary,
+                            });
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "  [{}] {:<26} v{:<10} {:<8} {:<9} {:<6} [{}]",
+                                tier,
+                                d.manifest.id,
+                                d.manifest.version,
+                                artan_shared::artdrv::drv_class::name(d.manifest.class_id),
+                                d.state.label(),
+                                pid_str,
+                                d.signature.short_label()
+                            );
+                            sink.set_color(text_primary);
+                            let dev_label = if d.registered_device.is_empty() {
+                                d.manifest.name.as_str()
+                            } else {
+                                d.registered_device.as_str()
+                            };
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "        {} | {} | {} ({} B, fw={} B)",
+                                dev_label,
+                                if d.bus_addr.is_empty() {
+                                    d.manifest.bus.as_str()
+                                } else {
+                                    d.bus_addr.as_str()
+                                },
+                                d.status_line,
+                                d.file_size,
+                                d.firmware_bytes
+                            );
+                            serial_println!(
+                                "[DRV LIST] [{}] {} v{} state={} {} dev='{}' status='{}'",
+                                tier.trim(),
+                                d.manifest.id,
+                                d.manifest.version,
+                                d.state.label(),
+                                pid_str,
+                                dev_label,
+                                d.status_line
+                            );
+                        }
+                    }
+                }
+                "scan" => {
+                    let n = crate::drivers::artdrv::scan_installed_drivers();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Rescanned /System/Drivers & /Artan/Drivers: {} .artdrv package(s).",
+                        n
+                    );
+                }
+                "info" => {
+                    if let Some(target) = parts.next() {
+                        let resolved = if target.contains('/') {
+                            resolve_path(target)
+                        } else {
+                            String::from(target)
+                        };
+                        match crate::drivers::artdrv::inspect_driver(&resolved) {
+                            Ok(insp) => {
+                                let tier = if (insp.header.flags & artan_shared::artdrv::ARTDRV_FLAG_SYSTEM) != 0 {
+                                    "System"
+                                } else {
+                                    "3rd-Party"
+                                };
+                                sink.set_color(dir_cyan);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "ARTDRV: {} (v{}, {}, {} B, CRC32=0x{:08X} VALID)",
+                                    insp.manifest.name,
+                                    insp.manifest.version,
+                                    tier,
+                                    insp.header.total_size,
+                                    insp.header.payload_crc32
+                                );
+                                sink.set_color(text_primary);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  ID: {} | Vendor: {} | Class: {} | Bus: {} | ABI: v{}",
+                                    insp.manifest.id,
+                                    insp.manifest.vendor,
+                                    artan_shared::artdrv::drv_class::name(insp.manifest.class_id),
+                                    insp.manifest.bus,
+                                    insp.manifest.api_version
+                                );
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  Grants: pci='{}' mmio_bars=0x{:02X} io_bars=0x{:02X} dma_cap={} KiB io_ranges={} autoload={}",
+                                    if insp.manifest.pci_match.is_empty() { "-" } else { insp.manifest.pci_match.as_str() },
+                                    insp.manifest.mmio_bars,
+                                    insp.manifest.pci_io_bars,
+                                    insp.manifest.dma_max_kib,
+                                    insp.manifest.io_ports.len(),
+                                    insp.manifest.autoload
+                                );
+                                sink.set_color(if insp.signature.is_trusted() { ok_green } else { warn_amber });
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  Signature: {}",
+                                    insp.signature.short_label()
+                                );
+                                sink.set_color(text_primary);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  Matched PCI devices: {}",
+                                    insp.matched_pci.len()
+                                );
+                                for p in &insp.matched_pci {
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "    {:02x}:{:02x}.{} [{:04x}:{:04x}] {} BAR0=0x{:X}",
+                                        p.bus, p.device, p.function, p.vendor_id, p.device_id, p.class_name(), p.bar0_phys
+                                    );
+                                }
+                                for (idx, sec) in insp.sections.iter().enumerate() {
+                                    let _ = writeln!(
+                                        SinkWriter(sink),
+                                        "  Section[{}] {:<9} off={} len={} B crc=0x{:08X}",
+                                        idx,
+                                        artan_shared::artdrv::drv_section::name(sec.kind),
+                                        sec.offset,
+                                        sec.length,
+                                        sec.crc32
+                                    );
+                                }
+                                serial_println!(
+                                    "[DRV INFO] {} v{} ({}) sig={} pci_matches={} sections={}",
+                                    insp.manifest.id,
+                                    insp.manifest.version,
+                                    tier,
+                                    insp.signature.short_label(),
+                                    insp.matched_pci.len(),
+                                    insp.sections.len()
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "drv info '{}': {}", resolved, err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: drv info <id|path.artdrv>");
+                    }
+                }
+                "verify" => {
+                    if let Some(target) = parts.next() {
+                        let resolved = if target.contains('/') {
+                            resolve_path(target)
+                        } else {
+                            String::from(target)
+                        };
+                        match crate::drivers::artdrv::inspect_driver(&resolved) {
+                            Ok(insp) => {
+                                sink.set_color(if insp.signature.is_trusted() { ok_green } else { warn_amber });
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "VERIFIED '{}': CRC32=0x{:08X} OK | Ed25519={}",
+                                    insp.manifest.id,
+                                    insp.header.payload_crc32,
+                                    insp.signature.short_label()
+                                );
+                                serial_println!(
+                                    "[DRV VERIFY] {} CRC32=0x{:08X} sig={}",
+                                    insp.manifest.id,
+                                    insp.header.payload_crc32,
+                                    insp.signature.short_label()
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "drv verify failed: {}", err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: drv verify <id|path.artdrv>");
+                    }
+                }
+                "load" => {
+                    let mut target = String::new();
+                    let mut allow_unsigned = false;
+                    for tok in parts {
+                        if tok.eq_ignore_ascii_case("--allow-unsigned") || tok.eq_ignore_ascii_case("--force") {
+                            allow_unsigned = true;
+                        } else if target.is_empty() {
+                            target = if tok.contains('/') {
+                                resolve_path(tok)
+                            } else {
+                                String::from(tok)
+                            };
+                        }
+                    }
+                    if target.is_empty() {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: drv load <id|path.artdrv> [--allow-unsigned]");
+                    } else {
+                        match crate::drivers::artdrv::load_driver(&target, allow_unsigned) {
+                            Ok(pid) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Loaded .artdrv driver '{}' -> Ring 3 PID={}.",
+                                    target,
+                                    pid
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "drv load failed: {}", err);
+                            }
+                        }
+                    }
+                }
+                "unload" => {
+                    if let Some(target) = parts.next() {
+                        match crate::drivers::artdrv::unload_driver(target) {
+                            Ok(()) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Unloaded driver '{}' and reclaimed MMIO/DMA grants.",
+                                    target
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "drv unload failed: {}", err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: drv unload <driver_id|pid>");
+                    }
+                }
+                "install" => {
+                    if let Some(target) = parts.next() {
+                        let resolved = resolve_path(target);
+                        match crate::drivers::artdrv::install_driver(&resolved) {
+                            Ok(dest) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Installed 3rd-party driver '{}' -> {}",
+                                    resolved,
+                                    dest
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "drv install failed: {}", err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: drv install <path.artdrv>");
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: drv <list | info <id|path> | verify <id|path> | load <id|path> [--allow-unsigned] | unload <id|pid> | install <path> | scan>"
+                    );
                 }
             }
         }

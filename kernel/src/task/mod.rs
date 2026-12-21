@@ -21,13 +21,15 @@ use crate::arch::gdt::{
 };
 use crate::arch::idt::InterruptFrame;
 use crate::arch::syscall::set_kernel_rsp;
+use crate::crypto::rng;
 use crate::drivers::timer;
 use crate::memory::{pmm, vmm};
+use crate::security::AppCapabilities;
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 
-/// Stack size allocated on the kernel heap for each spawned task (`64 KiB` — ample for deep VFS/PNG/TTF syscalls).
-const TASK_KERNEL_STACK_SIZE: usize = 64 * 1024;
+/// Number of 4 KiB pages allocated for each task's guarded kernel stack (`64 KiB` + 4 KiB guard page).
+const TASK_KERNEL_STACK_PAGES: usize = 16;
 
 /// Preemptive Round-Robin time slice in PIT ticks (`4` ticks = `40 ms` at `100 Hz`).
 const TIME_SLICE_TICKS: u64 = 4;
@@ -35,14 +37,14 @@ const TIME_SLICE_TICKS: u64 = 4;
 /// Default `RFLAGS` for newly spawned tasks (`IF = 1` bit 9, reserved bit 1 = `1`).
 const INITIAL_RFLAGS: u64 = 0x0202;
 
-/// Virtual base address of each Ring 3 process's dynamic heap (`SYS_BRK`, 512 MiB mark).
+/// Virtual base anchor for ASLR-randomized Ring 3 dynamic heaps (`SYS_BRK`).
 const USER_HEAP_BASE: u64 = 0x0000_0000_2000_0000;
-/// Maximum virtual end of a single Ring 3 process's dynamic heap (`64 MiB` cap).
-const USER_HEAP_LIMIT: u64 = USER_HEAP_BASE + 64 * 1024 * 1024;
-/// Virtual base address for Ring 3 shared-memory mappings (`SYS_SHM_MAP`, 1 GiB mark).
+/// Per-process dynamic heap cap (`64 MiB`).
+const USER_HEAP_SPAN: u64 = 64 * 1024 * 1024;
+/// Virtual base anchor for ASLR-randomized Ring 3 shared-memory mappings (`SYS_SHM_MAP`).
 const USER_SHM_BASE: u64 = 0x0000_0000_4000_0000;
 /// Maximum virtual limit for Ring 3 shared-memory mappings.
-const USER_SHM_LIMIT: u64 = 0x0000_0000_8000_0000;
+const USER_SHM_LIMIT: u64 = 0x0000_0000_9000_0000;
 
 /// Lifecycle state of a scheduled kernel thread or Ring 3 user process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,24 +74,49 @@ pub struct SchedulerStats {
     pub reaped_tasks: u64,
 }
 
+/// Security & ASLR memory layout snapshot for Phase 20B `secinfo` & `caps` commands.
+#[derive(Debug, Clone)]
+pub struct TaskSecuritySnapshot {
+    pub pid: u64,
+    pub name: String,
+    pub app_id: String,
+    pub ring: u8,
+    pub caps: AppCapabilities,
+    pub stack_top: u64,
+    pub stack_guard: u64,
+    pub heap_base: u64,
+    pub shm_base: u64,
+    pub kstack_guard: u64,
+}
+
 /// Task Control Block (TCB) representing either a Ring 0 thread or Ring 3 process.
 struct Task {
     pid: u64,
     name: String,
+    app_id: String,
     exec_path: String,
     cmdline_args: String,
     ring: u8,
+    caps: AppCapabilities,
     state: TaskState,
     saved_rsp: u64,
     kernel_stack_top: u64,
+    kernel_stack_guard: u64,
+    kernel_stack_frames: Vec<u64>,
     /// Physical `PML4` root (`CR3`) for this task's virtual address space.
     cr3: u64,
-    /// Current dynamic heap break (`SYS_BRK`) for Ring 3 processes.
+    /// ASLR-randomized Ring 3 stack top & unmapped guard page address.
+    user_stack_top: u64,
+    user_stack_guard: u64,
+    /// ASLR-randomized Ring 3 dynamic heap base, current break, and upper limit (`SYS_BRK`).
+    heap_base: u64,
     heap_brk: u64,
-    /// Next free virtual address for Ring 3 shared-memory mappings (`SYS_SHM_MAP`).
+    heap_limit: u64,
+    /// ASLR-randomized Ring 3 shared-memory mapping base & next address (`SYS_SHM_MAP`).
+    shm_base: u64,
     next_shm_virt: u64,
-    /// Owned heap buffer backing this task's kernel stack (`None` for boot PID 0).
-    _kernel_stack: Option<Vec<u8>>,
+    /// Optional fallback heap kernel stack if virtual guard pool was unavailable.
+    _fallback_kstack: Option<Vec<u8>>,
     /// All physical frames exclusively owned by this process (user code/data/stack + user page tables).
     owned_frames: Vec<u64>,
     cpu_ticks: u64,
@@ -175,16 +202,25 @@ pub fn init() {
         sched.tasks.push(Task {
             pid: 0,
             name: String::from("kernel-shell"),
+            app_id: String::from("artan.kernel"),
             exec_path: String::new(),
             cmdline_args: String::new(),
             ring: 0,
+            caps: AppCapabilities::ALL,
             state: TaskState::Running,
             saved_rsp: 0,
             kernel_stack_top: 0,
+            kernel_stack_guard: 0,
+            kernel_stack_frames: Vec::new(),
             cr3: kern_cr3,
+            user_stack_top: 0,
+            user_stack_guard: 0,
+            heap_base: 0,
             heap_brk: 0,
+            heap_limit: 0,
+            shm_base: 0,
             next_shm_virt: 0,
-            _kernel_stack: None,
+            _fallback_kstack: None,
             owned_frames: Vec::new(),
             cpu_ticks: 0,
         });
@@ -199,20 +235,35 @@ pub fn init() {
     // Discover installed `.artapp` application packages across `/Artan/Apps` and `/System/Apps`.
     let artapp_count = artapp::scan_installed_apps();
     serial_println!("[TASK] Indexed {} installed .artapp package(s).", artapp_count);
+
+    // Discover & auto-load trusted `.artdrv` system and 3rd-party drivers (`/System/Drivers`, `/Artan/Drivers`).
+    let _ = crate::drivers::artdrv::init_and_autoload();
 }
 
-/// Allocates a 16-byte-aligned kernel stack and writes `initial_frame` at its top.
-fn allocate_task_kernel_stack(initial_frame: InterruptFrame) -> (Vec<u8>, u64, u64) {
-    let mut stack = alloc::vec![0u8; TASK_KERNEL_STACK_SIZE + 16];
+/// Allocates a 16-byte-aligned hardware-guarded kernel stack (4 KiB unmapped guard page + 64 KiB stack)
+/// and writes `initial_frame` at its top.
+fn allocate_task_kernel_stack(
+    initial_frame: InterruptFrame,
+) -> (Option<Vec<u8>>, u64, Vec<u64>, u64, u64) {
+    if let Ok((guard_virt, top_virt, frames)) =
+        vmm::alloc_guarded_kernel_stack(TASK_KERNEL_STACK_PAGES)
+    {
+        let aligned_top = top_virt & !0xFu64;
+        let frame_addr = aligned_top - (size_of::<InterruptFrame>() as u64);
+        unsafe {
+            core::ptr::write(frame_addr as *mut InterruptFrame, initial_frame);
+        }
+        return (None, guard_virt, frames, aligned_top, frame_addr);
+    }
+
+    let mut stack = alloc::vec![0u8; TASK_KERNEL_STACK_PAGES * (vmm::PAGE_SIZE as usize) + 16];
     let raw_top = stack.as_mut_ptr() as u64 + stack.len() as u64;
     let aligned_top = raw_top & !0xFu64;
-
     let frame_addr = aligned_top - (size_of::<InterruptFrame>() as u64);
     unsafe {
         core::ptr::write(frame_addr as *mut InterruptFrame, initial_frame);
     }
-
-    (stack, aligned_top, frame_addr)
+    (Some(stack), 0, Vec::new(), aligned_top, frame_addr)
 }
 
 extern "sysv64" fn kernel_thread_trampoline(entry_raw: u64) -> ! {
@@ -248,7 +299,8 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
         ss: KERNEL_DATA_SELECTOR as u64,
     };
 
-    let (stack, aligned_top, frame_addr) = allocate_task_kernel_stack(dummy_frame);
+    let (fallback_stack, kguard, kframes, aligned_top, frame_addr) =
+        allocate_task_kernel_stack(dummy_frame);
     dummy_frame.rsp = aligned_top - 8;
     unsafe {
         core::ptr::write(frame_addr as *mut InterruptFrame, dummy_frame);
@@ -261,58 +313,47 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
     sched.tasks.push(Task {
         pid,
         name: String::from(name),
+        app_id: String::from("artan.kernel"),
         exec_path: String::new(),
         cmdline_args: String::new(),
         ring: 0,
+        caps: AppCapabilities::ALL,
         state: TaskState::Ready,
         saved_rsp: frame_addr,
         kernel_stack_top: aligned_top,
+        kernel_stack_guard: kguard,
+        kernel_stack_frames: kframes,
         cr3: vmm::kernel_pml4_phys(),
+        user_stack_top: 0,
+        user_stack_guard: 0,
+        heap_base: 0,
         heap_brk: 0,
+        heap_limit: 0,
+        shm_base: 0,
         next_shm_virt: 0,
-        _kernel_stack: Some(stack),
+        _fallback_kstack: fallback_stack,
         owned_frames: Vec::new(),
         cpu_ticks: 0,
     });
     pid
 }
 
-/// Registers a Ring 3 user process with its private `user_cr3`, `(arg_ptr, arg_len)` in `(rdi, rsi)`, and `owned_frames`.
-#[allow(dead_code)]
-pub fn register_user_process(
-    name: &str,
-    user_entry: u64,
-    user_rsp: u64,
-    arg_ptr: u64,
-    arg_len: u64,
-    user_cr3: u64,
-    owned_frames: Vec<u64>,
-) -> u64 {
-    register_user_process_with_exec(
-        name,
-        "",
-        "",
-        user_entry,
-        user_rsp,
-        arg_ptr,
-        arg_len,
-        user_cr3,
-        owned_frames,
-    )
-}
-
-/// Registers a Ring 3 user process with explicit `exec_path` and `cmdline_args` metadata for crash recovery/restart.
+/// Registers a Ring 3 user process with Phase 20B ASLR heap/SHM bases, hardware guard pages, and capabilities.
 #[allow(clippy::too_many_arguments)]
-pub fn register_user_process_with_exec(
+pub fn register_user_process_hardened(
     name: &str,
+    app_id: &str,
     exec_path: &str,
     cmdline_args: &str,
     user_entry: u64,
     user_rsp: u64,
+    user_stack_top: u64,
+    user_stack_guard: u64,
     arg_ptr: u64,
     arg_len: u64,
     user_cr3: u64,
     owned_frames: Vec<u64>,
+    caps: AppCapabilities,
 ) -> u64 {
     let frame = InterruptFrame {
         r15: 0,
@@ -339,7 +380,15 @@ pub fn register_user_process_with_exec(
         ss: USER_DATA_SELECTOR as u64,
     };
 
-    let (kernel_stack, kernel_stack_top, frame_addr) = allocate_task_kernel_stack(frame);
+    let (fallback_stack, kguard, kframes, kernel_stack_top, frame_addr) =
+        allocate_task_kernel_stack(frame);
+
+    // Phase 20B ASLR: randomize Ring 3 heap and SHM bases across 64 MiB (16384-page) windows.
+    let heap_off = (rng::next_u64() & 0x3FFF) * vmm::PAGE_SIZE;
+    let shm_off = (rng::next_u64() & 0x3FFF) * vmm::PAGE_SIZE;
+    let heap_base = USER_HEAP_BASE + heap_off;
+    let heap_limit = heap_base + USER_HEAP_SPAN;
+    let shm_base = USER_SHM_BASE + shm_off;
 
     let mut sched = SCHEDULER.lock();
     let pid = sched.next_pid;
@@ -348,16 +397,25 @@ pub fn register_user_process_with_exec(
     sched.tasks.push(Task {
         pid,
         name: String::from(name),
+        app_id: String::from(app_id),
         exec_path: String::from(exec_path),
         cmdline_args: String::from(cmdline_args),
         ring: 3,
+        caps,
         state: TaskState::Ready,
         saved_rsp: frame_addr,
         kernel_stack_top,
+        kernel_stack_guard: kguard,
+        kernel_stack_frames: kframes,
         cr3: user_cr3,
-        heap_brk: USER_HEAP_BASE,
-        next_shm_virt: USER_SHM_BASE,
-        _kernel_stack: Some(kernel_stack),
+        user_stack_top,
+        user_stack_guard,
+        heap_base,
+        heap_brk: heap_base,
+        heap_limit,
+        shm_base,
+        next_shm_virt: shm_base,
+        _fallback_kstack: fallback_stack,
         owned_frames,
         cpu_ticks: 0,
     });
@@ -498,6 +556,7 @@ pub fn exit_current_task_from_frame(
         crate::ui::ipc::on_pid_exit(exited_pid);
         crate::memory::shm::cleanup_for_pid(exited_pid);
         crate::drivers::net::tcp::cleanup_owner(exited_pid);
+        crate::drivers::artdrv::on_pid_exit(exited_pid, exit_code < 0);
     }
     next_frame
 }
@@ -517,7 +576,7 @@ pub fn current_task_brk(requested: u64) -> Result<u64, &'static str> {
     if requested == 0 || requested <= task.heap_brk {
         return Ok(task.heap_brk);
     }
-    if requested > USER_HEAP_LIMIT {
+    if requested > task.heap_limit {
         return Err("BRK: Exceeds per-process heap limit");
     }
 
@@ -596,6 +655,61 @@ pub fn current_task_unmap_shm(shm_id: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Maps a contiguous physical region (`phys_base`, `pages * 4 KiB`) into the calling Ring 3 driver's
+/// virtual address space with strict `W^X` (`PAGE_USER | PAGE_WRITABLE | PAGE_NO_EXECUTE`, optional UC/WT).
+pub fn current_task_map_phys_region(
+    phys_base: u64,
+    pages: usize,
+    cache_disable: bool,
+) -> Result<u64, &'static str> {
+    if pages == 0 {
+        return Err("DRV-MAP: Zero pages requested");
+    }
+    let page_sz = vmm::PAGE_SIZE;
+    let span_bytes = (pages as u64).saturating_mul(page_sz);
+
+    let mut sched = SCHEDULER.lock();
+    let cur_idx = sched.current_idx;
+    let task = sched
+        .tasks
+        .get_mut(cur_idx)
+        .ok_or("DRV-MAP: No active task")?;
+    if task.ring != 3 {
+        return Err("DRV-MAP: Only Ring 3 drivers may map device regions");
+    }
+    let base = task.next_shm_virt;
+    let next = base.saturating_add(span_bytes).saturating_add(page_sz); // 1-page guard gap
+    if next > USER_SHM_LIMIT {
+        return Err("DRV-MAP: Virtual mapping region exhausted");
+    }
+    let mut flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
+    if cache_disable {
+        flags |= vmm::PAGE_NO_CACHE | vmm::PAGE_WRITE_THROUGH;
+    }
+    for idx in 0..pages {
+        let vpage = base + (idx as u64) * page_sz;
+        let phys = phys_base + (idx as u64) * page_sz;
+        vmm::map_user_page_in(task.cr3, vpage, phys, flags, &mut task.owned_frames)?;
+    }
+    task.next_shm_virt = next;
+    Ok(base)
+}
+
+/// Unmaps a previously mapped driver physical region (`vaddr`, `pages * 4 KiB`) from the calling Ring 3 task.
+pub fn current_task_unmap_region(vaddr: u64, pages: usize) {
+    let cr3 = {
+        let sched = SCHEDULER.lock();
+        sched.tasks.get(sched.current_idx).map(|t| t.cr3).unwrap_or(0)
+    };
+    if cr3 == 0 {
+        return;
+    }
+    let page_sz = vmm::PAGE_SIZE;
+    for idx in 0..pages {
+        let _ = vmm::unmap_user_page_in(cr3, vaddr + (idx as u64) * page_sz);
+    }
+}
+
 /// Returns `(pid, name, exec_path, cmdline_args)` for the currently executing task.
 pub fn current_task_meta() -> (u64, String, String, String) {
     let sched = SCHEDULER.lock();
@@ -633,19 +747,24 @@ pub fn kill_pid(pid: u64) -> bool {
         crate::ui::ipc::on_pid_exit(pid);
         crate::memory::shm::cleanup_for_pid(pid);
         crate::drivers::net::tcp::cleanup_owner(pid);
+        crate::drivers::artdrv::on_pid_exit(pid, false);
         serial_println!("[TASK] Force-terminated Ring 3 PID={}.", pid);
     }
     killed
 }
 
-/// Cleanly terminates every running Ring 3 user application and reclaims their memory (used on Sign Out / Switch User).
+/// Cleanly terminates every running Ring 3 user application (preserving active `.artdrv` hardware drivers).
 pub fn terminate_all_user_tasks() -> usize {
     let pids: Vec<u64> = {
         let sched = SCHEDULER.lock();
         sched
             .tasks
             .iter()
-            .filter(|t| t.ring == 3 && !matches!(t.state, TaskState::Exited(_)))
+            .filter(|t| {
+                t.ring == 3
+                    && !t.caps.has(AppCapabilities::DRIVER_HW)
+                    && !matches!(t.state, TaskState::Exited(_))
+            })
             .map(|t| t.pid)
             .collect()
     };
@@ -705,9 +824,41 @@ pub fn is_pid_running(pid: u64) -> bool {
         .any(|t| t.pid == pid && !matches!(t.state, TaskState::Exited(_)))
 }
 
-/// Reclaims exited tasks' kernel stacks and private `CR3` physical frames when called from `PID 0`.
+/// Returns `(pid, app_id, caps)` for the currently executing task (used for syscall capability checks).
+pub fn current_task_security() -> (u64, String, AppCapabilities) {
+    let sched = SCHEDULER.lock();
+    if let Some(t) = sched.tasks.get(sched.current_idx) {
+        (t.pid, t.app_id.clone(), t.caps)
+    } else {
+        (0, String::from("artan.kernel"), AppCapabilities::ALL)
+    }
+}
+
+/// Returns security, capability, and ASLR layout snapshots for all active tasks (`secinfo`/`caps`).
+pub fn security_snapshots() -> Vec<TaskSecuritySnapshot> {
+    let sched = SCHEDULER.lock();
+    sched
+        .tasks
+        .iter()
+        .map(|t| TaskSecuritySnapshot {
+            pid: t.pid,
+            name: t.name.clone(),
+            app_id: t.app_id.clone(),
+            ring: t.ring,
+            caps: t.caps,
+            stack_top: t.user_stack_top,
+            stack_guard: t.user_stack_guard,
+            heap_base: t.heap_base,
+            shm_base: t.shm_base,
+            kstack_guard: t.kernel_stack_guard,
+        })
+        .collect()
+}
+
+/// Reclaims exited tasks' guarded kernel stacks and private `CR3` physical frames when called from `PID 0`.
 pub fn reap_zombies() {
     let mut frames_to_free: Vec<u64> = Vec::new();
+    let mut kstacks_to_free: Vec<(u64, Vec<u64>)> = Vec::new();
 
     {
         let mut sched = SCHEDULER.lock();
@@ -720,6 +871,9 @@ pub fn reap_zombies() {
             if matches!(sched.tasks[i].state, TaskState::Exited(_)) {
                 let mut dead = sched.tasks.remove(i);
                 frames_to_free.append(&mut dead.owned_frames);
+                if dead.kernel_stack_guard != 0 {
+                    kstacks_to_free.push((dead.kernel_stack_guard, dead.kernel_stack_frames));
+                }
                 sched.reaped_tasks += 1;
             } else {
                 i += 1;
@@ -727,6 +881,9 @@ pub fn reap_zombies() {
         }
     }
 
+    for (guard_virt, kframes) in kstacks_to_free {
+        vmm::free_guarded_kernel_stack(guard_virt, kframes.len(), &kframes);
+    }
     for phys in frames_to_free {
         let _ = pmm::free_frame(phys);
     }

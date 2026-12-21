@@ -1,0 +1,14 @@
+id=artan.drv.sys_telemetry
+name=Artan Platform Telemetry Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=sensor
+bus=pci
+pci_match=class:06:00
+mmio_bars=
+io_ports=
+dma_max_kib=64
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv system driver verifying PCI host bridge, DMA buffer & firmware loading

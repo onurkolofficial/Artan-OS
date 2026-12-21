@@ -184,6 +184,8 @@ impl FileManagerWindow {
                 Some(pid) => self.preview = format!("Launched {} (PID={})", ent.name, pid),
                 None => self.preview = format!("Failed to launch {}", target),
             }
+        } else if low.ends_with(".artdrv") {
+            self.preview = format!("Artan Driver package: {} (use 'drv info' or 'drv load')", ent.name);
         } else if low.ends_with(".artcut") {
             let mut buf = [0u8; 1024];
             if let Some(n) = read_file(&target, &mut buf) {
@@ -265,6 +267,8 @@ impl FileManagerWindow {
         let low = ent.name.to_ascii_lowercase();
         if low.ends_with(".artapp") {
             ("Artan Application", theme.accent, IconId::Package)
+        } else if low.ends_with(".artdrv") {
+            ("Artan Driver", Color::rgb(96, 200, 255), IconId::DeviceManager)
         } else if low.ends_with(".artcut") {
             ("Shortcut", theme.ok_green, IconId::Rocket)
         } else if is_image_extension(&low) {

@@ -1,12 +1,12 @@
 id=artan.settings
 name=Appearance & Settings
 name_key=settings.title
-version=1.0.0
+version=1.0.0.2701
 category=Settings
 author=Artan OS Team
 description=Theme, panels, frosted glass effects, fonts and keyboard
 description_key=app.settings.desc
 entry=settings
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=system.config
+permissions=system.config,shell.exec,audio,hardware.read,hardware.control

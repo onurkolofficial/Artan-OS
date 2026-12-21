@@ -1,27 +1,21 @@
-//! # Monitor / Display Driver, Hardware Modesetting & Brightness Control (`kernel/src/drivers/display.rs`)
+//! # Monitor / Display Class Subsystem & `.artdrv` Modeset Bridge (`kernel/src/drivers/display.rs`)
 //!
-//! Phase 13E & Phase 16D display subsystem providing:
-//! - Active UEFI GOP framebuffer geometry tracking,
-//! - Live **Hardware Multi-Resolution Modesetting** (`1024x768`, `1280x720`, `1600x900`, `1920x1080`)
-//!   supporting:
-//!   - **Bochs Graphics Adapter (BGA)** (`0x01CE`/`0x01CF`: QEMU Standard VGA `1234:1111`,
-//!     VirtualBox `VBoxVGA`/`VBoxSVGA` `80EE:BEEF`, Bochs),
-//!   - **VMware SVGA II (`VMSVGA`)** (PCI `15AD:0405`, VirtualBox VMSVGA / VMware),
-//! - Persistent resolution, screen brightness (`40..=100%`), and night-light warmth
-//!   stored in `/Data/System/display.cfg`.
+//! Keeps the boot UEFI GOP framebuffer always functional in Ring 0 while delegating
+//! hardware multi-resolution modesetting (Bochs VBE/BGA `0x01CE`/`0x01CF` and VMware
+//! SVGA II `15AD:0405`) to the isolated Ring 3 system driver
+//! `/System/Drivers/display_modeset.artdrv` (`artan.drv.display_modeset`).
 
 use alloc::format;
 use alloc::string::String;
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use artan_shared::{FramebufferInfo, PixelFormat, HHDM_OFFSET};
 
 use crate::constants::{parse_bool_flag, DRIVER, PATH};
-use crate::drivers::pci::{self, PCI_CLASS_DISPLAY};
-use crate::io::{inl, inw, outl, outw};
+use crate::drivers::timer;
 use crate::memory::vmm;
 use crate::sync::IrqSpinLock;
-use crate::{fs, serial_println};
+use crate::{arch, fs, serial_println};
 
 pub const DISPLAY_CFG_PATH: &str = PATH.CFG.DISPLAY;
 
@@ -33,39 +27,16 @@ pub const SUPPORTED_MODES: [(u32, u32); 4] = [
     (1920, 1080),
 ];
 
-// Bochs Graphics Adapter (VBE DISPI) I/O ports & register indices.
-const BGA_INDEX_PORT: u16 = 0x01CE;
-const BGA_DATA_PORT: u16 = 0x01CF;
-const BGA_REG_ID: u16 = 0x00;
-const BGA_REG_XRES: u16 = 0x01;
-const BGA_REG_YRES: u16 = 0x02;
-const BGA_REG_BPP: u16 = 0x03;
-const BGA_REG_ENABLE: u16 = 0x04;
-const BGA_REG_VIRT_WIDTH: u16 = 0x06;
-const BGA_REG_VIRT_HEIGHT: u16 = 0x07;
-const BGA_REG_X_OFFSET: u16 = 0x08;
-const BGA_REG_Y_OFFSET: u16 = 0x09;
-
-// VMware SVGA II register indices (`io_base + 0` = Index, `io_base + 1` = Value).
-const SVGA_REG_ID: u32 = 0;
-const SVGA_REG_ENABLE: u32 = 1;
-const SVGA_REG_WIDTH: u32 = 2;
-const SVGA_REG_HEIGHT: u32 = 3;
-const SVGA_REG_BITS_PER_PIXEL: u32 = 7;
-const SVGA_REG_BYTES_PER_LINE: u32 = 12;
-const SVGA_REG_FB_START: u32 = 13;
-const SVGA_ID_2: u32 = 0x9000_0002;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-enum ModesetBackend {
+pub enum ModesetBackendKind {
     GopFixed = 0,
     BochsBga = 1,
     VmwareSvga = 2,
 }
 
-impl ModesetBackend {
-    const fn from_u8(v: u8) -> Self {
+impl ModesetBackendKind {
+    pub const fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::BochsBga,
             2 => Self::VmwareSvga,
@@ -73,11 +44,11 @@ impl ModesetBackend {
         }
     }
 
-    const fn label(self) -> &'static str {
+    pub const fn default_label(self) -> &'static str {
         match self {
             Self::GopFixed => "UEFI GOP (Fixed)",
-            Self::BochsBga => "Bochs VBE/BGA Modeset",
-            Self::VmwareSvga => "VMware SVGA II Modeset",
+            Self::BochsBga => "Bochs VBE/BGA (.artdrv)",
+            Self::VmwareSvga => "VMware SVGA II (.artdrv)",
         }
     }
 }
@@ -94,16 +65,39 @@ pub struct DisplaySnapshot {
     pub vram_kib: usize,
     pub brightness: u8,
     pub night_light: bool,
-    pub modeset_backend: &'static str,
+    pub modeset_backend: String,
     pub supports_modeset: bool,
+}
+
+struct ModesetJob {
+    req_w: u32,
+    req_h: u32,
+    dispatched: bool,
+    done: bool,
+    ok: bool,
+    fb_phys: u64,
+    stride: u32,
+}
+
+struct ModesetBridge {
+    owner_pid: Option<u64>,
+    backend: ModesetBackendKind,
+    label: String,
+    pending_job: Option<ModesetJob>,
 }
 
 static BRIGHTNESS: AtomicU8 = AtomicU8::new(100);
 static NIGHT_LIGHT: AtomicBool = AtomicBool::new(false);
-static MODESET_BACKEND: AtomicU8 = AtomicU8::new(ModesetBackend::GopFixed as u8);
-static VMSVGA_IO_BASE: AtomicU16 = AtomicU16::new(0);
+static SUPPORTS_MODESET: AtomicBool = AtomicBool::new(false);
 static SAVED_PREF_W: AtomicU32 = AtomicU32::new(0);
 static SAVED_PREF_H: AtomicU32 = AtomicU32::new(0);
+
+static MODESET_BRIDGE: IrqSpinLock<ModesetBridge> = IrqSpinLock::new(ModesetBridge {
+    owner_pid: None,
+    backend: ModesetBackendKind::GopFixed,
+    label: String::new(),
+    pending_job: None,
+});
 
 static ACTIVE_FB: IrqSpinLock<FramebufferInfo> = IrqSpinLock::new(FramebufferInfo {
     base_address: 0,
@@ -125,81 +119,14 @@ static DISPLAY_INFO: IrqSpinLock<DisplaySnapshot> = IrqSpinLock::new(DisplaySnap
     vram_kib: 0,
     brightness: 100,
     night_light: false,
-    modeset_backend: "UEFI GOP (Fixed)",
+    modeset_backend: String::new(),
     supports_modeset: false,
 });
 
-#[inline]
-unsafe fn bga_read(reg: u16) -> u16 {
-    outw(BGA_INDEX_PORT, reg);
-    inw(BGA_DATA_PORT)
-}
-
-#[inline]
-unsafe fn bga_write(reg: u16, val: u16) {
-    outw(BGA_INDEX_PORT, reg);
-    outw(BGA_DATA_PORT, val);
-}
-
-#[inline]
-unsafe fn svga_read(io_base: u16, reg: u32) -> u32 {
-    outl(io_base, reg);
-    inl(io_base + 1)
-}
-
-#[inline]
-unsafe fn svga_write(io_base: u16, reg: u32, val: u32) {
-    outl(io_base, reg);
-    outl(io_base + 1, val);
-}
-
-/// Probes hardware modesetting capabilities (BGA `0x01CE` / VMware SVGA II `15AD:0405`).
-fn detect_modeset_backend() -> ModesetBackend {
-    // 1. Check PCI display controllers for VMware SVGA II (`15AD:0405`) or Bochs/QEMU/VBox BGA.
-    let mut found_bga_pci = false;
-    for dev in pci::enumerate_all() {
-        if dev.class_code != PCI_CLASS_DISPLAY {
-            continue;
-        }
-        if dev.vendor_id == 0x15AD && dev.device_id == 0x0405 {
-            pci::enable_bus_master_and_mmio(dev.bus, dev.device, dev.function);
-            let bar0_raw = pci::pci_read_u32(dev.bus, dev.device, dev.function, 0x10);
-            if (bar0_raw & 1) != 0 {
-                let io_base = (bar0_raw & !0x3) as u16;
-                if io_base != 0 {
-                    unsafe {
-                        svga_write(io_base, SVGA_REG_ID, SVGA_ID_2);
-                        if svga_read(io_base, SVGA_REG_ID) == SVGA_ID_2 {
-                            VMSVGA_IO_BASE.store(io_base, Ordering::Release);
-                            return ModesetBackend::VmwareSvga;
-                        }
-                    }
-                }
-            }
-        }
-        if (dev.vendor_id == 0x1234 && dev.device_id == 0x1111)
-            || (dev.vendor_id == 0x80EE && dev.device_id == 0xBEEF)
-        {
-            found_bga_pci = true;
-        }
-    }
-
-    // 2. Verify Bochs VBE Dispi signature (`0xB0C0..=0xB0C6`) on ports `0x01CE`/`0x01CF`.
-    if found_bga_pci {
-        let id = unsafe { bga_read(BGA_REG_ID) };
-        if (0xB0C0..=0xB0C6).contains(&id) {
-            return ModesetBackend::BochsBga;
-        }
-    }
-
-    ModesetBackend::GopFixed
-}
-
-/// Initializes monitor telemetry from the boot UEFI GOP `FramebufferInfo` and probes hardware modesetting.
+/// Initializes core UEFI GOP framebuffer telemetry (hardware modesetting registers via `display_modeset.artdrv`).
 pub fn init(fb: FramebufferInfo) {
-    let backend = detect_modeset_backend();
-    MODESET_BACKEND.store(backend as u8, Ordering::Release);
     *ACTIVE_FB.lock() = fb;
+    SUPPORTS_MODESET.store(false, Ordering::Release);
 
     let fmt_str = match fb.pixel_format {
         PixelFormat::Rgb => DRIVER.DISPLAY.PIXEL_FMT.RGBX8888,
@@ -215,23 +142,109 @@ pub fn init(fb: FramebufferInfo) {
     info.refresh_hz = 60;
     info.pixel_format = fmt_str;
     info.vram_kib = fb.size_bytes / 1024;
-    info.modeset_backend = backend.label();
-    info.supports_modeset = backend != ModesetBackend::GopFixed;
+    info.modeset_backend = String::from(ModesetBackendKind::GopFixed.default_label());
+    info.supports_modeset = false;
     serial_println!(
-        "[DISPLAY] {} stride={} fmt={} vram={}KiB @{}Hz | backend='{}'",
+        "[DISPLAY] {} stride={} fmt={} vram={}KiB @{}Hz | awaiting display_modeset.artdrv",
         info.monitor_name,
         info.stride,
         fmt_str,
         info.vram_kib,
-        info.refresh_hz,
-        info.modeset_backend
+        info.refresh_hz
     );
 }
 
-/// Returns `true` if runtime display resolution switching is supported by the active GPU.
+/// Registers an active Ring 3 `.artdrv` hardware modesetting driver (`BochsBga` or `VmwareSvga`).
+pub fn register_artdrv_modeset(pid: u64, backend_raw: u8, label: &str) {
+    let backend = ModesetBackendKind::from_u8(backend_raw);
+    let effective_label = if label.is_empty() {
+        String::from(backend.default_label())
+    } else {
+        String::from(label)
+    };
+    let supported = backend != ModesetBackendKind::GopFixed;
+    {
+        let mut br = MODESET_BRIDGE.lock();
+        br.owner_pid = Some(pid);
+        br.backend = backend;
+        br.label = effective_label.clone();
+        br.pending_job = None;
+    }
+    SUPPORTS_MODESET.store(supported, Ordering::Release);
+    {
+        let mut info = DISPLAY_INFO.lock();
+        info.modeset_backend = effective_label.clone();
+        info.supports_modeset = supported;
+    }
+    serial_println!(
+        "[DISPLAY] .artdrv modeset bound (PID={}): backend='{}' supports_modeset={}",
+        pid,
+        effective_label,
+        supported
+    );
+}
+
+/// Polled by `display_modeset.artdrv` via `SYS_DRV_OP (POLL_WORK)` to pick up pending resolution changes.
+pub fn poll_modeset_work(pid: u64) -> Option<(u32, u32)> {
+    let mut br = MODESET_BRIDGE.lock();
+    if br.owner_pid != Some(pid) {
+        return None;
+    }
+    if let Some(job) = br.pending_job.as_mut() {
+        if !job.dispatched && !job.done {
+            job.dispatched = true;
+            return Some((job.req_w, job.req_h));
+        }
+    }
+    None
+}
+
+/// Called by `display_modeset.artdrv` via `SYS_DRV_OP (COMPLETE_WORK)` after programming hardware registers.
+pub fn complete_modeset_work(pid: u64, ok: bool, fb_phys: u64, stride: u32) -> bool {
+    let mut br = MODESET_BRIDGE.lock();
+    if br.owner_pid != Some(pid) {
+        return false;
+    }
+    if let Some(job) = br.pending_job.as_mut() {
+        job.ok = ok;
+        job.fb_phys = fb_phys;
+        job.stride = stride;
+        job.done = true;
+        return true;
+    }
+    false
+}
+
+/// Reverts display modesetting to fixed UEFI GOP when `display_modeset.artdrv` exits or is unloaded.
+pub fn on_driver_exit(pid: u64) {
+    let unbound = {
+        let mut br = MODESET_BRIDGE.lock();
+        if br.owner_pid == Some(pid) {
+            br.owner_pid = None;
+            br.backend = ModesetBackendKind::GopFixed;
+            br.label = String::from(ModesetBackendKind::GopFixed.default_label());
+            if let Some(job) = br.pending_job.as_mut() {
+                job.ok = false;
+                job.done = true;
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if unbound {
+        SUPPORTS_MODESET.store(false, Ordering::Release);
+        let mut info = DISPLAY_INFO.lock();
+        info.modeset_backend = String::from(ModesetBackendKind::GopFixed.default_label());
+        info.supports_modeset = false;
+        serial_println!("[DISPLAY] .artdrv modeset unbound (PID={}) -> UEFI GOP fallback.", pid);
+    }
+}
+
+/// Returns `true` if runtime display resolution switching is supported by an active `.artdrv` driver.
 #[inline]
 pub fn supports_modesetting() -> bool {
-    ModesetBackend::from_u8(MODESET_BACKEND.load(Ordering::Relaxed)) != ModesetBackend::GopFixed
+    SUPPORTS_MODESET.load(Ordering::Acquire)
 }
 
 /// Returns a saved preferred `(width, height)` from `/Data/System/display.cfg`, if configured.
@@ -245,87 +258,81 @@ pub fn saved_preferred_mode() -> Option<(u32, u32)> {
     }
 }
 
-/// Dynamically switches hardware display resolution (BGA or VMware SVGA II) and persists it.
+/// Dispatches a hardware resolution switch to `display_modeset.artdrv`, then maps & zeroes VRAM cleanly.
 pub fn set_mode(width: u32, height: u32) -> Result<FramebufferInfo, &'static str> {
     if !(640..=1920).contains(&width) || !(480..=1200).contains(&height) || (width & 1) != 0 {
         return Err("Display: Resolution out of supported range (640x480 .. 1920x1080)");
     }
 
-    let backend = ModesetBackend::from_u8(MODESET_BACKEND.load(Ordering::Acquire));
     let mut fb = *ACTIVE_FB.lock();
     if fb.width == width && fb.height == height {
         return Ok(fb);
     }
 
-    let new_size = (width as usize) * (height as usize) * 4;
+    let backend_label = {
+        let mut br = MODESET_BRIDGE.lock();
+        if br.owner_pid.is_none() || br.backend == ModesetBackendKind::GopFixed {
+            return Err("Display: No active modeset .artdrv driver loaded");
+        }
+        br.pending_job = Some(ModesetJob {
+            req_w: width,
+            req_h: height,
+            dispatched: false,
+            done: false,
+            ok: false,
+            fb_phys: 0,
+            stride: width,
+        });
+        br.label.clone()
+    };
 
-    match backend {
-        ModesetBackend::GopFixed => {
-            return Err("Display: Active UEFI GOP adapter does not support runtime modesetting");
-        }
-        ModesetBackend::BochsBga => {
-            let fb_phys = if fb.base_address >= HHDM_OFFSET {
-                fb.base_address - HHDM_OFFSET
+    // Wait up to 1.5 seconds (150 PIT ticks) for `display_modeset.artdrv` to execute the Ring 3 register sequence.
+    let deadline = timer::ticks() + 150;
+    let mut completed: Option<(bool, u64, u32)> = None;
+    while timer::ticks() <= deadline {
+        {
+            let mut br = MODESET_BRIDGE.lock();
+            if let Some(job) = br.pending_job.as_ref() {
+                if job.done {
+                    let res = (job.ok, job.fb_phys, job.stride);
+                    br.pending_job = None;
+                    completed = Some(res);
+                    break;
+                }
             } else {
-                fb.base_address
-            };
-            let mapped_virt = vmm::ensure_mmio_mapped(fb_phys, new_size)?;
-            unsafe {
-                bga_write(BGA_REG_ENABLE, 0x0000);
-                bga_write(BGA_REG_XRES, width as u16);
-                bga_write(BGA_REG_YRES, height as u16);
-                bga_write(BGA_REG_BPP, 32);
-                bga_write(BGA_REG_VIRT_WIDTH, width as u16);
-                bga_write(BGA_REG_VIRT_HEIGHT, height as u16);
-                bga_write(BGA_REG_X_OFFSET, 0);
-                bga_write(BGA_REG_Y_OFFSET, 0);
-                // VBE_DISPI_ENABLED (0x01) | VBE_DISPI_LFB_ENABLED (0x40).
-                // Omit VBE_DISPI_NOCLEARMEM (0x80) and explicitly zero VRAM so stale
-                // old-stride pixels never shear diagonally across the new resolution.
-                bga_write(BGA_REG_ENABLE, 0x0041);
-                core::ptr::write_bytes(mapped_virt as *mut u8, 0, new_size);
+                break;
             }
-            fb.base_address = mapped_virt;
-            fb.width = width;
-            fb.height = height;
-            fb.pixels_per_scanline = width;
-            fb.size_bytes = new_size;
         }
-        ModesetBackend::VmwareSvga => {
-            let io_base = VMSVGA_IO_BASE.load(Ordering::Acquire);
-            if io_base == 0 {
-                return Err("Display: VMware SVGA II I/O port unavailable");
-            }
-            let (fb_phys, stride) = unsafe {
-                svga_write(io_base, SVGA_REG_ENABLE, 0);
-                svga_write(io_base, SVGA_REG_WIDTH, width);
-                svga_write(io_base, SVGA_REG_HEIGHT, height);
-                svga_write(io_base, SVGA_REG_BITS_PER_PIXEL, 32);
-                svga_write(io_base, SVGA_REG_ENABLE, 1);
-                let bpl = svga_read(io_base, SVGA_REG_BYTES_PER_LINE);
-                let phys = svga_read(io_base, SVGA_REG_FB_START) as u64;
-                let s = if bpl >= width * 4 { bpl / 4 } else { width };
-                (phys, s)
-            };
-            let mapped_size = (stride as usize) * (height as usize) * 4;
-            let effective_phys = if fb_phys != 0 {
-                fb_phys
-            } else if fb.base_address >= HHDM_OFFSET {
-                fb.base_address - HHDM_OFFSET
-            } else {
-                fb.base_address
-            };
-            let mapped_virt = vmm::ensure_mmio_mapped(effective_phys, mapped_size)?;
-            unsafe {
-                core::ptr::write_bytes(mapped_virt as *mut u8, 0, mapped_size);
-            }
-            fb.base_address = mapped_virt;
-            fb.width = width;
-            fb.height = height;
-            fb.pixels_per_scanline = stride;
-            fb.size_bytes = mapped_size;
-        }
+        arch::enable_interrupts_and_halt();
     }
+
+    let Some((ok, new_phys, new_stride_raw)) = completed else {
+        MODESET_BRIDGE.lock().pending_job = None;
+        return Err("Display: Modeset request timed out waiting for display_modeset.artdrv");
+    };
+    if !ok {
+        return Err("Display: display_modeset.artdrv rejected hardware modeset");
+    }
+
+    let stride = if new_stride_raw >= width { new_stride_raw } else { width };
+    let new_size = (stride as usize) * (height as usize) * 4;
+    let effective_phys = if new_phys != 0 {
+        new_phys
+    } else if fb.base_address >= HHDM_OFFSET {
+        fb.base_address - HHDM_OFFSET
+    } else {
+        fb.base_address
+    };
+    let mapped_virt = vmm::ensure_mmio_mapped(effective_phys, new_size)?;
+    unsafe {
+        core::ptr::write_bytes(mapped_virt as *mut u8, 0, new_size);
+    }
+
+    fb.base_address = mapped_virt;
+    fb.width = width;
+    fb.height = height;
+    fb.pixels_per_scanline = stride;
+    fb.size_bytes = new_size;
 
     *ACTIVE_FB.lock() = fb;
     crate::ui::boot_splash::register_framebuffer(fb);
@@ -334,7 +341,7 @@ pub fn set_mode(width: u32, height: u32) -> Result<FramebufferInfo, &'static str
     SAVED_PREF_H.store(height, Ordering::Release);
     {
         let mut info = DISPLAY_INFO.lock();
-        info.monitor_name = format!("{} ({}x{})", backend.label(), fb.width, fb.height);
+        info.monitor_name = format!("{} ({}x{})", backend_label, fb.width, fb.height);
         info.width = fb.width;
         info.height = fb.height;
         info.stride = fb.pixels_per_scanline;
@@ -342,12 +349,12 @@ pub fn set_mode(width: u32, height: u32) -> Result<FramebufferInfo, &'static str
     }
     save_config();
     serial_println!(
-        "[DISPLAY] Hardware modeset OK -> {}x{} stride={} ({} KiB VRAM, {})",
+        "[DISPLAY] .artdrv hardware modeset OK -> {}x{} stride={} ({} KiB VRAM, {})",
         fb.width,
         fb.height,
         fb.pixels_per_scanline,
         fb.size_bytes / 1024,
-        backend.label()
+        backend_label
     );
     Ok(fb)
 }

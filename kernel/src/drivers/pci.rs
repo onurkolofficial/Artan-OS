@@ -14,13 +14,10 @@ const PCI_CONFIG_ADDR: u16 = 0x0CF8;
 /// PCI Configuration Data I/O port.
 const PCI_CONFIG_DATA: u16 = 0x0CFC;
 
-/// PCI Class Codes.
+/// PCI Class Codes used by Ring 0 core boot drivers (Storage, Network, USB xHCI).
 pub const PCI_CLASS_STORAGE: u8 = 0x01;
 pub const PCI_CLASS_NETWORK: u8 = 0x02;
-pub const PCI_CLASS_DISPLAY: u8 = 0x03;
-pub const PCI_CLASS_MULTIMEDIA: u8 = 0x04;
 pub const PCI_CLASS_SERIAL_BUS: u8 = 0x0C;
-pub const PCI_CLASS_WIRELESS: u8 = 0x0D;
 
 /// PCI Subclasses / Prog-IFs.
 const PCI_SUBCLASS_SATA: u8 = 0x06;

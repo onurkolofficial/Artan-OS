@@ -2590,11 +2590,12 @@ impl ArtanDesktop {
                     crate::i18n::tr("user.role.standard", "Standard User")
                 };
                 let body = alloc::format!(
-                    "{}\n{}",
+                    "{}\nKernel: {} | FS: AFS, FAT32, NTFS, ext4\n{}",
                     crate::i18n::tr(
                         "desktop.about.body",
-                        "Artan OS 1.0 (64-bit Bare-Metal Rust)\nArtan UI Frosted-Glass Desktop"
+                        "Artan OS 1.0.0.2701 (64-bit Bare-Metal Rust)\nArtan UI Frosted-Glass Desktop"
                     ),
+                    artan_shared::ARTAN_KERNEL_VERSION,
                     crate::i18n::tr_fmt(
                         "settings.system.user",
                         "Active User: {user} ({role})",

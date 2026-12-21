@@ -1,20 +1,16 @@
-//! # Battery & ACPI Power Management Driver (`kernel/src/drivers/battery.rs`)
+//! # Battery & Power Management Class Subsystem (`kernel/src/drivers/battery.rs`)
 //!
-//! Phase 13D power subsystem probing the ACPI Embedded Controller (`0x66`/`0x62`)
-//! and managing system power profiles (`Performance`, `Balanced`, `PowerSaver`)
-//! persisted in `/Data/System/power.cfg`.
+//! Kernel power policy store (`/Data/System/power.cfg`: `Performance`, `Balanced`, `PowerSaver`)
+//! and live telemetry surface populated by the isolated Ring 3 ACPI Embedded Controller driver
+//! `/System/Drivers/battery.artdrv` (`artan.drv.battery`).
 
 use alloc::format;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 use crate::constants::{matches_any, DRIVER, PATH};
-use crate::io::inb;
 use crate::{fs, serial_println};
 
 pub const POWER_CFG_PATH: &str = PATH.CFG.POWER;
-
-/// ACPI Embedded Controller Status/Command port.
-const ACPI_EC_STATUS_PORT: u16 = 0x66;
 
 /// Selectable system power & thermal management profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,28 +70,58 @@ pub struct BatterySnapshot {
     pub profile: PowerProfile,
 }
 
+static OWNER_PID: AtomicU64 = AtomicU64::new(0);
 static AC_ONLINE: AtomicBool = AtomicBool::new(true);
 static BATTERY_PRESENT: AtomicBool = AtomicBool::new(false);
+static CHARGING: AtomicBool = AtomicBool::new(false);
 static EC_DETECTED: AtomicBool = AtomicBool::new(false);
 static CHARGE_PERCENT: AtomicU8 = AtomicU8::new(100);
 static POWER_PROFILE: AtomicU8 = AtomicU8::new(PowerProfile::Balanced as u8);
 
-/// Probes ACPI EC port `0x66` to detect laptop battery vs desktop/VM AC power source.
+/// Initializes the kernel power class registry (ACPI EC `0x66` probing runs in `battery.artdrv`).
 pub fn init() {
-    let ec_stat = unsafe { inb(ACPI_EC_STATUS_PORT) };
-    // `0xFF` indicates floating bus (no EC / desktop or QEMU AC-powered board).
-    let ec_ok = ec_stat != 0xFF && (ec_stat & 0x04) == 0;
-    EC_DETECTED.store(ec_ok, Ordering::Relaxed);
-    BATTERY_PRESENT.store(ec_ok, Ordering::Relaxed);
     AC_ONLINE.store(true, Ordering::Relaxed);
+    BATTERY_PRESENT.store(false, Ordering::Relaxed);
+    EC_DETECTED.store(false, Ordering::Relaxed);
     CHARGE_PERCENT.store(100, Ordering::Relaxed);
-    serial_println!(
-        "[POWER] ACPI EC={} (status=0x{:02x}) | source={} | charge={}%",
-        ec_ok,
-        ec_stat,
-        if ec_ok { "AC+Battery" } else { "AC Adapter" },
-        100
-    );
+    serial_println!("[POWER] Class subsystem ready (awaiting /System/Drivers/battery.artdrv).");
+}
+
+/// Updates live battery/AC telemetry reported by `/System/Drivers/battery.artdrv`.
+pub fn update_from_artdrv(
+    pid: u64,
+    ec_detected: bool,
+    battery_present: bool,
+    ac_online: bool,
+    charging: bool,
+    percent: u8,
+    ec_stat: u8,
+) {
+    let first_bind = OWNER_PID.swap(pid, Ordering::AcqRel) != pid;
+    EC_DETECTED.store(ec_detected, Ordering::Relaxed);
+    BATTERY_PRESENT.store(battery_present, Ordering::Relaxed);
+    AC_ONLINE.store(ac_online, Ordering::Relaxed);
+    CHARGING.store(charging, Ordering::Relaxed);
+    CHARGE_PERCENT.store(percent.min(100), Ordering::Relaxed);
+    if first_bind {
+        serial_println!(
+            "[POWER] .artdrv bound (PID={}): ACPI EC={} (status=0x{:02x}) | source={} | charge={}%",
+            pid,
+            ec_detected,
+            ec_stat,
+            if battery_present { "AC+Battery" } else { "AC Adapter" },
+            percent.min(100)
+        );
+    }
+}
+
+/// Resets EC ownership when `battery.artdrv` exits or is unloaded.
+pub fn on_driver_exit(pid: u64) {
+    if OWNER_PID.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+        EC_DETECTED.store(false, Ordering::Relaxed);
+        BATTERY_PRESENT.store(false, Ordering::Relaxed);
+        serial_println!("[POWER] .artdrv unbound (PID={}).", pid);
+    }
 }
 
 /// Loads persisted power profile from `/Data/System/power.cfg`.
@@ -138,7 +164,7 @@ pub fn snapshot() -> BatterySnapshot {
         ac_online: AC_ONLINE.load(Ordering::Relaxed),
         battery_present: BATTERY_PRESENT.load(Ordering::Relaxed),
         percent: CHARGE_PERCENT.load(Ordering::Relaxed),
-        charging: false,
+        charging: CHARGING.load(Ordering::Relaxed),
         ec_detected: EC_DETECTED.load(Ordering::Relaxed),
         profile: PowerProfile::from_u8(POWER_PROFILE.load(Ordering::Relaxed)),
     }

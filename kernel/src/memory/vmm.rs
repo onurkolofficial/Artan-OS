@@ -457,7 +457,161 @@ unsafe fn next_user_table_or_alloc(
     Ok(phys_to_table(new_frame))
 }
 
-/// Maps a lower-half 4 KiB `virt_addr` to `phys_addr` inside `user_pml4_phys`, tracking new table frames.
+/// Strict `W^X` enforcement counter (number of rejected W+X mappings).
+static WX_VIOLATIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Virtual base for per-task guarded kernel stacks (lives in shared kernel `PML4[511] / PDPT[510]`).
+const KERNEL_GUARD_STACK_POOL_BASE: u64 = 0xFFFF_FFFF_B000_0000;
+/// Slot stride: `1` unmapped 4 KiB guard page + `16` mapped 4 KiB stack pages (`64 KiB`) + `3` spare guard pages = `80 KiB`.
+const KERNEL_GUARD_STACK_STRIDE: u64 = 20 * PAGE_SIZE;
+const KERNEL_GUARD_STACK_MAX_SLOTS: u64 = 2048;
+
+struct GuardStackPool {
+    next_slot: u64,
+    free_slots: Vec<u64>,
+    active_guards: u64,
+}
+
+static GUARD_STACK_POOL: IrqSpinLock<GuardStackPool> = IrqSpinLock::new(GuardStackPool {
+    next_slot: 0,
+    free_slots: Vec::new(),
+    active_guards: 0,
+});
+
+/// Returns `(nx_enabled, wx_violations, active_kernel_guard_pages)` for Phase 20B `secinfo`.
+pub fn hardening_stats() -> (bool, u64, u64) {
+    let guards = GUARD_STACK_POOL.lock().active_guards;
+    (
+        NX_ENABLED.load(Ordering::Relaxed),
+        WX_VIOLATIONS.load(Ordering::Relaxed),
+        guards,
+    )
+}
+
+/// Allocates a `pages * 4 KiB` kernel stack preceded by a real unmapped 4 KiB hardware guard page.
+///
+/// Returns `(guard_page_virt, stack_top_virt, backing_phys_frames)` mapped in the shared kernel PML4.
+pub fn alloc_guarded_kernel_stack(pages: usize) -> Result<(u64, u64, Vec<u64>), &'static str> {
+    if pages == 0 || pages > 16 {
+        return Err("VMM: Guarded kernel stack size must be 1..=16 pages");
+    }
+    let slot = {
+        let mut pool = GUARD_STACK_POOL.lock();
+        if let Some(reused) = pool.free_slots.pop() {
+            pool.active_guards += 1;
+            reused
+        } else {
+            if pool.next_slot >= KERNEL_GUARD_STACK_MAX_SLOTS {
+                return Err("VMM: Guarded kernel stack virtual pool exhausted");
+            }
+            let s = pool.next_slot;
+            pool.next_slot += 1;
+            pool.active_guards += 1;
+            s
+        }
+    };
+
+    let guard_virt = KERNEL_GUARD_STACK_POOL_BASE + slot * KERNEL_GUARD_STACK_STRIDE;
+    let stack_base = guard_virt + PAGE_SIZE; // Leave `guard_virt` permanently UNMAPPED!
+    let mut frames = Vec::with_capacity(pages);
+    let flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_NO_EXECUTE;
+
+    for i in 0..pages {
+        let virt = stack_base + (i as u64) * PAGE_SIZE;
+        let phys = match pmm::alloc_frame_zeroed() {
+            Some(p) => p,
+            None => {
+                free_guarded_kernel_stack(guard_virt, i, &frames);
+                return Err("VMM: Out of physical frames for guarded kernel stack");
+            }
+        };
+        if let Err(e) = map_kernel_page(virt, phys, flags) {
+            let _ = pmm::free_frame(phys);
+            free_guarded_kernel_stack(guard_virt, i, &frames);
+            return Err(e);
+        }
+        frames.push(phys);
+    }
+
+    let stack_top = stack_base + (pages as u64) * PAGE_SIZE;
+    Ok((guard_virt, stack_top, frames))
+}
+
+/// Unmaps a guarded kernel stack, returns its physical frames to PMM, and recycles its virtual slot.
+pub fn free_guarded_kernel_stack(guard_virt: u64, mapped_pages: usize, frames: &[u64]) {
+    if guard_virt < KERNEL_GUARD_STACK_POOL_BASE {
+        return;
+    }
+    let stack_base = guard_virt + PAGE_SIZE;
+    for i in 0..mapped_pages {
+        let _ = unmap_kernel_page(stack_base + (i as u64) * PAGE_SIZE);
+    }
+    for &phys in frames {
+        let _ = pmm::free_frame(phys);
+    }
+    let slot = (guard_virt - KERNEL_GUARD_STACK_POOL_BASE) / KERNEL_GUARD_STACK_STRIDE;
+    let mut pool = GUARD_STACK_POOL.lock();
+    pool.active_guards = pool.active_guards.saturating_sub(1);
+    pool.free_slots.push(slot);
+}
+
+/// Maps a 4 KiB page directly in the master higher-half kernel PML4 (visible across all CR3s).
+fn map_kernel_page(virt_addr: u64, phys_addr: u64, flags: u64) -> Result<(), &'static str> {
+    let _guard = VMM_LOCK.lock();
+    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+
+    unsafe {
+        let pml4 = &mut *phys_to_table(kernel_pml4_phys());
+        let pdpt = &mut *next_table_or_alloc(&mut pml4.entries[pml4_idx], flags)?;
+        let pd = &mut *next_table_or_alloc(&mut pdpt.entries[pdpt_idx], flags)?;
+        let pt = &mut *next_table_or_alloc(&mut pd.entries[pd_idx], flags)?;
+        let effective_flags = sanitize_pte_flags(flags);
+        pt.entries[pt_idx] = (phys_addr & PTE_ADDR_MASK) | effective_flags | PAGE_PRESENT;
+    }
+    flush_tlb_page(virt_addr);
+    Ok(())
+}
+
+/// Unmaps a 4 KiB page directly from the master higher-half kernel PML4.
+fn unmap_kernel_page(virt_addr: u64) -> Option<u64> {
+    let _guard = VMM_LOCK.lock();
+    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+
+    let phys = unsafe {
+        let pml4 = &*phys_to_table(kernel_pml4_phys());
+        let e4 = pml4.entries[pml4_idx];
+        if (e4 & PAGE_PRESENT) == 0 {
+            return None;
+        }
+        let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
+        let e3 = pdpt.entries[pdpt_idx];
+        if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
+            return None;
+        }
+        let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
+        let e2 = pd.entries[pd_idx];
+        if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
+            return None;
+        }
+        let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
+        let e1 = pt.entries[pt_idx];
+        if (e1 & PAGE_PRESENT) == 0 {
+            return None;
+        }
+        pt.entries[pt_idx] = 0;
+        e1 & PTE_ADDR_MASK
+    };
+    flush_tlb_page(virt_addr);
+    Some(phys)
+}
+
+/// Maps a lower-half 4 KiB `virt_addr` to `phys_addr` inside `user_pml4_phys`, enforcing strict `W^X`.
 pub fn map_user_page_in(
     user_pml4_phys: u64,
     virt_addr: u64,
@@ -471,6 +625,14 @@ pub fn map_user_page_in(
     }
     if (virt_addr & (PAGE_SIZE - 1)) != 0 || (phys_addr & (PAGE_SIZE - 1)) != 0 {
         return Err("VMM: Virtual and physical addresses must be 4 KiB aligned");
+    }
+    // Phase 20B Strict W^X policy: never map a Ring 3 page both Writable and Executable.
+    if NX_ENABLED.load(Ordering::Relaxed)
+        && (flags & PAGE_WRITABLE) != 0
+        && (flags & PAGE_NO_EXECUTE) == 0
+    {
+        WX_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
+        return Err("VMM W^X violation: writable Ring 3 page must carry NX");
     }
 
     let _guard = VMM_LOCK.lock();

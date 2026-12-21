@@ -1,12 +1,12 @@
 id=artan.media
 name=Artan Media Player
 name_key=app.media.title
-version=1.0.0
+version=1.0.0.2701
 category=Multimedia
 author=Artan OS Team
 description=Multi-format audio player with playlist and hardware HDA/AC'97 DMA output
 description_key=app.media.desc
 entry=media
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=none
+permissions=storage.read,audio,shell.exec

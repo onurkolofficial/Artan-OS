@@ -1,19 +1,18 @@
-//! # Graphics Card (GPU) PCI Driver & Diagnostics (`kernel/src/drivers/gpu.rs`)
+//! # Graphics Card (GPU) Class Registry (`kernel/src/drivers/gpu.rs`)
 //!
-//! Phase 13F graphics adapter discovery enumerating PCI Display Controllers
-//! (`class = 0x03`: QEMU/Bochs VGA `1234:1111`, VirtIO-GPU `1AF4:1050`, Intel,
-//! AMD, NVIDIA, VMware) and exposing BAR0 VRAM aperture & pipeline metrics.
+//! Kernel PCI Display/GPU adapter registry populated by the isolated Ring 3 system
+//! driver `/System/Drivers/gpu.artdrv` (`artan.drv.gpu`) and 3rd-party GPU `.artdrv`
+//! drivers.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::drivers::pci::{self, PCI_CLASS_DISPLAY};
-use crate::sync::IrqSpinLock;
 use crate::serial_println;
+use crate::sync::IrqSpinLock;
 
 #[derive(Debug, Clone)]
 pub struct GpuDeviceInfo {
+    pub owner_pid: u64,
     pub name: String,
     pub pci_addr: String,
     pub vendor_id: u16,
@@ -21,61 +20,50 @@ pub struct GpuDeviceInfo {
     pub revision: u8,
     pub irq_line: u8,
     pub bar0_phys: u64,
-    pub backend: &'static str,
+    pub backend: String,
 }
 
 static GPUS: IrqSpinLock<Vec<GpuDeviceInfo>> = IrqSpinLock::new(Vec::new());
 
-/// Enumerates all PCI display / GPU adapters on the system bus.
+/// Initializes the kernel GPU adapter registry (PCI enumeration runs in `gpu.artdrv`).
 pub fn init() {
-    let devs = pci::enumerate_all();
-    let mut list = Vec::new();
-
-    for dev in devs {
-        if dev.class_code != PCI_CLASS_DISPLAY {
-            continue;
-        }
-        let (model, backend) = match (dev.vendor_id, dev.device_id) {
-            (0x1234, 0x1111) => ("QEMU / Bochs Standard VGA", "BGA Hardware Modeset + Dirty-Rect"),
-            (0x80EE, 0xBEEF) => ("VirtualBox Graphics Adapter", "BGA Hardware Modeset + Dirty-Rect"),
-            (0x1AF4, 0x1050) => ("VirtIO-GPU 2D/3D", "VirtIO-GPU / GOP"),
-            (0x1B36, 0x0100) => ("QEMU QXL Display", "Linear GOP + Dirty-Rect"),
-            (0x15AD, 0x0405) => ("VMware SVGA II", "VMSVGA Hardware Modeset + Dirty-Rect"),
-            (0x8086, _) => ("Intel Integrated Graphics", "GOP Framebuffer + Dirty-Rect"),
-            (0x1002, _) => ("AMD Radeon Graphics", "GOP Framebuffer + Dirty-Rect"),
-            (0x10DE, _) => ("NVIDIA GeForce / Quadro", "GOP Framebuffer + Dirty-Rect"),
-            _ => ("PCI Display Adapter", "Linear GOP"),
-        };
-        let rec = GpuDeviceInfo {
-            name: String::from(model),
-            pci_addr: format!("{:02x}:{:02x}.{}", dev.bus, dev.device, dev.function),
-            vendor_id: dev.vendor_id,
-            device_id: dev.device_id,
-            revision: dev.revision,
-            irq_line: dev.irq_line,
-            bar0_phys: dev.bar0_phys,
-            backend,
-        };
-        serial_println!(
-            "[GPU] {} ({}) [{:04x}:{:04x} rev={}] BAR0=0x{:x} IRQ={}",
-            rec.name,
-            rec.pci_addr,
-            rec.vendor_id,
-            rec.device_id,
-            rec.revision,
-            rec.bar0_phys,
-            rec.irq_line
-        );
-        list.push(rec);
-    }
-
-    if list.is_empty() {
-        serial_println!("[GPU] No PCI class 0x03 display found; relying on UEFI GOP.");
-    }
-    *GPUS.lock() = list;
+    GPUS.lock().clear();
+    serial_println!("[GPU] Class registry ready (awaiting /System/Drivers/gpu.artdrv).");
 }
 
-/// Returns all discovered PCI GPU adapters.
+/// Registers or updates a PCI GPU adapter reported by an authorized `.artdrv` display driver.
+pub fn register_artdrv_adapter(rec: GpuDeviceInfo) {
+    let mut list = GPUS.lock();
+    if let Some(existing) = list.iter_mut().find(|g| g.pci_addr == rec.pci_addr) {
+        *existing = rec.clone();
+    } else {
+        list.push(rec.clone());
+    }
+    serial_println!(
+        "[GPU] .artdrv bound (PID={}): {} ({}) [{:04x}:{:04x} rev={}] BAR0=0x{:x} IRQ={} ({})",
+        rec.owner_pid,
+        rec.name,
+        rec.pci_addr,
+        rec.vendor_id,
+        rec.device_id,
+        rec.revision,
+        rec.bar0_phys,
+        rec.irq_line,
+        rec.backend
+    );
+}
+
+/// Removes GPU adapter records owned by a `.artdrv` driver upon exit or unload.
+pub fn on_driver_exit(pid: u64) {
+    let mut list = GPUS.lock();
+    let before = list.len();
+    list.retain(|g| g.owner_pid != pid);
+    if list.len() != before {
+        serial_println!("[GPU] .artdrv unbound (PID={}): removed {} adapter(s).", pid, before - list.len());
+    }
+}
+
+/// Returns all currently registered PCI GPU adapters.
 pub fn adapters() -> Vec<GpuDeviceInfo> {
     GPUS.lock().clone()
 }

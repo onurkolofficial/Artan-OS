@@ -1,0 +1,14 @@
+id=artan.drv.bluetooth
+name=Artan Bluetooth HCI Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=bluetooth
+bus=virtual
+pci_match=class:0D:11
+mmio_bars=
+io_ports=
+dma_max_kib=0
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv Bluetooth HCI controller & virtual stack driver

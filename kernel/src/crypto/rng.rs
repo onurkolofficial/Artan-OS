@@ -125,3 +125,10 @@ pub fn fill_bytes(out: &mut [u8]) {
     st.key = new_key;
     st.counter = st.counter.wrapping_add(1);
 }
+
+/// Returns a cryptographically strong 64-bit random integer from the kernel ChaCha20 CSPRNG.
+pub fn next_u64() -> u64 {
+    let mut b = [0u8; 8];
+    fill_bytes(&mut b);
+    u64::from_le_bytes(b)
+}

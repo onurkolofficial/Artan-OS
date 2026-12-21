@@ -1,12 +1,12 @@
 id=artan.terminal
 name=Artan Terminal
 name_key=terminal.title
-version=1.0.0
+version=1.0.0.2701
 category=System
 author=Artan OS Team
 description=Interactive Ring 3 shell and application runner
 description_key=app.terminal.desc
 entry=terminal
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=shell.exec,console.read
+permissions=shell.exec,console.read,storage.read,storage.write,network,process.spawn

@@ -1,0 +1,14 @@
+id=artan.drv.battery
+name=Artan ACPI Battery & Power Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=power
+bus=platform
+pci_match=
+mmio_bars=
+io_ports=0x0062,0x0066
+dma_max_kib=0
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv ACPI Embedded Controller (0x66/0x62) power telemetry driver

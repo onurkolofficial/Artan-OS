@@ -1,9 +1,9 @@
 id=artan.cli.listdir
 name=Directory Lister CLI
-version=1.0.0
+version=1.0.0.2701
 category=CLI
 author=Artan OS Team
 description=Ring 3 VFS directory contents lister
 entry=listdir
-min_os_version=1.0
+min_os_version=1.0.0.2701
 permissions=storage.read

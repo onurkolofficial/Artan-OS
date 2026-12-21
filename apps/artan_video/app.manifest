@@ -1,12 +1,12 @@
 id=artan.video
 name=Artan Video Player
 name_key=app.video.title
-version=1.0.0
+version=1.0.0.2701
 category=Multimedia
 author=Artan OS Team
 description=Native video player for AVI, MJPEG, Y4M, ARTVid and container metadata
 description_key=app.video.desc
 entry=video
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=none
+permissions=storage.read,video,audio

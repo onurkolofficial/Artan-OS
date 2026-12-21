@@ -107,6 +107,22 @@ if (-not $BootOnly) {
         Invoke-CargoBuild -Label "artan-cli" -WorkDir $CliDir -TargetTriple "x86_64-unknown-none" -TargetOutDir $UserTargetDir
     }
 
+    $StandaloneDrivers = @(
+        @{ Dir = "drivers\artan_drv_telemetry";  Bin = "sys_telemetry";     Dest = "System\Drivers\sys_telemetry.artdrv";    Fw = "assets\telemetry.fw"; System = $true  },
+        @{ Dir = "drivers\artan_drv_bluetooth";  Bin = "bluetooth";         Dest = "System\Drivers\bluetooth.artdrv";        Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_battery";    Bin = "battery";           Dest = "System\Drivers\battery.artdrv";          Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_gpu";        Bin = "gpu";               Dest = "System\Drivers\gpu.artdrv";              Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_display";    Bin = "display_modeset";   Dest = "System\Drivers\display_modeset.artdrv";  Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_audio";      Bin = "audio_hda";         Dest = "System\Drivers\audio_hda.artdrv";        Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_vgpu_probe"; Bin = "sample_vendor_gpu"; Dest = "Artan\Drivers\sample_vendor_gpu.artdrv"; Fw = "";                    System = $false }
+    )
+    foreach ($drv in $StandaloneDrivers) {
+        $drvDir = Join-Path $RootDir $drv.Dir
+        if (Test-Path (Join-Path $drvDir "Cargo.toml")) {
+            Invoke-CargoBuild -Label ("drv-" + $drv.Bin) -WorkDir $drvDir -TargetTriple "x86_64-unknown-none" -TargetOutDir $UserTargetDir
+        }
+    }
+
     # 2. Clean and stage the native Artan OS directory structure inside `build/esp`.
     $EspRoot = Join-Path $RootDir "build\esp"
     if (Test-Path $EspRoot) {
@@ -130,6 +146,7 @@ if (-not $BootOnly) {
         "Artan\Users\guest\Pictures",
         "Artan\Users\guest\Videos",
         "Artan\Apps",
+        "Artan\Drivers",
         "Data\Apps",
         "Data\Logs\System",
         "Data\System",
@@ -178,6 +195,15 @@ if (-not $BootOnly) {
         Add-Type -ReferencedAssemblies System.Numerics -TypeDefinition $apSrc
     }
     $PackerType = $PackerTypeName -as [type]
+
+    $dpPath = Join-Path $DotNetDir "ArtDrvPacker.cs"
+    $dpHash = (Get-FileHash -Path $dpPath -Algorithm SHA256).Hash.Substring(0, 8)
+    $DrvPackerTypeName = "ArtDrvPacker_$dpHash"
+    if (-not ($DrvPackerTypeName -as [type])) {
+        $dpSrc = [System.IO.File]::ReadAllText($dpPath) -replace "public static class ArtDrvPacker\b", "public static class $DrvPackerTypeName"
+        Add-Type -ReferencedAssemblies System.Numerics -TypeDefinition $dpSrc
+    }
+    $DrvPackerType = $DrvPackerTypeName -as [type]
 
     # Stage UEFI hardware bootstrap binary and `/Boot/kernel.elf` into a clean factory `build\esp`.
     $BootEfiSrc   = Join-Path $MainTargetDir "x86_64-unknown-uefi\$ProfileDir\artan-boot.efi"
@@ -230,6 +256,29 @@ if (-not $BootOnly) {
         }
     }
 
+    # Pack Ring 3 modular `.artdrv` System & 3rd-Party drivers (CRC32 + Ed25519 signed).
+    foreach ($drv in $StandaloneDrivers) {
+        $elfPath = Join-Path $UserBinDir $drv.Bin
+        if (Test-Path $elfPath) {
+            $drvDir = Join-Path $RootDir $drv.Dir
+            $fwPath = if ($drv.Fw -ne "") { Join-Path $drvDir $drv.Fw } else { "" }
+            if ($fwPath -ne "" -and -not (Test-Path $fwPath)) { $fwPath = "" }
+            $cfgPath = Join-Path $drvDir "config.cfg"
+            if (-not (Test-Path $cfgPath)) { $cfgPath = "" }
+            $outBytes = $DrvPackerType::Pack(
+                (Join-Path $drvDir "driver.manifest"),
+                $elfPath,
+                $fwPath,
+                $cfgPath,
+                [bool]$drv.System,
+                (Join-Path $EspRoot $drv.Dest)
+            )
+            $tierTag = if ($drv.System) { "System" } else { "3rd-Party" }
+            $fwTag = if ($fwPath -ne "") { " [+fw:$(Split-Path -Leaf $fwPath)]" } else { "" }
+            Write-Host "[Artan OS] Packed /$($drv.Dest.Replace('\','/')) ($outBytes B) [$tierTag]$fwTag" -ForegroundColor Green
+        }
+    }
+
     # Stage branding images (`assets/Images`), wallpapers (`assets/Wallpapers`), and Artan SVG vector icon pack (`assets/Icons`).
     $AssetsImgDir = Join-Path $RootDir "assets\Images"
     if (Test-Path $AssetsImgDir) {
@@ -254,7 +303,7 @@ if (-not $BootOnly) {
     # Stage TrueType fonts from `assets/Fonts` (open-source SIL OFL pack) and optional `assets/Fonts/local` (user custom .ttf).
     foreach ($fontDir in @((Join-Path $RootDir "assets\Fonts"), (Join-Path $RootDir "assets\Fonts\local"))) {
         if (Test-Path $fontDir) {
-            Get-ChildItem -Path $fontDir -File -Filter "*.ttf" | ForEach-Object {
+            Get-ChildItem -Path $fontDir -File | Where-Object { $_.Extension -ieq ".ttf" -or $_.Name -ieq "OFL.txt" } | ForEach-Object {
                 Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\Fonts\$($_.Name)")
             }
         }
@@ -281,10 +330,6 @@ if (-not $BootOnly) {
     [System.IO.File]::WriteAllText(
         (Join-Path $EspRoot "System\ui\Cursors\default.cur"),
         "cursor=arrow-12x18`nhotspot=0,0`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Drivers\loaded.txt"),
-        "uart_16550`nlapic_ioapic_hpet_smp`npit_8254`nrtc_mc146818`nps2_8042_kbd_trq_trf`nps2_intellimouse_wheel`npci_bus`nahci_sata_dma_rw`nnvme_pcie_block_rw`nata_ide_pio_lba48`ne1000_tcpip_dhcp`nintel_hda_ac97_dma_audio`nbluetooth_hci`nacpi_battery_power`ndisplay_bga_vmsvga_modeset`ngpu_pci`ncpu_cpuid_acpi_madt`nusb_xhci_hid_tablet_kbd`n"
     )
     [System.IO.File]::WriteAllText(
         (Join-Path $EspRoot "System\Fonts\artan-sans.afnt"),

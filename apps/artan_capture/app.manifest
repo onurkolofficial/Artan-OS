@@ -1,12 +1,12 @@
 id=artan.capture
 name=Artan Capture
 name_key=capture.title
-version=1.0.0
+version=1.0.0.2701
 category=Utilities
 author=Artan OS Team
 description=Floating top capture bar for PNG screenshots and AVI screen recording
 description_key=app.capture.desc
 entry=capture
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=none
+permissions=capture,storage.write

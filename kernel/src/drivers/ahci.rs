@@ -560,6 +560,75 @@ pub fn read_physical_sectors(
     res
 }
 
+/// Writes sectors directly to the physical AHCI SATA port regardless of active root backend.
+pub fn write_physical_sectors(
+    start_lba: u64,
+    sector_count: usize,
+    in_buf: &[u8],
+) -> Result<(), &'static str> {
+    let mut drv = AHCI_DRIVE.lock();
+    if !drv.initialized || drv.port_mmio_virt == 0 {
+        return Err("AHCI: Physical SATA drive not present");
+    }
+    let was_ram = drv.ram_disk_active;
+    drv.ram_disk_active = false;
+    let res = unsafe { drv.write_sectors_internal(start_lba, sector_count, in_buf) };
+    drv.ram_disk_active = was_ram;
+    res
+}
+
+/// Flushes the physical AHCI SATA port's hardware write cache.
+pub fn flush_physical() -> Result<(), &'static str> {
+    let mut drv = AHCI_DRIVE.lock();
+    if !drv.initialized || drv.port_mmio_virt == 0 {
+        return Err("AHCI: Physical SATA drive not present");
+    }
+    let was_ram = drv.ram_disk_active;
+    drv.ram_disk_active = false;
+    let res = unsafe { drv.flush_internal() };
+    drv.ram_disk_active = was_ram;
+    res
+}
+
+/// Reads sectors directly from the Live ISO RAM disk buffer.
+pub fn read_live_ram_sectors(
+    start_lba: u64,
+    sector_count: usize,
+    out_buf: &mut [u8],
+) -> Result<(), &'static str> {
+    let mut drv = AHCI_DRIVE.lock();
+    if drv.ram_disk_virt == 0 || drv.ram_disk_sectors == 0 {
+        return Err("Block: Live RAM disk not present");
+    }
+    let was_ram = drv.ram_disk_active;
+    drv.ram_disk_active = true;
+    let res = unsafe { drv.read_sectors_internal(start_lba, sector_count, out_buf) };
+    drv.ram_disk_active = was_ram;
+    res
+}
+
+/// Writes sectors directly to the Live ISO RAM disk buffer.
+pub fn write_live_ram_sectors(
+    start_lba: u64,
+    sector_count: usize,
+    in_buf: &[u8],
+) -> Result<(), &'static str> {
+    let mut drv = AHCI_DRIVE.lock();
+    if drv.ram_disk_virt == 0 || drv.ram_disk_sectors == 0 {
+        return Err("Block: Live RAM disk not present");
+    }
+    let was_ram = drv.ram_disk_active;
+    drv.ram_disk_active = true;
+    let res = unsafe { drv.write_sectors_internal(start_lba, sector_count, in_buf) };
+    drv.ram_disk_active = was_ram;
+    res
+}
+
+/// Returns the sector count of the Live ISO RAM disk, if preloaded by UEFI.
+pub fn live_ram_sectors() -> u64 {
+    AHCI_DRIVE.lock().ram_disk_sectors
+}
+
 /// Activates the preloaded Live ISO RAM Disk as the active block device for `fs::fat`.
 pub fn activate_live_ram_disk() -> Option<AhciDiskInfo> {
     let mut drv = AHCI_DRIVE.lock();

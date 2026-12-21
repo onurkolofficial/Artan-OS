@@ -1,0 +1,38 @@
+# Faz 21 — Modüler `.artdrv` Sürücü Mimarisi, Çekirdek Sürücü Yöneticisi ve Sürücü SDK'sı
+
+Bu aşamada Artan OS, yerleşik önyükleme sürücülerine (Ring 0) ek olarak **Resmî Sistem Sürücüleri** (`/System/Drivers/*.artdrv`), **ileride geliştirilecek birinci parti sürücüler** ve **3. Parti Donanım Üreticisi Sürücüleri** (`/Artan/Drivers/*.artdrv`) için tam yalıtımlı, CRC32 + RFC 8032 Ed25519 imzalı modüler `.artdrv` sürücü mimarisine ve **`sdk/libartan-drv`** geliştirici kitine kavuşturuldu.
+
+## 1. Üç Katmanlı Sürücü Mimarisi
+1. **Çekirdek Önyükleme Sürücüleri (Ring 0):** Kesme denetleyicisi (`APIC/HPET/SMP`), PCI veri yolu, kök depolama (`AHCI`/`NVMe`/`ATA-IDE`), ekran/GOP ve `xHCI`/`PS2` giriş yığını çekirdekte kalır.
+2. **Resmî Sistem `.artdrv` Sürücüleri (`/System/Drivers/*.artdrv`):** `ARTDRV_FLAG_SYSTEM` bayraklı, ASLR + 4 KiB Yığın Koruma Sayfası + `W^X` korumalı ayrı Ring 3 adres uzayında çalışan modüler sistem sürücüleri.
+3. **3. Parti Üretici `.artdrv` Sürücüleri (`/Artan/Drivers/*.artdrv`):** `ARTDRV_FLAG_THIRD_PARTY` bayraklı, manifest tabanlı en az yetki (*least-privilege*) donanım iznine sahip harici sürücüler. Herhangi bir sürücü çökse dahi çekirdek etkilenmez ve tüm DMA/MMIO kaynakları otomatik geri alınır.
+
+## 2. `.artdrv` v1 Tek Dosya İkili Biçimi ve Ed25519 İmzalama
+- **Kapsayıcı Tanımı (`shared/src/artdrv.rs`):** `ARTDRV\0\x01` sihirli başlığı, ABI sürümü (`v1`), bütün gövde üzerinde IEEE 802.3 CRC32 denetimi ve 8 bayt hizalı bölüm tablosu (`MANIFEST`, `ELF64`, `FIRMWARE`, `CONFIG`, `SIGNATURE`).
+- **Kriptografik Güven (`kernel/src/crypto/pkg_sign.rs`):** `ARTDRV-ED25519-V1\0` etki alanı ayrımıyla RFC 8032 Ed25519 imzalama/doğrulama; resmî Artan kök anahtarı ve `/Data/System/trusted_keys.cfg` üzerinden güvenilen 3. parti üretici anahtarları desteklenir. Değiştirilmiş (*tampered*) sürücüler kesin olarak reddedilir.
+
+## 3. Çekirdek Sürücü Yöneticisi ve Donanım İzin Kum Havuzu (`SYS_DRV_OP = 51`)
+- **`kernel/src/drivers/artdrv.rs`:** Açılışta `/System/Drivers` ve `/Artan/Drivers` dizinlerini tarar, imzası güvenilen ve `autoload=true` olup donanımı PCI üzerinde eşleşen sürücüleri otomatik yükler (`init_and_autoload`).
+- **PID Bazlı Donanım Yetkisi (`DriverGrant`):**
+  - **PCI Eşleştirme (`pci_match`):** Sadece manifestte bildirilen `VVVV:DDDD`, `VVVV:*` veya `class:CC:SS` cihazlarına `CFG_READ`/`CFG_WRITE`/`ENABLE_BUSMASTER` izni verilir.
+  - **BAR MMIO Eşleme (`MAP_BAR`):** Sadece `mmio_bars` listesinde izin verilen BAR indeksleri UC/NX korumasıyla (`current_task_map_phys_region`) sürücünün adres uzayına eşlenir.
+  - **Bitişik `< 4 GiB` DMA Tamponları (`DMA_ALLOC`/`DMA_FREE`):** `dma_max_kib` sınırına kadar sıfırlanmış fiziksel bitişik DMA sayfaları tahsis edilir ve sürücü kapanınca/çökünce (`on_pid_exit`) otomatik serbest bırakılır.
+  - **I/O Port Beyaz Listesi (`IO_READ`/`IO_WRITE`):** Manifest `io_ports` aralığı dışındaki tüm port erişimleri `[ARTDRV-SEC]` güvenlik günlüğüyle engellenir.
+  - **Gömülü Firmware (`GET_FIRMWARE`):** `.artdrv` içindeki `FIRMWARE` bölümü çekirdek doğrulamasından sonra sürücüye aktarılır.
+
+## 4. Resmi Sürücü SDK'sı (`sdk/libartan-drv`) ve Sistem / 3. Parti `.artdrv` Sürücüleri
+- **`sdk/libartan-drv`:** `ArtanDriver` yaşam döngüsü (`on_probe`, `on_start`, `on_poll`, `on_stop`), `DriverContext`, `MmioRegion`, RAII `DmaBuffer`, `driver_main!` makrosu, `list_drivers()` ve sınıf köprüsü (`PUBLISH_STATE`, `POLL_WORK`, `COMPLETE_WORK`, `GET_PCI_IO_BAR`).
+- **Hibrit Model Kapsamında `.artdrv`'ye Dönüştürülen 5 Sistem Sürücüsü + Platform Telemetri (`/System/Drivers/`):**
+  - `bluetooth.artdrv` (`artan.drv.bluetooth`): PCI Wireless HCI (`0D:11`) & sanal Bluetooth HCI denetleyici yönetimi.
+  - `battery.artdrv` (`artan.drv.battery`): İzinli `0x0062`/`0x0066` portlarıyla ACPI Embedded Controller güç & batarya telemetrisi.
+  - `gpu.artdrv` (`artan.drv.gpu`): PCI sınıf `0x03:*` ekran kartı ve BAR0 VRAM envanteri.
+  - `display_modeset.artdrv` (`artan.drv.display_modeset`): Bochs VBE/BGA (`0x01CE`–`0x01D0`) & VMware SVGA II (`15AD:0405`, `pci_io_bars=0`) canlı çözünürlük değiştirme sürücüsü (temel UEFI GOP çekirdekte kalır).
+  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Intel HD Audio (`04:03` CORB/RIRB + 4-girdili BDL DMA) & AC'97 (`04:01` `NAMBAR`/`NABMBAR` DMA) asenkron 48 kHz stereo ses sürücüsü (sürücü kaldırılırsa çekirdek PC Speaker'a geri döner).
+  - `sys_telemetry.artdrv` (`artan.drv.sys_telemetry`): PCI Host Bridge (`class:06:00`), `< 4 GiB` DMA tahsisi ve gömülü `assets/telemetry.fw` firmware doğrulaması.
+- **3. Parti Üretici Sürücüsü (`/Artan/Drivers/sample_vendor_gpu.artdrv`):** PCI ekran denetleyicisi `BAR0` MMIO eşlemesi ve yetkisiz `0x03F8` port engelleme öz-doğrulaması.
+- **Statik `loaded.txt` Kaldırıldı:** Eski statik `/System/Drivers/loaded.txt` dosyası kaldırılarak gerçek `/System/Drivers/*.artdrv` paketleri ve `drv list` canlı envanteri tek doğruluk kaynağı haline getirildi.
+
+## 5. Çapraz Platform Paketleyici ve Yönetim Araçları
+- **Paketleyiciler:** Sıfır dış bağımlılıklı, SHA-256 bit-özdeş `scripts/lib/artdrv_packer.py` ve `scripts/dotnet/ArtDrvPacker.cs`; bağımsız sürücü derleme betikleri `scripts/build-drv.{py,ps1,bat,sh}` (`--system`, `--third-party`, `--firmware`, `--key`, `--unsigned`) ve `build.py`/`build.ps1` otomatik entegrasyonu.
+- **Kabuk ve Donanım Yöneticisi:** `drv list`, `drv info`, `drv verify`, `drv load [--allow-unsigned]`, `drv unload`, `drv install`, `drv scan` komutları; **Donanım Yöneticisi** (`devices.artapp`) Sistem & Sürücüler sekmesi ve **Dosya Yöneticisi** `.artdrv` tanıma desteği.
+- **Geliştirici Kılavuzu:** [`docs/dev/DRIVER_SDK_GUIDE.md`](../dev/DRIVER_SDK_GUIDE.md).

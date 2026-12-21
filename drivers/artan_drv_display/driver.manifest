@@ -1,0 +1,15 @@
+id=artan.drv.display_modeset
+name=Artan Display Modeset Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=display
+bus=pci
+pci_match=1234:1111,80EE:BEEF,15AD:0405
+mmio_bars=
+pci_io_bars=0
+io_ports=0x01CE-0x01D0
+dma_max_kib=0
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv hardware resolution modesetting driver (Bochs VBE/BGA & VMware SVGA II)

@@ -28,6 +28,9 @@ pub const TRUSTED_KEYS_PATH: &str = "/Data/System/trusted_keys.cfg";
 /// Domain separation tag hashed before canonical `.artapp` sections.
 const DOMAIN_TAG: &[u8] = b"ARTAPP-ED25519-V1\0";
 
+/// Domain separation tag hashed before canonical `.artdrv` driver sections.
+const DRV_DOMAIN_TAG: &[u8] = b"ARTDRV-ED25519-V1\0";
+
 /// Official Artan OS 1.0 Ed25519 release signing public key.
 pub const ARTAN_OFFICIAL_PUBKEY: [u8; 32] = [
     0x5b, 0x6c, 0xbc, 0xfc, 0x10, 0x2d, 0x42, 0x17, 0x09, 0xf8, 0x37, 0x4f, 0x84, 0x68, 0xd2, 0xda,
@@ -310,4 +313,58 @@ pub fn verify_update_manifest(raw: &str) -> SignatureStatus {
         return SignatureStatus::InvalidTampered;
     }
     classify_pubkey(&pk)
+}
+
+/// Computes the canonical SHA-256 digest over all non-`SIGNATURE` sections of an `.artdrv` driver package.
+pub fn compute_artdrv_digest(bytes: &[u8]) -> Result<[u8; 32], &'static str> {
+    use artan_shared::artdrv::{drv_section, get_section_entry as get_drv_sec, verify_package as verify_drv};
+    let hdr = verify_drv(bytes)?;
+    let mut h = Sha256::new();
+    h.update(DRV_DOMAIN_TAG);
+
+    for i in 0..(hdr.section_count as usize) {
+        let sec = get_drv_sec(bytes, i).ok_or("ARTDRV: Missing section entry")?;
+        if sec.kind == drv_section::SIGNATURE {
+            continue;
+        }
+        let start = sec.offset as usize;
+        let end = start
+            .checked_add(sec.length as usize)
+            .ok_or("ARTDRV: Section bounds overflow")?;
+        if end > bytes.len() {
+            return Err("ARTDRV: Section out of bounds");
+        }
+        h.update(&sec.kind.to_le_bytes());
+        h.update(&sec.length.to_le_bytes());
+        h.update(&bytes[start..end]);
+    }
+    Ok(h.finalize())
+}
+
+/// Validates an `.artdrv` driver package's CRC32 integrity and Ed25519 digital signature.
+pub fn verify_artdrv_bytes(bytes: &[u8]) -> Result<SignatureStatus, &'static str> {
+    use artan_shared::artdrv::{
+        drv_section, find_section as find_drv_sec, verify_package as verify_drv, ARTDRV_FLAG_SIGNED,
+    };
+    let hdr = verify_drv(bytes)?;
+    let Some(sig_sec) = find_drv_sec(bytes, drv_section::SIGNATURE) else {
+        if (hdr.flags & ARTDRV_FLAG_SIGNED) != 0 {
+            return Ok(SignatureStatus::InvalidTampered);
+        }
+        return Ok(SignatureStatus::Unsigned);
+    };
+    if sig_sec.len() != 96 {
+        return Ok(SignatureStatus::InvalidTampered);
+    }
+
+    let mut pubkey = [0u8; 32];
+    let mut sig = [0u8; 64];
+    pubkey.copy_from_slice(&sig_sec[..32]);
+    sig.copy_from_slice(&sig_sec[32..96]);
+
+    let digest = compute_artdrv_digest(bytes)?;
+    if !ed25519::verify(&pubkey, &digest, &sig) {
+        return Ok(SignatureStatus::InvalidTampered);
+    }
+    Ok(classify_pubkey(&pubkey))
 }

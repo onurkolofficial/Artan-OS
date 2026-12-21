@@ -1,24 +1,42 @@
 # Artan OS — Third-Party & Asset Licenses / Üçüncü Taraf ve Görsel Varlık Lisansları
 
-This document lists the license terms for the visual assets bundled in this repository under `assets/`.
-Bu belge, depodaki `assets/` klasöründe bulunan görsel varlıkların lisans koşullarını listeler.
+This document lists the license terms for the source code and visual/font assets bundled in this repository.
+Bu belge, depoda yer alan kaynak kodların, yazı tiplerinin ve görsel varlıkların lisans koşullarını listeler.
 
 ---
 
-## 1. Branding Images / Marka Görselleri (`assets/Images/`)
+## 1. Source Code / Kaynak Kod
+
+**EN:** All Artan OS source code (`boot/`, `kernel/`, `shared/`, `artan-ui/`, `sdk/`, `apps/`, `drivers/`, `scripts/`, `tools/`, `assets/Languages/`, and `docs/`) is original zero-dependency code licensed under the **MIT License**. See the root [`LICENSE`](../LICENSE) file for the full text.
+
+**TR:** Tüm Artan OS kaynak kodu (`boot/`, `kernel/`, `shared/`, `artan-ui/`, `sdk/`, `apps/`, `drivers/`, `scripts/`, `tools/`, `assets/Languages/` ve `docs/`) sıfır dış bağımlılıkla yazılmış özgün kod olup **MIT Lisansı** kapsamındadır. Tam metin için kök dizindeki [`LICENSE`](../LICENSE) dosyasına bakın.
+
+> **External Crate / Package Dependencies:** None (0 external Cargo crates, 0 external Python/pip packages, 0 external .NET NuGet packages).
+
+---
+
+## 2. Branding Images / Marka Görselleri (`assets/Images/`)
 
 | File / Dosya | Staged Path / Disk Yolu | Owner / Sahibi | License / Lisans |
 | :--- | :--- | :--- | :--- |
 | `logo.png` | `/System/ui/Images/logo.png` | Artan OS Project (Onur) | All Rights Reserved / Tüm Hakları Saklıdır |
 | `artan-icon.png` | `/System/ui/Images/artan-icon.png` | Artan OS Project (Onur) | All Rights Reserved / Tüm Hakları Saklıdır |
 
-**EN:** The Artan OS logo and icon are proprietary brand assets of the Artan OS project. They are **not** covered by the source code license. Reuse, modification, or redistribution outside of Artan OS requires prior written permission from the owner.
+**EN:** The Artan OS logo and icon are proprietary brand assets of the Artan OS project. They are **not** covered by the MIT source code license. Reuse, modification, or redistribution outside of Artan OS requires prior written permission from the owner.
 
-**TR:** Artan OS logosu ve simgesi, Artan OS projesine ait özel marka varlıklarıdır ve kaynak kod lisansının **kapsamı dışındadır**. Artan OS dışında kullanılması, değiştirilmesi veya dağıtılması için sahibinden önceden yazılı izin alınması gerekir.
+**TR:** Artan OS logosu ve simgesi, Artan OS projesine ait özel marka varlıklarıdır ve MIT kaynak kod lisansının **kapsamı dışındadır**. Artan OS dışında kullanılması, değiştirilmesi veya dağıtılması için sahibinden önceden yazılı izin alınması gerekir.
 
 ---
 
-## 2. Desktop Wallpapers / Masaüstü Duvar Kağıtları (`assets/Wallpapers/`)
+## 3. UI Icon Pack & App Icons / Arayüz ve Uygulama Simgeleri (`assets/Icons/`, `apps/*/assets/icon.png`)
+
+**EN:** The Artan UI Vector Pack (`assets/Icons/*.png`) and native `.artapp` application icons (`apps/*/assets/icon.png`) are original icons rendered from the Artan OS SVG Icon Engine and are distributed under the repository's **MIT License** (excluding `artan.png`, which depicts the Artan OS brand emblem under Section 2).
+
+**TR:** Artan UI Vektör Simge Paketi (`assets/Icons/*.png`) ve yerel `.artapp` uygulama simgeleri (`apps/*/assets/icon.png`), Artan OS SVG Simge Motoru ile oluşturulmuş özgün simgelerdir ve deponun **MIT Lisansı** altında dağıtılır (Artan OS marka amblemini taşıyan `artan.png` hariç — Bölüm 2 kapsamındadır).
+
+---
+
+## 4. Desktop Wallpapers / Masaüstü Duvar Kağıtları (`assets/Wallpapers/`)
 
 All wallpapers are photographs obtained from [Unsplash](https://unsplash.com) and are used under the [Unsplash License](https://unsplash.com/license). The original source list is kept in [`assets/Wallpapers/wallpaper-licenses.txt`](../assets/Wallpapers/wallpaper-licenses.txt).
 
@@ -38,40 +56,27 @@ Tüm duvar kağıtları [Unsplash](https://unsplash.com) üzerinden alınmış f
 
 ### Unsplash License Summary / Unsplash Lisansı Özeti
 
-**EN:**
 - ✅ Free to download, copy, modify, and use for commercial and non-commercial purposes.
-- ✅ No permission or attribution required (attribution is appreciated and provided above).
-- ❌ Photos may not be sold without significant modification (e.g., as unaltered prints or wallpaper packs).
+- ✅ No permission or attribution required (attribution is provided above).
+- ❌ Photos may not be sold without significant modification (e.g., as unaltered prints or standalone wallpaper packs).
 - ❌ Photos may not be compiled to replicate a similar or competing image service.
 
-**TR:**
-- ✅ Ticari ve ticari olmayan amaçlarla ücretsiz indirilebilir, kopyalanabilir, değiştirilebilir ve kullanılabilir.
-- ✅ İzin veya kaynak gösterme zorunlu değildir (yine de yukarıda kaynak belirtilmiştir).
-- ❌ Fotoğraflar önemli bir değişiklik yapılmadan satılamaz (ör. değiştirilmemiş baskı veya duvar kağıdı paketi olarak).
-- ❌ Fotoğraflar, Unsplash'e benzer veya rakip bir görsel servisi oluşturmak amacıyla derlenemez.
-
-> The full and authoritative terms are published at <https://unsplash.com/license>. / Geçerli ve bağlayıcı tam metin <https://unsplash.com/license> adresindedir.
+> Authoritative terms: <https://unsplash.com/license>
 
 ---
 
-## 3. System TrueType Fonts / Sistem Yazı Tipleri (`assets/Fonts/`)
+## 5. System TrueType Fonts / Sistem Yazı Tipleri (`assets/Fonts/`)
 
-All bundled `.ttf` fonts under `assets/Fonts/` are licensed under the **SIL Open Font License 1.1 (OFL-1.1)** and provide open-source metric-compatible alternatives to classic desktop fonts with full Turkish UTF-8 coverage (`ç, ğ, ı, İ, ö, ş, ü`):
+All bundled `.ttf` fonts under `assets/Fonts/` are licensed under the **SIL Open Font License 1.1 (OFL-1.1)** and provide open-source metric-compatible alternatives to classic desktop fonts with full Turkish UTF-8 coverage (`ç, ğ, ı, İ, ö, ş, ü`).
 
-| File / Dosya | Staged Path / Disk Yolu | Metric Equivalent / Muadil | License / Lisans |
+The full verbatim SIL OFL 1.1 license text and copyright notices are bundled in [`assets/Fonts/OFL.txt`](../assets/Fonts/OFL.txt) and automatically staged into `/System/Fonts/OFL.txt` on every generated disk image and UEFI Live ISO in compliance with OFL-1.1 Condition 2.
+
+| File / Dosya | Staged Path / Disk Yolu | Copyright Holder / Telif Sahibi | License / Lisans |
 | :--- | :--- | :--- | :--- |
-| `LiberationSans.ttf` | `/System/Fonts/LiberationSans.ttf` | Arial | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
-| `LiberationSansBold.ttf` | `/System/Fonts/LiberationSansBold.ttf` | Arial Bold | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
-| `LiberationSerif.ttf` | `/System/Fonts/LiberationSerif.ttf` | Times New Roman | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
-| `LiberationMono.ttf` | `/System/Fonts/LiberationMono.ttf` | Courier New | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Red Hat / Liberation Fonts) |
-| `Carlito.ttf` | `/System/Fonts/Carlito.ttf` | Calibri / Tahoma (UI Sans) | [SIL OFL 1.1](https://scripts.sil.org/OFL) (Google Crosextra) |
+| `LiberationSans.ttf` | `/System/Fonts/LiberationSans.ttf` | Google Corporation (2010) / Red Hat, Inc. (2012) | [SIL OFL 1.1](../assets/Fonts/OFL.txt) |
+| `LiberationSansBold.ttf` | `/System/Fonts/LiberationSansBold.ttf` | Google Corporation (2010) / Red Hat, Inc. (2012) | [SIL OFL 1.1](../assets/Fonts/OFL.txt) |
+| `LiberationSerif.ttf` | `/System/Fonts/LiberationSerif.ttf` | Google Corporation (2010) / Red Hat, Inc. (2012) | [SIL OFL 1.1](../assets/Fonts/OFL.txt) |
+| `LiberationMono.ttf` | `/System/Fonts/LiberationMono.ttf` | Google Corporation (2010) / Red Hat, Inc. (2012) | [SIL OFL 1.1](../assets/Fonts/OFL.txt) |
+| `Carlito.ttf` | `/System/Fonts/Carlito.ttf` | The Carlito Project Authors (2013, Łukasz Dziedzic) | [SIL OFL 1.1](../assets/Fonts/OFL.txt) |
 
-> **Local Custom Fonts / Yerel Özel Yazı Tipleri:** Any `.ttf` file placed in `assets/Fonts/local/` (gitignored) is automatically copied to `/System/Fonts/` during build without being committed to source control.
-
----
-
-## 4. Source Code / Kaynak Kod
-
-**EN:** The Artan OS source code (`boot/`, `kernel/`, `shared/`, `user/`, `scripts/`) is declared as `MIT` in the workspace `Cargo.toml`. This license applies to source code only — not to the branding images listed in Section 1.
-
-**TR:** Artan OS kaynak kodu (`boot/`, `kernel/`, `shared/`, `user/`, `scripts/`) workspace `Cargo.toml` dosyasında `MIT` olarak tanımlanmıştır. Bu lisans yalnızca kaynak kod için geçerlidir; 1. bölümdeki marka görsellerini kapsamaz.
+> **Local Custom Fonts / Yerel Özel Yazı Tipleri:** Any `.ttf` file placed in `assets/Fonts/local/` (gitignored) is copied to `/System/Fonts/` during local builds only and is never tracked in source control.

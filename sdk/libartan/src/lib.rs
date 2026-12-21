@@ -34,14 +34,15 @@ pub use artan_shared::syscall::{
     SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
     SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
     SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE,
-    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_IMAGE_OP, SYS_NET_OP,
-    SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP,
+    SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
-    artcut, audio_op, capture_cmd, clipboard_mime, cursor_kind, image_op, net_op, notify_tone,
-    video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc,
-    ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo,
-    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
+    artcut, artdrv, audio_op, capture_cmd, clipboard_mime, cursor_kind, drv_op, image_op, net_op,
+    notify_tone, video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc,
+    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime,
+    SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
+    ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).

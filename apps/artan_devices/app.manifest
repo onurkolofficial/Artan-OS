@@ -1,12 +1,12 @@
 id=artan.devices
 name=Hardware Manager
 name_key=devices.title
-version=1.0.0
+version=1.0.0.2701
 category=Hardware
 author=Artan OS Team
 description=CPU, power, network, audio, display, GPU and PCI devices
 description_key=app.devices.desc
 entry=devices
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=hardware.read,hardware.control
+permissions=hardware.read,hardware.control,shell.exec

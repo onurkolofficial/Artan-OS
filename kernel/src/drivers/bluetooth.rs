@@ -1,14 +1,14 @@
-//! # Bluetooth HCI Subsystem (`kernel/src/drivers/bluetooth.rs`)
+//! # Bluetooth HCI Class Subsystem (`kernel/src/drivers/bluetooth.rs`)
 //!
-//! Phase 13C Bluetooth controller discovery, power/discoverable state machine,
-//! HCI device scanning, and persistent paired-device registry (`/Data/System/bluetooth.cfg`).
+//! Kernel Bluetooth class registry and persistent paired-device store (`/Data/System/bluetooth.cfg`).
+//! Actual PCI/HCI hardware discovery and controller probing is performed by the isolated
+//! Ring 3 system driver `/System/Drivers/bluetooth.artdrv` (`artan.drv.bluetooth`).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::constants::{parse_bool_flag, DRIVER, PATH};
-use crate::drivers::pci::{self, PCI_CLASS_WIRELESS};
 use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
@@ -31,63 +31,80 @@ pub struct BluetoothSnapshot {
     pub devices: Vec<BluetoothDevice>,
 }
 
-static BT: IrqSpinLock<BluetoothSnapshot> = IrqSpinLock::new(BluetoothSnapshot {
-    controller_name: String::new(),
-    hardware_present: false,
-    powered: false,
-    discoverable: false,
-    devices: Vec::new(),
+struct BluetoothState {
+    owner_pid: Option<u64>,
+    snap: BluetoothSnapshot,
+}
+
+static BT: IrqSpinLock<BluetoothState> = IrqSpinLock::new(BluetoothState {
+    owner_pid: None,
+    snap: BluetoothSnapshot {
+        controller_name: String::new(),
+        hardware_present: false,
+        powered: false,
+        discoverable: false,
+        devices: Vec::new(),
+    },
 });
 
-/// Probes PCI/wireless classes for Bluetooth HCI controllers.
+/// Initializes the kernel Bluetooth class registry (hardware probing runs in `bluetooth.artdrv`).
 pub fn init() {
-    let devs = pci::enumerate_all();
-    let mut bt = BT.lock();
-    bt.controller_name = String::from(DRIVER.BLUETOOTH.VIRTUAL_CONTROLLER);
+    let mut st = BT.lock();
+    st.snap.controller_name = String::from(DRIVER.BLUETOOTH.VIRTUAL_CONTROLLER);
+    serial_println!("[BT] Class subsystem ready (awaiting /System/Drivers/bluetooth.artdrv).");
+}
 
-    for dev in devs {
-        if dev.class_code == PCI_CLASS_WIRELESS && dev.subclass == 0x11 {
-            bt.hardware_present = true;
-            bt.powered = true;
-            bt.controller_name = format!(
-                "{} Bluetooth HCI ({:04x}:{:04x})",
-                dev.vendor_name(),
-                dev.vendor_id,
-                dev.device_id
-            );
-            break;
-        }
+/// Registers controller state reported by `/System/Drivers/bluetooth.artdrv`.
+pub fn register_artdrv(pid: u64, controller_name: &str, hw_present: bool) {
+    let mut st = BT.lock();
+    st.owner_pid = Some(pid);
+    st.snap.controller_name = String::from(controller_name);
+    st.snap.hardware_present = hw_present;
+    if hw_present {
+        st.snap.powered = true;
     }
     serial_println!(
-        "[BT] Controller='{}' hw_present={}",
-        bt.controller_name,
-        bt.hardware_present
+        "[BT] .artdrv bound (PID={}): Controller='{}' hw_present={}",
+        pid,
+        st.snap.controller_name,
+        hw_present
     );
+}
+
+/// Reverts Bluetooth controller state when the owning `.artdrv` driver exits or is unloaded.
+pub fn on_driver_exit(pid: u64) {
+    let mut st = BT.lock();
+    if st.owner_pid == Some(pid) {
+        st.owner_pid = None;
+        st.snap.hardware_present = false;
+        st.snap.controller_name = String::from("Bluetooth driver unloaded");
+        serial_println!("[BT] .artdrv unbound (PID={}).", pid);
+    }
 }
 
 /// Loads persisted Bluetooth power state and paired device list.
 pub fn load_config() {
     if let Ok(bytes) = fs::read_file(BT_CFG_PATH) {
         if let Ok(text) = core::str::from_utf8(&bytes) {
-            let mut bt = BT.lock();
-            bt.devices.clear();
+            let mut st = BT.lock();
+            st.snap.devices.clear();
             for line in text.lines() {
                 if let Some((k, v)) = line.split_once('=') {
                     let key = k.trim();
                     if key == DRIVER.BLUETOOTH.KEY.POWERED {
                         if let Some(p) = parse_bool_flag(v) {
-                            bt.powered = p;
+                            st.snap.powered = p;
                         }
                     } else if key == DRIVER.BLUETOOTH.KEY.DISCOVERABLE {
                         if let Some(d) = parse_bool_flag(v) {
-                            bt.discoverable = d;
+                            st.snap.discoverable = d;
                         }
                     } else if key == DRIVER.BLUETOOTH.KEY.DEVICE {
                         let mut parts = v.split('|');
                         if let (Some(name), Some(addr), Some(kind), Some(conn)) =
                             (parts.next(), parts.next(), parts.next(), parts.next())
                         {
-                            bt.devices.push(BluetoothDevice {
+                            st.snap.devices.push(BluetoothDevice {
                                 name: String::from(name.trim()),
                                 address: String::from(addr.trim()),
                                 kind: String::from(kind.trim()),
@@ -116,44 +133,44 @@ fn save_locked(bt: &BluetoothSnapshot) {
 }
 
 pub fn snapshot() -> BluetoothSnapshot {
-    BT.lock().clone()
+    BT.lock().snap.clone()
 }
 
 pub fn set_powered(on: bool) {
-    let mut bt = BT.lock();
-    bt.powered = on;
+    let mut st = BT.lock();
+    st.snap.powered = on;
     if !on {
-        bt.discoverable = false;
-        for d in &mut bt.devices {
+        st.snap.discoverable = false;
+        for d in &mut st.snap.devices {
             d.connected = false;
         }
     }
-    save_locked(&bt);
+    save_locked(&st.snap);
 }
 
 #[allow(dead_code)]
 pub fn set_discoverable(on: bool) {
-    let mut bt = BT.lock();
+    let mut st = BT.lock();
     if on {
-        bt.powered = true;
+        st.snap.powered = true;
     }
-    bt.discoverable = on;
-    save_locked(&bt);
+    st.snap.discoverable = on;
+    save_locked(&st.snap);
 }
 
 /// Pairs/adds a Bluetooth peripheral record into the persistent HCI registry.
 pub fn pair_device(name: &str, address: &str, kind: &str) {
-    let mut bt = BT.lock();
-    bt.powered = true;
-    if let Some(existing) = bt.devices.iter_mut().find(|d| d.name == name) {
+    let mut st = BT.lock();
+    st.snap.powered = true;
+    if let Some(existing) = st.snap.devices.iter_mut().find(|d| d.name == name) {
         existing.connected = true;
     } else {
-        bt.devices.push(BluetoothDevice {
+        st.snap.devices.push(BluetoothDevice {
             name: String::from(name),
             address: String::from(address),
             kind: String::from(kind),
             connected: true,
         });
     }
-    save_locked(&bt);
+    save_locked(&st.snap);
 }

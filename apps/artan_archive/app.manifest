@@ -1,12 +1,12 @@
 id=artan.archive
 name=Artan Archive Manager
 name_key=app.archive.title
-version=1.0.0
+version=1.0.0.2701
 category=Utilities
 author=Artan OS Team
 description=Zero-dependency TAR and ZIP archive browser, extractor and creator
 description_key=app.archive.desc
 entry=archive
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=none
+permissions=storage.read,storage.write

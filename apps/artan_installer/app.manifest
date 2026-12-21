@@ -1,12 +1,12 @@
 id=artan.installer
 name=App Installer
 name_key=installer.title
-version=1.0.0
+version=1.0.0.2701
 category=System
 author=Artan OS Team
 description=Setup wizard for installing .artapp software packages
 description_key=app.installer.desc
 entry=installer
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=storage.apps,desktop.shortcuts
+permissions=storage.read,storage.apps,desktop.shortcuts,process.spawn

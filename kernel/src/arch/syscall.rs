@@ -25,13 +25,13 @@ pub use artan_shared::syscall::{
     SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
     SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
     SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE,
-    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_IMAGE_OP, SYS_NET_OP,
-    SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP,
+    SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    audio_op, capture_cmd, image_op, net_op, video_op, AudioOpDesc, CaptureActionDesc,
-    CaptureStatusDesc, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime, SharedGlyphMetrics,
-    SharedThemeInfo, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
+    audio_op, capture_cmd, drv_op, image_op, net_op, video_op, AudioOpDesc, CaptureActionDesc,
+    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime,
+    SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
 use crate::arch::gdt::KERNEL_CODE_SELECTOR;
@@ -73,6 +73,49 @@ static mut SYSCALL_USER_RSP_SCRATCH: u64 = 0;
 
 /// Total count of Ring 3 system calls serviced since boot.
 static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Total count of Ring 3 syscalls denied by Phase 20B capability enforcement.
+static CAP_DENIALS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns total capability denials recorded since boot (displayed in `secinfo`).
+pub fn capability_denials() -> u64 {
+    CAP_DENIALS.load(Ordering::Relaxed)
+}
+
+/// Checks whether the active Ring 3 task holds capability `required_flag`; logs denial if missing.
+fn require_cap(required_flag: u32, op_name: &str) -> bool {
+    let (pid, app_id, caps) = crate::task::current_task_security();
+    if caps.has(required_flag) {
+        return true;
+    }
+    CAP_DENIALS.fetch_add(1, Ordering::Relaxed);
+    serial_println!(
+        "[SECURITY] Denied PID={} ('{}') {} (missing capability mask 0x{:X}, has=[{}])",
+        pid,
+        app_id,
+        op_name,
+        required_flag,
+        caps.describe()
+    );
+    false
+}
+
+/// Checks whether the active Ring 3 task is permitted to write/modify `vfs_path`.
+fn require_write_path(vfs_path: &str, op_name: &str) -> bool {
+    let (pid, app_id, caps) = crate::task::current_task_security();
+    if crate::security::check_app_write_access(&app_id, caps, vfs_path) {
+        return true;
+    }
+    CAP_DENIALS.fetch_add(1, Ordering::Relaxed);
+    serial_println!(
+        "[SECURITY] Denied PID={} ('{}') {} '{}' (outside /Data/Apps sandbox & missing storage.write)",
+        pid,
+        app_id,
+        op_name,
+        vfs_path
+    );
+    false
+}
 
 /// Reads a 64-bit Model-Specific Register (`rdmsr`).
 #[inline]
@@ -304,10 +347,16 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let path_bytes = unsafe { core::slice::from_raw_parts(arg0 as *const u8, path_len) };
             let data_bytes = unsafe { core::slice::from_raw_parts(arg2 as *const u8, data_len) };
             match core::str::from_utf8(path_bytes) {
-                Ok(path_str) => match crate::fs::write_file(path_str, data_bytes) {
-                    Ok(()) => f.rax = data_len as u64,
-                    Err(_) => f.rax = SYSCALL_ERR,
-                },
+                Ok(path_str) => {
+                    if !require_write_path(path_str, "SYS_WRITE_FILE") {
+                        f.rax = SYSCALL_ERR;
+                    } else {
+                        match crate::fs::write_file(path_str, data_bytes) {
+                            Ok(()) => f.rax = data_len as u64,
+                            Err(_) => f.rax = SYSCALL_ERR,
+                        }
+                    }
+                }
                 Err(_) => f.rax = SYSCALL_ERR,
             }
             frame
@@ -337,6 +386,12 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             VfsNodeKind::Directory => {
                                 listing.push_str(&format!("  [DIR]  {}/\n", ent.name));
                             }
+                            VfsNodeKind::Symlink => {
+                                listing.push_str(&format!(
+                                    "  [LINK] {:<20} ({} B)\n",
+                                    ent.name, ent.size
+                                ));
+                            }
                             VfsNodeKind::File => {
                                 listing.push_str(&format!(
                                     "  [FILE] {:<20} ({} B)\n",
@@ -364,10 +419,16 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             }
             let path_bytes = unsafe { core::slice::from_raw_parts(arg0 as *const u8, path_len) };
             match core::str::from_utf8(path_bytes) {
-                Ok(path_str) => match crate::fs::create_dir(path_str) {
-                    Ok(()) => f.rax = 0,
-                    Err(_) => f.rax = SYSCALL_ERR,
-                },
+                Ok(path_str) => {
+                    if !require_write_path(path_str, "SYS_MKDIR") {
+                        f.rax = SYSCALL_ERR;
+                    } else {
+                        match crate::fs::create_dir(path_str) {
+                            Ok(()) => f.rax = 0,
+                            Err(_) => f.rax = SYSCALL_ERR,
+                        }
+                    }
+                }
                 Err(_) => f.rax = SYSCALL_ERR,
             }
             frame
@@ -380,10 +441,16 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             }
             let path_bytes = unsafe { core::slice::from_raw_parts(arg0 as *const u8, path_len) };
             match core::str::from_utf8(path_bytes) {
-                Ok(path_str) => match crate::fs::remove(path_str) {
-                    Ok(()) => f.rax = 0,
-                    Err(_) => f.rax = SYSCALL_ERR,
-                },
+                Ok(path_str) => {
+                    if !require_write_path(path_str, "SYS_REMOVE") {
+                        f.rax = SYSCALL_ERR;
+                    } else {
+                        match crate::fs::remove(path_str) {
+                            Ok(()) => f.rax = 0,
+                            Err(_) => f.rax = SYSCALL_ERR,
+                        }
+                    }
+                }
                 Err(_) => f.rax = SYSCALL_ERR,
             }
             frame
@@ -628,11 +695,15 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_KILL_TASK => {
-            f.rax = if crate::task::kill_pid(arg0) {
-                0
+            if !require_cap(crate::security::AppCapabilities::PROCESS_CTRL, "SYS_KILL_TASK") {
+                f.rax = SYSCALL_ERR;
             } else {
-                SYSCALL_ERR
-            };
+                f.rax = if crate::task::kill_pid(arg0) {
+                    0
+                } else {
+                    SYSCALL_ERR
+                };
+            }
             frame
         }
         SYS_QUERY_HW => {
@@ -769,6 +840,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             h.packets
                         ));
                     }
+                    let drv_inv = crate::drivers::artdrv::format_driver_inventory();
+                    if !drv_inv.is_empty() {
+                        out.push_str(&drv_inv);
+                    }
                     for dev in crate::drivers::pci::enumerate_all() {
                         out.push_str(&format!(
                             "{:02x}:{:02x}.{} {:04x}:{:04x} {} - {}\n",
@@ -792,6 +867,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_SPAWN_APP => {
+            if !require_cap(crate::security::AppCapabilities::PROCESS_CTRL, "SYS_SPAWN_APP") {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             let path_len = (arg1 as usize).min(256);
             let args_len = (arg3 as usize).min(256);
             if !vmm::is_user_range_accessible(arg0, path_len, false)
@@ -878,6 +957,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_EXEC_SHELL => {
+            if !require_cap(crate::security::AppCapabilities::SHELL_EXEC, "SYS_EXEC_SHELL") {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             let cmd_len = (arg1 as usize).min(512);
             let out_cap = (arg3 as usize).min(16 * 1024);
             if !vmm::is_user_range_accessible(arg0, cmd_len, false)
@@ -1244,6 +1327,12 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_CAPTURE_CTL => {
+            if arg0 != capture_cmd::STATUS
+                && !require_cap(crate::security::AppCapabilities::VIDEO_CAPTURE, "SYS_CAPTURE_CTL")
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             use crate::ui::theme::Rect;
             use crate::video::{self, CaptureRequest};
             match arg0 {
@@ -1469,6 +1558,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_AUDIO_OP => {
+            if !require_cap(crate::security::AppCapabilities::AUDIO, "SYS_AUDIO_OP") {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             if !vmm::is_user_range_accessible(arg1, size_of::<AudioOpDesc>(), true) {
                 f.rax = SYSCALL_ERR;
                 return frame;
@@ -1727,6 +1820,13 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_NET_OP => {
+            if arg0 != net_op::STATUS
+                && arg0 != net_op::CRYPTO_VERIFY_PKG
+                && !require_cap(crate::security::AppCapabilities::NETWORK, "SYS_NET_OP")
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             if !vmm::is_user_range_accessible(arg1, size_of::<NetOpDesc>(), true) {
                 f.rax = SYSCALL_ERR;
                 return frame;
@@ -2001,6 +2101,306 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             if result_ok {
                 unsafe {
                     core::ptr::write_unaligned(arg1 as *mut NetOpDesc, desc);
+                }
+                f.rax = 0;
+            } else {
+                f.rax = SYSCALL_ERR;
+            }
+            frame
+        }
+        SYS_DRV_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<DrvOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const DrvOpDesc) };
+            let pid = crate::task::current_pid();
+
+            let is_mgmt_op = matches!(
+                arg0,
+                drv_op::LIST_DRIVERS | drv_op::LOAD_DRIVER | drv_op::UNLOAD_DRIVER | drv_op::INSTALL_DRIVER
+            );
+            if !is_mgmt_op
+                && !require_cap(crate::security::AppCapabilities::DRIVER_HW, "SYS_DRV_OP")
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            if matches!(
+                arg0,
+                drv_op::LOAD_DRIVER | drv_op::UNLOAD_DRIVER | drv_op::INSTALL_DRIVER
+            ) && !require_cap(crate::security::AppCapabilities::HARDWARE, "SYS_DRV_OP_MGMT")
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+
+            let read_in_str = |ptr: u64, len: u64, max: usize| -> Option<String> {
+                let n = (len as usize).min(max);
+                if n == 0 {
+                    return Some(String::new());
+                }
+                if !vmm::is_user_range_accessible(ptr, n, false) {
+                    return None;
+                }
+                let b = unsafe { core::slice::from_raw_parts(ptr as *const u8, n) };
+                core::str::from_utf8(b).ok().map(String::from)
+            };
+
+            let ok = match arg0 {
+                drv_op::REGISTER => {
+                    if let Some(dev_name) = read_in_str(desc.in_ptr, desc.in_len, 96) {
+                        let ex_len = (desc.extra_len as usize).min(44);
+                        let bus_addr = core::str::from_utf8(&desc.extra[..ex_len]).unwrap_or("");
+                        crate::drivers::artdrv::op_register(
+                            pid,
+                            &dev_name,
+                            desc.value_or_class,
+                            bus_addr,
+                        )
+                        .is_ok()
+                    } else {
+                        false
+                    }
+                }
+                drv_op::UNREGISTER => {
+                    crate::drivers::artdrv::on_pid_exit(pid, false);
+                    true
+                }
+                drv_op::SET_STATUS => {
+                    if let Some(st) = read_in_str(desc.in_ptr, desc.in_len, 128) {
+                        crate::drivers::artdrv::op_set_status(pid, &st, desc.flags_or_aux as u64)
+                            .is_ok()
+                    } else {
+                        false
+                    }
+                }
+                drv_op::PCI_ENUM => match crate::drivers::artdrv::op_pci_enum(pid) {
+                    Ok(devs) => {
+                        let elem_sz = size_of::<DrvPciDevice>();
+                        let max_slots = (desc.out_cap as usize) / elem_sz;
+                        let count = devs.len().min(max_slots);
+                        let bytes = count * elem_sz;
+                        if bytes > 0 && !vmm::is_user_range_accessible(desc.out_ptr, bytes, true) {
+                            false
+                        } else {
+                            for (i, d) in devs.iter().take(count).enumerate() {
+                                unsafe {
+                                    core::ptr::write_unaligned(
+                                        (desc.out_ptr as usize + i * elem_sz) as *mut DrvPciDevice,
+                                        *d,
+                                    );
+                                }
+                            }
+                            desc.out_len = count as u64;
+                            true
+                        }
+                    }
+                    Err(_) => false,
+                },
+                drv_op::PCI_CFG_READ => match crate::drivers::artdrv::op_pci_cfg_read(
+                    pid,
+                    desc.bus,
+                    desc.device,
+                    desc.function,
+                    desc.port_or_offset as u8,
+                ) {
+                    Ok(v) => {
+                        desc.value_or_class = v;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                drv_op::PCI_CFG_WRITE => crate::drivers::artdrv::op_pci_cfg_write(
+                    pid,
+                    desc.bus,
+                    desc.device,
+                    desc.function,
+                    desc.port_or_offset as u8,
+                    desc.value_or_class,
+                )
+                .is_ok(),
+                drv_op::PCI_ENABLE_BUSMASTER => crate::drivers::artdrv::op_pci_enable_busmaster(
+                    pid,
+                    desc.bus,
+                    desc.device,
+                    desc.function,
+                )
+                .is_ok(),
+                drv_op::MAP_BAR => match crate::drivers::artdrv::op_map_bar(
+                    pid,
+                    desc.bus,
+                    desc.device,
+                    desc.function,
+                    desc.bar_or_width,
+                    desc.byte_len as usize,
+                ) {
+                    Ok((va, pa, sz)) => {
+                        desc.virt_addr = va;
+                        desc.phys_addr = pa;
+                        desc.byte_len = sz as u64;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                drv_op::DMA_ALLOC => {
+                    match crate::drivers::artdrv::op_dma_alloc(pid, desc.byte_len as usize) {
+                        Ok((va, pa, sz)) => {
+                            desc.virt_addr = va;
+                            desc.phys_addr = pa;
+                            desc.byte_len = sz as u64;
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                }
+                drv_op::DMA_FREE => crate::drivers::artdrv::op_dma_free(pid, desc.virt_addr).is_ok(),
+                drv_op::IO_READ => match crate::drivers::artdrv::op_io_read(
+                    pid,
+                    desc.port_or_offset as u16,
+                    desc.bar_or_width,
+                ) {
+                    Ok(v) => {
+                        desc.value_or_class = v;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                drv_op::IO_WRITE => crate::drivers::artdrv::op_io_write(
+                    pid,
+                    desc.port_or_offset as u16,
+                    desc.bar_or_width,
+                    desc.value_or_class,
+                )
+                .is_ok(),
+                drv_op::GET_FIRMWARE => match crate::drivers::artdrv::op_get_firmware(pid) {
+                    Ok(fw) => {
+                        let cap = (desc.out_cap as usize).min(512 * 1024);
+                        let take = fw.len().min(cap);
+                        if take > 0 && !vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                            false
+                        } else {
+                            if take > 0 {
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        fw.as_ptr(),
+                                        desc.out_ptr as *mut u8,
+                                        take,
+                                    );
+                                }
+                            }
+                            desc.out_len = take as u64;
+                            desc.byte_len = fw.len() as u64;
+                            true
+                        }
+                    }
+                    Err(_) => false,
+                },
+                drv_op::PUBLISH_EVENT => {
+                    if let Some(msg) = read_in_str(desc.in_ptr, desc.in_len, 160) {
+                        crate::drivers::artdrv::op_publish_event(pid, &msg).is_ok()
+                    } else {
+                        false
+                    }
+                }
+                drv_op::LIST_DRIVERS => {
+                    let inv = crate::drivers::artdrv::format_driver_inventory();
+                    let cap = (desc.out_cap as usize).min(16 * 1024);
+                    let take = inv.len().min(cap);
+                    if take > 0 && !vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                        false
+                    } else {
+                        if take > 0 {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    inv.as_ptr(),
+                                    desc.out_ptr as *mut u8,
+                                    take,
+                                );
+                            }
+                        }
+                        desc.out_len = take as u64;
+                        true
+                    }
+                }
+                drv_op::LOAD_DRIVER => {
+                    if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 256) {
+                        match crate::drivers::artdrv::load_driver(
+                            &target,
+                            desc.flags_or_aux != 0,
+                        ) {
+                            Ok(new_pid) => {
+                                desc.out_len = new_pid;
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    } else {
+                        false
+                    }
+                }
+                drv_op::UNLOAD_DRIVER => {
+                    if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 128) {
+                        crate::drivers::artdrv::unload_driver(&target).is_ok()
+                    } else {
+                        false
+                    }
+                }
+                drv_op::INSTALL_DRIVER => {
+                    if let Some(src) = read_in_str(desc.in_ptr, desc.in_len, 256) {
+                        crate::drivers::artdrv::install_driver(&src).is_ok()
+                    } else {
+                        false
+                    }
+                }
+                drv_op::GET_PCI_IO_BAR => match crate::drivers::artdrv::op_get_pci_io_bar(
+                    pid,
+                    desc.bus,
+                    desc.device,
+                    desc.function,
+                    desc.bar_or_width,
+                ) {
+                    Ok(port) => {
+                        desc.port_or_offset = port as u32;
+                        true
+                    }
+                    Err(_) => false,
+                },
+                drv_op::PUBLISH_STATE => {
+                    let in_str = if desc.in_len > 0 {
+                        read_in_str(desc.in_ptr, desc.in_len, 128).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let ex_len = (desc.extra_len as usize).min(44);
+                    let extra_str = core::str::from_utf8(&desc.extra[..ex_len]).unwrap_or("");
+                    crate::drivers::artdrv::op_publish_state(pid, &desc, &in_str, extra_str).is_ok()
+                }
+                drv_op::POLL_WORK => {
+                    let cap = (desc.out_cap as usize).min(65_536);
+                    if cap > 0 && desc.out_ptr != 0 {
+                        if !vmm::is_user_range_accessible(desc.out_ptr, cap, true) {
+                            false
+                        } else {
+                            let slice = unsafe {
+                                core::slice::from_raw_parts_mut(desc.out_ptr as *mut u8, cap)
+                            };
+                            crate::drivers::artdrv::op_poll_work(pid, &mut desc, Some(slice))
+                                .is_ok()
+                        }
+                    } else {
+                        crate::drivers::artdrv::op_poll_work(pid, &mut desc, None).is_ok()
+                    }
+                }
+                drv_op::COMPLETE_WORK => {
+                    crate::drivers::artdrv::op_complete_work(pid, &desc).is_ok()
+                }
+                _ => false,
+            };
+
+            if ok {
+                unsafe {
+                    core::ptr::write_unaligned(arg1 as *mut DrvOpDesc, desc);
                 }
                 f.rax = 0;
             } else {

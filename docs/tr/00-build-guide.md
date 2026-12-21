@@ -20,7 +20,7 @@ Bu belge, **Artan OS** önyükleyicisinin (`artan-boot`), 64-bit yalın donanım
 
 ## 2. Hızlı Başlangıç Komutları
 
-Proje kök dizininde (`c:\Onur\Artan OS Core`) tercih ettiğiniz ortam üzerinden çalıştırabilirsiniz:
+Proje kök dizininde tercih ettiğiniz ortam üzerinden çalıştırabilirsiniz:
 
 ### PowerShell (Windows)
 

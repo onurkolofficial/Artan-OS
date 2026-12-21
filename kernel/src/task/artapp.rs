@@ -46,13 +46,13 @@ impl ArtAppManifest {
             id: String::new(),
             name: String::from(fallback_name),
             name_key: String::new(),
-            version: String::from("1.0.0"),
+            version: String::from(artan_shared::ARTAN_OS_VERSION),
             category: String::from("Apps"),
             author: String::from("Artan Developer"),
             description: String::from("Standalone Ring 3 Artan OS application"),
             description_key: String::new(),
             entry: String::from(fallback_name),
-            min_os_version: String::from("1.0"),
+            min_os_version: String::from(artan_shared::ARTAN_OS_VERSION),
             permissions: String::new(),
         };
 
@@ -368,20 +368,24 @@ pub fn spawn_artapp_from_vfs(
         }
     }
 
-    let (pid, entry) = elf_loader::spawn_elf_from_bytes_with_exec(
+    let caps = crate::security::AppCapabilities::from_manifest_permissions(&manifest.permissions);
+    let (pid, entry) = elf_loader::spawn_elf_from_bytes_sandboxed(
         &manifest.name,
+        &manifest.id,
         vfs_path,
         elf_slice,
         cmdline_args,
+        caps,
     )?;
 
     serial_println!(
-        "[ARTAPP] Launched '{}' v{} from '{}' -> PID={} entry=0x{:X}",
+        "[ARTAPP] Launched '{}' v{} from '{}' -> PID={} entry=0x{:X} caps=[{}]",
         manifest.name,
         manifest.version,
         vfs_path,
         pid,
-        entry
+        entry,
+        caps.describe()
     );
 
     Ok((pid, entry))

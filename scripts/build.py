@@ -25,7 +25,17 @@ ROOT_DIR = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib import artapp_packer, fat_disk, iso_builder  # noqa: E402
+from lib import artapp_packer, artdrv_packer, fat_disk, iso_builder  # noqa: E402
+
+STANDALONE_DRIVERS: Sequence[Tuple[str, str, str, str, bool]] = (
+    ("drivers/artan_drv_telemetry", "sys_telemetry", "System/Drivers/sys_telemetry.artdrv", "assets/telemetry.fw", True),
+    ("drivers/artan_drv_bluetooth", "bluetooth", "System/Drivers/bluetooth.artdrv", "", True),
+    ("drivers/artan_drv_battery", "battery", "System/Drivers/battery.artdrv", "", True),
+    ("drivers/artan_drv_gpu", "gpu", "System/Drivers/gpu.artdrv", "", True),
+    ("drivers/artan_drv_display", "display_modeset", "System/Drivers/display_modeset.artdrv", "", True),
+    ("drivers/artan_drv_audio", "audio_hda", "System/Drivers/audio_hda.artdrv", "", True),
+    ("drivers/artan_drv_vgpu_probe", "sample_vendor_gpu", "Artan/Drivers/sample_vendor_gpu.artdrv", "", False),
+)
 
 STANDALONE_APPS: Sequence[Tuple[str, str, str]] = (
     ("apps/artan_calculator", "calculator", "System/Apps/calculator.artapp"),
@@ -68,6 +78,7 @@ ARTAN_DIRS: Sequence[str] = (
     "Artan/Users/guest/Pictures",
     "Artan/Users/guest/Videos",
     "Artan/Apps",
+    "Artan/Drivers",
     "Data/Apps",
     "Data/Logs/System",
     "Data/System",
@@ -337,6 +348,11 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     if (cli_dir / "Cargo.toml").is_file():
         _cargo_build("artan-cli", cli_dir, "x86_64-unknown-none", user_target, args.release)
 
+    for rel_dir, bin_name, _, _, _ in STANDALONE_DRIVERS:
+        drv_dir = ROOT_DIR / rel_dir
+        if (drv_dir / "Cargo.toml").is_file():
+            _cargo_build(f"drv-{bin_name}", drv_dir, "x86_64-unknown-none", user_target, args.release)
+
     # 2. Clean and stage factory Artan OS directory structure inside `build/esp` (zero local test data).
     esp_root = ROOT_DIR / "build" / "esp"
     if esp_root.exists():
@@ -385,6 +401,29 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
             )
             _log(f"[Artan OS] Packed /{dest_rel} ({out_bytes} B)", "green")
 
+    # Pack Ring 3 modular `.artdrv` System & 3rd-Party drivers (CRC32 + Ed25519 signed).
+    for rel_dir, bin_name, dest_rel, fw_rel, is_sys in STANDALONE_DRIVERS:
+        elf_path = user_bin_dir / bin_name
+        if elf_path.is_file():
+            drv_dir = ROOT_DIR / rel_dir
+            fw_path = (drv_dir / fw_rel) if fw_rel else None
+            if fw_path and not fw_path.is_file():
+                fw_path = None
+            cfg_path = drv_dir / "config.cfg"
+            if not cfg_path.is_file():
+                cfg_path = None
+            out_bytes = artdrv_packer.pack(
+                drv_dir / "driver.manifest",
+                elf_path,
+                esp_root / dest_rel,
+                firmware_path=fw_path,
+                config_path=cfg_path,
+                is_system=is_sys,
+            )
+            tier_tag = "System" if is_sys else "3rd-Party"
+            fw_tag = f" [+fw:{fw_path.name}]" if fw_path else ""
+            _log(f"[Artan OS] Packed /{dest_rel} ({out_bytes} B) [{tier_tag}]{fw_tag}", "green")
+
     # Stage branding images, wallpapers, SVG vector icon pack, fonts, and `.artloc` language packs.
     for src_rel, dst_rel in (
         ("assets/Images", "System/ui/Images"),
@@ -409,7 +448,7 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     for font_dir in (ROOT_DIR / "assets" / "Fonts", ROOT_DIR / "assets" / "Fonts" / "local"):
         if font_dir.is_dir():
             for f in font_dir.iterdir():
-                if f.is_file() and f.suffix.lower() == ".ttf":
+                if f.is_file() and (f.suffix.lower() == ".ttf" or f.name.upper() == "OFL.TXT"):
                     shutil.copy2(f, esp_root / "System" / "Fonts" / f.name)
 
     # Factory default Artan OS config, README, themes, drivers, and built-in font descriptors.
@@ -446,15 +485,6 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     _write_lf_text(
         esp_root / "System" / "ui" / "Cursors" / "default.cur",
         "cursor=arrow-12x18\nhotspot=0,0\n",
-    )
-    _write_lf_text(
-        esp_root / "System" / "Drivers" / "loaded.txt",
-        "uart_16550\nlapic_ioapic_hpet_smp\npit_8254\nrtc_mc146818\n"
-        "ps2_8042_kbd_trq_trf\nps2_intellimouse_wheel\npci_bus\nahci_sata_dma_rw\n"
-        "nvme_pcie_block_rw\nata_ide_pio_lba48\ne1000_tcpip_dhcp\n"
-        "intel_hda_ac97_dma_audio\nbluetooth_hci\nacpi_battery_power\n"
-        "display_bga_vmsvga_modeset\ngpu_pci\ncpu_cpuid_acpi_madt\n"
-        "usb_xhci_hid_tablet_kbd\n",
     )
     for fname, disp, prof in (
         ("artan-sans.afnt", "Artan Sans", "sans"),

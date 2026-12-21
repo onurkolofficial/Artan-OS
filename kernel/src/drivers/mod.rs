@@ -5,6 +5,7 @@
 
 pub mod ahci;
 pub mod apic;
+pub mod artdrv;
 pub mod ata_ide;
 pub mod audio;
 pub mod battery;

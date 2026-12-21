@@ -1,0 +1,14 @@
+id=vendor.gpu.sample_probe
+name=Vendor GPU Telemetry Driver (3rd-Party)
+version=1.0.0.2701
+vendor=Sample Graphics Vendor
+class=display
+bus=pci
+pci_match=1234:1111,1AF4:1050,15AD:0405,80EE:BEEF
+mmio_bars=0
+io_ports=
+dma_max_kib=16
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Reference 3rd-party .artdrv PCI display driver with BAR0 MMIO grant & port sandbox verification

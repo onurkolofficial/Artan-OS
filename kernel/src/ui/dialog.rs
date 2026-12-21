@@ -253,8 +253,12 @@ impl DialogManager {
     fn load_dir_entries(dir: &str, list: &mut ListView) -> Vec<VfsDirEntry> {
         let mut entries = fs::list_dir(dir).unwrap_or_default();
         entries.sort_by(|a, b| match (a.kind, b.kind) {
-            (VfsNodeKind::Directory, VfsNodeKind::File) => core::cmp::Ordering::Less,
-            (VfsNodeKind::File, VfsNodeKind::Directory) => core::cmp::Ordering::Greater,
+            (VfsNodeKind::Directory, VfsNodeKind::File | VfsNodeKind::Symlink) => {
+                core::cmp::Ordering::Less
+            }
+            (VfsNodeKind::File | VfsNodeKind::Symlink, VfsNodeKind::Directory) => {
+                core::cmp::Ordering::Greater
+            }
             _ => a.name.cmp(&b.name),
         });
         let items: Vec<ListItem> = entries
@@ -263,6 +267,8 @@ impl DialogManager {
                 VfsNodeKind::Directory => ListItem::new(format!("{}/", e.name), "FOLDER")
                     .with_icon(IconId::Folder)
                     .accented(),
+                VfsNodeKind::Symlink => ListItem::new(format!("{}@", e.name), "LINK")
+                    .with_icon(IconId::FileText),
                 VfsNodeKind::File => ListItem::new(e.name.clone(), format!("{} B", e.size))
                     .with_icon(IconId::FileText),
             })

@@ -2,12 +2,12 @@
 id=artan.calculator
 name=Calculator
 name_key=calc.title
-version=1.0.0
+version=1.0.0.2701
 category=Utilities
 author=Artan OS Team
 description=Precision desktop calculator with persistent history
 description_key=calc.description
 entry=calculator
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.appdata

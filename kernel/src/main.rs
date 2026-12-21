@@ -55,7 +55,11 @@ use crate::serial::SerialPort;
 #[no_mangle]
 pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     SerialPort::init();
-    serial_println!("[KERNEL] Artan OS 64-bit kernel entered!");
+    serial_println!(
+        "[KERNEL] Artan OS {} (Kernel {}, x86_64) entered!",
+        artan_shared::ARTAN_OS_VERSION,
+        artan_shared::ARTAN_KERNEL_VERSION
+    );
 
     if boot_info.is_null() {
         serial_println!("[KERNEL] FATAL: BootInfo pointer is null");

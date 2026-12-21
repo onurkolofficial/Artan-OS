@@ -622,3 +622,213 @@ pub fn change_password(username: &str, new_password: &str) -> Result<(), &'stati
     HAS_ADMIN_CLEARANCE.store(prev, Ordering::Relaxed);
     Ok(())
 }
+
+// ============================================================================
+// Phase 20A/20B: POSIX UID/GID Mapping & Ring 3 Application Capabilities
+// ============================================================================
+
+/// Returns deterministic numeric `(uid, gid)` for the currently signed-in Artan OS user.
+pub fn current_uid_gid() -> (u32, u32) {
+    let st = SECURITY.lock();
+    if let Some(u) = st.users.get(st.active_idx) {
+        uid_gid_for_account(st.active_idx, u)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Resolves a username or numeric UID string into `(uid, gid)` for `chown`.
+pub fn lookup_uid_gid(spec: &str) -> Option<(u32, u32)> {
+    let s = spec.trim();
+    if let Ok(num) = s.parse::<u32>() {
+        return Some((num, num));
+    }
+    if s.eq_ignore_ascii_case("root") {
+        return Some((0, 0));
+    }
+    let st = SECURITY.lock();
+    for (idx, u) in st.users.iter().enumerate() {
+        if u.username.eq_ignore_ascii_case(s) {
+            return Some(uid_gid_for_account(idx, u));
+        }
+    }
+    None
+}
+
+/// Maps a numeric UID back to a readable username for `stat` output.
+pub fn uid_to_name(uid: u32) -> String {
+    if uid == 0 {
+        return String::from("root");
+    }
+    let st = SECURITY.lock();
+    for (idx, u) in st.users.iter().enumerate() {
+        let (u_id, _) = uid_gid_for_account(idx, u);
+        if u_id == uid {
+            return u.username.clone();
+        }
+    }
+    format!("{}", uid)
+}
+
+fn uid_gid_for_account(idx: usize, u: &UserAccount) -> (u32, u32) {
+    if u.role == UserRole::Admin && u.username.eq_ignore_ascii_case("artan") {
+        (1000, 1000)
+    } else if u.username.eq_ignore_ascii_case("guest") {
+        (1001, 1001)
+    } else {
+        let id = 1000 + (idx as u32);
+        (id, id)
+    }
+}
+
+/// Phase 20B Ring 3 Application Capability Bitflags parsed from `.artapp` manifests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppCapabilities(pub u32);
+
+#[allow(dead_code)]
+impl AppCapabilities {
+    pub const NONE: u32 = 0;
+    pub const STORAGE_APPDATA: u32 = 1 << 0;
+    pub const STORAGE_READ: u32 = 1 << 1;
+    pub const STORAGE_WRITE: u32 = 1 << 2;
+    pub const STORAGE_APPS: u32 = 1 << 3;
+    pub const NETWORK: u32 = 1 << 4;
+    pub const AUDIO: u32 = 1 << 5;
+    pub const VIDEO_CAPTURE: u32 = 1 << 6;
+    pub const HARDWARE: u32 = 1 << 7;
+    pub const SYSTEM_CONFIG: u32 = 1 << 8;
+    pub const PROCESS_CTRL: u32 = 1 << 9;
+    pub const SHELL_EXEC: u32 = 1 << 10;
+    pub const DESKTOP: u32 = 1 << 11;
+    pub const TELEMETRY: u32 = 1 << 12;
+    pub const DRIVER_HW: u32 = 1 << 13;
+
+    /// Full unrestricted capability set (Ring 0 kernel tasks and legacy raw ELF binaries).
+    pub const ALL: Self = Self(0xFFFF_FFFF);
+
+    /// Default minimal sandbox capabilities granted to every `.artapp` (`/Data/Apps/{id}` & `/Data/Temp`).
+    pub const SANDBOX_DEFAULT: Self = Self(Self::STORAGE_APPDATA);
+
+    #[inline]
+    pub const fn has(self, flag: u32) -> bool {
+        (self.0 & flag) == flag
+    }
+
+    /// Parses comma-separated `permissions=...` from an `.artapp` manifest into capability bitflags.
+    pub fn from_manifest_permissions(raw: &str) -> Self {
+        let mut bits = Self::STORAGE_APPDATA; // Every app owns its `/Data/Apps/{id}` & `/Data/Logs/{id}` sandbox
+        for tok in raw.split(',') {
+            let t = tok.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("none") {
+                continue;
+            }
+            if t.eq_ignore_ascii_case("all") {
+                return Self::ALL;
+            } else if t.eq_ignore_ascii_case("storage.read") {
+                bits |= Self::STORAGE_READ;
+            } else if t.eq_ignore_ascii_case("storage.write") {
+                bits |= Self::STORAGE_READ | Self::STORAGE_WRITE;
+            } else if t.eq_ignore_ascii_case("storage.appdata") || t.eq_ignore_ascii_case("storage.temp") {
+                bits |= Self::STORAGE_APPDATA;
+            } else if t.eq_ignore_ascii_case("storage.apps") {
+                bits |= Self::STORAGE_READ | Self::STORAGE_APPS;
+            } else if t.eq_ignore_ascii_case("network") {
+                bits |= Self::NETWORK;
+            } else if t.eq_ignore_ascii_case("audio") {
+                bits |= Self::AUDIO;
+            } else if t.eq_ignore_ascii_case("capture") || t.eq_ignore_ascii_case("video") {
+                bits |= Self::VIDEO_CAPTURE;
+            } else if t.eq_ignore_ascii_case("hardware.read") || t.eq_ignore_ascii_case("hardware.control") {
+                bits |= Self::HARDWARE;
+            } else if t.eq_ignore_ascii_case("system.config") {
+                bits |= Self::SYSTEM_CONFIG | Self::HARDWARE | Self::AUDIO | Self::STORAGE_READ;
+            } else if t.eq_ignore_ascii_case("process.spawn") || t.eq_ignore_ascii_case("process.kill") {
+                bits |= Self::PROCESS_CTRL;
+            } else if t.eq_ignore_ascii_case("shell.exec") || t.eq_ignore_ascii_case("console.read") {
+                bits |= Self::SHELL_EXEC | Self::STORAGE_READ | Self::STORAGE_WRITE | Self::NETWORK;
+            } else if t.eq_ignore_ascii_case("desktop.shortcuts") {
+                bits |= Self::DESKTOP;
+            } else if t.eq_ignore_ascii_case("system.telemetry") || t.eq_ignore_ascii_case("diagnostic") {
+                bits |= Self::TELEMETRY;
+            }
+        }
+        Self(bits)
+    }
+
+    /// Formats active capability bitflags into a concise comma-separated list for `caps` / `secinfo`.
+    pub fn describe(self) -> String {
+        if self.0 == 0xFFFF_FFFF {
+            return String::from("ALL (Unrestricted)");
+        }
+        let table: &[(u32, &str)] = &[
+            (Self::STORAGE_APPDATA, "appdata"),
+            (Self::STORAGE_READ, "fs.read"),
+            (Self::STORAGE_WRITE, "fs.write"),
+            (Self::STORAGE_APPS, "fs.apps"),
+            (Self::NETWORK, "net"),
+            (Self::AUDIO, "audio"),
+            (Self::VIDEO_CAPTURE, "capture"),
+            (Self::HARDWARE, "hw"),
+            (Self::SYSTEM_CONFIG, "sys.cfg"),
+            (Self::PROCESS_CTRL, "proc"),
+            (Self::SHELL_EXEC, "shell"),
+            (Self::DESKTOP, "desktop"),
+            (Self::TELEMETRY, "telemetry"),
+            (Self::DRIVER_HW, "driver.hw"),
+        ];
+        let mut out = String::new();
+        for &(bit, name) in table {
+            if (self.0 & bit) != 0 {
+                if !out.is_empty() {
+                    out.push(',');
+                }
+                out.push_str(name);
+            }
+        }
+        if out.is_empty() {
+            String::from("none")
+        } else {
+            out
+        }
+    }
+}
+
+/// Checks whether a Ring 3 app with `app_id` and `caps` is allowed to write/modify `vfs_path`.
+pub fn check_app_write_access(app_id: &str, caps: AppCapabilities, vfs_path: &str) -> bool {
+    if caps.has(AppCapabilities::STORAGE_WRITE) {
+        return true;
+    }
+    let rel = vfs_path.trim().trim_matches('/');
+    // Always allow `/Data/Temp/*`
+    if rel.eq_ignore_ascii_case("Data/Temp")
+        || (rel.len() > 10 && rel[..10].eq_ignore_ascii_case("Data/Temp/"))
+    {
+        return true;
+    }
+    // Always allow app's own `/Data/Apps/{app_id}/*` and `/Data/Logs/{app_id}/*` sandbox!
+    if !app_id.is_empty() {
+        let app_dir = format!("Data/Apps/{}", app_id);
+        let log_dir = format!("Data/Logs/{}", app_id);
+        let in_dir = |base: &str| {
+            rel.eq_ignore_ascii_case(base)
+                || (rel.len() > base.len()
+                    && rel[..base.len()].eq_ignore_ascii_case(base)
+                    && rel.as_bytes()[base.len()] == b'/')
+        };
+        if in_dir(&app_dir) || in_dir(&log_dir) || rel.eq_ignore_ascii_case("Data/Apps") || rel.eq_ignore_ascii_case("Data/Logs") {
+            return true;
+        }
+    }
+    // Allow `/Artan/Apps/*` when `CAP_STORAGE_APPS` is granted (e.g. Artan Installer)
+    if caps.has(AppCapabilities::STORAGE_APPS)
+        && (rel.eq_ignore_ascii_case("Artan/Apps")
+            || (rel.len() > 11 && rel[..11].eq_ignore_ascii_case("Artan/Apps/")))
+    {
+        return true;
+    }
+    // Allow user Desktop shortcuts when `CAP_DESKTOP` is granted
+    if caps.has(AppCapabilities::DESKTOP) && rel.to_ascii_lowercase().contains("/desktop") {
+        return true;
+    }
+    false
+}

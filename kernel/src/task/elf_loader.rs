@@ -11,12 +11,14 @@ use alloc::vec::Vec;
 
 use artan_shared::HHDM_OFFSET;
 
+use crate::crypto::rng;
 use crate::fs;
 use crate::memory::{
     pmm,
     vmm::{self, PAGE_NO_EXECUTE, PAGE_PRESENT, PAGE_SIZE, PAGE_USER, PAGE_WRITABLE},
 };
-use crate::task::register_user_process_with_exec;
+use crate::security::AppCapabilities;
+use crate::task::register_user_process_hardened;
 
 /// Expected ELF64 magic header (`\x7fELF`).
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
@@ -111,12 +113,32 @@ pub fn spawn_elf_from_bytes(
     spawn_elf_from_bytes_with_exec(short_name, exec_path, elf_bytes, cmdline_args)
 }
 
-/// Parses an ELF64 image buffer with explicit `short_name` and `exec_path` (used by `.artapp` loader).
+/// Parses an ELF64 image buffer with explicit `short_name` and `exec_path` (unrestricted legacy helper).
 pub fn spawn_elf_from_bytes_with_exec(
     short_name: &str,
     exec_path: &str,
     elf_bytes: &[u8],
     cmdline_args: &str,
+) -> Result<(u64, u64), &'static str> {
+    spawn_elf_from_bytes_sandboxed(
+        short_name,
+        "",
+        exec_path,
+        elf_bytes,
+        cmdline_args,
+        AppCapabilities::ALL,
+    )
+}
+
+/// Parses an ELF64 image buffer with Phase 20B manifest capability sandboxing, ASLR,
+/// strict `W^X` segment validation, and unmapped user-stack guard pages.
+pub fn spawn_elf_from_bytes_sandboxed(
+    short_name: &str,
+    app_id: &str,
+    exec_path: &str,
+    elf_bytes: &[u8],
+    cmdline_args: &str,
+    caps: AppCapabilities,
 ) -> Result<(u64, u64), &'static str> {
     if elf_bytes.len() < core::mem::size_of::<Elf64Ehdr>() {
         return Err("ELF64 file is smaller than header");
@@ -188,6 +210,12 @@ pub fn spawn_elf_from_bytes_with_exec(
             }
         };
 
+        // Phase 20B Strict W^X: reject any ELF segment marked simultaneously Writable & Executable.
+        if (phdr.p_flags & (PF_W | PF_X)) == (PF_W | PF_X) {
+            rollback_frames(&owned_frames);
+            return Err("ELF W^X violation: segment is both writable and executable");
+        }
+
         let mut flags = PAGE_PRESENT | PAGE_USER;
         if (phdr.p_flags & PF_W) != 0 {
             flags |= PAGE_WRITABLE;
@@ -250,8 +278,12 @@ pub fn spawn_elf_from_bytes_with_exec(
         return Err("ELF64 executable has no PT_LOAD segments");
     }
 
-    // Allocate and map a 32 KiB non-executable Ring 3 stack ending at `USER_STACK_TOP`.
-    let stack_base = USER_STACK_TOP - USER_STACK_PAGES * PAGE_SIZE;
+    // Phase 20B ASLR: randomize user stack top within a 16 MiB (4096-page) window
+    // and keep `stack_base - PAGE_SIZE` permanently UNMAPPED as a hardware stack guard page!
+    let stack_aslr_pages = rng::next_u64() & 0x0FFF;
+    let stack_top = USER_STACK_TOP - stack_aslr_pages * PAGE_SIZE;
+    let stack_base = stack_top - USER_STACK_PAGES * PAGE_SIZE;
+    let user_stack_guard = stack_base - PAGE_SIZE;
     let stack_flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NO_EXECUTE;
     let mut top_stack_phys: u64 = 0;
 
@@ -278,7 +310,7 @@ pub fn spawn_elf_from_bytes_with_exec(
     // Copy command-line arguments into the top 512 bytes of the highest user stack page.
     let arg_bytes = cmdline_args.as_bytes();
     let arg_len = arg_bytes.len().min(MAX_CMDLINE_LEN);
-    let arg_virt = USER_STACK_TOP - 512;
+    let arg_virt = stack_top - 512;
     let arg_offset_in_top_page = (PAGE_SIZE as usize) - 512;
     if arg_len > 0 {
         unsafe {
@@ -290,16 +322,20 @@ pub fn spawn_elf_from_bytes_with_exec(
     // Align initial user RSP below the argument area (`rsp % 16 == 8` per SysV64 entry).
     let initial_user_rsp = ((arg_virt - 16) & !0xFu64) - 8;
 
-    let pid = register_user_process_with_exec(
+    let pid = register_user_process_hardened(
         short_name,
+        app_id,
         exec_path,
         cmdline_args,
         ehdr.e_entry,
         initial_user_rsp,
+        stack_top,
+        user_stack_guard,
         arg_virt,
         arg_len as u64,
         user_cr3,
         owned_frames,
+        caps,
     );
 
     Ok((pid, ehdr.e_entry))

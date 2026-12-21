@@ -1,0 +1,25 @@
+[package]
+name = "artan-drv-vgpu-probe"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Reference 3rd-party vendor PCI Display/GPU .artdrv driver demonstrating BAR0 MMIO mapping and hardware sandboxing."
+
+[[bin]]
+name = "sample_vendor_gpu"
+path = "src/main.rs"
+
+[dependencies]
+libartan-drv = { path = "../../sdk/libartan-drv" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+strip = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+strip = true

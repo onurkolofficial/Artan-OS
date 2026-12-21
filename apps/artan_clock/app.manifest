@@ -1,12 +1,12 @@
 id=artan.clock
 name=Artan Clock
 name_key=app.clock.title
-version=1.0.0
+version=1.0.0.2701
 category=Utilities
 author=Artan OS Team
 description=World clock, lap stopwatch, countdown timer and chime alarms
 description_key=app.clock.desc
 entry=clock
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=none
+permissions=storage.appdata,audio

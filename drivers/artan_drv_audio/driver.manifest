@@ -1,0 +1,15 @@
+id=artan.drv.audio_hda
+name=Artan Intel HDA / AC97 DMA Audio Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=audio
+bus=pci
+pci_match=class:04:03,class:04:01
+mmio_bars=0
+pci_io_bars=0,1
+io_ports=
+dma_max_kib=64
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv hardware Bus-Master DMA audio driver (Intel HD Audio & ICH AC'97)

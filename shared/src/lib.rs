@@ -11,7 +11,14 @@
 
 pub mod artapp;
 pub mod artcut;
+pub mod artdrv;
 pub mod artloc;
+
+/// Canonical Artan OS release version string standardized across kernel, SDK, and `.artapp` packages.
+pub const ARTAN_OS_VERSION: &str = "1.0.0.2701";
+
+/// Canonical Artan OS 64-bit kernel version string.
+pub const ARTAN_KERNEL_VERSION: &str = "1.0.0.2701";
 
 /// Magic value placed in `BootInfo::magic` to verify a valid bootloader handoff.
 /// ASCII representation of "ARTN" in little-endian (`0x4E54_5241`).
@@ -271,6 +278,8 @@ pub mod syscall {
     pub const SYS_IMAGE_OP: u64 = 49;
     /// Networking, sockets (TCP/UDP/DNS), TLS 1.3 HTTP/HTTPS, SNTP, and `.artapp` signature verification (`rdi=op`, `rsi=*mut NetOpDesc`).
     pub const SYS_NET_OP: u64 = 50;
+    /// Artan OS Driver Framework `.artdrv` hardware grant, PCI/MMIO/DMA/Port I/O & lifecycle operations (`rdi=op`, `rsi=*mut DrvOpDesc`).
+    pub const SYS_DRV_OP: u64 = 51;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -760,6 +769,108 @@ impl Default for NetOpDesc {
             out_len: 0,
             info_len: 0,
             info: [0u8; 48],
+        }
+    }
+}
+
+/// Operation IDs for `SYS_DRV_OP (51)` (Artan OS `.artdrv` Driver Framework).
+pub mod drv_op {
+    pub const REGISTER: u64 = 0;
+    pub const UNREGISTER: u64 = 1;
+    pub const SET_STATUS: u64 = 2;
+    pub const PCI_ENUM: u64 = 3;
+    pub const PCI_CFG_READ: u64 = 4;
+    pub const PCI_CFG_WRITE: u64 = 5;
+    pub const PCI_ENABLE_BUSMASTER: u64 = 6;
+    pub const MAP_BAR: u64 = 7;
+    pub const DMA_ALLOC: u64 = 8;
+    pub const DMA_FREE: u64 = 9;
+    pub const IO_READ: u64 = 10;
+    pub const IO_WRITE: u64 = 11;
+    pub const GET_FIRMWARE: u64 = 12;
+    pub const PUBLISH_EVENT: u64 = 13;
+    pub const LIST_DRIVERS: u64 = 14;
+    pub const LOAD_DRIVER: u64 = 15;
+    pub const UNLOAD_DRIVER: u64 = 16;
+    pub const INSTALL_DRIVER: u64 = 17;
+    pub const PUBLISH_STATE: u64 = 18;
+    pub const POLL_WORK: u64 = 19;
+    pub const COMPLETE_WORK: u64 = 20;
+    pub const GET_PCI_IO_BAR: u64 = 21;
+}
+
+/// Binary PCI device descriptor returned to authorized `.artdrv` Ring 3 drivers via `drv_op::PCI_ENUM`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DrvPciDevice {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub irq_line: u8,
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub class_code: u8,
+    pub subclass: u8,
+    pub prog_if: u8,
+    pub revision: u8,
+    pub _pad: u32,
+    pub bar0_phys: u64,
+}
+
+/// Unified request/response descriptor passed to `SYS_DRV_OP (51)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DrvOpDesc {
+    /// PCI Bus / Device / Function / Register or BAR index.
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub bar_or_width: u8,
+    /// PCI config offset (`0x00..0xFC`) or x86 I/O port address (`0x0000..0xFFFF`).
+    pub port_or_offset: u32,
+    /// Value written/read (`PCI_CFG_*`, `IO_*`) or `drv_class::*` on `REGISTER`.
+    pub value_or_class: u32,
+    /// Flags / auxiliary counter (`ops_count` on `SET_STATUS`, `allow_unsigned` on `LOAD_DRIVER`).
+    pub flags_or_aux: u32,
+    /// Mapped Ring 3 virtual address (returned by `MAP_BAR` / `DMA_ALLOC`, or input to `DMA_FREE`).
+    pub virt_addr: u64,
+    /// Backing physical address (returned by `MAP_BAR` / `DMA_ALLOC` for hardware DMA programming).
+    pub phys_addr: u64,
+    /// Requested or mapped byte length (`MAP_BAR` / `DMA_ALLOC`).
+    pub byte_len: u64,
+    /// Input UTF-8 string buffer (device name, status text, event text, driver path/id).
+    pub in_ptr: u64,
+    pub in_len: u64,
+    /// Output buffer pointer (`PCI_ENUM` `DrvPciDevice[]`, `GET_FIRMWARE`, `LIST_DRIVERS`).
+    pub out_ptr: u64,
+    pub out_cap: u64,
+    /// Actual bytes (or device count for `PCI_ENUM`) written to `out_ptr`.
+    pub out_len: u64,
+    /// Secondary input string (e.g. `bus_addr` on `REGISTER`).
+    pub extra_len: u32,
+    pub extra: [u8; 44],
+}
+
+impl Default for DrvOpDesc {
+    fn default() -> Self {
+        Self {
+            bus: 0,
+            device: 0,
+            function: 0,
+            bar_or_width: 0,
+            port_or_offset: 0,
+            value_or_class: 0,
+            flags_or_aux: 0,
+            virt_addr: 0,
+            phys_addr: 0,
+            byte_len: 0,
+            in_ptr: 0,
+            in_len: 0,
+            out_ptr: 0,
+            out_cap: 0,
+            out_len: 0,
+            extra_len: 0,
+            extra: [0u8; 44],
         }
     }
 }

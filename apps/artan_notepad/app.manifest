@@ -1,12 +1,12 @@
 id=artan.notepad
 name=Artan Notepad
 name_key=app.notepad.title
-version=1.0.0
+version=1.0.0.2701
 category=Utilities
 author=Artan OS Team
 description=Multi-tab UTF-8 text and code editor with line numbers and find/replace
 description_key=app.notepad.desc
 entry=notepad
-min_os_version=1.0
+min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=none
+permissions=storage.read,storage.write
