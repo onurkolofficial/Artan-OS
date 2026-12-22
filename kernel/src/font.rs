@@ -54,6 +54,7 @@ impl FontProfile {
         }
     }
 
+    #[allow(dead_code)]
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::ArtanSans => crate::constants::SYSTEM.FONT.PROFILE.SANS_NAME,
@@ -123,16 +124,138 @@ impl FontManagerState {
     }
 }
 
+/// System-wide UI typography size scale (`Small`, `Medium`, `Large`, `ExtraLarge`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FontSize {
+    Small = 0,
+    Medium = 1,
+    Large = 2,
+    ExtraLarge = 3,
+}
+
+impl FontSize {
+    pub const fn slug(self) -> &'static str {
+        let fs = &crate::constants::SYSTEM.FONT.SIZE;
+        match self {
+            Self::Small => fs.SMALL,
+            Self::Medium => fs.MEDIUM,
+            Self::Large => fs.LARGE,
+            Self::ExtraLarge => fs.XLARGE,
+        }
+    }
+
+    pub const fn scale_pct(self) -> i32 {
+        match self {
+            Self::Small => 88,      // 16px -> 14px
+            Self::Medium => 100,    // 16px -> 16px (default)
+            Self::Large => 113,     // 16px -> 18px
+            Self::ExtraLarge => 125,// 16px -> 20px
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn base_px(self) -> i32 {
+        match self {
+            Self::Small => 14,
+            Self::Medium => 16,
+            Self::Large => 18,
+            Self::ExtraLarge => 20,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small (14px)",
+            Self::Medium => "Medium (16px)",
+            Self::Large => "Large (18px)",
+            Self::ExtraLarge => "Extra Large (20px)",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        let fs = &crate::constants::SYSTEM.FONT.SIZE;
+        if crate::constants::matches_any(s, fs.SMALL_ALIASES) {
+            Some(Self::Small)
+        } else if crate::constants::matches_any(s, fs.MEDIUM_ALIASES) {
+            Some(Self::Medium)
+        } else if crate::constants::matches_any(s, fs.LARGE_ALIASES) {
+            Some(Self::Large)
+        } else if crate::constants::matches_any(s, fs.XLARGE_ALIASES) {
+            Some(Self::ExtraLarge)
+        } else {
+            None
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Small,
+            2 => Self::Large,
+            3 => Self::ExtraLarge,
+            _ => Self::Medium,
+        }
+    }
+}
+
+/// Built-in modern flat soft-rounded **Artan Sans** TrueType font embedded directly in the kernel
+/// so early boot splash, recovery, welcome, and power screens render identically to the desktop
+/// from frame #1 with zero bitmap-to-TTF font jump.
+static EMBEDDED_ARTAN_SANS_TTF: &[u8] = include_bytes!("../../assets/Fonts/ArtanSans.ttf");
+
 static ACTIVE_PROFILE: AtomicU8 = AtomicU8::new(FontProfile::ArtanSans as u8);
+static ACTIVE_FONT_SIZE: AtomicU8 = AtomicU8::new(FontSize::Medium as u8);
 static TTF_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FONT_MGR: IrqSpinLock<FontManagerState> = IrqSpinLock::new(FontManagerState::new());
+
+/// Initializes the embedded **Artan Sans** TrueType face immediately after kernel heap setup
+/// (prior to VFS mount and `BootSplash::begin`) so frame #1 uses the real system font.
+pub fn init_early() {
+    let mut mgr = FONT_MGR.lock();
+    if mgr.active_ttf.is_some() {
+        return;
+    }
+    match TrueTypeFont::parse(EMBEDDED_ARTAN_SANS_TTF.to_vec()) {
+        Ok(parsed) => {
+            mgr.catalog.clear();
+            mgr.catalog.push(FontDescriptor {
+                id: String::from(crate::constants::SYSTEM.FONT.STEM.ARTAN_SANS),
+                display_name: String::from("Artan Sans"),
+                is_ttf: true,
+                vfs_path: None,
+            });
+            mgr.active_idx = 0;
+            mgr.active_ttf = Some(parsed);
+            TTF_ACTIVE.store(true, Ordering::Release);
+            drop(mgr);
+            serial_println!(
+                "[FONT] Early-boot embedded 'Artan Sans' TrueType ready ({} bytes).",
+                EMBEDDED_ARTAN_SANS_TTF.len()
+            );
+        }
+        Err(err) => {
+            drop(mgr);
+            serial_println!("[FONT] Warning: embedded Artan Sans parse failed: {}", err);
+        }
+    }
+}
 
 fn friendly_ttf_name(filename: &str) -> String {
     let stem = filename
         .strip_suffix(".ttf")
         .or_else(|| filename.strip_suffix(".TTF"))
         .unwrap_or(filename);
-    if stem.eq_ignore_ascii_case("LiberationSans") {
+    if stem.eq_ignore_ascii_case("ArtanSans") {
+        String::from("Artan Sans")
+    } else if stem.eq_ignore_ascii_case("ArtanSansLight") {
+        String::from("Artan Sans Light")
+    } else if stem.eq_ignore_ascii_case("ArtanSansMedium") {
+        String::from("Artan Sans Medium")
+    } else if stem.eq_ignore_ascii_case("ArtanSansSemiBold") {
+        String::from("Artan Sans SemiBold")
+    } else if stem.eq_ignore_ascii_case("ArtanSansBold") {
+        String::from("Artan Sans Bold")
+    } else if stem.eq_ignore_ascii_case("LiberationSans") {
         String::from("Liberation Sans (Arial)")
     } else if stem.eq_ignore_ascii_case("LiberationSansBold") {
         String::from("Liberation Sans Bold")
@@ -147,11 +270,36 @@ fn friendly_ttf_name(filename: &str) -> String {
     }
 }
 
+fn font_sort_priority(filename: &str) -> u8 {
+    let stem = filename
+        .strip_suffix(".ttf")
+        .or_else(|| filename.strip_suffix(".TTF"))
+        .unwrap_or(filename);
+    if stem.eq_ignore_ascii_case("ArtanSans") {
+        0
+    } else if stem.eq_ignore_ascii_case("ArtanSansLight") {
+        1
+    } else if stem.eq_ignore_ascii_case("ArtanSansMedium") {
+        2
+    } else if stem.eq_ignore_ascii_case("ArtanSansSemiBold") {
+        3
+    } else if stem.eq_ignore_ascii_case("ArtanSansBold") {
+        4
+    } else {
+        10
+    }
+}
+
 fn build_catalog() -> Vec<FontDescriptor> {
     let mut cat = Vec::new();
-    // 1. Discover all TrueType `.ttf` files staged under `/System/Fonts`.
+    let mut has_artan_sans = false;
+    // Discover all TrueType `.ttf` files staged under `/System/Fonts` (Artan Sans family first).
     if let Ok(mut entries) = fs::list_dir(SYSTEM_FONTS_DIR) {
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries.sort_by(|a, b| {
+            font_sort_priority(&a.name)
+                .cmp(&font_sort_priority(&b.name))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         for e in entries {
             if e.kind != fs::VfsNodeKind::File {
                 continue;
@@ -161,6 +309,9 @@ fn build_catalog() -> Vec<FontDescriptor> {
                 continue;
             }
             let stem = &e.name[..e.name.len() - 4];
+            if stem.eq_ignore_ascii_case("ArtanSans") {
+                has_artan_sans = true;
+            }
             cat.push(FontDescriptor {
                 id: String::from(stem),
                 display_name: friendly_ttf_name(&e.name),
@@ -169,18 +320,16 @@ fn build_catalog() -> Vec<FontDescriptor> {
             });
         }
     }
-    // 2. Always include built-in bitmap fallback profiles (`Artan Sans / Mono / Bold`).
-    for p in [
-        FontProfile::ArtanSans,
-        FontProfile::ArtanMono,
-        FontProfile::ArtanBold,
-    ] {
-        cat.push(FontDescriptor {
-            id: String::from(p.slug()),
-            display_name: format!("{} (Dahili)", p.display_name()),
-            is_ttf: false,
-            vfs_path: None,
-        });
+    if !has_artan_sans {
+        cat.insert(
+            0,
+            FontDescriptor {
+                id: String::from(crate::constants::SYSTEM.FONT.STEM.ARTAN_SANS),
+                display_name: String::from("Artan Sans"),
+                is_ttf: true,
+                vfs_path: None,
+            },
+        );
     }
     cat
 }
@@ -189,8 +338,18 @@ fn activate_index_locked(mgr: &mut FontManagerState, idx: usize) -> Result<Strin
     let Some(desc) = mgr.catalog.get(idx).cloned() else {
         return Err("Font index out of bounds");
     };
-    if let Some(path) = &desc.vfs_path {
-        let bytes = fs::read_file(path).map_err(|_| "Could not read .ttf from VFS")?;
+    if desc.is_ttf {
+        let bytes = if let Some(path) = &desc.vfs_path {
+            match fs::read_file(path) {
+                Ok(b) => b,
+                Err(_) if desc.id.eq_ignore_ascii_case("ArtanSans") => {
+                    EMBEDDED_ARTAN_SANS_TTF.to_vec()
+                }
+                Err(_) => return Err("Could not read .ttf from VFS"),
+            }
+        } else {
+            EMBEDDED_ARTAN_SANS_TTF.to_vec()
+        };
         let parsed = TrueTypeFont::parse(bytes)?;
         mgr.active_ttf = Some(parsed);
         mgr.active_idx = idx;
@@ -209,6 +368,7 @@ fn activate_index_locked(mgr: &mut FontManagerState, idx: usize) -> Result<Strin
 /// Initializes the font subsystem, discovers all `/System/Fonts/*.ttf` faces, and loads `/Data/System/font.cfg`.
 pub fn init() {
     let mut saved_font: Option<String> = None;
+    let mut saved_size: Option<FontSize> = None;
     if let Ok(bytes) = fs::read_file(FONT_CONFIG_PATH) {
         if let Ok(text) = core::str::from_utf8(&bytes) {
             for line in text.lines() {
@@ -216,42 +376,64 @@ pub fn init() {
                     let key = k.trim();
                     if key == "font" || key == "profile" {
                         saved_font = Some(String::from(v.trim()));
+                    } else if key == "size" {
+                        saved_size = FontSize::from_str(v.trim());
                     }
                 }
             }
         }
     }
+    let eff_size = saved_size.unwrap_or(FontSize::Medium);
+    let prev_size = active_font_size();
+    ACTIVE_FONT_SIZE.store(eff_size as u8, Ordering::Release);
 
     let catalog = build_catalog();
     let ttf_count = catalog.iter().filter(|d| d.is_ttf).count();
     let mut mgr = FONT_MGR.lock();
     mgr.catalog = catalog;
 
-    // Pick saved font, or default to `LiberationSans` (Arial equivalent), else first available font.
+    // Pick saved font, or default to **Artan Sans** (`ArtanSans.ttf`), else LiberationSans / index 0.
     let target_idx = saved_font
         .as_deref()
         .and_then(|q| find_matching_idx(&mgr.catalog, q))
+        .or_else(|| find_matching_idx(&mgr.catalog, crate::constants::SYSTEM.FONT.STEM.ARTAN_SANS))
         .or_else(|| find_matching_idx(&mgr.catalog, "LiberationSans"))
         .unwrap_or(0);
 
-    let active_name = match activate_index_locked(&mut mgr, target_idx) {
-        Ok(n) => n,
-        Err(err) => {
-            serial_println!("[FONT] Warning loading TTF: {}; falling back to built-in.", err);
-            let fallback = mgr
-                .catalog
-                .iter()
-                .position(|d| !d.is_ttf)
-                .unwrap_or(0);
-            activate_index_locked(&mut mgr, fallback).unwrap_or_else(|_| String::from("Artan Sans"))
+    // Zero-jump fast path: if early-boot embedded `ArtanSans` is already active and remains the target,
+    // preserve the parsed face (clearing glyph cache only if saved size differs from default Medium).
+    let already_artan = mgr.active_ttf.is_some()
+        && mgr
+            .catalog
+            .get(target_idx)
+            .map_or(false, |d| d.is_ttf && d.id.eq_ignore_ascii_case("ArtanSans"));
+
+    let active_name = if already_artan {
+        if eff_size != prev_size {
+            if let Some(ref mut ttf) = mgr.active_ttf {
+                ttf.clear_cache();
+            }
+        }
+        mgr.active_idx = target_idx;
+        TTF_ACTIVE.store(true, Ordering::Release);
+        mgr.catalog[target_idx].display_name.clone()
+    } else {
+        match activate_index_locked(&mut mgr, target_idx) {
+            Ok(n) => n,
+            Err(err) => {
+                serial_println!("[FONT] Warning loading TTF: {}; falling back to embedded Artan Sans.", err);
+                let _ = activate_index_locked(&mut mgr, 0);
+                String::from("Artan Sans")
+            }
         }
     };
     let is_ttf = TTF_ACTIVE.load(Ordering::Acquire);
     drop(mgr);
 
     serial_println!(
-        "[FONT] Active='{}' (ttf={}) | {} TrueType (.ttf) + 3 built-in font(s) in {}. Turkish UTF-8 enabled.",
+        "[FONT] Active='{}' (size={}, ttf={}) | {} TrueType (.ttf) font(s) in {}. Turkish UTF-8 enabled.",
         active_name,
+        eff_size.label(),
         is_ttf,
         ttf_count,
         SYSTEM_FONTS_DIR
@@ -267,9 +449,19 @@ fn find_matching_idx(catalog: &[FontDescriptor], query: &str) -> Option<usize> {
     if let Some(i) = catalog.iter().position(|d| d.id.eq_ignore_ascii_case(q)) {
         return Some(i);
     }
-    // 2. Classic family aliases (`arial` -> LiberationSans, `times` -> LiberationSerif, `tahoma` -> Carlito, `courier` -> LiberationMono)
+    // 2. Family & weight aliases (`artan`, `artan-light`, `artan-medium`, `artan-semibold`, `artan-bold`, `arial`, `times`, `tahoma`, `courier`)
     let f = &crate::constants::SYSTEM.FONT;
-    let alias_target = if crate::constants::matches_any(q, f.ALIAS.ARIAL) {
+    let alias_target = if crate::constants::matches_any(q, f.ALIAS.ARTAN) {
+        Some(f.STEM.ARTAN_SANS)
+    } else if crate::constants::matches_any(q, f.ALIAS.ARTAN_LIGHT) {
+        Some(f.STEM.ARTAN_SANS_LIGHT)
+    } else if crate::constants::matches_any(q, f.ALIAS.ARTAN_MEDIUM) {
+        Some(f.STEM.ARTAN_SANS_MEDIUM)
+    } else if crate::constants::matches_any(q, f.ALIAS.ARTAN_SEMIBOLD) {
+        Some(f.STEM.ARTAN_SANS_SEMIBOLD)
+    } else if crate::constants::matches_any(q, f.ALIAS.ARTAN_BOLD) {
+        Some(f.STEM.ARTAN_SANS_BOLD)
+    } else if crate::constants::matches_any(q, f.ALIAS.ARIAL) {
         Some(f.STEM.LIBERATION_SANS)
     } else if crate::constants::matches_any(q, f.ALIAS.ARIAL_BOLD) {
         Some(f.STEM.LIBERATION_SANS_BOLD)
@@ -336,16 +528,58 @@ pub fn active_font_id() -> String {
         .unwrap_or_else(|| String::from("sans"))
 }
 
-/// Activates a font by name or alias (`arial`, `times`, `tahoma`, `courier`, `sans`, `mono`, `bold`, or `.ttf` stem).
+/// Returns the currently active system-wide [`FontSize`].
+#[inline]
+pub fn active_font_size() -> FontSize {
+    FontSize::from_u8(ACTIVE_FONT_SIZE.load(Ordering::Acquire))
+}
+
+/// Scales a logical UI font height `requested_px` by the active system [`FontSize`].
+#[inline]
+pub fn scale_px(requested_px: i32) -> i32 {
+    let pct = active_font_size().scale_pct();
+    ((requested_px * pct + 50) / 100).clamp(10, 48)
+}
+
+fn persist_font_config(font_id: &str, size: FontSize) {
+    let body = format!(
+        "# Artan OS Font Configuration (TrueType + System Size)\nfont={}\nsize={}\n",
+        font_id,
+        size.slug()
+    );
+    let _ = fs::write_file(FONT_CONFIG_PATH, body.as_bytes());
+}
+
+/// Switches the system-wide UI font size (`Small`, `Medium`, `Large`, `ExtraLarge`), clears
+/// Ring 0 + Ring 3 glyph caches, persists to `/Data/System/font.cfg`, and repaints live!
+pub fn set_font_size(size: FontSize) {
+    ACTIVE_FONT_SIZE.store(size as u8, Ordering::Release);
+    let font_id = {
+        let mut mgr = FONT_MGR.lock();
+        if let Some(ref mut ttf) = mgr.active_ttf {
+            ttf.clear_cache();
+        }
+        mgr.catalog
+            .get(mgr.active_idx)
+            .map(|d| d.id.clone())
+            .unwrap_or_else(|| String::from(crate::constants::SYSTEM.FONT.STEM.ARTAN_SANS))
+    };
+    persist_font_config(&font_id, size);
+    crate::ui::ipc::notify_font_changed();
+    crate::ui::request_redraw();
+    serial_println!("[FONT] Switched system font size -> '{}'.", size.label());
+}
+
+/// Activates a font by name or alias (`artan`, `artan-light`, `artan-medium`, `artan-semibold`, `artan-bold`, `arial`, `times`, `tahoma`, `courier`, or `.ttf` stem).
 pub fn set_font_by_name(query: &str) -> Result<String, &'static str> {
     let mut mgr = FONT_MGR.lock();
     let idx = find_matching_idx(&mgr.catalog, query).ok_or("Font not found")?;
     let id = mgr.catalog[idx].id.clone();
     let name = activate_index_locked(&mut mgr, idx)?;
     drop(mgr);
-    let body = format!("# Artan OS Font Configuration (Phase 11 TTF)\nfont={}\n", id);
-    let _ = fs::write_file(FONT_CONFIG_PATH, body.as_bytes());
+    persist_font_config(&id, active_font_size());
     crate::ui::ipc::notify_font_changed();
+    crate::ui::request_redraw();
     serial_println!("[FONT] Switched font -> '{}' (id='{}').", name, id);
     Ok(name)
 }
@@ -361,21 +595,23 @@ pub fn cycle_font(delta: isize) -> String {
     let id = mgr.catalog[next].id.clone();
     let name = activate_index_locked(&mut mgr, next).unwrap_or_else(|_| String::from("Artan Sans"));
     drop(mgr);
-    let body = format!("# Artan OS Font Configuration (Phase 11 TTF)\nfont={}\n", id);
-    let _ = fs::write_file(FONT_CONFIG_PATH, body.as_bytes());
+    persist_font_config(&id, active_font_size());
     crate::ui::ipc::notify_font_changed();
+    crate::ui::request_redraw();
     serial_println!("[FONT] Cycled font -> '{}' (id='{}').", name, id);
     name
 }
 
-/// Invokes `f` with a reference to the cached anti-aliased TrueType glyph `(ch, px_height)`.
+/// Invokes `f` with a reference to the cached anti-aliased TrueType glyph `(ch, px_height)`
+/// automatically scaled by the active system [`FontSize`] and vertically centered in `px_height`.
 pub fn with_ttf_glyph<R>(ch: char, px_height: i32, f: impl FnOnce(&RasterGlyph) -> R) -> Option<R> {
     if !is_ttf_active() {
         return None;
     }
+    let eff_px = scale_px(px_height);
     let mut mgr = FONT_MGR.lock();
     let ttf = mgr.active_ttf.as_mut()?;
-    let glyph = ttf.get_or_rasterize(ch, px_height);
+    let glyph = ttf.get_or_rasterize_scaled(ch, px_height, eff_px);
     Some(f(glyph))
 }
 
@@ -383,9 +619,10 @@ pub fn with_ttf_glyph<R>(ch: char, px_height: i32, f: impl FnOnce(&RasterGlyph) 
 #[allow(dead_code)]
 pub fn measure_char_px(ch: char, px_height: i32) -> i32 {
     if is_ttf_active() {
+        let eff_px = scale_px(px_height);
         let mut mgr = FONT_MGR.lock();
         if let Some(ttf) = mgr.active_ttf.as_mut() {
-            return ttf.measure_char(ch, px_height);
+            return ttf.measure_char_scaled(ch, px_height, eff_px);
         }
     }
     let scale = (px_height / 16).max(1);
@@ -400,11 +637,12 @@ pub fn measure_text_px(text: &str) -> i32 {
 /// Measures the exact pixel width of a UTF-8 string at `px_height` pixels.
 pub fn measure_text_at_px(text: &str, px_height: i32) -> i32 {
     if is_ttf_active() {
+        let eff_px = scale_px(px_height);
         let mut mgr = FONT_MGR.lock();
         if let Some(ttf) = mgr.active_ttf.as_mut() {
             let mut total = 0i32;
             for ch in text.chars() {
-                total += ttf.measure_char(ch, px_height);
+                total += ttf.measure_char_scaled(ch, px_height, eff_px);
             }
             return total;
         }

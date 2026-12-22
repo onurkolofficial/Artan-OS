@@ -606,6 +606,183 @@ impl DriverContext {
         drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
     }
 
+    /// Registers or refreshes a Ring 3 `.artdrv` Ethernet NIC with the kernel TCP/IP stack.
+    pub fn publish_network_nic(
+        &self,
+        adapter_name: &str,
+        mac: [u8; 6],
+        link_up: bool,
+        speed_mbps: u32,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            value_or_class: drv_class::NETWORK,
+            flags_or_aux: if link_up { 1 } else { 0 },
+            port_or_offset: speed_mbps,
+            in_ptr: adapter_name.as_ptr() as u64,
+            in_len: adapter_name.len() as u64,
+            extra_len: 6,
+            ..DrvOpDesc::default()
+        };
+        desc.extra[0..6].copy_from_slice(&mac);
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Polls one outgoing raw Ethernet II frame queued by the kernel TCP/IP stack (`0` = empty).
+    pub fn poll_network_tx(&self, out_frame: &mut [u8]) -> usize {
+        let mut desc = DrvOpDesc {
+            value_or_class: drv_class::NETWORK,
+            out_ptr: out_frame.as_mut_ptr() as u64,
+            out_cap: out_frame.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        if drv_syscall(drv_op::POLL_WORK, &mut desc).is_ok() {
+            (desc.out_len as usize).min(out_frame.len())
+        } else {
+            0
+        }
+    }
+
+    /// Injects one received raw Ethernet II frame from NIC DMA into the kernel TCP/IP stack.
+    pub fn inject_network_rx(&self, frame: &[u8]) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            value_or_class: drv_class::NETWORK,
+            in_ptr: frame.as_ptr() as u64,
+            in_len: frame.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
+    /// Publishes a discovered PCI USB Host Controller into the kernel USB registry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_usb_controller(
+        &self,
+        dev: &DrvPciDevice,
+        kind_code: u8,
+        vendor: &str,
+        ver_maj: u8,
+        ver_min: u8,
+        max_slots: u8,
+        max_ports: u8,
+        connected_ports: u8,
+    ) -> Result<(), &'static str> {
+        let packed_info = (ver_maj as u32)
+            | ((ver_min as u32) << 8)
+            | ((max_slots as u32) << 16)
+            | ((max_ports as u32) << 24);
+        let flags = (connected_ports as u32) | ((kind_code as u32) << 8);
+        let mut desc = DrvOpDesc {
+            bus: dev.bus,
+            device: dev.device,
+            function: dev.function,
+            bar_or_width: 0,
+            port_or_offset: packed_info,
+            value_or_class: drv_class::USB,
+            flags_or_aux: flags,
+            phys_addr: dev.bar0_phys,
+            in_ptr: vendor.as_ptr() as u64,
+            in_len: vendor.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Publishes an enumerated USB HID device (`kind_code`: `0=Keyboard`, `1=Mouse`, `2=Tablet`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_usb_hid_device(
+        &self,
+        kind_code: u8,
+        port: u8,
+        slot_id: u8,
+        vid: u16,
+        pid: u16,
+        speed_code: u8,
+        endpoint_dci: u8,
+        max_packet: u16,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bus: port,
+            device: slot_id,
+            function: endpoint_dci,
+            bar_or_width: 1,
+            port_or_offset: (vid as u32) | ((pid as u32) << 16),
+            value_or_class: drv_class::USB,
+            flags_or_aux: (kind_code as u32)
+                | ((speed_code as u32) << 8)
+                | ((max_packet as u32) << 16),
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Injects an 8-byte USB HID Boot Keyboard report into the kernel input pipeline.
+    pub fn inject_usb_keyboard(
+        &self,
+        slot_id: u8,
+        endpoint_dci: u8,
+        report: &[u8; 8],
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            device: slot_id,
+            function: endpoint_dci,
+            bar_or_width: 0,
+            value_or_class: drv_class::USB,
+            in_ptr: report.as_ptr() as u64,
+            in_len: 8,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
+    /// Injects an absolute USB Tablet pointer report into the kernel mouse subsystem.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inject_usb_pointer_abs(
+        &self,
+        slot_id: u8,
+        endpoint_dci: u8,
+        ax: u32,
+        ay: u32,
+        x_max: u32,
+        y_max: u32,
+        btns: u8,
+        wheel: i8,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            device: slot_id,
+            function: endpoint_dci,
+            bar_or_width: 1,
+            port_or_offset: ((ax & 0xFFFF) << 16) | (ay & 0xFFFF),
+            value_or_class: drv_class::USB,
+            flags_or_aux: ((x_max & 0xFFFF) << 16) | (y_max & 0xFFFF),
+            byte_len: (btns as u64) | (((wheel as u8) as u64) << 8),
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
+    /// Injects a relative USB Mouse pointer report into the kernel mouse subsystem.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inject_usb_pointer_rel(
+        &self,
+        slot_id: u8,
+        endpoint_dci: u8,
+        dx: i32,
+        dy: i32,
+        btns: u8,
+        wheel: i8,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            device: slot_id,
+            function: endpoint_dci,
+            bar_or_width: 2,
+            port_or_offset: (((dx as i16 as u16) as u32) << 16) | ((dy as i16 as u16) as u32),
+            value_or_class: drv_class::USB,
+            byte_len: (btns as u64) | (((wheel as u8) as u64) << 8),
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
     fn unregister_if_needed(&mut self) {
         if self.registered {
             let mut desc = DrvOpDesc::default();

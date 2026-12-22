@@ -1,0 +1,10 @@
+id=artan.desktop
+name=Artan Desktop Workspace Shell
+name_key=shell.desktop.title
+version=1.0.0.2701
+category=Shell
+author=Artan OS Team
+description=Isolated Ring 3 Layer 1 Desktop Workspace Shell with .artcut sync, marquee selection, and multi-icon drag
+entry=desktop
+min_os_version=1.0.0.2701
+permissions=system.shell,storage.write,desktop.shortcuts,process.spawn

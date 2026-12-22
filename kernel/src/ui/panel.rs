@@ -951,9 +951,6 @@ impl PanelManager {
         let clock_str = format!("{}  ·  {}", rtc::format_time(dt), rtc::format_date(dt));
         let clock_w = Compositor::measure_text_px(&clock_str) + 24;
 
-        let mode_lbl = self.mode.short_badge();
-        let mode_w = Compositor::measure_text_px(mode_lbl) + 22;
-
         let tray_w = 190;
         let bar_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 0 };
         let bar_w = (screen_w - bar_x * 2).max(400);
@@ -976,9 +973,8 @@ impl PanelManager {
                 let bell_w = 30;
                 let bell_x = bar_right - bell_w - 10;
                 let bell_rect = Rect::new(bell_x, pad_y, bell_w, ctl_h);
-                let mode_x = bell_x - mode_w - 6;
-                let mode_btn = Rect::new(mode_x, pad_y, mode_w, ctl_h);
-                let tray_x = mode_x - tray_w - 8;
+                let mode_btn = Rect::new(0, 0, 0, 0);
+                let tray_x = bell_x - tray_w - 8;
                 let tray_rect = Rect::new(tray_x, pad_y, tray_w, ctl_h);
 
                 // Spacious Bottom Dockbar (`54px`) supporting FullWidth & ContentWidth + Left/Center/Right!
@@ -1058,13 +1054,12 @@ impl PanelManager {
                         let brand_rect = Rect::new(bar_x + 10, pill_y, 90, pill_h);
                         let (ws_pill, ws_btns) =
                             build_workspace_rects(brand_rect.right() + 8, bar_y, bar_h);
-                        let bell_x = bar_right - bell_w - 10;
-                        let bell_rect = Rect::new(bell_x, pill_y, bell_w, pill_h);
-                        let clock_x = (bell_x - clock_w - 6).max(bar_x + 520);
+                        let clock_x = (bar_right - clock_w - 10).max(bar_x + 520);
                         let clock_rect = Rect::new(clock_x, pill_y, clock_w, pill_h);
-                        let mode_x = clock_x - mode_w - 8;
-                        let mode_btn = Rect::new(mode_x, pill_y, mode_w, pill_h);
-                        let tray_x = mode_x - tray_w - 8;
+                        let bell_x = clock_x - bell_w - 6;
+                        let bell_rect = Rect::new(bell_x, pill_y, bell_w, pill_h);
+                        let mode_btn = Rect::new(0, 0, 0, 0);
+                        let tray_x = bell_x - tray_w - 8;
                         let tray_rect = Rect::new(tray_x, pill_y, tray_w, pill_h);
 
                         let rec_reserve = if crate::video::is_recording() { 114 } else { 0 };
@@ -1113,7 +1108,7 @@ impl PanelManager {
                         }
                     }
                     DockWidthMode::ContentWidth => {
-                        // Sleek 3-island segmented floating dock: [Artan | 1 2 3 4]  [Content-Width Dock]  [Tray|Mode|Clock|Bell]
+                        // Sleek 3-island segmented floating dock: [Artan | 1 2 3 4]  [Content-Width Dock]  [Tray|Bell|Clock]
                         let edge_x = if self.floating { PANEL_FLOAT_MARGIN_X } else { 10 };
                         let brand_rect = Rect::new(edge_x + 8, pill_y, 90, pill_h);
                         let (ws_pill, ws_btns) =
@@ -1121,16 +1116,16 @@ impl PanelManager {
                         let brand_island =
                             Rect::new(edge_x, bar_y, (ws_pill.right() - edge_x) + 10, bar_h);
 
-                        let status_inner_w = tray_w + 8 + mode_w + 8 + clock_w + 6 + bell_w;
+                        let status_inner_w = tray_w + 8 + bell_w + 6 + clock_w;
                         let status_island_w = status_inner_w + 18;
                         let status_island_x =
                             (screen_w - edge_x - status_island_w).max(brand_island.right() + 60);
                         let status_island = Rect::new(status_island_x, bar_y, status_island_w, bar_h);
 
                         let tray_rect = Rect::new(status_island_x + 9, pill_y, tray_w, pill_h);
-                        let mode_btn = Rect::new(tray_rect.right() + 8, pill_y, mode_w, pill_h);
-                        let clock_rect = Rect::new(mode_btn.right() + 8, pill_y, clock_w, pill_h);
-                        let bell_rect = Rect::new(clock_rect.right() + 6, pill_y, bell_w, pill_h);
+                        let bell_rect = Rect::new(tray_rect.right() + 8, pill_y, bell_w, pill_h);
+                        let clock_rect = Rect::new(bell_rect.right() + 6, pill_y, clock_w, pill_h);
+                        let mode_btn = Rect::new(0, 0, 0, 0);
 
                         let mid_l = brand_island.right() + 12;
                         let mid_r = (status_island.x - 12).max(mid_l);
@@ -1742,21 +1737,23 @@ impl PanelManager {
             );
         }
 
-        // 8. Compact borderless Panel Mode switcher capsule
+        // 8. Optional Panel Mode switcher capsule (omitted when zero-sized)
         let mr = layout.mode_btn;
-        let mode_t = self.hover.strength(PanelHit::CyclePanelMode, now_tick);
-        let mode_col = blend_rgb_u8(theme.surface_alt, theme.accent, (mode_t as u16 * 125 / 255) as u8);
-        let mode_a = lerp_u8(165, 208, mode_t);
-        comp.fill_rounded_rect_alpha(mr.x, mr.y, mr.w, mr.h, mr.h / 2, mode_col, mode_a);
-        let ml = self.mode.short_badge();
-        let mlw = Compositor::measure_text_px(ml);
-        comp.draw_text_clipped(
-            mr.x + (mr.w - mlw) / 2,
-            mr.y + (mr.h - 16) / 2,
-            ml,
-            theme.accent,
-            mr.w - 6,
-        );
+        if mr.w > 0 && mr.h > 0 {
+            let mode_t = self.hover.strength(PanelHit::CyclePanelMode, now_tick);
+            let mode_col = blend_rgb_u8(theme.surface_alt, theme.accent, (mode_t as u16 * 125 / 255) as u8);
+            let mode_a = lerp_u8(165, 208, mode_t);
+            comp.fill_rounded_rect_alpha(mr.x, mr.y, mr.w, mr.h, mr.h / 2, mode_col, mode_a);
+            let ml = self.mode.short_badge();
+            let mlw = Compositor::measure_text_px(ml);
+            comp.draw_text_clipped(
+                mr.x + (mr.w - mlw) / 2,
+                mr.y + (mr.h - 16) / 2,
+                ml,
+                theme.accent,
+                mr.w - 6,
+            );
+        }
 
         // 9. Phase 17B: Artan 1.0 Notification Center Bell Capsule with Unread / DND badge dot
         let blr = layout.bell_rect;

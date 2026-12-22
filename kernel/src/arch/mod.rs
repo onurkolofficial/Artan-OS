@@ -44,3 +44,27 @@ pub fn enable_interrupts_and_halt() {
         core::arch::asm!("sti; hlt", options(nomem, nostack, preserves_flags));
     }
 }
+
+/// Temporarily enables interrupts (even when invoked from inside a Ring 0 syscall with `IF=0`),
+/// halts until the next timer/IRQ tick so Ring 3 `.artdrv` hardware drivers can run DMA I/O,
+/// and then restores the caller's previous `RFLAGS.IF` state.
+#[inline]
+pub fn yield_for_driver_io() {
+    let rflags: u64;
+    unsafe {
+        core::arch::asm!(
+            "pushfq; pop {}",
+            out(reg) rflags,
+            options(nomem, preserves_flags)
+        );
+    }
+    let was_enabled = (rflags & (1 << 9)) != 0;
+    unsafe {
+        core::arch::asm!("sti; hlt", options(nomem, nostack, preserves_flags));
+    }
+    if !was_enabled {
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+        }
+    }
+}

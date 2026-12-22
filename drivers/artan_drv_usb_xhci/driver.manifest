@@ -1,0 +1,15 @@
+id=artan.drv.usb_xhci
+name=Artan USB 3.x xHCI & HID Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=usb
+bus=pci
+pci_match=class:0C:03
+mmio_bars=0
+pci_io_bars=
+io_ports=
+dma_max_kib=256
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv USB 3.x xHCI Host Controller & HID Keyboard/Mouse/Tablet driver

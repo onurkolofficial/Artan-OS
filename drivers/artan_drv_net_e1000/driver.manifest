@@ -1,0 +1,15 @@
+id=artan.drv.net_e1000
+name=Artan Intel e1000 Gigabit Ethernet Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=network
+bus=pci
+pci_match=8086:100E,8086:100F,8086:10D3,8086:1004,8086:100C,8086:1019,8086:107C
+mmio_bars=0
+pci_io_bars=
+io_ports=
+dma_max_kib=128
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv Intel 8254x (e1000) Bus-Master DMA Gigabit Ethernet driver

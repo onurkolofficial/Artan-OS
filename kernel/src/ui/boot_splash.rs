@@ -18,6 +18,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use artan_shared::{FramebufferInfo, PixelFormat};
 
@@ -41,9 +42,156 @@ pub const PENDING_UPDATE_CFG_PATH: &str = PATH.CFG.PENDING_UPDATE;
 /// Persistent record of the most recently applied system update.
 pub const LAST_UPDATE_LOG_PATH: &str = PATH.CFG.LAST_UPDATE_LOG;
 
+/// Embedded Artan OS logo emblem (`16 KiB`) so Frame #1 of the Boot Animation renders
+/// the crisp real logo immediately before VFS mount (zero procedural-to-PNG jump).
+static EMBEDDED_ARTAN_ICON_PNG: &[u8] = include_bytes!("../../../assets/Images/artan-icon.png");
+
 /// Globally registered GOP framebuffer descriptor so Shutdown/Restart transitions
 /// can render cleanly from any caller (`power::shutdown` / `power::reboot`).
 static REGISTERED_FB: IrqSpinLock<Option<FramebufferInfo>> = IrqSpinLock::new(None);
+
+// ============================================================================
+// Lock-Free 50 FPS IRQ0 Background Boot Spinner (Zero Alloc, Zero Spinlocks)
+// ============================================================================
+
+static IRQ_SPINNER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static IRQ_SPINNER_FB_BASE: AtomicU64 = AtomicU64::new(0);
+static IRQ_SPINNER_FB_W: AtomicU32 = AtomicU32::new(0);
+static IRQ_SPINNER_FB_H: AtomicU32 = AtomicU32::new(0);
+static IRQ_SPINNER_FB_PPS: AtomicU32 = AtomicU32::new(0);
+static IRQ_SPINNER_FB_FMT: AtomicU8 = AtomicU8::new(0); // 0 = Bgr/Unknown, 1 = Rgb
+static IRQ_SPINNER_CX: AtomicU32 = AtomicU32::new(0);
+static IRQ_SPINNER_CY: AtomicU32 = AtomicU32::new(0);
+static IRQ_SPINNER_COLOR: AtomicU32 = AtomicU32::new(0x00F1_F5F9);
+static IRQ_SPINNER_BG: AtomicU32 = AtomicU32::new(0x0000_0000);
+static IRQ_SPINNER_STEP: AtomicU32 = AtomicU32::new(0);
+static IRQ_SPINNER_TICK_DIV: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+fn pack_fb_rgb(r: u32, g: u32, b: u32, fmt: u8) -> u32 {
+    if fmt == 1 {
+        (b << 16) | (g << 8) | r
+    } else {
+        (r << 16) | (g << 8) | b
+    }
+}
+
+/// Blits ONLY the `47x47` anti-aliased rotating spinner box directly into the linear GOP
+/// framebuffer with zero heap allocations and zero locks (~35 us per frame).
+fn draw_irq_spinner_box(step: u32) {
+    let base = IRQ_SPINNER_FB_BASE.load(Ordering::Acquire);
+    let w = IRQ_SPINNER_FB_W.load(Ordering::Relaxed) as i32;
+    let h = IRQ_SPINNER_FB_H.load(Ordering::Relaxed) as i32;
+    let pps = IRQ_SPINNER_FB_PPS.load(Ordering::Relaxed) as usize;
+    if base == 0 || w <= 64 || h <= 64 || pps == 0 {
+        return;
+    }
+    let fmt = IRQ_SPINNER_FB_FMT.load(Ordering::Relaxed);
+    let cx = IRQ_SPINNER_CX.load(Ordering::Relaxed) as i32;
+    let cy = IRQ_SPINNER_CY.load(Ordering::Relaxed) as i32;
+    let fg = IRQ_SPINNER_COLOR.load(Ordering::Relaxed);
+    let bg = IRQ_SPINNER_BG.load(Ordering::Relaxed);
+
+    let sr = (fg >> 16) & 0xFF;
+    let sg = (fg >> 8) & 0xFF;
+    let sb = fg & 0xFF;
+    let br = (bg >> 16) & 0xFF;
+    let bg_g = (bg >> 8) & 0xFF;
+    let bb = bg & 0xFF;
+    let bg_px = pack_fb_rgb(br, bg_g, bb, fmt);
+
+    let radius: i32 = 19;
+    let stroke_half_q4: i32 = 24;
+    let r_q4 = radius * 16;
+    let bound = radius + 4;
+
+    let step_i = step as i32;
+    let head_deg = (step_i * 7) % 360;
+    let wave_pos = step_i % 72;
+    let tri = if wave_pos < 36 { wave_pos } else { 72 - wave_pos };
+    let arc_deg = 95 + (tri * 150) / 36;
+
+    let fb_ptr = base as *mut u32;
+    for dy in -bound..=bound {
+        let py = cy + dy;
+        if py < 0 || py >= h {
+            continue;
+        }
+        let dy2 = dy * dy;
+        let row_ptr = unsafe { fb_ptr.add((py as usize) * pps) };
+        for dx in -bound..=bound {
+            let px = cx + dx;
+            if px < 0 || px >= w {
+                continue;
+            }
+            let dist_q4 = isqrt_i32((dx * dx + dy2) * 256);
+            let rad_err = (dist_q4 - r_q4).abs();
+            let mut pixel = bg_px;
+            if rad_err < stroke_half_q4 + 8 {
+                let ring_cov = if rad_err <= stroke_half_q4 - 8 {
+                    255u32
+                } else {
+                    (((stroke_half_q4 + 8 - rad_err) as u32) * 255 + 8) / 16
+                };
+                if ring_cov > 0 {
+                    let ang = atan2_deg(dy, dx);
+                    let rel = (head_deg - ang).rem_euclid(360);
+                    if rel <= arc_deg {
+                        let tip_edge = rel.min(arc_deg - rel);
+                        let arc_cov = if tip_edge < 10 {
+                            (((tip_edge + 1) as u32) * 255) / 11
+                        } else {
+                            255u32
+                        };
+                        let eff = (ring_cov * arc_cov * 250) / (255 * 255);
+                        if eff > 0 {
+                            let inv = 255 - eff;
+                            let nr = (sr * eff + br * inv) / 255;
+                            let ng = (sg * eff + bg_g * inv) / 255;
+                            let nb = (sb * eff + bb * inv) / 255;
+                            pixel = pack_fb_rgb(nr, ng, nb, fmt);
+                        }
+                    }
+                }
+            }
+            unsafe {
+                core::ptr::write_volatile(row_ptr.add(px as usize), pixel);
+            }
+        }
+    }
+}
+
+/// Called from the 100 Hz PIT `IRQ0` timer tick (`drivers::timer::on_tick`) to keep the
+/// boot splash spinner rotating smoothly at 50 FPS even while Core 0 performs heavy
+/// synchronous disk, filesystem, Ed25519 `.artapp`, or `.artdrv` loading!
+#[inline]
+pub fn on_timer_tick_irq() {
+    if !IRQ_SPINNER_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let div = IRQ_SPINNER_TICK_DIV.fetch_add(1, Ordering::Relaxed);
+    if (div & 1) != 0 {
+        return;
+    }
+    let step = IRQ_SPINNER_STEP.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    draw_irq_spinner_box(step);
+}
+
+/// Cooperative pre-`sti` spinner step invoked between early hardware probes in `drivers::init()`
+/// so the ring animates smoothly even before hardware timer interrupts are unmasked.
+pub fn pump_spinner_once() {
+    if IRQ_SPINNER_FB_BASE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let step = IRQ_SPINNER_STEP.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    draw_irq_spinner_box(step);
+}
+
+/// Immediately stops the background IRQ0 boot spinner.
+#[inline]
+pub fn disable_irq_spinner() {
+    IRQ_SPINNER_ACTIVE.store(false, Ordering::Release);
+}
 
 /// Registers the active UEFI GOP framebuffer for boot, welcome, and power screens.
 pub fn register_framebuffer(info: FramebufferInfo) {
@@ -180,22 +328,66 @@ impl BootSplash {
         let w = info.width as i32;
         let h = info.height as i32;
         let len = (w.max(1) as usize) * (h.max(1) as usize);
+        let logo_icon = ImageBuffer::decode_bounded(EMBEDDED_ARTAN_ICON_PNG, 128, 128)
+            .ok()
+            .map(|raw| raw.scale_smooth(96, 96));
         Self {
             info,
             w,
             h,
             frame: vec![0u32; len],
-            logo_icon: None,
+            logo_icon,
             progress_pct: 8,
-            anim_step: 0,
+            anim_step: IRQ_SPINNER_STEP.load(Ordering::Relaxed),
             safe_mode: false,
             recovery_requested: false,
             status_text: String::from("Starting Artan OS..."),
         }
     }
 
+    fn sync_irq_spinner_geometry(&self, spinner_col: RgbColor, bg_col: RgbColor) {
+        if !self.info.is_available() {
+            IRQ_SPINNER_FB_BASE.store(0, Ordering::Release);
+            return;
+        }
+        IRQ_SPINNER_FB_W.store(self.w.max(0) as u32, Ordering::Relaxed);
+        IRQ_SPINNER_FB_H.store(self.h.max(0) as u32, Ordering::Relaxed);
+        IRQ_SPINNER_FB_PPS.store(self.info.pixels_per_scanline, Ordering::Relaxed);
+        IRQ_SPINNER_FB_FMT.store(
+            if matches!(self.info.pixel_format, PixelFormat::Rgb) {
+                1
+            } else {
+                0
+            },
+            Ordering::Relaxed,
+        );
+        IRQ_SPINNER_CX.store((self.w / 2).max(0) as u32, Ordering::Relaxed);
+        IRQ_SPINNER_CY.store((self.h / 2 + 54).max(0) as u32, Ordering::Relaxed);
+        IRQ_SPINNER_COLOR.store(spinner_col.0, Ordering::Relaxed);
+        IRQ_SPINNER_BG.store(bg_col.0, Ordering::Relaxed);
+        IRQ_SPINNER_FB_BASE.store(self.info.base_address, Ordering::Release);
+    }
+
+    /// Enables the 50 FPS lock-free IRQ0 background spinner (call after `arch::enable_interrupts()`).
+    pub fn enable_irq_spinner(&self) {
+        let col = if self.safe_mode {
+            RgbColor::new(251, 191, 36)
+        } else {
+            RgbColor::new(241, 245, 249)
+        };
+        self.sync_irq_spinner_geometry(col, RgbColor::new(0, 0, 0));
+        IRQ_SPINNER_ACTIVE.store(true, Ordering::Release);
+    }
+
+    /// Disables the background IRQ0 spinner (must be called before hardware modeset or desktop handoff).
+    pub fn disable_irq_spinner(&self) {
+        IRQ_SPINNER_ACTIVE.store(false, Ordering::Release);
+    }
+
     /// Creates and immediately presents the initial pure-black Artan OS boot splash frame.
     pub fn begin(info: FramebufferInfo) -> Self {
+        IRQ_SPINNER_ACTIVE.store(false, Ordering::Release);
+        IRQ_SPINNER_STEP.store(0, Ordering::Relaxed);
         let mut s = Self::new_blank(info);
         s.render_boot_frame(None, None);
         s
@@ -205,6 +397,7 @@ impl BootSplash {
     /// live hardware modeset (e.g. applying saved display resolution early during boot),
     /// immediately re-presenting the pure-black boot animation cleanly at the new geometry.
     pub fn resize(&mut self, new_info: FramebufferInfo) {
+        let was_active = IRQ_SPINNER_ACTIVE.swap(false, Ordering::AcqRel);
         register_framebuffer(new_info);
         self.info = new_info;
         self.w = new_info.width as i32;
@@ -213,6 +406,9 @@ impl BootSplash {
         self.frame.clear();
         self.frame.resize(len, 0u32);
         self.render_boot_frame(None, None);
+        if was_active {
+            self.enable_irq_spinner();
+        }
     }
 
     /// Loads high-resolution `/System/ui/Images/artan-icon.png` once VFS is mounted.
@@ -293,14 +489,17 @@ impl BootSplash {
     pub fn set_stage(&mut self, pct: u8, caption: &str) {
         self.progress_pct = pct.min(100);
         self.status_text = String::from(caption);
-        self.anim_step = self.anim_step.wrapping_add(3);
+        self.anim_step = IRQ_SPINNER_STEP.load(Ordering::Relaxed).wrapping_add(1);
+        IRQ_SPINNER_STEP.store(self.anim_step, Ordering::Relaxed);
         self.poll_boot_hotkeys();
         self.render_boot_frame(None, None);
     }
 
-    /// Runs the smooth pure-black animated boot sequence (~2.4s @ ~50 FPS) while listening
+    /// Runs the smooth pure-black animated boot sequence while listening
     /// live for `[F8]` Safe Mode and `[F9]` Kernel Recovery hotkeys.
     pub fn animate_boot_completion(&mut self, duration_ticks: u64) {
+        self.disable_irq_spinner();
+        self.anim_step = IRQ_SPINNER_STEP.load(Ordering::Relaxed);
         arch::enable_interrupts();
         let start_tick = timer::ticks();
         let start_pct = self.progress_pct as u64;
@@ -340,6 +539,8 @@ impl BootSplash {
 
     /// Executes the **Artan OS System Update Installation** animated boot screen on pure black.
     pub fn run_update_sequence(&mut self, upd: &PendingUpdate, persist_log: bool) {
+        self.disable_irq_spinner();
+        self.anim_step = IRQ_SPINNER_STEP.load(Ordering::Relaxed);
         arch::enable_interrupts();
         serial_println!(
             "[BOOTSPLASH] Starting Artan OS System Update screen (v{}).",
@@ -452,6 +653,8 @@ impl BootSplash {
         allow_skip: bool,
         fade_out_black: bool,
     ) {
+        self.disable_irq_spinner();
+        self.anim_step = IRQ_SPINNER_STEP.load(Ordering::Relaxed);
         arch::enable_interrupts();
         if allow_skip {
             while keyboard::pop_char().is_some() {}
@@ -872,6 +1075,15 @@ impl BootSplash {
 
     /// Renders a single frame of the pure-black Boot Animation (or System Update screen).
     fn render_boot_frame(&mut self, update_title: Option<&str>, update_note: Option<&str>) {
+        // Pause IRQ0 spinner while painting a full frame, synchronize angle monotonically,
+        // and restore IRQ0 spinner seamlessly after `present()`.
+        let was_irq_active = IRQ_SPINNER_ACTIVE.swap(false, Ordering::AcqRel);
+        if was_irq_active {
+            self.anim_step = IRQ_SPINNER_STEP.load(Ordering::Relaxed);
+        } else {
+            IRQ_SPINNER_STEP.store(self.anim_step, Ordering::Relaxed);
+        }
+
         // Pure flat black `#000000` background (clean modern UEFI/OEM boot aesthetic)
         self.fill_solid(RgbColor::new(0, 0, 0));
 
@@ -883,6 +1095,7 @@ impl BootSplash {
         } else {
             RgbColor::new(241, 245, 249)
         };
+        self.sync_irq_spinner_geometry(spinner_col, RgbColor::new(0, 0, 0));
         let text_hi = RgbColor::new(241, 245, 249);
         let text_muted = RgbColor::new(128, 138, 154);
 
@@ -940,6 +1153,9 @@ impl BootSplash {
 
         let _ = GLYPH_HEIGHT_16;
         self.present();
+        if was_irq_active {
+            IRQ_SPINNER_ACTIVE.store(true, Ordering::Release);
+        }
     }
 
     /// Renders a clean, minimalist Windows-style fullscreen status screen
@@ -989,6 +1205,13 @@ impl BootSplash {
         }
 
         self.present();
+    }
+}
+
+impl Drop for BootSplash {
+    fn drop(&mut self) {
+        disable_irq_spinner();
+        IRQ_SPINNER_FB_BASE.store(0, Ordering::Release);
     }
 }
 

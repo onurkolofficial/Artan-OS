@@ -94,7 +94,9 @@ if (-not $BootOnly) {
         @{ Dir = "apps\artan_clock";       Bin = "clock";       Dest = "System\Apps\clock.artapp"      },
         @{ Dir = "apps\artan_video";       Bin = "video";       Dest = "System\Apps\video.artapp"      },
         @{ Dir = "apps\artan_media";       Bin = "media";       Dest = "System\Apps\media.artapp"      },
-        @{ Dir = "apps\artan_archive";     Bin = "archive";     Dest = "System\Apps\archive.artapp"    }
+        @{ Dir = "apps\artan_archive";     Bin = "archive";     Dest = "System\Apps\archive.artapp"    },
+        @{ Dir = "apps\artan_desktop";     Bin = "desktop";     Dest = "System\Apps\desktop.artapp"    },
+        @{ Dir = "apps\artan_shell";       Bin = "shell";       Dest = "System\Apps\shell.artapp"      }
     )
     foreach ($app in $StandaloneApps) {
         $appDir = Join-Path $RootDir $app.Dir
@@ -112,9 +114,13 @@ if (-not $BootOnly) {
         @{ Dir = "drivers\artan_drv_bluetooth";  Bin = "bluetooth";         Dest = "System\Drivers\bluetooth.artdrv";        Fw = "";                    System = $true  },
         @{ Dir = "drivers\artan_drv_battery";    Bin = "battery";           Dest = "System\Drivers\battery.artdrv";          Fw = "";                    System = $true  },
         @{ Dir = "drivers\artan_drv_gpu";        Bin = "gpu";               Dest = "System\Drivers\gpu.artdrv";              Fw = "";                    System = $true  },
-        @{ Dir = "drivers\artan_drv_display";    Bin = "display_modeset";   Dest = "System\Drivers\display_modeset.artdrv";  Fw = "";                    System = $true  },
-        @{ Dir = "drivers\artan_drv_audio";      Bin = "audio_hda";         Dest = "System\Drivers\audio_hda.artdrv";        Fw = "";                    System = $true  },
-        @{ Dir = "drivers\artan_drv_vgpu_probe"; Bin = "sample_vendor_gpu"; Dest = "Artan\Drivers\sample_vendor_gpu.artdrv"; Fw = "";                    System = $false }
+        @{ Dir = "drivers\artan_drv_display";     Bin = "display_modeset";   Dest = "System\Drivers\display_modeset.artdrv";  Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_audio";       Bin = "audio_hda";         Dest = "System\Drivers\audio_hda.artdrv";        Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_net_e1000";   Bin = "net_e1000";         Dest = "System\Drivers\net_e1000.artdrv";        Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_net_virtio";  Bin = "net_virtio";        Dest = "System\Drivers\net_virtio.artdrv";       Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_net_rtl81xx"; Bin = "net_rtl81xx";       Dest = "System\Drivers\net_rtl81xx.artdrv";      Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_usb_xhci";    Bin = "usb_xhci";          Dest = "System\Drivers\usb_xhci.artdrv";         Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_vgpu_probe";  Bin = "sample_vendor_gpu"; Dest = "Artan\Drivers\sample_vendor_gpu.artdrv"; Fw = "";                    System = $false }
     )
     foreach ($drv in $StandaloneDrivers) {
         $drvDir = Join-Path $RootDir $drv.Dir
@@ -330,18 +336,6 @@ if (-not $BootOnly) {
     [System.IO.File]::WriteAllText(
         (Join-Path $EspRoot "System\ui\Cursors\default.cur"),
         "cursor=arrow-12x18`nhotspot=0,0`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Fonts\artan-sans.afnt"),
-        "name=Artan Sans`nprofile=sans`ncell=8x16`nutf8_turkish=true`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Fonts\artan-mono.afnt"),
-        "name=Artan Mono`nprofile=mono`ncell=8x16`nutf8_turkish=true`n"
-    )
-    [System.IO.File]::WriteAllText(
-        (Join-Path $EspRoot "System\Fonts\artan-bold.afnt"),
-        "name=Artan Bold`nprofile=bold`ncell=8x16`nutf8_turkish=true`n"
     )
     # Stage system `.artloc` language catalogs (`assets/Languages/*.artloc` -> `/System/Languages/*.artloc`).
     $AssetsLangDir = Join-Path $RootDir "assets\Languages"

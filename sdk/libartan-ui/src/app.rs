@@ -72,13 +72,20 @@ impl ArtanWindow {
 
     pub fn open_with_flags(cfg: WindowConfig<'_>, flags: u32) -> Option<Self> {
         register_runtime(&RING3_UI_RUNTIME);
-        let min_h_floor = if (flags & (win_flags::BORDERLESS | win_flags::HIDE_TITLEBAR)) != 0 {
-            40
+        let min_h_floor = if (flags
+            & (win_flags::BORDERLESS
+                | win_flags::HIDE_TITLEBAR
+                | win_flags::LAYER_BACKGROUND
+                | win_flags::LAYER_PANEL
+                | win_flags::LAYER_OVERLAY))
+            != 0
+        {
+            32
         } else {
             120
         };
-        let w = cfg.width.clamp(160, 1900);
-        let h = cfg.height.clamp(min_h_floor, 1060);
+        let w = cfg.width.clamp(160, 1920);
+        let h = cfg.height.clamp(min_h_floor, 1080);
         let byte_len = (w as usize) * (h as usize) * 4;
         let shm_id = shm_create(byte_len)?;
         let shm_ptr = shm_map(shm_id)? as *mut u32;
@@ -248,6 +255,18 @@ pub trait AppHandler {
     fn onThemeChanged(&mut self, _win: &mut ArtanWindow) {}
     fn onFontChanged(&mut self, _win: &mut ArtanWindow) {}
     fn onLanguageChanged(&mut self, _win: &mut ArtanWindow) {}
+    fn onWorkAreaChanged(
+        &mut self,
+        _win: &mut ArtanWindow,
+        _x: i32,
+        _y: i32,
+        _width: i32,
+        _height: i32,
+    ) {
+    }
+    fn onShellCommand(&mut self, _win: &mut ArtanWindow, _cmd: i32) -> bool {
+        false
+    }
     fn onTick(&mut self, _win: &mut ArtanWindow, _uptime_ms: u64) -> bool {
         false
     }
@@ -268,6 +287,30 @@ impl ArtanApp {
     /// where the app draws its own Chrome-style header/tabs and handles free-area dragging.
     pub fn run_csd<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
         Self::run_with_flags(cfg, win_flags::HIDE_TITLEBAR, handler)
+    }
+
+    /// Launches a Hybrid Layer-Shell (`win_flags::LAYER_BACKGROUND`) Ring 3 Desktop Workspace surface.
+    pub fn run_layer_background<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
+        Self::run_with_flags(
+            cfg,
+            win_flags::LAYER_BACKGROUND
+                | win_flags::BORDERLESS
+                | win_flags::NO_RESIZE
+                | win_flags::SKIP_TASKBAR,
+            handler,
+        )
+    }
+
+    /// Launches a Hybrid Layer-Shell (`win_flags::LAYER_PANEL`) Ring 3 Panel/Dock/Launcher surface.
+    pub fn run_layer_panel<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
+        Self::run_with_flags(
+            cfg,
+            win_flags::LAYER_PANEL
+                | win_flags::BORDERLESS
+                | win_flags::NO_RESIZE
+                | win_flags::SKIP_TASKBAR,
+            handler,
+        )
     }
 
     pub fn run_with_flags<H: AppHandler>(cfg: WindowConfig<'_>, flags: u32, mut handler: H) -> i32 {
@@ -361,6 +404,20 @@ impl ArtanApp {
                                 if handler.onDrop(&mut win, ev.a, ev.b, mime, &payload) {
                                     dirty = true;
                                 }
+                            }
+                        }
+                        win_event::WORK_AREA_CHANGED => {
+                            let nw = ev.c.max(160) as u32;
+                            let nh = ev.d.max(64) as u32;
+                            win.resize_surface(nw, nh);
+                            let (rw, rh) = (win.width(), win.height());
+                            handler.onWorkAreaChanged(&mut win, ev.a, ev.b, rw, rh);
+                            handler.onResize(&mut win, rw, rh);
+                            dirty = true;
+                        }
+                        win_event::SHELL_CMD => {
+                            if handler.onShellCommand(&mut win, ev.a) {
+                                dirty = true;
                             }
                         }
                         win_event::CLOSE_REQ => {

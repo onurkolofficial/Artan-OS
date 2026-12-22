@@ -4,11 +4,14 @@
 //! anti-aliased text synchronized with Artan OS's active system TrueType (`.ttf`)
 //! font via `SYS_GET_GLYPH` + a zero-syscall-per-frame local glyph cache.
 
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use libartan::{get_glyph, SharedGlyphMetrics};
+use libartan::{get_glyph, image_decode, SharedGlyphMetrics};
 
 use crate::font8x16::{glyph_16, CHAR_ADVANCE, GLYPH_H, GLYPH_W};
 
@@ -51,6 +54,46 @@ impl GlyphCacheGuard {
 }
 
 static GLYPH_CACHE: GlyphCacheGuard = GlyphCacheGuard::new();
+
+struct CachedNamedIcon {
+    name: String,
+    size: u32,
+    width: u32,
+    height: u32,
+    pixels: Option<Vec<u32>>,
+}
+
+struct IconCacheGuard {
+    lock: AtomicBool,
+    entries: UnsafeCell<Vec<CachedNamedIcon>>,
+}
+
+unsafe impl Sync for IconCacheGuard {}
+
+impl IconCacheGuard {
+    const fn new() -> Self {
+        Self {
+            lock: AtomicBool::new(false),
+            entries: UnsafeCell::new(Vec::new()),
+        }
+    }
+
+    #[inline]
+    fn with<R>(&self, f: impl FnOnce(&mut Vec<CachedNamedIcon>) -> R) -> R {
+        while self
+            .lock
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        let res = unsafe { f(&mut *self.entries.get()) };
+        self.lock.store(false, Ordering::Release);
+        res
+    }
+}
+
+static NAMED_ICON_CACHE: IconCacheGuard = IconCacheGuard::new();
 
 /// Clears the Ring 3 TrueType glyph cache (automatically invoked on `WIN_EVENT_FONT_CHANGED`).
 pub fn clear_font_cache() {
@@ -705,5 +748,94 @@ impl<'a> artan_ui::UiPainter for Canvas<'a> {
         has_alpha: bool,
     ) {
         Canvas::blit_argb32_scaled_clipped(self, dst, clip, src_w, src_h, pixels, has_alpha);
+    }
+
+    fn draw_named_icon(
+        &mut self,
+        name: &str,
+        x: i32,
+        y: i32,
+        size: i32,
+        tint: Option<Color>,
+        alpha: u8,
+    ) -> bool {
+        if size <= 0 || alpha == 0 {
+            return true;
+        }
+        let sz = (size as u32).clamp(8, 128);
+
+        let cached_miss_or_hit = NAMED_ICON_CACHE.with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.size == sz && e.name == name)
+                .map(|e| {
+                    e.pixels
+                        .as_ref()
+                        .map(|px| (e.width as i32, e.height as i32, px.clone()))
+                })
+        });
+
+        let decoded: Option<(i32, i32, Vec<u32>)> = match cached_miss_or_hit {
+            Some(existing) => existing,
+            None => {
+                let path = format!("/System/ui/Icons/{}.png", name);
+                let cap_sz = sz.max(16) as usize;
+                let mut buf = vec![0u32; cap_sz * cap_sz];
+                let loaded = image_decode(&path, sz, sz, &mut buf).and_then(|meta| {
+                    let count = (meta.width as usize).saturating_mul(meta.height as usize);
+                    if count == 0 || count > buf.len() {
+                        None
+                    } else {
+                        buf.truncate(count);
+                        Some((meta.width, meta.height, buf))
+                    }
+                });
+                NAMED_ICON_CACHE.with(|entries| {
+                    if entries.len() >= 96 {
+                        entries.remove(0);
+                    }
+                    entries.push(CachedNamedIcon {
+                        name: String::from(name),
+                        size: sz,
+                        width: loaded.as_ref().map(|(w, _, _)| *w).unwrap_or(0),
+                        height: loaded.as_ref().map(|(_, h, _)| *h).unwrap_or(0),
+                        pixels: loaded.as_ref().map(|(_, _, p)| p.clone()),
+                    });
+                });
+                loaded.map(|(w, h, p)| (w as i32, h as i32, p))
+            }
+        };
+
+        let Some((iw, ih, px)) = decoded else {
+            return false;
+        };
+        let ox = x + (size - iw) / 2;
+        let oy = y + (size - ih) / 2;
+        let a_scale = alpha as u32;
+        for ry in 0..ih {
+            let dy = oy + ry;
+            let row = (ry as usize) * (iw as usize);
+            for rx in 0..iw {
+                let p = px[row + rx as usize];
+                let sa = (p >> 24) & 0xFF;
+                if sa == 0 {
+                    continue;
+                }
+                let ea = ((sa * a_scale + 127) / 255) as u8;
+                if ea == 0 {
+                    continue;
+                }
+                let mut sr = (p >> 16) & 0xFF;
+                let mut sg = (p >> 8) & 0xFF;
+                let mut sb = p & 0xFF;
+                if let Some(t) = tint {
+                    sr = (sr * (t.r() as u32) + 127) / 255;
+                    sg = (sg * (t.g() as u32) + 127) / 255;
+                    sb = (sb * (t.b() as u32) + 127) / 255;
+                }
+                self.blend_pixel(ox + rx, dy, Color::rgba(sr as u8, sg as u8, sb as u8, ea));
+            }
+        }
+        true
     }
 }

@@ -67,6 +67,7 @@ pub fn init(boot_info: &BootInfo) {
     ahci::register_live_ram_disk(boot_info.live_disk_addr, boot_info.live_disk_len);
 
     // Phase 16C Unified Storage Probing: AHCI SATA -> PCIe NVMe -> Legacy ATA/IDE -> Live ISO RAM Disk
+    crate::ui::boot_splash::pump_spinner_once();
     let mut ahci_ok = false;
     match ahci::init() {
         Ok(disk) => {
@@ -136,16 +137,21 @@ pub fn init(boot_info: &BootInfo) {
     }
 
     // Phase 13A-13I: Network, Audio, Bluetooth, Battery, Display, GPU, Storage/NVMe, CPU/MADT, USB xHCI
+    crate::ui::boot_splash::pump_spinner_once();
     net::init();
     audio::init();
+    crate::ui::boot_splash::pump_spinner_once();
     bluetooth::init();
     battery::init();
     display::init(boot_info.framebuffer);
+    crate::ui::boot_splash::pump_spinner_once();
     gpu::init();
     storage::init();
     cpu::init(boot_info.rsdp_addr);
+    crate::ui::boot_splash::pump_spinner_once();
     apic::init();
     usb_xhci::init();
+    crate::ui::boot_splash::pump_spinner_once();
 }
 
 /// Dispatches a hardware interrupt (`irq` in `0..=15`) delivered via Local APIC + I/O APIC (or 8259A PIC fallback).

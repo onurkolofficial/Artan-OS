@@ -280,10 +280,14 @@ pub mod syscall {
     pub const SYS_NET_OP: u64 = 50;
     /// Artan OS Driver Framework `.artdrv` hardware grant, PCI/MMIO/DMA/Port I/O & lifecycle operations (`rdi=op`, `rsi=*mut DrvOpDesc`).
     pub const SYS_DRV_OP: u64 = 51;
+    /// Artan OS Hybrid Desktop Shell IPC (`rdi=op`, `rsi=*mut ShellOpDesc`) for Layer-Shell Ring 3 services.
+    pub const SYS_SHELL_OP: u64 = 52;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
     pub const SYSCALL_ERR: u64 = u64::MAX;
+    /// Sentinel error indicating an operation was blocked by system service protection (`u64::MAX - 1`).
+    pub const SYSCALL_ERR_PROTECTED: u64 = u64::MAX - 1;
 }
 
 /// Visual tone constants for Artan OS Desktop Notifications (`Phase 17B`, `SYS_NOTIFY`).
@@ -494,6 +498,8 @@ impl Default for AudioOpDesc {
 pub mod clipboard_mime {
     pub const TEXT_UTF8: u32 = 0;
     pub const FILE_PATHS: u32 = 1;
+    /// Application shortcut drag payload (`"vfs_path|display_name|icon_name"` -> drops `.artcut` onto Desktop).
+    pub const APP_SHORTCUT: u32 = 2;
 }
 
 /// Window event type constants delivered through `SYS_WIN_POLL_EVENT`.
@@ -513,6 +519,10 @@ pub mod win_event {
     pub const LANG_CHANGED: u32 = 12;
     pub const CLIPBOARD_CHANGED: u32 = 13;
     pub const DND_DROP: u32 = 14;
+    /// Active desktop WorkArea changed (`a=x, b=y, c=w, d=h`) due to resolution or panel-mode update.
+    pub const WORK_AREA_CHANGED: u32 = 15;
+    /// Kernel shell command forwarded to a Layer-Shell surface (`a=shell_cmd::*`, `b/c/d=args`).
+    pub const SHELL_CMD: u32 = 16;
 }
 
 /// Window control operation IDs passed to `SYS_WIN_CTL` (`Phase 19A`).
@@ -542,6 +552,10 @@ pub mod cursor_kind {
     pub const RESIZE_V: u32 = 4;
     pub const RESIZE_NWSE: u32 = 5;
     pub const RESIZE_NESW: u32 = 6;
+    /// Pointer arrow accompanied by an animated spinning ring (app launching / background work).
+    pub const APP_STARTING: u32 = 7;
+    /// Standalone animated spinning ring (blocking wait).
+    pub const WAIT: u32 = 8;
 }
 
 /// Operation IDs for `SYS_IMAGE_OP` (8-format kernel image decoder & animated GIF/WebP playback).
@@ -614,6 +628,13 @@ pub mod win_flags {
     /// Client-Side Decorations (CSD): hide system titlebar so app draws custom Chrome-style
     /// header/tabs, while retaining rounded frosted frame, 8-way resize, Dockbar, and Alt+Tab.
     pub const HIDE_TITLEBAR: u32 = 1 << 5;
+    /// Hybrid Layer-Shell (`Layer 1`): always below regular windows, tracks `WorkArea` automatically,
+    /// renders transparent ARGB32 over Layer 0 wallpaper, never appears in Dockbar/Alt+Tab.
+    pub const LAYER_BACKGROUND: u32 = 1 << 6;
+    /// Hybrid Layer-Shell (`Layer 3`): reserved for Ring 3 system panels / dockbars.
+    pub const LAYER_PANEL: u32 = 1 << 7;
+    /// Hybrid Layer-Shell (`Layer 4`): reserved for Ring 3 launcher / popup overlays.
+    pub const LAYER_OVERLAY: u32 = 1 << 8;
 }
 
 /// Descriptor passed to `SYS_WIN_CREATE` when a Ring 3 app opens a managed Artan UI window.
@@ -797,6 +818,8 @@ pub mod drv_op {
     pub const POLL_WORK: u64 = 19;
     pub const COMPLETE_WORK: u64 = 20;
     pub const GET_PCI_IO_BAR: u64 = 21;
+    pub const RESTART_DRIVER: u64 = 22;
+    pub const LIST_SERVICES: u64 = 23;
 }
 
 /// Binary PCI device descriptor returned to authorized `.artdrv` Ring 3 drivers via `drv_op::PCI_ENUM`.
@@ -873,4 +896,118 @@ impl Default for DrvOpDesc {
             extra: [0u8; 44],
         }
     }
+}
+
+/// Operation IDs for `SYS_SHELL_OP (52)` — Hybrid Desktop Shell IPC (`Phase 22`).
+pub mod shell_op {
+    /// Query current desktop WorkArea & screen geometry (`a=x, b=y, c=w, d=h`, `aux0=sw, aux1=sh`).
+    pub const GET_WORK_AREA: u64 = 0;
+    /// Query active username & desktop folder path (`out_ptr` -> `"username|/Artan/Users/username/Desktop"`).
+    pub const GET_ACTIVE_USER: u64 = 1;
+    /// Open a VFS path, `.artcut`, `.artapp`, or folder via the kernel MIME/launcher router (`in_ptr`/`in_len`).
+    pub const OPEN_PATH: u64 = 2;
+    /// Open native Artan OS frosted desktop context menu (`a=screen_x, b=screen_y, c=on_shortcut_flag`).
+    pub const OPEN_DESKTOP_MENU: u64 = 3;
+    /// Register calling Ring 3 process as the active protected Desktop Shell service (`artan.desktop`).
+    pub const REGISTER_DESKTOP: u64 = 4;
+    /// Query monotonic desktop sync generation (`aux0 = fs_gen`, `aux1 = user_gen`, `aux2 = reset_gen`).
+    pub const GET_DESKTOP_GEN: u64 = 5;
+    /// List installed `.artapp` metadata (`path|localized_name|icon_name\n` into `out_ptr`).
+    pub const LIST_INSTALLED_APPS: u64 = 6;
+    /// Trigger a system shell action (`a = shell_action::*`).
+    pub const TRIGGER_ACTION: u64 = 7;
+    /// List open desktop windows for Layer 3 Dock/Panel shells (`id|ws|focused|minimized|app_id|title\n`).
+    pub const LIST_WINDOWS: u64 = 8;
+    /// Focus, minimize, maximize, or close a managed window (`a = win_id, b = op`).
+    pub const CONTROL_WINDOW: u64 = 9;
+    /// Fetch complete live Stage B shell snapshot (`panel/dock/ws/tray/windows/notifications/toasts`).
+    pub const GET_SHELL_STATE: u64 = 10;
+    /// Declare active Layer 3/4 frosted-glass & input hit regions (`in_ptr = *const ShellRegion`, `in_len = count`, `a = modal_open`, `b = pointer_capture`).
+    pub const SET_REGIONS: u64 = 11;
+    /// Execute a shell panel / quick-settings / launcher / notification mutation (`in_ptr` UTF-8 command).
+    pub const SHELL_MUTATE: u64 = 12;
+    /// Spotlight file/folder search inside active user's home directory (`in_ptr` query -> `out_ptr` `F|path|name\n` / `D|path|name\n`).
+    pub const SEARCH_FILES: u64 = 13;
+    /// Register calling Ring 3 process as the protected Panel/Dock/Launcher Shell service (`artan.shell`).
+    pub const REGISTER_SHELL: u64 = 14;
+}
+
+/// Command IDs delivered inside [`win_event::SHELL_CMD`] (`ev.a`).
+pub mod shell_cmd {
+    pub const OPEN_SELECTED: i32 = 1;
+    pub const RESET_SHORTCUTS: i32 = 2;
+    pub const RELOAD_DESKTOP: i32 = 3;
+    /// Stage B Panel/Launcher overlay controls forwarded to `artan.shell`.
+    pub const TOGGLE_START_MENU: i32 = 10;
+    pub const TOGGLE_CALENDAR: i32 = 11;
+    pub const TOGGLE_QUICK_SETTINGS: i32 = 12;
+    pub const TOGGLE_NOTIFICATIONS: i32 = 13;
+    pub const DISMISS_OVERLAYS: i32 = 14;
+    pub const STATE_CHANGED: i32 = 15;
+    /// Diagnostic command (`shell crash-test` / `shell panel crash-test`) instructing the Ring 3 shell
+    /// to trigger a deliberate fault so the kernel Shell Watchdog auto-recovery can be verified live.
+    pub const SIMULATE_CRASH: i32 = 99;
+}
+
+/// Region glass & input flags used inside [`ShellRegion::flags`].
+pub mod shell_region_flags {
+    /// Apply live Ring 0 frosted-glass backdrop blur & soft shadow underneath this region before blitting.
+    pub const GLASS: u32 = 1 << 0;
+    /// Route pointer events inside this region to `artan.shell`.
+    pub const INPUT: u32 = 1 << 1;
+    /// Render soft drop shadow around this region.
+    pub const SHADOW: u32 = 1 << 2;
+}
+
+/// Visual blur profile selector for [`ShellRegion::style`].
+pub mod shell_region_style {
+    pub const PANEL: u32 = 0;
+    pub const LAUNCHER: u32 = 1;
+    pub const POPUP: u32 = 2;
+    pub const TOAST: u32 = 3;
+}
+
+/// Declared Layer 3/4 frosted-glass & input region submitted by `artan.shell` (`SET_REGIONS`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShellRegion {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub radius: i32,
+    pub style: u32,
+    pub flags: u32,
+    pub _pad: u32,
+}
+
+/// High-level system shell actions invoked via `shell_op::TRIGGER_ACTION`.
+pub mod shell_action {
+    pub const LOCK_SESSION: i32 = 1;
+    pub const SWITCH_USER: i32 = 2;
+    pub const SIGN_OUT: i32 = 3;
+    pub const TOGGLE_THEME: i32 = 4;
+    pub const TOGGLE_FLOATING: i32 = 5;
+    pub const TAKE_SCREENSHOT: i32 = 6;
+    pub const NEW_FOLDER_DIALOG: i32 = 7;
+    pub const ABOUT_DIALOG: i32 = 8;
+    pub const TOGGLE_START_MENU: i32 = 9;
+}
+
+/// Unified request/response descriptor passed to `SYS_SHELL_OP (52)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShellOpDesc {
+    pub a: i32,
+    pub b: i32,
+    pub c: i32,
+    pub d: i32,
+    pub aux0: u64,
+    pub aux1: u64,
+    pub aux2: u64,
+    pub in_ptr: u64,
+    pub in_len: u64,
+    pub out_ptr: u64,
+    pub out_cap: u64,
+    pub out_len: u64,
 }

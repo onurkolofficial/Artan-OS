@@ -1,0 +1,15 @@
+id=artan.drv.net_virtio
+name=Artan VirtIO-Net Ethernet Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=network
+bus=pci
+pci_match=1AF4:1000,1AF4:1041
+mmio_bars=
+pci_io_bars=0
+io_ports=
+dma_max_kib=160
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv VirtIO-Net Split Virtqueue Ethernet driver

@@ -167,7 +167,7 @@ pub const UI_LINE_H: i32 = 18;
 const CURSOR_W: usize = 16;
 const CURSOR_H: usize = 18;
 
-/// Visual pointer shape rendered by the compositor (switches automatically on resize edges, text inputs, and links).
+/// Visual pointer shape rendered by the compositor (switches automatically on resize edges, text inputs, links, and background activity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Arrow,
@@ -177,6 +177,10 @@ pub enum CursorShape {
     ResizeVertical,
     ResizeDiagNWSE,
     ResizeDiagNESW,
+    /// Arrow pointer with a smooth anti-aliased spinning accent ring (app launching / background work).
+    AppStarting,
+    /// Standalone centered spinning accent ring (blocking wait).
+    Wait,
 }
 
 impl CursorShape {
@@ -184,14 +188,71 @@ impl CursorShape {
     #[inline]
     pub const fn hotspot(&self) -> (i32, i32) {
         match self {
-            Self::Arrow => (0, 0),
+            Self::Arrow | Self::AppStarting => (0, 0),
             Self::IBeam => (4, 8),
             Self::Hand => (5, 1),
+            Self::Wait => (11, 11),
             Self::ResizeHorizontal
             | Self::ResizeVertical
             | Self::ResizeDiagNWSE
             | Self::ResizeDiagNESW => (7, 7),
         }
+    }
+
+    /// Screen bounding box dimensions `(width, height)` covered by this cursor sprite.
+    #[inline]
+    pub const fn bounds_size(&self) -> (i32, i32) {
+        match self {
+            Self::AppStarting => (28, 28),
+            Self::Wait => (24, 24),
+            _ => (CURSOR_W as i32, CURSOR_H as i32),
+        }
+    }
+
+    /// Returns `true` for animated spinner cursors that repaint periodically even while stationary.
+    #[inline]
+    pub const fn is_animated(&self) -> bool {
+        matches!(self, Self::AppStarting | Self::Wait)
+    }
+}
+
+/// Fast pure-integer octant `atan2` returning `0..=255` clockwise from 12 o'clock (zero floats).
+#[inline]
+fn atan2_256(dx: i32, dy: i32) -> i32 {
+    if dx == 0 && dy == 0 {
+        return 0;
+    }
+    let ax = dx.abs();
+    let ay = dy.abs();
+    let (min_v, max_v) = if ax < ay { (ax, ay) } else { (ay, ax) };
+    let t = (min_v * 32) / max_v.max(1);
+    let oct = (t + (t * (32 - t)) / 115).min(32);
+    if dx >= 0 && dy < 0 {
+        if ax <= ay { oct } else { 64 - oct }
+    } else if dx >= 0 && dy >= 0 {
+        if ax >= ay { 64 + oct } else { 128 - oct }
+    } else if dx < 0 && dy >= 0 {
+        if ax <= ay { 128 + oct } else { 192 - oct }
+    } else if ax >= ay {
+        192 + oct
+    } else {
+        (256 - oct) & 255
+    }
+}
+
+/// Integer square root (`floor(sqrt(n))`) for Q4 sub-pixel SDF cursor rings.
+#[inline]
+fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = 1u64 << ((64 - n.leading_zeros() + 1) / 2);
+    loop {
+        let next = (x + n / x) >> 1;
+        if next >= x {
+            return x;
+        }
+        x = next;
     }
 }
 
@@ -576,7 +637,8 @@ impl Compositor {
     #[inline]
     pub fn cursor_bounds(cx: i32, cy: i32, shape: CursorShape) -> Rect {
         let (hx, hy) = shape.hotspot();
-        Rect::new(cx - hx, cy - hy, CURSOR_W as i32, CURSOR_H as i32)
+        let (bw, bh) = shape.bounds_size();
+        Rect::new(cx - hx, cy - hy, bw, bh)
     }
 
     /// Marks `rect` dirty for the next [`Self::present_dirty`] blit.
@@ -1272,7 +1334,107 @@ impl Compositor {
         }
     }
 
-    /// Draws a `16x18` outlined mouse cursor sprite (`shape`) centered around its hotspot at `(cx, cy)`.
+    /// Blends a single ARGB pixel onto `self.backbuffer` at `(px, py)` with alpha `a` (`0..=255`).
+    #[inline]
+    fn blend_cursor_px(&mut self, px: i32, py: i32, r: u32, g: u32, b: u32, a: u32) {
+        if a == 0 || px < 0 || py < 0 || px >= self.width || py >= self.height {
+            return;
+        }
+        let idx = (py as usize) * (self.width as usize) + (px as usize);
+        let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr | PixelFormat::Unknown);
+        if a >= 254 {
+            self.backbuffer[idx] = if is_bgr {
+                (r << 16) | (g << 8) | b
+            } else {
+                (b << 16) | (g << 8) | r
+            };
+            return;
+        }
+        let bg = self.backbuffer[idx];
+        let (br, bgc, bb) = if is_bgr {
+            ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF)
+        } else {
+            (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF)
+        };
+        let inv = 255 - a;
+        let nr = (r * a + br * inv + 127) / 255;
+        let ng = (g * a + bgc * inv + 127) / 255;
+        let nb = (b * a + bb * inv + 127) / 255;
+        self.backbuffer[idx] = if is_bgr {
+            (nr << 16) | (ng << 8) | nb
+        } else {
+            (nb << 16) | (ng << 8) | nr
+        };
+    }
+
+    /// Renders a crisp, Q4 sub-pixel anti-aliased spinning accent ring centered at `(cx, cy)`.
+    fn draw_cursor_spinner(&mut self, cx: i32, cy: i32, outer_q4: i32, inner_q4: i32, head_phase: i32) {
+        let pad = (outer_q4 >> 4) + 3;
+        let halo_out = outer_q4 + 18;
+        let halo_in = (inner_q4 - 16).max(0);
+
+        for dy in -pad..=pad {
+            let py = cy + dy;
+            if py < 0 || py >= self.height {
+                continue;
+            }
+            let dy_q4 = dy << 4;
+            let dy2 = (dy_q4 as i64) * (dy_q4 as i64);
+            for dx in -pad..=pad {
+                let px = cx + dx;
+                if px < 0 || px >= self.width {
+                    continue;
+                }
+                let dx_q4 = dx << 4;
+                let dist = isqrt_u64(((dx_q4 as i64) * (dx_q4 as i64) + dy2) as u64) as i32;
+                if dist > halo_out + 16 {
+                    continue;
+                }
+
+                // 1. Subtle dark contrast halo so the bright spinner stays readable on Light & Dark backgrounds.
+                let halo_cov = if dist <= halo_out && dist >= halo_in {
+                    let edge_out = ((halo_out + 12 - dist) * 255 / 16).clamp(0, 255);
+                    let edge_in = ((dist - (halo_in - 12)) * 255 / 16).clamp(0, 255);
+                    edge_out.min(edge_in)
+                } else {
+                    0
+                };
+                if halo_cov > 0 {
+                    let ha = ((halo_cov as u32) * 145) / 255;
+                    self.blend_cursor_px(px, py, 10, 14, 24, ha);
+                }
+
+                // 2. Anti-aliased ring body (`inner_q4..outer_q4`) with 1px smooth edges.
+                let aa_out = ((outer_q4 + 8 - dist) * 255 / 16).clamp(0, 255);
+                let aa_in = ((dist - (inner_q4 - 8)) * 255 / 16).clamp(0, 255);
+                let ring_cov = aa_out.min(aa_in);
+                if ring_cov <= 0 {
+                    continue;
+                }
+
+                // Faint full track
+                let track_a = ((ring_cov as u32) * 76) / 255;
+                self.blend_cursor_px(px, py, 226, 236, 248, track_a);
+
+                // 3. Sweeping luminous Artan Sky-Cyan comet arc (~265 deg)
+                let ang = atan2_256(dx_q4, dy_q4);
+                let rel = (ang - head_phase) & 255;
+                if rel >= 68 {
+                    // `rel` runs 68..255 (tail -> glowing leading tip)
+                    let t = ((rel - 68) * 255) / 187;
+                    let arc_a = ((ring_cov as u32) * (t as u32)) / 255;
+                    // Smooth gradient from `#38BDF8` sky-cyan tail to bright `#E8F9FF` tip
+                    let tip = if t > 180 { ((t - 180) * 255) / 75 } else { 0 } as u32;
+                    let r = 56 + ((232 - 56) * tip) / 255;
+                    let g = 189 + ((249 - 189) * tip) / 255;
+                    let b = 248 + ((255 - 248) * tip) / 255;
+                    self.blend_cursor_px(px, py, r, g, b, arc_a);
+                }
+            }
+        }
+    }
+
+    /// Draws an outlined mouse cursor sprite (`shape`) centered around its hotspot at `(cx, cy)`.
     pub fn draw_cursor(&mut self, cx: i32, cy: i32, shape: CursorShape) {
         let outline = RgbColor::new(10, 14, 20).encode(self.info.pixel_format);
         let fill = RgbColor::new(245, 248, 255).encode(self.info.pixel_format);
@@ -1281,14 +1443,21 @@ impl Compositor {
         let ox = cx - hx;
         let oy = cy - hy;
 
+        let phase = ((timer::ticks().wrapping_mul(5)) & 255) as i32;
+        if shape == CursorShape::Wait {
+            self.draw_cursor_spinner(ox + 11, oy + 11, 132, 80, phase);
+            return;
+        }
+
         let sprite = match shape {
-            CursorShape::Arrow => &ARROW_CURSOR,
+            CursorShape::Arrow | CursorShape::AppStarting => &ARROW_CURSOR,
             CursorShape::IBeam => &IBEAM_CURSOR,
             CursorShape::Hand => &HAND_CURSOR,
             CursorShape::ResizeHorizontal => &RESIZE_H_CURSOR,
             CursorShape::ResizeVertical => &RESIZE_V_CURSOR,
             CursorShape::ResizeDiagNWSE => &RESIZE_NWSE_CURSOR,
             CursorShape::ResizeDiagNESW => &RESIZE_NESW_CURSOR,
+            CursorShape::Wait => &ARROW_CURSOR,
         };
 
         for (ry, row) in sprite.iter().enumerate() {
@@ -1307,6 +1476,11 @@ impl Compositor {
                         if px_kind == 1 { outline } else { fill };
                 }
             }
+        }
+
+        if shape == CursorShape::AppStarting {
+            // Tucked cleanly beside the lower-right flank of the arrow so the pointer tip stays 100% crisp.
+            self.draw_cursor_spinner(ox + 18, oy + 18, 98, 56, phase);
         }
     }
 
@@ -1417,6 +1591,65 @@ impl Compositor {
         pixels: &[u32],
     ) {
         self.blit_argb_buffer_rounded(dst_x, dst_y, clip_w, clip_h, src_w, src_h, pixels, 0);
+    }
+
+    /// Blits ONLY sub-rectangle `sub` from a screen-aligned Ring 3 `0xAARRGGBB` SHM buffer (`src_w × src_h`).
+    /// Used by Stage B Hybrid Layer-Shell (`artan.shell`) so empty center-of-screen pixels cost zero cycles!
+    pub fn blit_argb_subrect(&mut self, src_w: i32, src_h: i32, pixels: &[u32], sub: Rect) {
+        if src_w <= 0 || src_h <= 0 || sub.w <= 0 || sub.h <= 0 {
+            return;
+        }
+        let x0 = sub.x.clamp(0, self.width.min(src_w));
+        let y0 = sub.y.clamp(0, self.height.min(src_h));
+        let x1 = sub.right().clamp(0, self.width.min(src_w));
+        let y1 = sub.bottom().clamp(0, self.height.min(src_h));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let is_bgr = matches!(self.info.pixel_format, PixelFormat::Bgr | PixelFormat::Unknown);
+        let dst_stride = self.width as usize;
+        let src_stride = src_w as usize;
+        for py in y0..y1 {
+            let src_row = (py as usize) * src_stride;
+            let dst_row = (py as usize) * dst_stride;
+            if src_row + (x1 as usize) > pixels.len() {
+                break;
+            }
+            for px in x0..x1 {
+                let p = pixels[src_row + (px as usize)];
+                let a = (p >> 24) & 0xFF;
+                if a == 0 {
+                    continue;
+                }
+                let sr = (p >> 16) & 0xFF;
+                let sg = (p >> 8) & 0xFF;
+                let sb = p & 0xFF;
+                let dst_idx = dst_row + (px as usize);
+                if a >= 254 {
+                    self.backbuffer[dst_idx] = if is_bgr {
+                        (sr << 16) | (sg << 8) | sb
+                    } else {
+                        (sb << 16) | (sg << 8) | sr
+                    };
+                } else {
+                    let bg = self.backbuffer[dst_idx];
+                    let (br, bgc, bb) = if is_bgr {
+                        ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF)
+                    } else {
+                        (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF)
+                    };
+                    let inv = 255 - a;
+                    let nr = (sr * a + br * inv + 127) / 255;
+                    let ng = (sg * a + bgc * inv + 127) / 255;
+                    let nb = (sb * a + bb * inv + 127) / 255;
+                    self.backbuffer[dst_idx] = if is_bgr {
+                        (nr << 16) | (ng << 8) | nb
+                    } else {
+                        (nb << 16) | (ng << 8) | nr
+                    };
+                }
+            }
+        }
     }
 
     /// Snapshots the composed cursor-free desktop into `scene_cache`, draws `shape` at `(cx, cy)`,

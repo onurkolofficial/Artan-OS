@@ -7,6 +7,7 @@ use crate::keys;
 use crate::kit::button::{draw_button, ButtonVariant, BUTTON_HEIGHT};
 use crate::kit::textinput::TextInput;
 use crate::painter::UiPainter;
+use crate::runtime::measure_text;
 use crate::state::{PointerEvent, UiState, WidgetId};
 
 const ID_MODAL_OK: WidgetId = 900_901;
@@ -103,12 +104,21 @@ impl ModalDialog {
     }
 
     fn card_rect(win_w: i32, win_h: i32, kind: ModalKind) -> Rect {
-        let cw = (win_w - 64).clamp(280, 440);
+        let cw = (win_w - 64).clamp(300, 480);
         let ch = match kind {
-            ModalKind::Prompt => 190,
-            ModalKind::Confirm | ModalKind::Alert => 152,
+            ModalKind::Prompt => 212,
+            ModalKind::Confirm | ModalKind::Alert => 182,
         };
         Rect::new((win_w - cw) / 2, (win_h - ch) / 2, cw, ch)
+    }
+
+    fn button_rects(&self, card: Rect) -> (Rect, Rect) {
+        let ok_w = (measure_text(&self.ok_label, 1) + 28).clamp(96, 176);
+        let cancel_w = (measure_text(&self.cancel_label, 1) + 28).clamp(90, 140);
+        let by = card.bottom() - BUTTON_HEIGHT - 14;
+        let ok_r = Rect::new(card.right() - ok_w - 16, by, ok_w, BUTTON_HEIGHT);
+        let cancel_r = Rect::new(ok_r.x - cancel_w - 10, by, cancel_w, BUTTON_HEIGHT);
+        (ok_r, cancel_r)
     }
 
     pub fn interact(
@@ -123,11 +133,10 @@ impl ModalDialog {
         }
         let card = Self::card_rect(win_w, win_h, self.kind);
         if self.kind == ModalKind::Prompt {
-            let inp_r = Rect::new(card.x + 18, card.y + 84, card.w - 36, 34);
+            let inp_r = Rect::new(card.x + 18, card.y + 92, card.w - 36, 36);
             let _ = self.input.interact(inp_r, ev);
         }
-        let ok_r = Rect::new(card.right() - 108, card.bottom() - 46, 90, BUTTON_HEIGHT);
-        let cancel_r = Rect::new(ok_r.x - 98, card.bottom() - 46, 90, BUTTON_HEIGHT);
+        let (ok_r, cancel_r) = self.button_rects(card);
 
         if ui.interact(ID_MODAL_OK, ok_r, ev) {
             self.open = false;
@@ -181,19 +190,50 @@ impl ModalDialog {
         painter.stroke_rounded_rect(card, 12, theme.border.with_alpha(165));
 
         painter.draw_text(card.x + 18, card.y + 18, &self.title, theme.text_primary, card.w - 36);
+        let max_line_w = (card.w - 36).max(80);
         let mut by = card.y + 46;
-        for line in self.body.lines().take(2) {
-            painter.draw_text(card.x + 18, by, line, theme.text_muted, card.w - 36);
-            by += 18;
+        let max_lines = if self.kind == ModalKind::Prompt { 2 } else { 4 };
+        let mut drawn = 0usize;
+        for raw_line in self.body.lines() {
+            if drawn >= max_lines {
+                break;
+            }
+            let mut cur = String::new();
+            for word in raw_line.split_whitespace() {
+                let candidate = if cur.is_empty() {
+                    String::from(word)
+                } else {
+                    let mut tmp = cur.clone();
+                    tmp.push(' ');
+                    tmp.push_str(word);
+                    tmp
+                };
+                if !cur.is_empty() && measure_text(&candidate, 1) > max_line_w {
+                    painter.draw_text(card.x + 18, by, &cur, theme.text_muted, max_line_w);
+                    by += 18;
+                    drawn += 1;
+                    if drawn >= max_lines {
+                        cur.clear();
+                        break;
+                    }
+                    cur = String::from(word);
+                } else {
+                    cur = candidate;
+                }
+            }
+            if drawn < max_lines && !cur.is_empty() {
+                painter.draw_text(card.x + 18, by, &cur, theme.text_muted, max_line_w);
+                by += 18;
+                drawn += 1;
+            }
         }
 
         if self.kind == ModalKind::Prompt {
-            let inp_r = Rect::new(card.x + 18, card.y + 84, card.w - 36, 34);
+            let inp_r = Rect::new(card.x + 18, card.y + 92, card.w - 36, 36);
             self.input.draw(painter, theme, inp_r);
         }
 
-        let ok_r = Rect::new(card.right() - 108, card.bottom() - 46, 90, BUTTON_HEIGHT);
-        let cancel_r = Rect::new(ok_r.x - 98, card.bottom() - 46, 90, BUTTON_HEIGHT);
+        let (ok_r, cancel_r) = self.button_rects(card);
         if self.kind != ModalKind::Alert {
             draw_button(
                 painter,

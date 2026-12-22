@@ -1481,6 +1481,8 @@ impl WindowManager {
                             artan_shared::cursor_kind::RESIZE_V => CursorShape::ResizeVertical,
                             artan_shared::cursor_kind::RESIZE_NWSE => CursorShape::ResizeDiagNWSE,
                             artan_shared::cursor_kind::RESIZE_NESW => CursorShape::ResizeDiagNESW,
+                            artan_shared::cursor_kind::APP_STARTING => CursorShape::AppStarting,
+                            artan_shared::cursor_kind::WAIT => CursorShape::Wait,
                             _ => CursorShape::Arrow,
                         };
                     }
@@ -2045,7 +2047,7 @@ impl WindowManager {
         comp: &mut Compositor,
         theme: &ArtanTheme,
         tick: u64,
-        preview_target: Option<WindowId>,
+        preview_targets: &[WindowId],
     ) {
         let focused = self.focused_window_id();
         let dragged_wid = match self.drag_op {
@@ -2079,7 +2081,7 @@ impl WindowManager {
             let win = &mut self.windows[idx];
             let settled =
                 !win.rect_tween.is_active(tick) && !win.opacity_tween.is_active(tick);
-            let is_previewed = preview_target == Some(wid);
+            let is_previewed = preview_targets.contains(&wid);
             let needs_capture = win.preview_thumb.is_none()
                 || (is_previewed && tick.saturating_sub(win.preview_tick) >= 15)
                 || (is_focused && tick.saturating_sub(win.preview_tick) >= 60);

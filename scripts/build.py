@@ -34,6 +34,10 @@ STANDALONE_DRIVERS: Sequence[Tuple[str, str, str, str, bool]] = (
     ("drivers/artan_drv_gpu", "gpu", "System/Drivers/gpu.artdrv", "", True),
     ("drivers/artan_drv_display", "display_modeset", "System/Drivers/display_modeset.artdrv", "", True),
     ("drivers/artan_drv_audio", "audio_hda", "System/Drivers/audio_hda.artdrv", "", True),
+    ("drivers/artan_drv_net_e1000", "net_e1000", "System/Drivers/net_e1000.artdrv", "", True),
+    ("drivers/artan_drv_net_virtio", "net_virtio", "System/Drivers/net_virtio.artdrv", "", True),
+    ("drivers/artan_drv_net_rtl81xx", "net_rtl81xx", "System/Drivers/net_rtl81xx.artdrv", "", True),
+    ("drivers/artan_drv_usb_xhci", "usb_xhci", "System/Drivers/usb_xhci.artdrv", "", True),
     ("drivers/artan_drv_vgpu_probe", "sample_vendor_gpu", "Artan/Drivers/sample_vendor_gpu.artdrv", "", False),
 )
 
@@ -53,6 +57,8 @@ STANDALONE_APPS: Sequence[Tuple[str, str, str]] = (
     ("apps/artan_video", "video", "System/Apps/video.artapp"),
     ("apps/artan_media", "media", "System/Apps/media.artapp"),
     ("apps/artan_archive", "archive", "System/Apps/archive.artapp"),
+    ("apps/artan_desktop", "desktop", "System/Apps/desktop.artapp"),
+    ("apps/artan_shell", "shell", "System/Apps/shell.artapp"),
 )
 
 CLI_PACKAGES: Sequence[Tuple[str, str, str]] = (
@@ -486,15 +492,6 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
         esp_root / "System" / "ui" / "Cursors" / "default.cur",
         "cursor=arrow-12x18\nhotspot=0,0\n",
     )
-    for fname, disp, prof in (
-        ("artan-sans.afnt", "Artan Sans", "sans"),
-        ("artan-mono.afnt", "Artan Mono", "mono"),
-        ("artan-bold.afnt", "Artan Bold", "bold"),
-    ):
-        _write_lf_text(
-            esp_root / "System" / "Fonts" / fname,
-            f"name={disp}\nprofile={prof}\ncell=8x16\nutf8_turkish=true\n",
-        )
 
     lang_dir = ROOT_DIR / "assets" / "Languages"
     if lang_dir.is_dir():

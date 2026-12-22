@@ -1,36 +1,24 @@
-//! # Pure `#![no_std]` TCP/IP Network Stack & Multi-NIC Subsystem (`kernel/src/drivers/net/mod.rs`)
+//! # Pure `#![no_std]` TCP/IP Network Stack & `.artdrv` NIC Class Bridge (`kernel/src/drivers/net/mod.rs`)
 //!
-//! Phase 13A + Phase 18A + Phase 18B networking stack implementing:
-//! - Multi-NIC PCI discovery & unified `NicBackend`:
-//!   - **Intel `e1000`** (`e1000.rs`, Gigabit DMA)
-//!   - **VirtIO-Net** (`virtio_net.rs`, Paravirtualized Split Virtqueues)
-//!   - **Realtek `RTL8139` / `RTL8169` / `RTL8168`** (`rtl81xx.rs`, DMA)
-//! - Ethernet II, ARP request/reply + cache, IPv4, ICMP Echo (`ping`),
-//! - UDP sockets + DHCP client + **RFC 1035 DNS resolver (`dns.rs`)** + **SNTP (`ntp.rs`)**,
-//! - **Stateful RFC 793 TCP engine (`tcp.rs`)**,
-//! - **TLS 1.3 (`tls.rs`)** & **HTTP/1.1 + HTTPS client (`http.rs`)**,
-//! - Persistent IPv4 & Wi-Fi profile config (`/Data/System/network.cfg`).
+//! Kernel network protocol stack (Ethernet II, ARP, IPv4, ICMP Echo, UDP, DHCP,
+//! RFC 1035 DNS, SNTP, stateful RFC 793 TCP, TLS 1.3, HTTP/1.1 + HTTPS) backed by
+//! crash-isolated Ring 3 `.artdrv` NIC drivers (`/System/Drivers/net_e1000.artdrv`,
+//! `/System/Drivers/net_virtio.artdrv`, `/System/Drivers/net_rtl81xx.artdrv`).
 
 pub mod dns;
-pub mod e1000;
 pub mod http;
 pub mod ntp;
-pub mod rtl81xx;
 pub mod tcp;
 pub mod tls;
-pub mod virtio_net;
 
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::drivers::net::e1000::E1000Driver;
-use crate::drivers::net::rtl81xx::Rtl81xxDriver;
-use crate::drivers::net::virtio_net::VirtioNetDriver;
-use crate::drivers::pci::{self, PCI_CLASS_NETWORK};
 use crate::sync::IrqSpinLock;
-use crate::{fs, serial_println};
+use crate::{arch, fs, serial_println, task};
 
 pub const NET_CFG_PATH: &str = crate::constants::PATH.CFG.NETWORK;
 
@@ -40,60 +28,35 @@ const IP_PROTO_ICMP: u8 = 1;
 const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
 
-/// Unified bare-metal NIC hardware backend.
-enum NicBackend {
-    E1000(E1000Driver),
-    Virtio(VirtioNetDriver),
-    Rtl81xx(Rtl81xxDriver),
+/// Maximum queued Ethernet frames in each direction between the kernel stack and Ring 3 `.artdrv` NIC.
+const MAX_ETH_QUEUE: usize = 64;
+
+/// Active Ring 3 `.artdrv` NIC Class Bridge state.
+struct ArtDrvNicBridge {
+    owner_pid: u64,
+    mac: [u8; 6],
+    link_up: bool,
+    speed_mbps: u32,
+    tx_queue: VecDeque<Vec<u8>>,
+    rx_queue: VecDeque<Vec<u8>>,
+    tx_packets: u64,
+    rx_packets: u64,
+    tx_bytes: u64,
+    rx_bytes: u64,
 }
 
-impl NicBackend {
-    fn mac(&self) -> [u8; 6] {
-        match self {
-            Self::E1000(d) => d.mac,
-            Self::Virtio(d) => d.mac,
-            Self::Rtl81xx(d) => d.mac,
+impl ArtDrvNicBridge {
+    fn enqueue_tx(&mut self, frame: &[u8]) -> Result<(), &'static str> {
+        if frame.is_empty() || frame.len() > 2048 {
+            return Err("invalid ethernet frame length");
         }
-    }
-
-    fn link_up(&self) -> bool {
-        match self {
-            Self::E1000(d) => d.link_up(),
-            Self::Virtio(d) => d.link_up(),
-            Self::Rtl81xx(d) => d.link_up(),
+        if self.tx_queue.len() >= MAX_ETH_QUEUE {
+            let _ = self.tx_queue.pop_front();
         }
-    }
-
-    fn speed_mbps(&self) -> u32 {
-        match self {
-            Self::E1000(d) => d.speed_mbps(),
-            Self::Virtio(d) => d.speed_mbps(),
-            Self::Rtl81xx(d) => d.speed_mbps(),
-        }
-    }
-
-    fn counters(&self) -> (u64, u64, u64, u64) {
-        match self {
-            Self::E1000(d) => (d.tx_packets, d.rx_packets, d.tx_bytes, d.rx_bytes),
-            Self::Virtio(d) => (d.tx_packets, d.rx_packets, d.tx_bytes, d.rx_bytes),
-            Self::Rtl81xx(d) => (d.tx_packets, d.rx_packets, d.tx_bytes, d.rx_bytes),
-        }
-    }
-
-    fn send_frame(&mut self, frame: &[u8]) -> Result<(), &'static str> {
-        match self {
-            Self::E1000(d) => d.send_frame(frame),
-            Self::Virtio(d) => d.send_frame(frame),
-            Self::Rtl81xx(d) => d.send_frame(frame),
-        }
-    }
-
-    fn poll_rx(&mut self) -> Option<Vec<u8>> {
-        match self {
-            Self::E1000(d) => d.poll_rx(),
-            Self::Virtio(d) => d.poll_rx(),
-            Self::Rtl81xx(d) => d.poll_rx(),
-        }
+        self.tx_queue.push_back(frame.to_vec());
+        self.tx_packets = self.tx_packets.saturating_add(1);
+        self.tx_bytes = self.tx_bytes.saturating_add(frame.len() as u64);
+        Ok(())
     }
 }
 
@@ -131,7 +94,7 @@ struct UdpWaiter {
 }
 
 struct NetState {
-    nic: Option<NicBackend>,
+    nic: Option<ArtDrvNicBridge>,
     adapter_name: String,
     ip: [u8; 4],
     netmask: [u8; 4],
@@ -170,7 +133,7 @@ impl NetState {
     fn mac(&self) -> [u8; 6] {
         self.nic
             .as_ref()
-            .map(|d| d.mac())
+            .map(|d| d.mac)
             .unwrap_or([0x52, 0x54, 0x00, 0xA4, 0x7A, 0x01])
     }
 
@@ -193,103 +156,129 @@ impl NetState {
 static NET: IrqSpinLock<NetState> = IrqSpinLock::new(NetState::new());
 static UDP_WAITERS: IrqSpinLock<Vec<UdpWaiter>> = IrqSpinLock::new(Vec::new());
 
-/// Probes PCI network controllers (`Intel e1000`, `VirtIO-Net`, `Realtek RTL8139/8169`) and initializes the stack.
+/// Initializes the kernel TCP/IP class subsystem (PCI NIC hardware runs in `/System/Drivers/net_*.artdrv`).
 pub fn init() {
-    let devs = pci::enumerate_all();
     let mut st = NET.lock();
     st.wifi_ssid = String::from("Artan-WiFi-5G");
+    st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
+    serial_println!(
+        "[NET] TCP/IP stack ready (awaiting /System/Drivers/net_e1000|net_virtio|net_rtl81xx.artdrv)."
+    );
+}
 
-    for dev in devs {
-        if dev.class_code != PCI_CLASS_NETWORK {
-            continue;
-        }
-        if st.nic.is_none() {
-            if E1000Driver::matches(&dev) {
-                match E1000Driver::init(dev) {
-                    Ok(drv) => {
-                        serial_println!(
-                            "[NET] Intel e1000 {:02x}:{:02x}.{} MAC={} link={} speed={}Mbps",
-                            dev.bus,
-                            dev.device,
-                            dev.function,
-                            fmt_mac(drv.mac),
-                            drv.link_up(),
-                            drv.speed_mbps()
-                        );
-                        st.adapter_name = format!(
-                            "Intel e1000 ({:04x}:{:04x})",
-                            dev.vendor_id, dev.device_id
-                        );
-                        st.nic = Some(NicBackend::E1000(drv));
-                        continue;
-                    }
-                    Err(e) => serial_println!("[NET] e1000 init failed: {}", e),
+/// Registers or refreshes link telemetry for an active Ring 3 `.artdrv` NIC driver.
+pub fn register_artdrv_nic(
+    pid: u64,
+    adapter_name: &str,
+    mac: [u8; 6],
+    link_up: bool,
+    speed_mbps: u32,
+) {
+    let first_bind = {
+        let mut st = NET.lock();
+        if let Some(nic) = st.nic.as_mut() {
+            if nic.owner_pid == pid {
+                nic.mac = mac;
+                nic.link_up = link_up;
+                nic.speed_mbps = speed_mbps;
+                if !adapter_name.is_empty() {
+                    st.adapter_name = String::from(adapter_name);
                 }
-            } else if VirtioNetDriver::matches(&dev) {
-                match VirtioNetDriver::init(dev) {
-                    Ok(drv) => {
-                        serial_println!(
-                            "[NET] VirtIO-Net {:02x}:{:02x}.{} MAC={} link={} speed={}Mbps",
-                            dev.bus,
-                            dev.device,
-                            dev.function,
-                            fmt_mac(drv.mac),
-                            drv.link_up(),
-                            drv.speed_mbps()
-                        );
-                        st.adapter_name = format!(
-                            "VirtIO-Net ({:04x}:{:04x})",
-                            dev.vendor_id, dev.device_id
-                        );
-                        st.nic = Some(NicBackend::Virtio(drv));
-                        continue;
-                    }
-                    Err(e) => serial_println!("[NET] VirtIO-Net init failed: {}", e),
-                }
-            } else if Rtl81xxDriver::matches(&dev) {
-                match Rtl81xxDriver::init(dev) {
-                    Ok(drv) => {
-                        serial_println!(
-                            "[NET] {} {:02x}:{:02x}.{} MAC={} link={} speed={}Mbps",
-                            drv.variant_name(),
-                            dev.bus,
-                            dev.device,
-                            dev.function,
-                            fmt_mac(drv.mac),
-                            drv.link_up(),
-                            drv.speed_mbps()
-                        );
-                        st.adapter_name = format!(
-                            "{} ({:04x}:{:04x})",
-                            drv.variant_name(),
-                            dev.vendor_id,
-                            dev.device_id
-                        );
-                        st.nic = Some(NicBackend::Rtl81xx(drv));
-                        continue;
-                    }
-                    Err(e) => serial_println!("[NET] Realtek NIC init failed: {}", e),
-                }
+                false
+            } else {
+                // Keep first bound primary NIC active; ignore secondary overwrites while primary lives.
+                return;
             }
+        } else {
+            st.adapter_name = String::from(adapter_name);
+            st.nic = Some(ArtDrvNicBridge {
+                owner_pid: pid,
+                mac,
+                link_up,
+                speed_mbps,
+                tx_queue: VecDeque::new(),
+                rx_queue: VecDeque::new(),
+                tx_packets: 0,
+                rx_packets: 0,
+                tx_bytes: 0,
+                rx_bytes: 0,
+            });
+            true
         }
-        if st.adapter_name.is_empty() {
-            st.adapter_name = format!(
-                "{} {} ({:04x}:{:04x})",
-                dev.vendor_name(),
-                dev.class_name(),
-                dev.vendor_id,
-                dev.device_id
-            );
-        }
+    };
+    if first_bind {
+        crate::crypto::rng::mix_entropy(&mac);
+        serial_println!(
+            "[NET] .artdrv NIC bound (PID={}): '{}' MAC={} link={} speed={}Mbps",
+            pid,
+            adapter_name,
+            fmt_mac(mac),
+            link_up,
+            speed_mbps
+        );
     }
+}
 
-    let mac_seed = st.mac();
-    if st.adapter_name.is_empty() {
-        st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
-        serial_println!("[NET] No PCI NIC detected; virtual loopback profile ready.");
+/// Drains one queued outgoing Ethernet frame into `out` for the bound `.artdrv` NIC driver (`POLL_WORK`).
+pub fn poll_artdrv_tx(pid: u64, out: &mut [u8]) -> usize {
+    let mut st = NET.lock();
+    let Some(nic) = st.nic.as_mut() else {
+        return 0;
+    };
+    if nic.owner_pid != pid {
+        return 0;
     }
-    drop(st);
-    crate::crypto::rng::mix_entropy(&mac_seed);
+    let Some(frame) = nic.tx_queue.pop_front() else {
+        return 0;
+    };
+    let n = frame.len().min(out.len());
+    out[..n].copy_from_slice(&frame[..n]);
+    n
+}
+
+/// Accepts one received raw Ethernet frame from the bound `.artdrv` NIC driver (`COMPLETE_WORK`)
+/// and immediately dispatches ARP/IPv4/ICMP/DHCP/UDP/TCP protocol handling.
+pub fn inject_artdrv_rx(pid: u64, frame: &[u8]) -> bool {
+    if frame.is_empty() || frame.len() > 2048 {
+        return false;
+    }
+    {
+        let mut st = NET.lock();
+        let Some(nic) = st.nic.as_mut() else {
+            return false;
+        };
+        if nic.owner_pid != pid {
+            return false;
+        }
+        if nic.rx_queue.len() >= MAX_ETH_QUEUE {
+            let _ = nic.rx_queue.pop_front();
+        }
+        nic.rx_queue.push_back(frame.to_vec());
+        nic.rx_packets = nic.rx_packets.saturating_add(1);
+        nic.rx_bytes = nic.rx_bytes.saturating_add(frame.len() as u64);
+    }
+    poll_rx_all();
+    true
+}
+
+/// Unbinds the `.artdrv` NIC cleanly when its driver service is stopped, restarted, or crashes.
+pub fn on_driver_exit(pid: u64) {
+    let mut st = NET.lock();
+    if st.nic.as_ref().map(|n| n.owner_pid) == Some(pid) {
+        st.nic = None;
+        st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
+        st.dhcp_leased = false;
+        serial_println!("[NET] .artdrv NIC unbound (PID={}) -> offline.", pid);
+    }
+}
+
+/// Yields cleanly for one interrupt tick so Ring 3 `.artdrv` NIC drivers can execute DMA TX/RX
+/// even when the caller is waiting inside a Ring 0 syscall (`SYS_EXEC_SHELL` / `SYS_NET_OP`).
+#[inline]
+pub fn wait_io_step() {
+    task::set_net_io_waiting(true);
+    arch::yield_for_driver_io();
+    task::set_net_io_waiting(false);
 }
 
 /// Loads persisted network & Wi-Fi preferences from `/Data/System/network.cfg`.
@@ -370,10 +359,15 @@ pub fn dns_server() -> [u8; 4] {
 pub fn snapshot() -> NetSnapshot {
     let st = NET.lock();
     let (hw, link, speed, tx_p, rx_p, tx_b, rx_b) = match &st.nic {
-        Some(d) => {
-            let (tp, rp, tb, rb) = d.counters();
-            (true, d.link_up(), d.speed_mbps(), tp, rp, tb, rb)
-        }
+        Some(d) => (
+            true,
+            d.link_up,
+            d.speed_mbps,
+            d.tx_packets,
+            d.rx_packets,
+            d.tx_bytes,
+            d.rx_bytes,
+        ),
         None => (false, false, 0, 0, 0, 0, 0),
     };
     let snap = NetSnapshot {
@@ -493,9 +487,9 @@ fn send_arp_request_locked(st: &mut NetState, target_ip: [u8; 4]) -> Result<(), 
     pkt[32..38].copy_from_slice(&[0u8; 6]);
     pkt[38..42].copy_from_slice(&target_ip);
     if let Some(nic) = &mut st.nic {
-        nic.send_frame(&pkt)
+        nic.enqueue_tx(&pkt)
     } else {
-        Err("No active NIC hardware")
+        Err("No active .artdrv NIC driver bound")
     }
 }
 
@@ -504,7 +498,7 @@ pub fn resolve_next_hop_mac(target_ip: [u8; 4]) -> Result<[u8; 6], &'static str>
     let next_hop = {
         let st = NET.lock();
         if st.nic.is_none() {
-            return Err("No active network adapter found");
+            return Err("No active network adapter found (start net_e1000/net_virtio/net_rtl81xx)");
         }
         let same_subnet =
             (0..4).all(|i| (target_ip[i] & st.netmask[i]) == (st.ip[i] & st.netmask[i]));
@@ -520,19 +514,19 @@ pub fn resolve_next_hop_mac(target_ip: [u8; 4]) -> Result<[u8; 6], &'static str>
             let mut st = NET.lock();
             send_arp_request_locked(&mut st, next_hop)?;
         }
-        let deadline = now_ms() + 600;
+        let deadline = now_ms() + 800;
         while now_ms() < deadline {
             poll_rx_all();
             if let Some(m) = NET.lock().lookup_arp(next_hop) {
                 return Ok(m);
             }
-            core::hint::spin_loop();
+            wait_io_step();
         }
     }
     Err("ARP timeout (gateway unreachable)")
 }
 
-/// Encapsulates and transmits an IPv4 packet (`proto` = ICMP/TCP/UDP) over the active NIC.
+/// Encapsulates and transmits an IPv4 packet (`proto` = ICMP/TCP/UDP) over the active `.artdrv` NIC.
 pub fn send_ipv4_packet(
     dst_ip: [u8; 4],
     dst_mac: [u8; 6],
@@ -555,7 +549,7 @@ pub fn send_ipv4_packet(
     ip[0] = 0x45;
     ip[2..4].copy_from_slice(&(ip_len as u16).to_be_bytes());
     ip[4..6].copy_from_slice(&id.to_be_bytes());
-    ip[6..8].copy_from_slice(&0x4000u16.to_be_bytes()); // DF bit
+    ip[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
     ip[8] = 64;
     ip[9] = proto;
     ip[12..16].copy_from_slice(&src_ip);
@@ -565,9 +559,9 @@ pub fn send_ipv4_packet(
     frame[34..].copy_from_slice(payload);
 
     if let Some(nic) = &mut st.nic {
-        nic.send_frame(&frame)
+        nic.enqueue_tx(&frame)
     } else {
-        Err("No active NIC hardware")
+        Err("No active .artdrv NIC driver bound")
     }
 }
 
@@ -614,7 +608,7 @@ pub fn udp_exchange(
         return Err(e);
     }
 
-    let deadline = now_ms() + timeout_ms.max(200);
+    let deadline = now_ms() + timeout_ms.max(400);
     while now_ms() < deadline {
         poll_rx_all();
         let got = {
@@ -631,7 +625,7 @@ pub fn udp_exchange(
         if let Some(data) = got {
             return Ok(data);
         }
-        core::hint::spin_loop();
+        wait_io_step();
     }
 
     UDP_WAITERS.lock().retain(|w| w.local_port != local_port);
@@ -673,7 +667,7 @@ fn process_rx_frame_locked(
                 reply[32..38].copy_from_slice(&sha);
                 reply[38..42].copy_from_slice(&spa);
                 if let Some(nic) = &mut st.nic {
-                    let _ = nic.send_frame(&reply);
+                    let _ = nic.enqueue_tx(&reply);
                 }
             }
         }
@@ -703,7 +697,6 @@ fn process_rx_frame_locked(
                 }
                 let udp_data = &payload[8..data_end];
 
-                // BOOTP / DHCP client port 68 response parsing
                 if dst_port == 68 && udp_data.len() >= 244 && udp_data[0] == 2 {
                     let yiaddr = [udp_data[16], udp_data[17], udp_data[18], udp_data[19]];
                     if yiaddr != [0, 0, 0, 0] {
@@ -747,7 +740,7 @@ fn process_rx_frame_locked(
     }
 }
 
-/// Drains incoming frames from the active NIC and dispatches ARP, ICMP, DHCP, UDP, and TCP packets.
+/// Drains incoming RX frames queued by the active `.artdrv` NIC and dispatches ARP/ICMP/DHCP/UDP/TCP.
 pub fn poll_rx_all() {
     let mut udp_inbox: Vec<(u16, Vec<u8>)> = Vec::new();
     let mut tcp_inbox: Vec<([u8; 4], Vec<u8>)> = Vec::new();
@@ -755,7 +748,7 @@ pub fn poll_rx_all() {
         let mut st = NET.lock();
         for _ in 0..32 {
             let frame = match &mut st.nic {
-                Some(nic) => nic.poll_rx(),
+                Some(nic) => nic.rx_queue.pop_front(),
                 None => None,
             };
             let Some(pkt) = frame else {
@@ -782,7 +775,7 @@ pub fn poll_rx_all() {
     }
 }
 
-/// Sends a real UDP DHCP DISCOVER broadcast and waits up to `1200 ms` for a lease offer.
+/// Sends a real UDP DHCP DISCOVER broadcast and waits up to `1500 ms` for a lease offer.
 pub fn run_dhcp() -> Result<String, &'static str> {
     {
         let mut st = NET.lock();
@@ -791,9 +784,9 @@ pub fn run_dhcp() -> Result<String, &'static str> {
         }
         let mac = st.mac();
         let mut dhcp = vec![0u8; 260];
-        dhcp[0] = 1; // BOOTREQUEST
-        dhcp[1] = 1; // Ethernet
-        dhcp[2] = 6; // HLEN
+        dhcp[0] = 1;
+        dhcp[1] = 1;
+        dhcp[2] = 6;
         dhcp[4..8].copy_from_slice(&0xA47A_1801u32.to_be_bytes());
         dhcp[10..12].copy_from_slice(&0x8000u16.to_be_bytes());
         dhcp[28..34].copy_from_slice(&mac);
@@ -812,11 +805,11 @@ pub fn run_dhcp() -> Result<String, &'static str> {
             &dhcp,
         );
         if let Some(nic) = &mut st.nic {
-            nic.send_frame(&frame)?;
+            nic.enqueue_tx(&frame)?;
         }
     }
 
-    let deadline = now_ms() + 1200;
+    let deadline = now_ms() + 1500;
     while now_ms() < deadline {
         poll_rx_all();
         let snap = snapshot();
@@ -834,7 +827,7 @@ pub fn run_dhcp() -> Result<String, &'static str> {
                 fmt_ip(snap.dns)
             ));
         }
-        core::hint::spin_loop();
+        wait_io_step();
     }
     let snap = snapshot();
     Ok(format!(
@@ -912,12 +905,12 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
         frame[34..].copy_from_slice(&icmp);
 
         if let Some(nic) = &mut st.nic {
-            nic.send_frame(&frame)?;
+            nic.enqueue_tx(&frame)?;
         }
         seq
     };
 
-    let deadline = start_ms + 1200;
+    let deadline = start_ms + 1500;
     while now_ms() < deadline {
         poll_rx_all();
         if let Some((rseq, rip, r_ms)) = NET.lock().last_pong {
@@ -932,7 +925,7 @@ pub fn ping(target_ip: [u8; 4]) -> Result<u64, &'static str> {
                 return Ok(ms);
             }
         }
-        core::hint::spin_loop();
+        wait_io_step();
     }
     Err("ICMP echo timeout")
 }

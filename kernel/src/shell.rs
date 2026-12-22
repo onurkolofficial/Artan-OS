@@ -402,7 +402,8 @@ fn execute_command_internal(
                     "  battery [profile]          - Power & battery status",
                     "  display [brightness|night] - Display brightness & night light",
                     "  cpuinfo | gpu | storage | usb | lspci - Hardware inventory",
-                    "  drv <list|info|load|unload|scan|install|verify> - Modular .artdrv drivers",
+                    "  drv <list|info|verify|load|unload|restart|install|scan> - .artdrv drivers",
+                    "  service <list|start|stop|restart> [id] - Manage system driver services",
                 ] {
                     let _ = writeln!(SinkWriter(sink), "{}", line);
                 }
@@ -2479,9 +2480,10 @@ fn execute_command_internal(
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Active Font: {} (id={}, ttf={})",
+                        "Active Font: {} (id={}, size={}, ttf={})",
                         crate::font::active_font_name(),
                         crate::font::active_font_id(),
+                        crate::font::active_font_size().label(),
                         crate::font::is_ttf_active()
                     );
                     sink.set_color(text_primary);
@@ -2502,7 +2504,7 @@ fn execute_command_internal(
                     );
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Usage: font [list | next | prev | set <arial|times|tahoma|courier|sans|mono|bold>]"
+                        "Usage: font [list | next | prev | set <artan|artan-light|artan-medium|artan-semibold|artan-bold|arial|times|tahoma|courier> | size <small|medium|large|xlarge>]"
                     );
                 }
                 Some("next") => {
@@ -2514,6 +2516,28 @@ fn execute_command_internal(
                     let name = crate::font::cycle_font(-1);
                     sink.set_color(ok_green);
                     let _ = writeln!(SinkWriter(sink), "Active font switched: {}", name);
+                }
+                Some("size") => {
+                    let target = it.next().unwrap_or("");
+                    if target.is_empty() {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Active Font Size: {} (options: small, medium, large, xlarge)",
+                            crate::font::active_font_size().label()
+                        );
+                    } else if let Some(sz) = crate::font::FontSize::from_str(target) {
+                        crate::font::set_font_size(sz);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "System font size updated: {}", sz.label());
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Unknown font size '{}'. Use: small | medium | large | xlarge",
+                            target
+                        );
+                    }
                 }
                 Some("set") => {
                     let target = it.next().unwrap_or("");
@@ -2530,7 +2554,7 @@ fn execute_command_internal(
                             sink.set_color(warn_amber);
                             let _ = writeln!(
                                 SinkWriter(sink),
-                                "{}: '{}'. Example: font set arial | times | tahoma | courier",
+                                "{}: '{}'. Example: font set artan | artan-light | artan-semibold | artan-bold | arial",
                                 err,
                                 target
                             );
@@ -3868,7 +3892,7 @@ fn execute_command_internal(
                     sink.set_color(dir_cyan);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Core Ring 0 Boot Drivers: uart, cpu/apic/hpet/smp, pit/rtc, pci, ps2, ahci, nvme, ata_ide, e1000/virtio/rtl81xx, usb_xhci, uefi_gop"
+                        "Core Ring 0 Boot Drivers: uart, cpu/apic/hpet/smp, pit/rtc, pci, ps2, ahci, nvme, ata_ide, uefi_gop"
                     );
                     let drvs = crate::drivers::artdrv::snapshot_drivers();
                     sink.set_color(dir_cyan);
@@ -4128,6 +4152,28 @@ fn execute_command_internal(
                         let _ = writeln!(SinkWriter(sink), "Usage: drv unload <driver_id|pid>");
                     }
                 }
+                "restart" => {
+                    if let Some(target) = parts.next() {
+                        match crate::drivers::artdrv::restart_driver(target) {
+                            Ok(pid) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Restarted driver service '{}' -> Ring 3 PID={}.",
+                                    target,
+                                    pid
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "drv restart failed: {}", err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: drv restart <driver_id|pid>");
+                    }
+                }
                 "install" => {
                     if let Some(target) = parts.next() {
                         let resolved = resolve_path(target);
@@ -4155,7 +4201,227 @@ fn execute_command_internal(
                     sink.set_color(warn_amber);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Usage: drv <list | info <id|path> | verify <id|path> | load <id|path> [--allow-unsigned] | unload <id|pid> | install <path> | scan>"
+                        "Usage: drv <list | info <id|path> | verify <id|path> | load <id|path> [--allow-unsigned] | unload <id|pid> | restart <id|pid> | install <path> | scan>"
+                    );
+                }
+            }
+        }
+        "service" | "services" => {
+            let mut parts = rest.split_whitespace();
+            let sub = parts.next().unwrap_or("list");
+            match sub {
+                "list" | "ls" | "status" => {
+                    let drvs = crate::drivers::artdrv::snapshot_drivers();
+                    let shell_lines = crate::ui::shell_svc::format_service_lines();
+                    let shell_count = shell_lines.lines().count();
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Artan System Services ({} total):",
+                        drvs.len() + shell_count
+                    );
+                    for sline in shell_lines.lines() {
+                        let sp: Vec<&str> = sline.trim().split('|').collect();
+                        if sp.len() >= 9 {
+                            sink.set_color(if sp[4] == "Running" { ok_green } else { warn_amber });
+                            let spid = if sp[5] == "0" {
+                                String::from("-")
+                            } else {
+                                format!("PID={}", sp[5])
+                            };
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "  [SYS] {:<26} {:<9} {:<6} {}",
+                                sp[0],
+                                sp[4],
+                                spid,
+                                sp[8]
+                            );
+                        }
+                    }
+                    for d in &drvs {
+                        let pid_str = d
+                            .pid
+                            .map(|p| format!("PID={}", p))
+                            .unwrap_or_else(|| String::from("-"));
+                        sink.set_color(match d.state {
+                            crate::drivers::artdrv::DriverState::Running => ok_green,
+                            crate::drivers::artdrv::DriverState::Crashed => warn_amber,
+                            _ => text_primary,
+                        });
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "  [{}] {:<26} {:<9} {:<6} {}",
+                            if d.is_system { "SYS" } else { "3P " },
+                            d.manifest.id,
+                            d.state.label(),
+                            pid_str,
+                            d.status_line
+                        );
+                    }
+                }
+                "start" => {
+                    if let Some(id) = parts.next() {
+                        let res = if let Some(r) = crate::ui::shell_svc::start_by_id(id) {
+                            r
+                        } else {
+                            crate::drivers::artdrv::load_driver(id, false)
+                        };
+                        match res {
+                            Ok(pid) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "Started service '{}' (PID={}).", id, pid);
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "service start failed: {}", e);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: service start <service_id>");
+                    }
+                }
+                "stop" => {
+                    if let Some(id) = parts.next() {
+                        let res = if let Some(r) = crate::ui::shell_svc::stop_by_id(id) {
+                            r
+                        } else {
+                            crate::drivers::artdrv::unload_driver(id)
+                        };
+                        match res {
+                            Ok(()) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "Stopped service '{}'.", id);
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "service stop failed: {}", e);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: service stop <service_id|pid>");
+                    }
+                }
+                "restart" => {
+                    if let Some(id) = parts.next() {
+                        let res = if let Some(r) = crate::ui::shell_svc::restart_by_id(id) {
+                            r
+                        } else {
+                            crate::drivers::artdrv::restart_driver(id)
+                        };
+                        match res {
+                            Ok(pid) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "Restarted service '{}' (PID={}).", id, pid);
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "service restart failed: {}", e);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: service restart <service_id|pid>");
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: service <list | start <id> | stop <id> | restart <id>>"
+                    );
+                }
+            }
+        }
+        "shell" => {
+            let mut it = rest.split_whitespace();
+            let first = it.next().unwrap_or("status");
+            let (target_panel, action) = match first {
+                "panel" | "dock" | "launcher" => (true, it.next().unwrap_or("status")),
+                "desktop" => (false, it.next().unwrap_or("status")),
+                other => (false, other),
+            };
+            match action {
+                "status" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "{}", crate::ui::shell_svc::status_summary());
+                }
+                "start" => {
+                    let res = if target_panel {
+                        crate::ui::shell_svc::start_panel_shell()
+                    } else {
+                        crate::ui::shell_svc::start_desktop_shell()
+                    };
+                    match res {
+                        Ok(pid) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Shell started (PID={}).", pid);
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "shell start failed: {}", e);
+                        }
+                    }
+                }
+                "stop" => {
+                    let res = if target_panel {
+                        crate::ui::shell_svc::stop_panel_shell()
+                    } else {
+                        crate::ui::shell_svc::stop_desktop_shell()
+                    };
+                    match res {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Shell stopped.");
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "shell stop failed: {}", e);
+                        }
+                    }
+                }
+                "restart" => {
+                    let res = if target_panel {
+                        crate::ui::shell_svc::restart_panel_shell()
+                    } else {
+                        crate::ui::shell_svc::restart_desktop_shell()
+                    };
+                    match res {
+                        Ok(pid) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Shell restarted (PID={}).", pid);
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "shell restart failed: {}", e);
+                        }
+                    }
+                }
+                "crash-test" | "crashtest" => {
+                    let sent = if target_panel {
+                        crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::SIMULATE_CRASH)
+                    } else {
+                        crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::SIMULATE_CRASH)
+                    };
+                    if sent {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "[SHELL] Sent SIMULATE_CRASH to Ring 3 '{}' -> Watchdog will auto-recover without closing windows!",
+                            if target_panel { "artan.shell" } else { "artan.desktop" }
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Target shell service is not currently running.");
+                    }
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: shell [desktop|panel] <status | start | stop | restart | crash-test>"
                     );
                 }
             }
@@ -4299,16 +4565,32 @@ fn execute_command_internal(
         }
         "kill" => {
             if let Ok(pid) = rest.trim().parse::<u64>() {
-                if task::kill_pid(pid) {
-                    sink.set_color(ok_green);
-                    let _ = writeln!(SinkWriter(sink), "Terminated Ring 3 PID={}.", pid);
-                } else {
-                    sink.set_color(warn_amber);
-                    let _ = writeln!(
-                        SinkWriter(sink),
-                        "Cannot terminate PID={} (not a running Ring 3 process).",
-                        pid
-                    );
+                match task::kill_pid_checked(pid) {
+                    task::KillOutcome::Killed => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Terminated Ring 3 PID={}.", pid);
+                    }
+                    task::KillOutcome::ProtectedService { driver_id, name } => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "[PROTECTED] PID={} ('{}') is a protected system driver service and cannot be killed directly.",
+                            pid, name
+                        );
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Use 'service stop {}' or 'service restart {}' (or System Monitor -> Services).",
+                            driver_id, driver_id
+                        );
+                    }
+                    task::KillOutcome::NotFound => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Cannot terminate PID={} (not a running Ring 3 process).",
+                            pid
+                        );
+                    }
                 }
             } else {
                 sink.set_color(warn_amber);

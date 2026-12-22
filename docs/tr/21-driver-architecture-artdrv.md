@@ -22,13 +22,16 @@ Bu aşamada Artan OS, yerleşik önyükleme sürücülerine (Ring 0) ek olarak *
 
 ## 4. Resmi Sürücü SDK'sı (`sdk/libartan-drv`) ve Sistem / 3. Parti `.artdrv` Sürücüleri
 - **`sdk/libartan-drv`:** `ArtanDriver` yaşam döngüsü (`on_probe`, `on_start`, `on_poll`, `on_stop`), `DriverContext`, `MmioRegion`, RAII `DmaBuffer`, `driver_main!` makrosu, `list_drivers()` ve sınıf köprüsü (`PUBLISH_STATE`, `POLL_WORK`, `COMPLETE_WORK`, `GET_PCI_IO_BAR`).
-- **Hibrit Model Kapsamında `.artdrv`'ye Dönüştürülen 5 Sistem Sürücüsü + Platform Telemetri (`/System/Drivers/`):**
+- **Hibrit Model Kapsamında `.artdrv`'ye Dönüştürülen 9 Sistem Sürücüsü + Platform Telemetri (`/System/Drivers/`):**
   - `bluetooth.artdrv` (`artan.drv.bluetooth`): PCI Wireless HCI (`0D:11`) & sanal Bluetooth HCI denetleyici yönetimi.
   - `battery.artdrv` (`artan.drv.battery`): İzinli `0x0062`/`0x0066` portlarıyla ACPI Embedded Controller güç & batarya telemetrisi.
   - `gpu.artdrv` (`artan.drv.gpu`): PCI sınıf `0x03:*` ekran kartı ve BAR0 VRAM envanteri.
   - `display_modeset.artdrv` (`artan.drv.display_modeset`): Bochs VBE/BGA (`0x01CE`–`0x01D0`) & VMware SVGA II (`15AD:0405`, `pci_io_bars=0`) canlı çözünürlük değiştirme sürücüsü (temel UEFI GOP çekirdekte kalır).
-  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Intel HD Audio (`04:03` CORB/RIRB + 4-girdili BDL DMA) & AC'97 (`04:01` `NAMBAR`/`NABMBAR` DMA) asenkron 48 kHz stereo ses sürücüsü (sürücü kaldırılırsa çekirdek PC Speaker'a geri döner).
+  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Intel HD Audio (`04:03` CORB/RIRB + 4-girdili BDL DMA) & AC'97 (`04:01` `NAMBAR`/`NABMBAR` DMA) asenkron 48 kHz stereo ses sürücüsü (kaldırılırsa PC Speaker'a geri döner).
+  - `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`: Intel Gigabit `e1000`, VirtIO-Net Split Virtqueue ve Realtek `RTL8139`/`RTL8169`/`RTL8168` Ring 3 DMA Ethernet NIC sürücüleri (çekirdek TCP/IP/TLS 1.3 yığınına sınıf köprüsüyle bağlı).
+  - `usb_xhci.artdrv` (`artan.drv.usb_xhci`): USB 3.x xHCI Host Controller & canlı HID Report Descriptor çözümleyici (klavye, fare, mutlak USB tablet; durdurulursa PS/2 yedek girişi devrede kalır).
   - `sys_telemetry.artdrv` (`artan.drv.sys_telemetry`): PCI Host Bridge (`class:06:00`), `< 4 GiB` DMA tahsisi ve gömülü `assets/telemetry.fw` firmware doğrulaması.
+- **Sistem Hizmeti Koruması & Hizmet Yöneticisi:** Çekirdek (`kill_pid_checked` / `SYSCALL_ERR_PROTECTED`), `.artdrv` sürücü süreçlerinin doğrudan sonlandırılmasını engeller ve bildirim üretir. **Sistem İzleyici (`monitor.artapp`)** İşlemler sekmesinde `[SVC]` korumalı hizmet uyarısı ve **Hizmetler** sekmesinde (`Başlat`, `Durdur`, `Yeniden Başlat`) + `service <list|start|stop|restart>` kabuk yönetimi sunar.
 - **3. Parti Üretici Sürücüsü (`/Artan/Drivers/sample_vendor_gpu.artdrv`):** PCI ekran denetleyicisi `BAR0` MMIO eşlemesi ve yetkisiz `0x03F8` port engelleme öz-doğrulaması.
 - **Statik `loaded.txt` Kaldırıldı:** Eski statik `/System/Drivers/loaded.txt` dosyası kaldırılarak gerçek `/System/Drivers/*.artdrv` paketleri ve `drv list` canlı envanteri tek doğruluk kaynağı haline getirildi.
 

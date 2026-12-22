@@ -12,7 +12,7 @@
 //! - **Double-Click & Keyboard Launch:** Double-clicking any shortcut or pressing `Enter`
 //!   while focused opens all selected applications.
 
-#![allow(non_snake_case)]
+#![allow(non_snake_case, dead_code)]
 
 use alloc::format;
 use alloc::string::String;

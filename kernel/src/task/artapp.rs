@@ -378,6 +378,10 @@ pub fn spawn_artapp_from_vfs(
         caps,
     )?;
 
+    if manifest.id != "artan.desktop" && manifest.id != "artan.shell" {
+        crate::ui::notify_app_launching(pid);
+    }
+
     serial_println!(
         "[ARTAPP] Launched '{}' v{} from '{}' -> PID={} entry=0x{:X} caps=[{}]",
         manifest.name,

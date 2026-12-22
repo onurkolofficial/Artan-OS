@@ -27,22 +27,24 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET,
+    SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
+    SYS_CLIPBOARD_SET,
     SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
     SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
     SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
     SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
-    SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
-    SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE,
-    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP,
-    SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP,
+    SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE,
+    SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE,
+    SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
     artcut, artdrv, audio_op, capture_cmd, clipboard_mime, cursor_kind, drv_op, image_op, net_op,
-    notify_tone, video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc,
-    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime,
-    SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
-    ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
+    notify_tone, shell_action, shell_cmd, shell_op, shell_region_flags, shell_region_style,
+    video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc,
+    DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime, SharedGlyphMetrics,
+    SharedThemeInfo, ShellOpDesc, ShellRegion, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc,
+    WinEvent, ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -349,9 +351,131 @@ pub fn list_tasks() -> alloc::string::String {
     alloc::string::String::from_utf8(buf).unwrap_or_default()
 }
 
+/// Result of [`kill_task_checked`] distinguishing protected `.artdrv` system services from regular errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillOutcome {
+    Killed,
+    ProtectedService,
+    Failed,
+}
+
+/// Terminates a Ring 3 process by `pid` via `SYS_KILL_TASK`, reporting system service protection clearly.
+pub fn kill_task_checked(pid: u64) -> KillOutcome {
+    match syscall1(SYS_KILL_TASK, pid) {
+        0 => KillOutcome::Killed,
+        x if x == SYSCALL_ERR_PROTECTED => KillOutcome::ProtectedService,
+        _ => KillOutcome::Failed,
+    }
+}
+
 /// Terminates a Ring 3 process by `pid` via `SYS_KILL_TASK`.
 pub fn kill_task(pid: u64) -> bool {
-    syscall1(SYS_KILL_TASK, pid) == 0
+    kill_task_checked(pid) == KillOutcome::Killed
+}
+
+/// Structured driver service record returned by [`list_services`].
+#[derive(Debug, Clone)]
+pub struct ServiceRecord {
+    pub id: alloc::string::String,
+    pub name: alloc::string::String,
+    pub is_system: bool,
+    pub class_name: alloc::string::String,
+    pub state: alloc::string::String,
+    pub pid: u64,
+    pub signature: alloc::string::String,
+    pub bus_addr: alloc::string::String,
+    pub status: alloc::string::String,
+}
+
+/// Lists all discovered `.artdrv` System & 3rd-Party driver services via `SYS_DRV_OP (LIST_SERVICES)`.
+pub fn list_services() -> Vec<ServiceRecord> {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut desc = DrvOpDesc {
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..DrvOpDesc::default()
+    };
+    if syscall2(SYS_DRV_OP, drv_op::LIST_SERVICES, (&mut desc as *mut DrvOpDesc) as u64) == SYSCALL_ERR {
+        return Vec::new();
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut it = line.split('|');
+        if let (
+            Some(id),
+            Some(name),
+            Some(tier),
+            Some(cls),
+            Some(state),
+            Some(pid_s),
+            Some(sig),
+            Some(bus),
+            Some(status),
+        ) = (
+            it.next(),
+            it.next(),
+            it.next(),
+            it.next(),
+            it.next(),
+            it.next(),
+            it.next(),
+            it.next(),
+            it.next(),
+        ) {
+            out.push(ServiceRecord {
+                id: alloc::string::String::from(id),
+                name: alloc::string::String::from(name),
+                is_system: tier == "SYS",
+                class_name: alloc::string::String::from(cls),
+                state: alloc::string::String::from(state),
+                pid: pid_s.parse::<u64>().unwrap_or(0),
+                signature: alloc::string::String::from(sig),
+                bus_addr: alloc::string::String::from(bus),
+                status: alloc::string::String::from(status),
+            });
+        }
+    }
+    out
+}
+
+/// Starts a stopped `.artdrv` driver service by ID (`hardware.control` capability required).
+pub fn start_service(service_id: &str) -> Option<u64> {
+    let mut desc = DrvOpDesc {
+        in_ptr: service_id.as_ptr() as u64,
+        in_len: service_id.len() as u64,
+        ..DrvOpDesc::default()
+    };
+    if syscall2(SYS_DRV_OP, drv_op::LOAD_DRIVER, (&mut desc as *mut DrvOpDesc) as u64) == 0 {
+        Some(desc.out_len)
+    } else {
+        None
+    }
+}
+
+/// Gracefully stops a running `.artdrv` driver service by ID or PID (`hardware.control` required).
+pub fn stop_service(service_id: &str) -> bool {
+    let mut desc = DrvOpDesc {
+        in_ptr: service_id.as_ptr() as u64,
+        in_len: service_id.len() as u64,
+        ..DrvOpDesc::default()
+    };
+    syscall2(SYS_DRV_OP, drv_op::UNLOAD_DRIVER, (&mut desc as *mut DrvOpDesc) as u64) == 0
+}
+
+/// Restarts a `.artdrv` driver service by ID or PID (`hardware.control` required).
+pub fn restart_service(service_id: &str) -> Option<u64> {
+    let mut desc = DrvOpDesc {
+        in_ptr: service_id.as_ptr() as u64,
+        in_len: service_id.len() as u64,
+        ..DrvOpDesc::default()
+    };
+    if syscall2(SYS_DRV_OP, drv_op::RESTART_DRIVER, (&mut desc as *mut DrvOpDesc) as u64) == 0 {
+        Some(desc.out_len)
+    } else {
+        None
+    }
 }
 
 /// Queries hardware inventory text by category (`0=CPU/Power`, `1=Net/BT/Audio`, `2=Display/GPU`, `3=Storage/USB/PCI`).
@@ -1241,6 +1365,274 @@ pub fn image_decode_anim_frame(
     } else {
         None
     }
+}
+
+// ============================================================================
+// Phase 22: Hybrid Desktop Shell & Layer-Shell IPC (`SYS_SHELL_OP = 52`)
+// ============================================================================
+
+/// Desktop `WorkArea` and screen geometry snapshot returned by [`shell_get_work_area`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WorkAreaInfo {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub screen_width: i32,
+    pub screen_height: i32,
+    pub active_workspace: u8,
+}
+
+/// Active desktop user account metadata returned by [`shell_get_active_user`].
+#[derive(Debug, Clone, Default)]
+pub struct ActiveUserInfo {
+    pub username: alloc::string::String,
+    pub desktop_dir: alloc::string::String,
+    pub display_name: alloc::string::String,
+}
+
+/// Installed `.artapp` metadata returned by [`shell_list_installed_apps`].
+#[derive(Debug, Clone)]
+pub struct InstalledAppInfo {
+    pub path: alloc::string::String,
+    pub name: alloc::string::String,
+    pub icon: alloc::string::String,
+    pub category: alloc::string::String,
+    pub description: alloc::string::String,
+}
+
+pub fn shell_get_work_area() -> Option<WorkAreaInfo> {
+    let mut desc = ShellOpDesc::default();
+    if syscall2(SYS_SHELL_OP, shell_op::GET_WORK_AREA, (&mut desc as *mut ShellOpDesc) as u64) == 0
+    {
+        Some(WorkAreaInfo {
+            x: desc.a,
+            y: desc.b,
+            width: desc.c,
+            height: desc.d,
+            screen_width: desc.aux0 as i32,
+            screen_height: desc.aux1 as i32,
+            active_workspace: desc.aux2 as u8,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn shell_get_active_user() -> Option<ActiveUserInfo> {
+    let mut buf = vec![0u8; 512];
+    let mut desc = ShellOpDesc {
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    if syscall2(SYS_SHELL_OP, shell_op::GET_ACTIVE_USER, (&mut desc as *mut ShellOpDesc) as u64)
+        != 0
+    {
+        return None;
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    let text = core::str::from_utf8(&buf[..n]).ok()?;
+    let mut parts = text.split('|');
+    let username = alloc::string::String::from(parts.next().unwrap_or("artan"));
+    let desktop_dir = alloc::string::String::from(parts.next().unwrap_or("/Artan/Users/artan/Desktop"));
+    let display_name = alloc::string::String::from(parts.next().unwrap_or("Artan Administrator"));
+    Some(ActiveUserInfo {
+        username,
+        desktop_dir,
+        display_name,
+    })
+}
+
+pub fn shell_register_desktop() -> bool {
+    let mut desc = ShellOpDesc::default();
+    syscall2(
+        SYS_SHELL_OP,
+        shell_op::REGISTER_DESKTOP,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+}
+
+pub fn shell_open_path(path: &str) -> bool {
+    let mut desc = ShellOpDesc {
+        in_ptr: path.as_ptr() as u64,
+        in_len: path.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    syscall2(SYS_SHELL_OP, shell_op::OPEN_PATH, (&mut desc as *mut ShellOpDesc) as u64) == 0
+}
+
+pub fn shell_open_desktop_menu(screen_x: i32, screen_y: i32, on_shortcut: bool) -> bool {
+    let mut desc = ShellOpDesc {
+        a: screen_x,
+        b: screen_y,
+        c: if on_shortcut { 1 } else { 0 },
+        ..ShellOpDesc::default()
+    };
+    syscall2(
+        SYS_SHELL_OP,
+        shell_op::OPEN_DESKTOP_MENU,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+}
+
+/// Returns `(fs_desktop_gen, user_gen, reset_gen)` for O(1) Desktop folder change detection.
+pub fn shell_get_desktop_gen() -> Option<(u64, u64, u64)> {
+    let mut desc = ShellOpDesc::default();
+    if syscall2(
+        SYS_SHELL_OP,
+        shell_op::GET_DESKTOP_GEN,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+    {
+        Some((desc.aux0, desc.aux1, desc.aux2))
+    } else {
+        None
+    }
+}
+
+pub fn shell_list_installed_apps() -> Vec<InstalledAppInfo> {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut desc = ShellOpDesc {
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    let mut out = Vec::new();
+    if syscall2(
+        SYS_SHELL_OP,
+        shell_op::LIST_INSTALLED_APPS,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) != 0
+    {
+        return out;
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    if let Ok(txt) = core::str::from_utf8(&buf[..n]) {
+        for line in txt.lines() {
+            let mut it = line.split('|');
+            if let (Some(p), Some(name), Some(icon)) = (it.next(), it.next(), it.next()) {
+                let category = alloc::string::String::from(it.next().unwrap_or("Apps"));
+                let description = alloc::string::String::from(it.next().unwrap_or(""));
+                out.push(InstalledAppInfo {
+                    path: alloc::string::String::from(p),
+                    name: alloc::string::String::from(name),
+                    icon: alloc::string::String::from(icon),
+                    category,
+                    description,
+                });
+            }
+        }
+    }
+    out
+}
+
+pub fn shell_register_panel() -> bool {
+    let mut desc = ShellOpDesc::default();
+    syscall2(
+        SYS_SHELL_OP,
+        shell_op::REGISTER_SHELL,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+}
+
+pub fn shell_get_state_raw() -> alloc::string::String {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut desc = ShellOpDesc {
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    if syscall2(
+        SYS_SHELL_OP,
+        shell_op::GET_SHELL_STATE,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) != 0
+    {
+        return alloc::string::String::new();
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    buf.truncate(n);
+    alloc::string::String::from_utf8(buf).unwrap_or_default()
+}
+
+pub fn shell_set_regions(
+    regions: &[ShellRegion],
+    modal_open: bool,
+    pointer_capture: bool,
+) -> bool {
+    let mut desc = ShellOpDesc {
+        a: if modal_open { 1 } else { 0 },
+        b: if pointer_capture { 1 } else { 0 },
+        in_ptr: regions.as_ptr() as u64,
+        in_len: regions.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    syscall2(
+        SYS_SHELL_OP,
+        shell_op::SET_REGIONS,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+}
+
+pub fn shell_mutate(cmd: &str) -> bool {
+    let mut desc = ShellOpDesc {
+        in_ptr: cmd.as_ptr() as u64,
+        in_len: cmd.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    syscall2(
+        SYS_SHELL_OP,
+        shell_op::SHELL_MUTATE,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+}
+
+/// Spotlight file search inside active user's home directory (`(is_dir, full_path, name)`).
+pub fn shell_search_files(query: &str) -> Vec<(bool, alloc::string::String, alloc::string::String)> {
+    let mut buf = vec![0u8; 4096];
+    let mut desc = ShellOpDesc {
+        in_ptr: query.as_ptr() as u64,
+        in_len: query.len() as u64,
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    let mut out = Vec::new();
+    if syscall2(
+        SYS_SHELL_OP,
+        shell_op::SEARCH_FILES,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) != 0
+    {
+        return out;
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    if let Ok(txt) = core::str::from_utf8(&buf[..n]) {
+        for line in txt.lines() {
+            let mut it = line.split('|');
+            if let (Some(kind), Some(path), Some(name)) = (it.next(), it.next(), it.next()) {
+                out.push((
+                    kind == "D",
+                    alloc::string::String::from(path),
+                    alloc::string::String::from(name),
+                ));
+            }
+        }
+    }
+    out
+}
+
+pub fn shell_trigger_action(action_code: i32) -> bool {
+    let mut desc = ShellOpDesc {
+        a: action_code,
+        ..ShellOpDesc::default()
+    };
+    syscall2(
+        SYS_SHELL_OP,
+        shell_op::TRIGGER_ACTION,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
 }
 
 // ============================================================================

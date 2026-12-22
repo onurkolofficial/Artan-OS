@@ -100,6 +100,7 @@ struct DndSession {
     source_handle: u64,
     payload: String,
     label: String,
+    icon_hint: String,
     mime: u32,
 }
 
@@ -110,6 +111,7 @@ impl DndSession {
             source_handle: 0,
             payload: String::new(),
             label: String::new(),
+            icon_hint: String::new(),
             mime: clipboard_mime::TEXT_UTF8,
         }
     }
@@ -128,7 +130,20 @@ pub fn dnd_begin(source_handle: u64, payload: &str, mime: u32) {
     }
     let trimmed = &payload[..end];
     let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
-    let short_name = if mime == clipboard_mime::FILE_PATHS {
+    let mut icon_hint = String::new();
+    let short_name = if mime == clipboard_mime::APP_SHORTCUT {
+        let mut parts = first_line.split('|');
+        let path_part = parts.next().unwrap_or(first_line);
+        let name_part = parts.next().unwrap_or("");
+        if let Some(ic) = parts.next() {
+            icon_hint.push_str(ic.trim());
+        }
+        if !name_part.trim().is_empty() {
+            name_part.trim()
+        } else {
+            path_part.rsplit('/').next().unwrap_or(path_part)
+        }
+    } else if mime == clipboard_mime::FILE_PATHS {
         first_line.rsplit('/').next().unwrap_or(first_line)
     } else {
         first_line
@@ -147,6 +162,7 @@ pub fn dnd_begin(source_handle: u64, payload: &str, mime: u32) {
     dnd.payload.clear();
     dnd.payload.push_str(trimmed);
     dnd.label = label;
+    dnd.icon_hint = icon_hint;
     dnd.mime = mime;
     HAS_PENDING_PRESENT.store(true, Ordering::Release);
     serial_println!(
@@ -162,11 +178,21 @@ pub fn dnd_is_active() -> bool {
     ACTIVE_DND.lock().active
 }
 
-/// Returns `(label, mime)` for the active drag ghost badge rendered by `ArtanDesktop`.
-pub fn dnd_active_badge() -> Option<(String, u32)> {
+/// Returns `(label, mime, icon_hint)` for the active drag ghost badge rendered by `ArtanDesktop`.
+pub fn dnd_active_badge() -> Option<(String, u32, String)> {
     let dnd = ACTIVE_DND.lock();
     if dnd.active {
-        Some((dnd.label.clone(), dnd.mime))
+        Some((dnd.label.clone(), dnd.mime, dnd.icon_hint.clone()))
+    } else {
+        None
+    }
+}
+
+/// Returns the active drag MIME type if a cross-app drag session is in flight.
+pub fn dnd_active_mime() -> Option<u32> {
+    let dnd = ACTIVE_DND.lock();
+    if dnd.active {
+        Some(dnd.mime)
     } else {
         None
     }
@@ -181,6 +207,7 @@ pub fn dnd_cancel() -> bool {
     dnd.active = false;
     dnd.payload.clear();
     dnd.label.clear();
+    dnd.icon_hint.clear();
     true
 }
 
@@ -194,6 +221,7 @@ pub fn dnd_deliver_drop(target_handle: u64, local_x: i32, local_y: i32) -> bool 
         dnd.active = false;
         let p = core::mem::take(&mut dnd.payload);
         dnd.label.clear();
+        dnd.icon_hint.clear();
         (p, dnd.mime, dnd.source_handle)
     };
     if target_handle == 0 || target_handle == source || payload.is_empty() {
@@ -519,13 +547,20 @@ pub fn create_window(
     shm_id: u64,
     flags: u32,
 ) -> Result<u64, &'static str> {
-    let min_h_floor = if (flags & (artan_shared::win_flags::BORDERLESS | artan_shared::win_flags::HIDE_TITLEBAR)) != 0 {
-        40
+    let min_h_floor = if (flags
+        & (artan_shared::win_flags::BORDERLESS
+            | artan_shared::win_flags::HIDE_TITLEBAR
+            | artan_shared::win_flags::LAYER_BACKGROUND
+            | artan_shared::win_flags::LAYER_PANEL
+            | artan_shared::win_flags::LAYER_OVERLAY))
+        != 0
+    {
+        32
     } else {
         120
     };
-    let w = width.clamp(160, 1900);
-    let h = height.clamp(min_h_floor, 1060);
+    let w = width.clamp(160, 1920);
+    let h = height.clamp(min_h_floor, 1080);
     let mw = min_w.clamp(160, w);
     let mh = min_h.clamp(min_h_floor, h);
 
@@ -759,8 +794,11 @@ pub fn push_event(handle: u64, ev: WinEvent) {
         return;
     }
 
-    // Coalesce consecutive MOUSE_MOVE or RESIZE events so fast dragging never overflows the queue.
-    if ev.kind == win_event::MOUSE_MOVE || ev.kind == win_event::RESIZE {
+    // Coalesce consecutive MOUSE_MOVE, RESIZE, or WORK_AREA_CHANGED events so fast dragging never overflows the queue.
+    if ev.kind == win_event::MOUSE_MOVE
+        || ev.kind == win_event::RESIZE
+        || ev.kind == win_event::WORK_AREA_CHANGED
+    {
         if let Some(last) = slot.events.back_mut() {
             if last.kind == ev.kind {
                 *last = ev;

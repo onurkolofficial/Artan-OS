@@ -13,7 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::gdt::{
     set_tss_rsp0, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, USER_CODE_SELECTOR,
@@ -63,6 +63,15 @@ pub struct TaskSnapshot {
     pub ring: u8,
     pub state: TaskState,
     pub cpu_ticks: u64,
+    pub is_service: bool,
+}
+
+/// Result of a user/application request to terminate a process (`SYS_KILL_TASK` / `kill`).
+#[derive(Debug, Clone)]
+pub enum KillOutcome {
+    Killed,
+    ProtectedService { driver_id: String, name: String },
+    NotFound,
 }
 
 /// Aggregate scheduler telemetry displayed in the status bar and shell.
@@ -192,6 +201,14 @@ static SCHEDULER: IrqSpinLock<Scheduler> = IrqSpinLock::new(Scheduler::new());
 static CONSOLE_OUTPUT_QUEUE: IrqSpinLock<String> = IrqSpinLock::new(String::new());
 static CURRENT_PID: AtomicU64 = AtomicU64::new(0);
 static BG_HEARTBEATS: AtomicU64 = AtomicU64::new(0);
+static NET_IO_WAITING: AtomicBool = AtomicBool::new(false);
+
+/// Hints the preemptive scheduler to switch on the next 10 ms tick while a kernel caller
+/// awaits Ring 3 `.artdrv` NIC DMA TX/RX turnaround.
+#[inline]
+pub fn set_net_io_waiting(waiting: bool) {
+    NET_IO_WAITING.store(waiting, Ordering::Relaxed);
+}
 
 /// Initializes the scheduler with `PID 0` (`kernel-shell`), `PID 1` (`bg-heartbeat`),
 /// and scans installed `.artapp` packages across `/Artan/Apps` and `/System/Apps`.
@@ -507,7 +524,10 @@ pub fn on_timer_tick(frame: *mut InterruptFrame) -> *mut InterruptFrame {
     sched.tasks[cur].cpu_ticks += 1;
     sched.slice_ticks += 1;
 
-    if sched.slice_ticks >= TIME_SLICE_TICKS || (woke_any && cur == 0) {
+    if sched.slice_ticks >= TIME_SLICE_TICKS
+        || (woke_any && cur == 0)
+        || NET_IO_WAITING.load(Ordering::Relaxed)
+    {
         return sched.switch_next(frame);
     }
 
@@ -557,6 +577,7 @@ pub fn exit_current_task_from_frame(
         crate::memory::shm::cleanup_for_pid(exited_pid);
         crate::drivers::net::tcp::cleanup_owner(exited_pid);
         crate::drivers::artdrv::on_pid_exit(exited_pid, exit_code < 0);
+        crate::ui::shell_svc::on_pid_exit(exited_pid, exit_code < 0);
     }
     next_frame
 }
@@ -725,9 +746,8 @@ pub fn current_task_meta() -> (u64, String, String, String) {
     }
 }
 
-/// Force-terminates a non-kernel Ring 3 task by `pid` (used by ANR Watchdog / Task Manager / `kill`).
-#[allow(dead_code)]
-pub fn kill_pid(pid: u64) -> bool {
+/// Authorized internal force-termination for Service Manager (`drv unload/restart`) and session teardown.
+pub fn kill_pid_force(pid: u64) -> bool {
     if pid == 0 {
         return false;
     }
@@ -748,13 +768,57 @@ pub fn kill_pid(pid: u64) -> bool {
         crate::memory::shm::cleanup_for_pid(pid);
         crate::drivers::net::tcp::cleanup_owner(pid);
         crate::drivers::artdrv::on_pid_exit(pid, false);
-        serial_println!("[TASK] Force-terminated Ring 3 PID={}.", pid);
+        crate::ui::shell_svc::on_pid_exit(pid, false);
+        serial_println!("[TASK] Terminated Ring 3 PID={}.", pid);
     }
     killed
 }
 
+/// User-facing process termination (`SYS_KILL_TASK` / `kill <pid>`): blocks direct termination
+/// of protected `.artdrv` driver services and the Ring 3 Desktop Shell service, emitting a warning toast.
+pub fn kill_pid_checked(pid: u64) -> KillOutcome {
+    if pid == 0 {
+        return KillOutcome::NotFound;
+    }
+    if let Some((svc_id, svc_name)) = crate::drivers::artdrv::is_protected_driver_pid(pid)
+        .or_else(|| crate::ui::shell_svc::is_protected_shell_pid(pid))
+    {
+        serial_println!(
+            "[SECURITY] Blocked direct kill of protected system service '{}' (id='{}', PID={}). Use Services Manager or 'service stop'.",
+            svc_name,
+            svc_id,
+            pid
+        );
+        crate::ui::notifications::push(
+            "System Service Protection",
+            "Protected System Service",
+            &format!(
+                "'{}' (PID {}) cannot be terminated directly. Manage it from Services.",
+                svc_name, pid
+            ),
+            crate::ui::notifications::NotifyTone::Warning,
+        );
+        return KillOutcome::ProtectedService {
+            driver_id: svc_id,
+            name: svc_name,
+        };
+    }
+    if kill_pid_force(pid) {
+        KillOutcome::Killed
+    } else {
+        KillOutcome::NotFound
+    }
+}
+
+/// Legacy wrapper for kernel callers (ANR watchdog) that only kill non-driver user apps.
+#[allow(dead_code)]
+pub fn kill_pid(pid: u64) -> bool {
+    matches!(kill_pid_checked(pid), KillOutcome::Killed)
+}
+
 /// Cleanly terminates every running Ring 3 user application (preserving active `.artdrv` hardware drivers).
 pub fn terminate_all_user_tasks() -> usize {
+    crate::ui::shell_svc::on_session_teardown();
     let pids: Vec<u64> = {
         let sched = SCHEDULER.lock();
         sched
@@ -770,7 +834,7 @@ pub fn terminate_all_user_tasks() -> usize {
     };
     let mut count = 0usize;
     for pid in pids {
-        if kill_pid(pid) {
+        if kill_pid_force(pid) {
             count += 1;
         }
     }
@@ -922,6 +986,8 @@ pub fn snapshot_tasks() -> Vec<TaskSnapshot> {
             ring: t.ring,
             state: t.state,
             cpu_ticks: t.cpu_ticks,
+            is_service: t.caps.has(AppCapabilities::DRIVER_HW)
+                || t.caps.has(AppCapabilities::SYSTEM_SHELL),
         })
         .collect()
 }

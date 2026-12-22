@@ -442,7 +442,7 @@ pub fn connect(
                 return Err("TCP connection refused / reset");
             }
             None => return Err("TCP socket vanished"),
-            _ => core::hint::spin_loop(),
+            _ => net::wait_io_step(),
         }
     }
 
@@ -500,7 +500,7 @@ pub fn send(handle: u32, owner_pid: u64, data: &[u8]) -> Result<usize, &'static 
                     if net::now_ms() >= wait_deadline {
                         return Err("TCP send window timeout");
                     }
-                    core::hint::spin_loop();
+                    net::wait_io_step();
                 }
             }
         }
@@ -522,7 +522,7 @@ pub fn send(handle: u32, owner_pid: u64, data: &[u8]) -> Result<usize, &'static 
         if done {
             break;
         }
-        core::hint::spin_loop();
+        net::wait_io_step();
     }
 
     Ok(data.len())
@@ -578,7 +578,7 @@ pub fn recv(
         if net::now_ms() >= deadline {
             return Err("TCP recv timeout");
         }
-        core::hint::spin_loop();
+        net::wait_io_step();
     }
 }
 
@@ -625,7 +625,7 @@ pub fn close(handle: u32, owner_pid: u64) -> Result<(), &'static str> {
             if closed {
                 break;
             }
-            core::hint::spin_loop();
+            net::wait_io_step();
         }
     }
 

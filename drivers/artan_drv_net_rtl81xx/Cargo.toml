@@ -1,0 +1,25 @@
+[package]
+name = "artan-drv-net-rtl81xx"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Official Artan OS Realtek RTL8139 / RTL8169 / RTL8168 Ethernet .artdrv system driver."
+
+[[bin]]
+name = "net_rtl81xx"
+path = "src/main.rs"
+
+[dependencies]
+libartan-drv = { path = "../../sdk/libartan-drv" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+strip = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+strip = true

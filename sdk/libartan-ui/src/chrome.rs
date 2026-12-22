@@ -217,7 +217,12 @@ impl CsdState {
         CsdAction::None
     }
 
-    fn draw_window_controls(canvas: &mut Canvas<'_>, theme: &Theme, ui: &UiState) {
+    /// Renders the detached CSD window controls (`-`, maximize/restore, close) on a custom bar.
+    pub fn draw_window_controls(canvas: &mut Canvas<'_>, theme: &Theme, ui: &UiState) {
+        Self::draw_window_controls_inner(canvas, theme, ui);
+    }
+
+    fn draw_window_controls_inner(canvas: &mut Canvas<'_>, theme: &Theme, ui: &UiState) {
         let w = canvas.width();
         let min_r = Self::min_btn(w);
         let max_r = Self::max_btn(w);
@@ -433,7 +438,7 @@ impl CsdState {
             );
         }
 
-        Self::draw_window_controls(canvas, theme, ui);
+        Self::draw_window_controls_inner(canvas, theme, ui);
     }
 }
 

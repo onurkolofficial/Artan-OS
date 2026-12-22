@@ -1,0 +1,751 @@
+//! Main Artan Settings window shell: lifecycle, navigation, top bar, search, and event routing.
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use libartan::locale::{available_locales, LocaleCatalog, LocaleInfo};
+use libartan::{cursor_kind, exec_shell, query_hw, sys_config};
+use libartan_ui::{
+    draw_icon, AppHandler, ArtanWindow, Canvas, Color, CsdState, DragRegionState, IconId,
+    PointerEvent, Rect, ScrollState, TextInput, Theme, UiState, WidgetEvent, WindowConfig,
+    CSD_HEADER_H,
+};
+
+use crate::model::*;
+
+pub(crate) struct SettingsWindow {
+    pub(crate) ui: UiState,
+    pub(crate) csd: CsdState,
+    pub(crate) drag: DragRegionState,
+    pub(crate) loc: LocaleCatalog,
+    pub(crate) locales: Vec<LocaleInfo>,
+    pub(crate) page: usize,
+    pub(crate) history: Vec<usize>,
+    pub(crate) history_pos: usize,
+    pub(crate) cfg: Vec<(String, String)>,
+    pub(crate) raw_cfg: String,
+    pub(crate) audio_vol: u8,
+    pub(crate) audio_muted: bool,
+    pub(crate) display_info: String,
+    pub(crate) audio_info: String,
+    pub(crate) hw_tabs: Vec<Vec<String>>,
+    pub(crate) net_lines: Vec<String>,
+    pub(crate) bt_lines: Vec<String>,
+    pub(crate) last_sync_ms: u64,
+    pub(crate) last_hw_ms: u64,
+    pub(crate) status: String,
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) search: TextInput,
+    pub(crate) search_in_sidebar: bool,
+    pub(crate) home_scroll: ScrollState,
+    pub(crate) page_scroll: ScrollState,
+    pub(crate) sidebar_scroll: ScrollState,
+}
+
+impl SettingsWindow {
+    pub(crate) fn new() -> Self {
+        let loc = LocaleCatalog::for_current_app("artan.settings");
+        let status = loc.tr("settings.status.synced", "Settings synced with Artan OS");
+        let mut search = TextInput::new(&loc.tr(
+            "settings.search.placeholder",
+            "Search settings...",
+        ))
+        .with_max_len(64);
+        search.leading_icon = Some("search");
+        search.show_clear_btn = true;
+
+        let mut s = Self {
+            ui: UiState::new(),
+            csd: CsdState::new(),
+            drag: DragRegionState::new(),
+            loc,
+            locales: available_locales(),
+            page: PAGE_HOME,
+            history: vec![PAGE_HOME],
+            history_pos: 0,
+            cfg: Vec::new(),
+            raw_cfg: String::new(),
+            audio_vol: 80,
+            audio_muted: false,
+            display_info: String::from("1280x720"),
+            audio_info: String::from("Hardware DMA Audio"),
+            hw_tabs: Vec::new(),
+            net_lines: Vec::new(),
+            bt_lines: Vec::new(),
+            last_sync_ms: 0,
+            last_hw_ms: 0,
+            status,
+            width: 1060,
+            height: 650,
+            search,
+            search_in_sidebar: false,
+            home_scroll: ScrollState::new(),
+            page_scroll: ScrollState::new(),
+            sidebar_scroll: ScrollState::new(),
+        };
+        s.reload();
+        s.refresh_hw_status();
+        s
+    }
+
+    pub(crate) fn reload(&mut self) -> bool {
+        let raw = sys_config();
+        if raw == self.raw_cfg && !self.cfg.is_empty() {
+            return false;
+        }
+        self.raw_cfg = raw;
+        self.cfg.clear();
+        for line in self.raw_cfg.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                self.cfg
+                    .push((String::from(k.trim()), String::from(v.trim())));
+            }
+        }
+        self.locales = available_locales();
+        true
+    }
+
+    pub(crate) fn refresh_hw_status(&mut self) -> bool {
+        let mut changed = false;
+        let disp = exec_shell("display");
+        if let Some(first) = disp.lines().next() {
+            let t = first.trim();
+            if !t.is_empty() && t != self.display_info {
+                self.display_info = String::from(t);
+                changed = true;
+            }
+        }
+        let aud = exec_shell("audio");
+        if let Some(first) = aud.lines().next() {
+            let t = first.trim();
+            if !t.is_empty() && t != self.audio_info {
+                self.audio_info = String::from(t);
+                changed = true;
+            }
+        }
+        for line in aud.lines() {
+            if let Some(p) = line.find("Volume") {
+                for tok in line[p..].split(|c: char| !c.is_ascii_digit()) {
+                    if let Ok(v) = tok.parse::<u8>() {
+                        if v <= 100 {
+                            if v != self.audio_vol {
+                                self.audio_vol = v;
+                                changed = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            let low = line.to_ascii_lowercase();
+            let muted_on = low.contains("muted: true")
+                || low.contains("muted: yes")
+                || low.contains("muted=true")
+                || low.contains("muted=yes");
+            let muted_off = low.contains("muted: false")
+                || low.contains("muted: no")
+                || low.contains("muted=false")
+                || low.contains("muted=no");
+            if muted_on && !self.audio_muted {
+                self.audio_muted = true;
+                changed = true;
+            } else if muted_off && self.audio_muted {
+                self.audio_muted = false;
+                changed = true;
+            }
+        }
+
+        let mut hw_tabs = Vec::with_capacity(4);
+        for cat in 0u64..4u64 {
+            let raw = query_hw(cat);
+            let lines: Vec<String> = raw
+                .lines()
+                .map(|l| String::from(l.trim_end()))
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            hw_tabs.push(lines);
+        }
+        if hw_tabs != self.hw_tabs {
+            self.hw_tabs = hw_tabs;
+            changed = true;
+        }
+
+        let net_raw = exec_shell("net");
+        let net_lines: Vec<String> = net_raw
+            .lines()
+            .map(|l| String::from(l.trim()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if net_lines != self.net_lines {
+            self.net_lines = net_lines;
+            changed = true;
+        }
+
+        let bt_raw = exec_shell("bt list");
+        let bt_lines: Vec<String> = bt_raw
+            .lines()
+            .map(|l| String::from(l.trim()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if bt_lines != self.bt_lines {
+            self.bt_lines = bt_lines;
+            changed = true;
+        }
+        changed
+    }
+
+    pub(crate) fn get(&self, key: &str) -> &str {
+        self.cfg
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    }
+
+    pub(crate) fn get_i32(&self, key: &str, default: i32) -> i32 {
+        self.get(key).parse::<i32>().unwrap_or(default)
+    }
+
+    pub(crate) fn apply(&mut self, cmd: &str) {
+        let out = exec_shell(cmd);
+        let fallback = self.loc.tr("settings.status.updated", "Updated");
+        self.status = out.lines().next().unwrap_or(&fallback).trim().into();
+        self.reload();
+        if cmd.starts_with("display")
+            || cmd.starts_with("audio")
+            || cmd.starts_with("power")
+            || cmd.starts_with("bt")
+            || cmd.starts_with("notify")
+        {
+            self.refresh_hw_status();
+        }
+        if cmd.starts_with("lang") {
+            self.loc.reload();
+            self.update_search_placeholder();
+        }
+    }
+
+    pub(crate) fn update_search_placeholder(&mut self) {
+        self.search.placeholder = self.loc.tr(
+            "settings.search.placeholder",
+            "Search settings...",
+        );
+    }
+
+    pub(crate) fn page_title(&self) -> String {
+        if self.page == PAGE_HOME {
+            self.loc.tr("settings.home.page", "Home Page")
+        } else {
+            category_title(&self.loc, self.page)
+        }
+    }
+
+    pub(crate) fn query_lower(&self) -> String {
+        self.search.text.trim().to_ascii_lowercase()
+    }
+
+    pub(crate) fn category_matches(&self, page: usize, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let def = &CATEGORIES[page % PAGE_COUNT];
+        let title = category_title(&self.loc, page);
+        let desc = category_desc(&self.loc, page);
+        let group = group_title(&self.loc, def.group);
+        contains_query(&title, query)
+            || contains_query(&desc, query)
+            || contains_query(&group, query)
+    }
+
+    pub(crate) fn matching_categories(&self) -> Vec<usize> {
+        let q = self.query_lower();
+        (0..PAGE_COUNT)
+            .filter(|&p| self.category_matches(p, &q))
+            .collect()
+    }
+
+    pub(crate) fn reset_search_scrolls(&mut self) {
+        self.home_scroll.offset = 0;
+        self.sidebar_scroll.offset = 0;
+        self.page_scroll.offset = 0;
+    }
+
+    pub(crate) fn set_page(&mut self, page: usize) {
+        self.page = page;
+        self.page_scroll.offset = 0;
+        self.sidebar_scroll.offset = 0;
+        self.home_scroll.offset = 0;
+        self.search.clear();
+        self.search.focused = false;
+        self.search_in_sidebar = false;
+        self.reload();
+        if is_live_page(page) {
+            self.refresh_hw_status();
+        }
+    }
+
+    pub(crate) fn navigate(&mut self, page: usize) {
+        if page == self.page {
+            return;
+        }
+        if self.history_pos + 1 < self.history.len() {
+            self.history.truncate(self.history_pos + 1);
+        }
+        self.history.push(page);
+        self.history_pos = self.history.len() - 1;
+        if self.history.len() > 48 {
+            self.history.remove(0);
+            self.history_pos = self.history_pos.saturating_sub(1);
+        }
+        self.set_page(page);
+    }
+
+    pub(crate) fn go_back(&mut self) {
+        if self.history_pos > 0 {
+            self.history_pos -= 1;
+            let page = self.history[self.history_pos];
+            self.set_page(page);
+        }
+    }
+
+    pub(crate) fn go_forward(&mut self) {
+        if self.history_pos + 1 < self.history.len() {
+            self.history_pos += 1;
+            let page = self.history[self.history_pos];
+            self.set_page(page);
+        }
+    }
+
+    pub(crate) fn submit_search(&mut self) {
+        if let Some(&first) = self.matching_categories().first() {
+            if first != self.page {
+                self.navigate(first);
+            } else {
+                self.search.focused = false;
+            }
+        }
+    }
+
+    // ── Top bar & search geometry ──────────────────────────────────────────
+
+    pub(crate) fn top_button_rects(&self) -> (Rect, Rect, Rect) {
+        (
+            Rect::new(12, 7, 32, 30),
+            Rect::new(50, 7, 32, 30),
+            Rect::new(88, 7, 32, 30),
+        )
+    }
+
+    pub(crate) fn top_search_rect(&self) -> Rect {
+        let w = self.width;
+        if self.page == PAGE_HOME {
+            let sw = (w - 420).clamp(220, 380);
+            Rect::new((w - sw) / 2, 7, sw, 30)
+        } else {
+            let sw = (w - 460).clamp(220, 340);
+            Rect::new(w - 126 - sw, 7, sw, 30)
+        }
+    }
+
+    pub(crate) fn active_search_rect(&self) -> Rect {
+        if self.page != PAGE_HOME && self.search_in_sidebar {
+            self.sidebar_search_rect()
+        } else {
+            self.top_search_rect()
+        }
+    }
+
+    pub(crate) fn handle_search(&mut self, ev: PointerEvent) -> bool {
+        let top = self.top_search_rect();
+        let side = if self.page != PAGE_HOME {
+            Some(self.sidebar_search_rect())
+        } else {
+            None
+        };
+        let (x, y) = ev.coords();
+        if matches!(ev, PointerEvent::Down { button: 1, .. }) {
+            if let Some(sr) = side {
+                if sr.contains(x, y) {
+                    self.search_in_sidebar = true;
+                } else if top.contains(x, y) {
+                    self.search_in_sidebar = false;
+                }
+            } else {
+                self.search_in_sidebar = false;
+            }
+        }
+        let rect = self.active_search_rect();
+        let (dirty, _inside) = self.search.interact(rect, ev);
+        if dirty {
+            self.reset_search_scrolls();
+        }
+        dirty
+    }
+
+    pub(crate) fn handle_header_buttons(&mut self, ev: PointerEvent) -> bool {
+        let (rb, rf, rh) = self.top_button_rects();
+        let can_back = self.history_pos > 0;
+        let can_fwd = self.history_pos + 1 < self.history.len();
+        let mut acted = false;
+        if self.ui.interact(ID_TOP_BACK, rb, ev) && can_back {
+            self.go_back();
+            acted = true;
+        }
+        if self.ui.interact(ID_TOP_FWD, rf, ev) && can_fwd {
+            self.go_forward();
+            acted = true;
+        }
+        if self.ui.interact(ID_TOP_HOME, rh, ev) && self.page != PAGE_HOME {
+            self.navigate(PAGE_HOME);
+            acted = true;
+        }
+        acted
+    }
+
+    pub(crate) fn update_cursor(&mut self, win: &mut ArtanWindow) {
+        let (x, y) = (self.ui.mouse_x, self.ui.mouse_y);
+        let top = self.top_search_rect();
+        let side = self.page != PAGE_HOME && self.sidebar_search_rect().contains(x, y);
+        if top.contains(x, y) || side {
+            win.setCursor(cursor_kind::IBEAM);
+        } else if self.ui.hovered.is_some() {
+            win.setCursor(cursor_kind::HAND);
+        } else {
+            win.setCursor(cursor_kind::ARROW);
+        }
+    }
+
+    pub(crate) fn dispatch_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
+        self.ui.begin(ev);
+        let mut acted = self.handle_search(ev);
+        let (_mx, my) = ev.coords();
+
+        if my < CSD_HEADER_H && my >= 0 {
+            if self.handle_header_buttons(ev) {
+                acted = true;
+            }
+            let (rb, rf, rh) = self.top_button_rects();
+            let excludes = [rb, rf, rh, self.top_search_rect()];
+            if self.csd.interact_header(win, &mut self.ui, ev, &excludes) {
+                acted = true;
+            }
+            let visual_dirty = self.ui.finish(ev);
+            self.update_cursor(win);
+            return acted || visual_dirty;
+        }
+
+        if self.page == PAGE_HOME {
+            if self.interact_home(ev) {
+                acted = true;
+            }
+        } else {
+            if self.interact_sidebar(ev) {
+                let visual_dirty = self.ui.finish(ev);
+                self.update_cursor(win);
+                return acted || visual_dirty;
+            }
+            if self.interact_page(ev) {
+                acted = true;
+            }
+        }
+
+        // Status bar acts as a free-area drag strip.
+        let status_rect = Rect::new(0, self.height - 26, self.width, 26);
+        if self
+            .drag
+            .interact(win, status_rect, ev, &[], false)
+        {
+            let _ = self.ui.finish(ev);
+            return true;
+        }
+
+        let visual_dirty = self.ui.finish(ev);
+        self.update_cursor(win);
+        acted || visual_dirty
+    }
+
+    // ── Rendering: background, custom CSD top bar, status footer ───────────
+
+    fn draw_topbar(&self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        let w = canvas.width();
+        let bar = Rect::new(0, 0, w, CSD_HEADER_H);
+        let bar_bg = if theme.is_light {
+            Color::rgb(255, 255, 255).with_alpha(150)
+        } else {
+            theme.bg.mix(theme.surface_alt, 42).with_alpha(188)
+        };
+        canvas.fill_rect(bar, bar_bg);
+        canvas.fill_rect(
+            Rect::new(0, CSD_HEADER_H - 1, w, 1),
+            if theme.is_light {
+                theme.border.with_alpha(84)
+            } else {
+                Color::rgba(255, 255, 255, 28)
+            },
+        );
+
+        let (rb, rf, rh) = self.top_button_rects();
+        let can_back = self.history_pos > 0;
+        let can_fwd = self.history_pos + 1 < self.history.len();
+        self.draw_nav_button(canvas, theme, rb, true, can_back, self.ui.is_hovered(ID_TOP_BACK));
+        self.draw_nav_button(canvas, theme, rf, false, can_fwd, self.ui.is_hovered(ID_TOP_FWD));
+        self.draw_home_button(canvas, theme, rh, self.page == PAGE_HOME, self.ui.is_hovered(ID_TOP_HOME));
+
+        let title = self.page_title();
+        let search = self.top_search_rect();
+        let title_max = (search.x - 12 - 128).max(48);
+        canvas.draw_text(128, 14, &title, theme.text_primary, title_max);
+
+        let top_focus = self.search.focused && !self.search_in_sidebar;
+        let top_hover = search.contains(self.ui.mouse_x, self.ui.mouse_y);
+        self.search
+            .draw_styled(canvas, theme, search, top_focus, top_hover, true);
+
+        CsdState::draw_window_controls(canvas, theme, &self.ui);
+    }
+
+    fn draw_nav_button(
+        &self,
+        canvas: &mut Canvas<'_>,
+        theme: &Theme,
+        rect: Rect,
+        left: bool,
+        enabled: bool,
+        hovered: bool,
+    ) {
+        if hovered && enabled {
+            canvas.fill_rounded_rect(rect, 9, theme.accent.with_alpha(if theme.is_light { 42 } else { 44 }));
+        }
+        let fg = if !enabled {
+            theme.text_muted.with_alpha(110)
+        } else if hovered {
+            theme.accent.lighten(if theme.is_light { 0 } else { 22 })
+        } else {
+            theme.text_primary.mix(theme.text_muted, 42)
+        };
+        let cx = rect.x + rect.w / 2;
+        let cy = rect.y + rect.h / 2;
+        if left {
+            canvas.draw_line(cx + 3, cy - 5, cx - 3, cy, 2, fg);
+            canvas.draw_line(cx - 3, cy, cx + 3, cy + 5, 2, fg);
+        } else {
+            canvas.draw_line(cx - 3, cy - 5, cx + 3, cy, 2, fg);
+            canvas.draw_line(cx + 3, cy, cx - 3, cy + 5, 2, fg);
+        }
+    }
+
+    fn draw_home_button(
+        &self,
+        canvas: &mut Canvas<'_>,
+        theme: &Theme,
+        rect: Rect,
+        active: bool,
+        hovered: bool,
+    ) {
+        if active {
+            canvas.fill_rounded_rect(rect, 9, theme.accent.with_alpha(if theme.is_light { 44 } else { 48 }));
+            canvas.stroke_rounded_rect(rect, 9, theme.accent.with_alpha(86));
+        } else if hovered {
+            canvas.fill_rounded_rect(rect, 9, theme.accent.with_alpha(if theme.is_light { 34 } else { 38 }));
+        }
+        let tint = if active || hovered {
+            theme.accent.lighten(if theme.is_light { 0 } else { 26 })
+        } else {
+            theme.text_primary.mix(theme.text_muted, 50)
+        };
+        draw_icon(
+            canvas,
+            theme,
+            IconId::Home,
+            rect.x + (rect.w - 16) / 2,
+            rect.y + (rect.h - 16) / 2,
+            16,
+            255,
+        );
+        if active {
+            canvas.fill_rounded_rect(
+                Rect::new(rect.x + 9, rect.bottom() - 2, rect.w - 18, 2),
+                1,
+                tint,
+            );
+        }
+    }
+
+    fn draw_status_footer(&self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        let w = canvas.width();
+        let h = canvas.height();
+        let footer_y = h - 26;
+        canvas.fill_rect(
+            Rect::new(0, footer_y, w, 26),
+            if theme.is_light {
+                Color::rgb(255, 255, 255).with_alpha(110)
+            } else {
+                theme.bg.with_alpha(146)
+            },
+        );
+        canvas.fill_rect(
+            Rect::new(0, footer_y, w, 1),
+            if theme.is_light {
+                theme.border.with_alpha(64)
+            } else {
+                Color::rgba(255, 255, 255, 22)
+            },
+        );
+        canvas.fill_circle(16, footer_y + 13, 3, theme.ok_green);
+        canvas.draw_text(26, footer_y + 5, &self.status, theme.text_muted, (w - 42).max(40));
+    }
+
+    pub(crate) fn handle_action_done(&mut self) {
+        self.reload();
+    }
+}
+
+impl AppHandler for SettingsWindow {
+    fn onCreate(&mut self, win: &mut ArtanWindow) {
+        self.width = win.width();
+        self.height = win.height();
+        win.setTitle(&self.loc.tr("settings.title", "Appearance & Settings"));
+    }
+
+    fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
+        self.width = width;
+        self.height = height;
+        self.home_scroll.clamp();
+        self.page_scroll.clamp();
+        self.sidebar_scroll.clamp();
+    }
+
+    fn onThemeChanged(&mut self, _win: &mut ArtanWindow) {
+        self.reload();
+    }
+
+    fn onFontChanged(&mut self, _win: &mut ArtanWindow) {
+        self.reload();
+    }
+
+    fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
+        self.loc.reload();
+        self.reload();
+        self.update_search_placeholder();
+        win.setTitle(&self.loc.tr("settings.title", "Appearance & Settings"));
+        self.status = self
+            .loc
+            .tr("settings.status.synced", "Settings synced with Artan OS");
+    }
+
+    fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
+        self.dispatch_pointer(win, PointerEvent::Move { x, y })
+    }
+
+    fn onMouseDown(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        self.dispatch_pointer(win, PointerEvent::Down { x, y, button })
+    }
+
+    fn onMouseUp(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        self.dispatch_pointer(win, PointerEvent::Up { x, y, button })
+    }
+
+    fn onMouseScroll(
+        &mut self,
+        _win: &mut ArtanWindow,
+        x: i32,
+        y: i32,
+        delta_y: i32,
+    ) -> bool {
+        if delta_y == 0 {
+            return false;
+        }
+        if self.page == PAGE_HOME {
+            let vp = self.home_viewport_rect();
+            if vp.contains(x, y) {
+                return self.home_scroll.scroll_wheel(delta_y, 48);
+            }
+            return false;
+        }
+        let sidebar_nav = self.sidebar_nav_rect();
+        if sidebar_nav.contains(x, y) {
+            return self.sidebar_scroll.scroll_wheel(delta_y, 40);
+        }
+        let page_vp = self.page_viewport_rect();
+        if page_vp.contains(x, y) {
+            return self.page_scroll.scroll_wheel(delta_y, 48);
+        }
+        false
+    }
+
+    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        if !self.search.focused {
+            return false;
+        }
+        let rect = self.active_search_rect();
+        match self.search.handle_key_ex(Some(rect), ch) {
+            WidgetEvent::TextChanged => {
+                self.reset_search_scrolls();
+                true
+            }
+            WidgetEvent::Submitted => {
+                self.submit_search();
+                true
+            }
+            ev => ev.is_dirty(),
+        }
+    }
+
+    fn onTick(&mut self, _win: &mut ArtanWindow, uptime: u64) -> bool {
+        let mut dirty = false;
+        if uptime.saturating_sub(self.last_sync_ms) >= 500 {
+            self.last_sync_ms = uptime;
+            if self.reload() {
+                dirty = true;
+            }
+        }
+        if is_live_page(self.page) && uptime.saturating_sub(self.last_hw_ms) >= 2500 {
+            self.last_hw_ms = uptime;
+            if self.refresh_hw_status() {
+                dirty = true;
+            }
+        }
+        dirty
+    }
+
+    fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        let w = canvas.width();
+        let h = canvas.height();
+        canvas.clear(theme.bg);
+        canvas.fill_rect(Rect::new(0, 0, w, h), theme.bg);
+
+        // Subtle ambient accent glow layers for the frosted control-center backdrop.
+        let glow = theme.accent.with_alpha(if theme.is_light { 14 } else { 22 });
+        canvas.fill_rounded_rect(Rect::new(w - 380, -190, 520, 360), 180, glow);
+        let glow2 = Color::rgb(116, 92, 255).with_alpha(if theme.is_light { 10 } else { 18 });
+        canvas.fill_rounded_rect(Rect::new(-150, h - 220, 430, 320), 150, glow2);
+
+        self.draw_topbar(canvas, theme);
+
+        if self.page == PAGE_HOME {
+            self.draw_home(canvas, theme);
+        } else {
+            self.draw_sidebar(canvas, theme);
+            self.draw_page(canvas, theme);
+        }
+
+        self.draw_status_footer(canvas, theme);
+    }
+}
+
+/// Convenience constructor used by the app entry point.
+pub(crate) fn run_settings() -> i32 {
+    libartan_ui::ArtanApp::run_csd(
+        WindowConfig {
+            app_id: "artan.settings",
+            title: "Appearance & Settings",
+            width: 1060,
+            height: 650,
+            min_width: 760,
+            min_height: 500,
+        },
+        SettingsWindow::new(),
+    )
+}

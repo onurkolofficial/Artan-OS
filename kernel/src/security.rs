@@ -702,6 +702,7 @@ impl AppCapabilities {
     pub const DESKTOP: u32 = 1 << 11;
     pub const TELEMETRY: u32 = 1 << 12;
     pub const DRIVER_HW: u32 = 1 << 13;
+    pub const SYSTEM_SHELL: u32 = 1 << 14;
 
     /// Full unrestricted capability set (Ring 0 kernel tasks and legacy raw ELF binaries).
     pub const ALL: Self = Self(0xFFFF_FFFF);
@@ -748,6 +749,8 @@ impl AppCapabilities {
                 bits |= Self::SHELL_EXEC | Self::STORAGE_READ | Self::STORAGE_WRITE | Self::NETWORK;
             } else if t.eq_ignore_ascii_case("desktop.shortcuts") {
                 bits |= Self::DESKTOP;
+            } else if t.eq_ignore_ascii_case("system.shell") {
+                bits |= Self::SYSTEM_SHELL | Self::DESKTOP | Self::STORAGE_READ | Self::STORAGE_WRITE | Self::PROCESS_CTRL;
             } else if t.eq_ignore_ascii_case("system.telemetry") || t.eq_ignore_ascii_case("diagnostic") {
                 bits |= Self::TELEMETRY;
             }
@@ -775,6 +778,7 @@ impl AppCapabilities {
             (Self::DESKTOP, "desktop"),
             (Self::TELEMETRY, "telemetry"),
             (Self::DRIVER_HW, "driver.hw"),
+            (Self::SYSTEM_SHELL, "sys.shell"),
         ];
         let mut out = String::new();
         for &(bit, name) in table {

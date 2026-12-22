@@ -600,6 +600,11 @@ pub struct FontProfileConstants {
 }
 
 pub struct FontStemConstants {
+    pub ARTAN_SANS: &'static str,
+    pub ARTAN_SANS_LIGHT: &'static str,
+    pub ARTAN_SANS_MEDIUM: &'static str,
+    pub ARTAN_SANS_SEMIBOLD: &'static str,
+    pub ARTAN_SANS_BOLD: &'static str,
     pub LIBERATION_SANS: &'static str,
     pub LIBERATION_SANS_BOLD: &'static str,
     pub LIBERATION_SERIF: &'static str,
@@ -608,6 +613,11 @@ pub struct FontStemConstants {
 }
 
 pub struct FontAliasConstants {
+    pub ARTAN: &'static [&'static str],
+    pub ARTAN_LIGHT: &'static [&'static str],
+    pub ARTAN_MEDIUM: &'static [&'static str],
+    pub ARTAN_SEMIBOLD: &'static [&'static str],
+    pub ARTAN_BOLD: &'static [&'static str],
     pub ARIAL: &'static [&'static str],
     pub ARIAL_BOLD: &'static [&'static str],
     pub TIMES: &'static [&'static str],
@@ -615,15 +625,28 @@ pub struct FontAliasConstants {
     pub COURIER: &'static [&'static str],
 }
 
+pub struct FontSizeConstants {
+    pub SMALL: &'static str,
+    pub MEDIUM: &'static str,
+    pub LARGE: &'static str,
+    pub XLARGE: &'static str,
+    pub SMALL_ALIASES: &'static [&'static str],
+    pub MEDIUM_ALIASES: &'static [&'static str],
+    pub LARGE_ALIASES: &'static [&'static str],
+    pub XLARGE_ALIASES: &'static [&'static str],
+}
+
 pub struct FontKeyConstants {
     pub FONT: &'static str,
     pub PROFILE: &'static str,
+    pub SIZE: &'static str,
 }
 
 pub struct FontSystemConstants {
     pub PROFILE: FontProfileConstants,
     pub STEM: FontStemConstants,
     pub ALIAS: FontAliasConstants,
+    pub SIZE: FontSizeConstants,
     pub KEY: FontKeyConstants,
 }
 
@@ -738,6 +761,11 @@ pub const SYSTEM: SystemConstants = SystemConstants {
             BOLD_ALIASES: &["bold", "artan-bold", "Artan Bold", "2"],
         },
         STEM: FontStemConstants {
+            ARTAN_SANS: "ArtanSans",
+            ARTAN_SANS_LIGHT: "ArtanSansLight",
+            ARTAN_SANS_MEDIUM: "ArtanSansMedium",
+            ARTAN_SANS_SEMIBOLD: "ArtanSansSemiBold",
+            ARTAN_SANS_BOLD: "ArtanSansBold",
             LIBERATION_SANS: "LiberationSans",
             LIBERATION_SANS_BOLD: "LiberationSansBold",
             LIBERATION_SERIF: "LiberationSerif",
@@ -745,15 +773,31 @@ pub const SYSTEM: SystemConstants = SystemConstants {
             CARLITO: "Carlito",
         },
         ALIAS: FontAliasConstants {
+            ARTAN: &["artan", "artansans", "artan_sans", "artan-sans", "sans", "regular", "default"],
+            ARTAN_LIGHT: &["artan-light", "artan_light", "artanlight", "light"],
+            ARTAN_MEDIUM: &["artan-medium", "artan_medium", "artanmedium", "medium"],
+            ARTAN_SEMIBOLD: &["artan-semibold", "artan_semibold", "artansemibold", "semibold", "semi"],
+            ARTAN_BOLD: &["artan-bold", "artan_bold", "artanbold", "bold"],
             ARIAL: &["arial"],
             ARIAL_BOLD: &["arialbold", "arial-bold"],
             TIMES: &["times", "timesnewroman", "serif"],
             TAHOMA: &["tahoma", "calibri", "verdana", "ui"],
-            COURIER: &["courier", "consolas"],
+            COURIER: &["courier", "consolas", "mono"],
+        },
+        SIZE: FontSizeConstants {
+            SMALL: "small",
+            MEDIUM: "medium",
+            LARGE: "large",
+            XLARGE: "xlarge",
+            SMALL_ALIASES: &["small", "sm", "s", "14", "compact"],
+            MEDIUM_ALIASES: &["medium", "md", "m", "normal", "default", "16"],
+            LARGE_ALIASES: &["large", "lg", "l", "big", "18"],
+            XLARGE_ALIASES: &["xlarge", "xl", "x-large", "extra", "huge", "20"],
         },
         KEY: FontKeyConstants {
             FONT: "font",
             PROFILE: "profile",
+            SIZE: "size",
         },
     },
     AUTOSTART: AutostartStateConstants {

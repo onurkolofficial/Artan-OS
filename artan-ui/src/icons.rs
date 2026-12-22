@@ -72,6 +72,8 @@ pub enum IconId {
     Globe,
     Bell,
     Rocket,
+    Mouse,
+    Touchpad,
 }
 
 #[inline]
@@ -201,6 +203,8 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Globe => ("globe", Some(accent)),
         IconId::Bell => ("bell", Some(amber)),
         IconId::Rocket => ("rocket", Some(accent)),
+        IconId::Mouse => ("mouse", Some(accent)),
+        IconId::Touchpad => ("touchpad", Some(accent)),
     }
 }
 

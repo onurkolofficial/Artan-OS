@@ -33,10 +33,12 @@ pub fn init() {
     }
 }
 
-/// Invoked by the `IRQ0` interrupt handler to advance the system tick counter.
+/// Invoked by the `IRQ0` interrupt handler to advance the system tick counter
+/// and drive the lock-free 50 FPS boot splash spinner while active.
 #[inline]
 pub fn on_tick() {
     TICKS.fetch_add(1, Ordering::Relaxed);
+    crate::ui::boot_splash::on_timer_tick_irq();
 }
 
 /// Returns the total number of PIT ticks elapsed since [`init`].

@@ -565,7 +565,10 @@ impl StartMenu {
         for pkg in &installed {
             if pkg.manifest.category.eq_ignore_ascii_case(APPS.CATEGORY.DIAGNOSTIC)
                 || pkg.manifest.category.eq_ignore_ascii_case(APPS.CATEGORY.CLI)
+                || pkg.manifest.category.eq_ignore_ascii_case("Shell")
                 || pkg.manifest.id == APPS.ID.INSTALLER
+                || pkg.manifest.id == crate::ui::shell_svc::DESKTOP_SHELL_ID
+                || pkg.manifest.id == crate::ui::shell_svc::PANEL_SHELL_ID
             {
                 continue;
             }

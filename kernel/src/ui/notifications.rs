@@ -224,6 +224,46 @@ pub fn history_snapshot() -> Vec<NotificationItem> {
     STORE.lock().history.clone()
 }
 
+/// Removes a single notification entry by `id` (used by Ring 3 `artan.shell` Notification Center).
+pub fn remove_item(id: u64) {
+    let mut store = STORE.lock();
+    store.history.retain(|it| it.id != id);
+    recompute_unread(&store);
+    NOTIFY_DIRTY.store(true, Ordering::Release);
+}
+
+/// Dismisses an active live toast banner by `id` immediately (used by Ring 3 `artan.shell`).
+pub fn dismiss_toast(id: u64) {
+    let mut store = STORE.lock();
+    store.toasts.retain(|t| t.id != id);
+    NOTIFY_DIRTY.store(true, Ordering::Release);
+}
+
+/// Dismisses all currently visible live toast banners (e.g. when opening the Notification Drawer).
+pub fn dismiss_all_toasts() {
+    let mut store = STORE.lock();
+    if !store.toasts.is_empty() {
+        store.toasts.clear();
+        NOTIFY_DIRTY.store(true, Ordering::Release);
+    }
+}
+
+/// Snapshot of active live toast banners with remaining TTL percentage (`0..=100`), pruning expired entries.
+pub fn active_toasts_snapshot(now_tick: u64) -> Vec<(u64, NotifyTone, u8, String, String)> {
+    let mut store = STORE.lock();
+    store
+        .toasts
+        .retain(|t| t.dismiss_tick.is_none() && now_tick.saturating_sub(t.created_tick) < TOAST_TTL_TICKS);
+    let mut out = Vec::new();
+    for t in store.toasts.iter().take(MAX_VISIBLE_TOASTS) {
+        let elapsed = now_tick.saturating_sub(t.created_tick);
+        let rem = TOAST_TTL_TICKS.saturating_sub(elapsed);
+        let pct = ((rem * 100) / TOAST_TTL_TICKS).min(100) as u8;
+        out.push((t.id, t.tone, pct, t.title.clone(), t.body.clone()));
+    }
+    out
+}
+
 /// Interactive hover targets inside the Notification Center drawer and live toast stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotifyHover {

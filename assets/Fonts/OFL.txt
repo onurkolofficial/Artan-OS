@@ -1,3 +1,4 @@
+Copyright (c) 2026 Artan OS Contributors (Artan Sans — Modified Version derived from Carlito via tools/build_artan_sans.py).
 Copyright (c) 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito)
 Digitized data copyright (c) 2010 Google Corporation.
 Copyright (c) 2012 Red Hat, Inc. (Liberation Fonts: Liberation Sans, Liberation Serif, Liberation Mono)

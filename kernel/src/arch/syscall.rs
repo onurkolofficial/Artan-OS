@@ -18,20 +18,22 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET,
+    SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
+    SYS_CLIPBOARD_SET,
     SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
     SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
     SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
     SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
-    SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC,
-    SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE,
-    SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP,
-    SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP,
+    SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE,
+    SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE,
+    SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    audio_op, capture_cmd, drv_op, image_op, net_op, video_op, AudioOpDesc, CaptureActionDesc,
-    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime,
-    SharedGlyphMetrics, SharedThemeInfo, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
+    audio_op, capture_cmd, drv_op, image_op, net_op, shell_op, video_op, win_flags, AudioOpDesc,
+    CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc,
+    NotifyDesc, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion,
+    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
 use crate::arch::gdt::KERNEL_CODE_SELECTOR;
@@ -550,6 +552,18 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             } else {
                 String::from("artan.app")
             };
+            let is_layer = (desc.flags
+                & (win_flags::LAYER_BACKGROUND | win_flags::LAYER_PANEL | win_flags::LAYER_OVERLAY))
+                != 0;
+            if is_layer
+                && !require_cap(
+                    crate::security::AppCapabilities::SYSTEM_SHELL,
+                    "SYS_WIN_CREATE(LAYER)",
+                )
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             let pid = crate::task::current_pid();
             f.rax = match crate::ui::ipc::create_window(
                 pid,
@@ -681,9 +695,16 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     crate::task::TaskState::Sleeping { .. } => "Sleeping",
                     crate::task::TaskState::Exited(_) => "Exited",
                 };
+                let kind = if t.ring == 0 {
+                    "SYS"
+                } else if t.is_service {
+                    "SVC"
+                } else {
+                    "APP"
+                };
                 out.push_str(&format!(
-                    "{}|R{}|{}|{}|{}\n",
-                    t.pid, t.ring, t.cpu_ticks, st, t.name
+                    "{}|R{}|{}|{}|{}|{}\n",
+                    t.pid, t.ring, t.cpu_ticks, st, t.name, kind
                 ));
             }
             let b = out.as_bytes();
@@ -698,10 +719,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             if !require_cap(crate::security::AppCapabilities::PROCESS_CTRL, "SYS_KILL_TASK") {
                 f.rax = SYSCALL_ERR;
             } else {
-                f.rax = if crate::task::kill_pid(arg0) {
-                    0
-                } else {
-                    SYSCALL_ERR
+                f.rax = match crate::task::kill_pid_checked(arg0) {
+                    crate::task::KillOutcome::Killed => 0,
+                    crate::task::KillOutcome::ProtectedService { .. } => SYSCALL_ERR_PROTECTED,
+                    crate::task::KillOutcome::NotFound => SYSCALL_ERR,
                 };
             }
             frame
@@ -917,7 +938,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let user = crate::security::active_user();
             let pwr = crate::drivers::battery::snapshot();
             let out = format!(
-                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\npower_profile={}\npower_saver={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
+                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\npower_profile={}\npower_saver={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 pmode.as_cfg_str(),
                 pfloat,
@@ -940,6 +961,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 crate::i18n::active_name(),
                 crate::drivers::keyboard::layout().display_name(),
                 crate::font::active_font_name(),
+                crate::font::active_font_size().slug(),
                 user.username,
                 user.role.label(),
                 crate::security::require_login_on_boot(),
@@ -961,6 +983,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 f.rax = SYSCALL_ERR;
                 return frame;
             }
+            let _busy = crate::ui::BusyGuard::enter();
             let cmd_len = (arg1 as usize).min(512);
             let out_cap = (arg3 as usize).min(16 * 1024);
             if !vmm::is_user_range_accessible(arg0, cmd_len, false)
@@ -1101,6 +1124,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_INSTALL_APP => {
+            let _busy = crate::ui::BusyGuard::enter();
             let path_len = (arg1 as usize).min(256);
             if path_len == 0 || !vmm::is_user_range_accessible(arg0, path_len, false) {
                 f.rax = SYSCALL_ERR;
@@ -1468,6 +1492,9 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_VIDEO_OP => {
+            if arg0 == video_op::DECODE_FRAME {
+                crate::ui::notify_background_busy(300);
+            }
             if !vmm::is_user_range_accessible(arg1, size_of::<VideoOpDesc>(), true) {
                 f.rax = SYSCALL_ERR;
                 return frame;
@@ -1697,8 +1724,8 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     }
                 }
                 image_op::DECODE | image_op::DECODE_ANIM_FRAME => {
-                    let max_w = if desc.max_w == 0 { 1600 } else { desc.max_w.clamp(16, 1920) };
-                    let max_h = if desc.max_h == 0 { 1000 } else { desc.max_h.clamp(16, 1080) };
+                    let max_w = if desc.max_w == 0 { 1600 } else { desc.max_w.clamp(8, 1920) };
+                    let max_h = if desc.max_h == 0 { 1000 } else { desc.max_h.clamp(8, 1080) };
 
                     if arg0 == image_op::DECODE {
                         let Ok(bytes) = crate::fs::read_file(path_str) else {
@@ -1831,6 +1858,11 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 f.rax = SYSCALL_ERR;
                 return frame;
             }
+            let _busy = if arg0 != net_op::STATUS {
+                Some(crate::ui::BusyGuard::enter())
+            } else {
+                None
+            };
             let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const NetOpDesc) };
             let pid = crate::task::current_pid();
             let copy_info = |src: &str, dst: &mut [u8; 48]| -> u32 {
@@ -2118,7 +2150,12 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
 
             let is_mgmt_op = matches!(
                 arg0,
-                drv_op::LIST_DRIVERS | drv_op::LOAD_DRIVER | drv_op::UNLOAD_DRIVER | drv_op::INSTALL_DRIVER
+                drv_op::LIST_DRIVERS
+                    | drv_op::LIST_SERVICES
+                    | drv_op::LOAD_DRIVER
+                    | drv_op::UNLOAD_DRIVER
+                    | drv_op::RESTART_DRIVER
+                    | drv_op::INSTALL_DRIVER
             );
             if !is_mgmt_op
                 && !require_cap(crate::security::AppCapabilities::DRIVER_HW, "SYS_DRV_OP")
@@ -2128,7 +2165,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             }
             if matches!(
                 arg0,
-                drv_op::LOAD_DRIVER | drv_op::UNLOAD_DRIVER | drv_op::INSTALL_DRIVER
+                drv_op::LOAD_DRIVER
+                    | drv_op::UNLOAD_DRIVER
+                    | drv_op::RESTART_DRIVER
+                    | drv_op::INSTALL_DRIVER
             ) && !require_cap(crate::security::AppCapabilities::HARDWARE, "SYS_DRV_OP_MGMT")
             {
                 f.rax = SYSCALL_ERR;
@@ -2325,10 +2365,12 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 }
                 drv_op::LOAD_DRIVER => {
                     if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 256) {
-                        match crate::drivers::artdrv::load_driver(
-                            &target,
-                            desc.flags_or_aux != 0,
-                        ) {
+                        let res = if let Some(r) = crate::ui::shell_svc::start_by_id(&target) {
+                            r
+                        } else {
+                            crate::drivers::artdrv::load_driver(&target, desc.flags_or_aux != 0)
+                        };
+                        match res {
                             Ok(new_pid) => {
                                 desc.out_len = new_pid;
                                 true
@@ -2341,7 +2383,11 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 }
                 drv_op::UNLOAD_DRIVER => {
                     if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 128) {
-                        crate::drivers::artdrv::unload_driver(&target).is_ok()
+                        if let Some(r) = crate::ui::shell_svc::stop_by_id(&target) {
+                            r.is_ok()
+                        } else {
+                            crate::drivers::artdrv::unload_driver(&target).is_ok()
+                        }
                     } else {
                         false
                     }
@@ -2393,7 +2439,58 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     }
                 }
                 drv_op::COMPLETE_WORK => {
-                    crate::drivers::artdrv::op_complete_work(pid, &desc).is_ok()
+                    let in_len = (desc.in_len as usize).min(2048);
+                    if in_len > 0 && desc.in_ptr != 0 {
+                        if !vmm::is_user_range_accessible(desc.in_ptr, in_len, false) {
+                            false
+                        } else {
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts(desc.in_ptr as *const u8, in_len)
+                            };
+                            crate::drivers::artdrv::op_complete_work(pid, &desc, Some(bytes))
+                                .is_ok()
+                        }
+                    } else {
+                        crate::drivers::artdrv::op_complete_work(pid, &desc, None).is_ok()
+                    }
+                }
+                drv_op::RESTART_DRIVER => {
+                    if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 128) {
+                        let res = if let Some(r) = crate::ui::shell_svc::restart_by_id(&target) {
+                            r
+                        } else {
+                            crate::drivers::artdrv::restart_driver(&target)
+                        };
+                        match res {
+                            Ok(new_pid) => {
+                                desc.out_len = new_pid;
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    } else {
+                        false
+                    }
+                }
+                drv_op::LIST_SERVICES => {
+                    let tbl = crate::drivers::artdrv::format_services_table();
+                    let cap = (desc.out_cap as usize).min(16 * 1024);
+                    let take = tbl.len().min(cap);
+                    if take > 0 && !vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                        false
+                    } else {
+                        if take > 0 {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    tbl.as_ptr(),
+                                    desc.out_ptr as *mut u8,
+                                    take,
+                                );
+                            }
+                        }
+                        desc.out_len = take as u64;
+                        true
+                    }
                 }
                 _ => false,
             };
@@ -2401,6 +2498,202 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             if ok {
                 unsafe {
                     core::ptr::write_unaligned(arg1 as *mut DrvOpDesc, desc);
+                }
+                f.rax = 0;
+            } else {
+                f.rax = SYSCALL_ERR;
+            }
+            frame
+        }
+        SYS_SHELL_OP => {
+            if !require_cap(
+                crate::security::AppCapabilities::SYSTEM_SHELL,
+                "SYS_SHELL_OP",
+            ) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let need = size_of::<ShellOpDesc>();
+            if !vmm::is_user_range_accessible(arg1, need, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const ShellOpDesc) };
+            let (pid, _, exec_path, _) = crate::task::current_task_meta();
+            let read_in_str = |ptr: u64, len: u64, max: usize| -> Option<String> {
+                let n = (len as usize).min(max);
+                if n == 0 || !vmm::is_user_range_accessible(ptr, n, false) {
+                    return None;
+                }
+                let b = unsafe { core::slice::from_raw_parts(ptr as *const u8, n) };
+                core::str::from_utf8(b).ok().map(String::from)
+            };
+            let write_out_str = |d: &mut ShellOpDesc, text: &str, max_cap: usize| -> bool {
+                let cap = (d.out_cap as usize).min(max_cap);
+                let take = text.len().min(cap);
+                if take > 0 && !vmm::is_user_range_accessible(d.out_ptr, take, true) {
+                    return false;
+                }
+                if take > 0 {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(text.as_ptr(), d.out_ptr as *mut u8, take);
+                    }
+                }
+                d.out_len = take as u64;
+                true
+            };
+
+            let ok = match arg0 {
+                shell_op::GET_WORK_AREA => {
+                    let (wa, sw, sh, ws) = crate::ui::shell_svc::geometry();
+                    desc.a = wa.x;
+                    desc.b = wa.y;
+                    desc.c = wa.w;
+                    desc.d = wa.h;
+                    desc.aux0 = sw as u64;
+                    desc.aux1 = sh as u64;
+                    desc.aux2 = ws as u64;
+                    true
+                }
+                shell_op::GET_ACTIVE_USER => {
+                    let u = crate::security::active_user();
+                    let line = format!("{}|{}/Desktop|{}", u.username, u.home_dir, u.display_name);
+                    write_out_str(&mut desc, &line, 512)
+                }
+                shell_op::OPEN_PATH => {
+                    if let Some(p) = read_in_str(desc.in_ptr, desc.in_len, 384) {
+                        crate::ui::shell_svc::queue_action(
+                            crate::ui::shell_svc::ShellPendingAction::OpenPath(p),
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+                shell_op::OPEN_DESKTOP_MENU => {
+                    crate::ui::shell_svc::queue_action(
+                        crate::ui::shell_svc::ShellPendingAction::OpenDesktopMenu {
+                            x: desc.a,
+                            y: desc.b,
+                            on_shortcut: desc.c != 0,
+                        },
+                    );
+                    true
+                }
+                shell_op::REGISTER_DESKTOP => {
+                    if exec_path.eq_ignore_ascii_case(crate::ui::shell_svc::DESKTOP_SHELL_PATH) {
+                        crate::ui::shell_svc::register_desktop_pid(pid).is_ok()
+                    } else {
+                        serial_println!(
+                            "[SECURITY] Denied PID={} ('{}') REGISTER_DESKTOP from untrusted path",
+                            pid,
+                            exec_path
+                        );
+                        false
+                    }
+                }
+                shell_op::GET_DESKTOP_GEN => {
+                    let (fs_gen, user_gen, reset_gen) = crate::ui::shell_svc::generations();
+                    desc.aux0 = fs_gen;
+                    desc.aux1 = user_gen;
+                    desc.aux2 = reset_gen;
+                    true
+                }
+                shell_op::LIST_INSTALLED_APPS => {
+                    let mut out = String::new();
+                    for pkg in crate::task::artapp::installed_apps() {
+                        if pkg.manifest.category.eq_ignore_ascii_case("Shell")
+                            || pkg.manifest.category.eq_ignore_ascii_case("Diagnostic")
+                            || pkg.manifest.category.eq_ignore_ascii_case("CLI")
+                            || pkg.manifest.id == "artan.installer"
+                            || pkg.manifest.id == crate::ui::shell_svc::DESKTOP_SHELL_ID
+                            || pkg.manifest.id == crate::ui::shell_svc::PANEL_SHELL_ID
+                        {
+                            continue;
+                        }
+                        let name = pkg.localized_name().replace('|', "/");
+                        let id = pkg.manifest.id.replace('|', "/");
+                        let cat = pkg.manifest.category.replace('|', "/");
+                        let descr = pkg.localized_description().replace('|', "/");
+                        out.push_str(&format!("{}|{}|{}|{}|{}\n", pkg.path, name, id, cat, descr));
+                    }
+                    write_out_str(&mut desc, &out, 16384)
+                }
+                shell_op::TRIGGER_ACTION => {
+                    crate::ui::shell_svc::queue_action(
+                        crate::ui::shell_svc::ShellPendingAction::TriggerAction(desc.a),
+                    );
+                    true
+                }
+                shell_op::LIST_WINDOWS => {
+                    let mut out = String::new();
+                    for line in crate::ui::window_snapshot_lines() {
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
+                    write_out_str(&mut desc, &out, 8192)
+                }
+                shell_op::CONTROL_WINDOW => {
+                    crate::ui::shell_svc::queue_action(
+                        crate::ui::shell_svc::ShellPendingAction::ControlWindow {
+                            win_id: desc.a as u32,
+                            op: desc.b,
+                        },
+                    );
+                    true
+                }
+                shell_op::GET_SHELL_STATE => {
+                    let snap = crate::ui::shell_svc::format_shell_state_snapshot();
+                    write_out_str(&mut desc, &snap, 16384)
+                }
+                shell_op::SET_REGIONS => {
+                    let count = (desc.in_len as usize).min(12);
+                    let byte_len = count.saturating_mul(size_of::<ShellRegion>());
+                    if count > 0 && !vmm::is_user_range_accessible(desc.in_ptr, byte_len, false) {
+                        false
+                    } else {
+                        let mut regs = alloc::vec::Vec::with_capacity(count);
+                        for i in 0..count {
+                            let ptr = (desc.in_ptr as *const ShellRegion).wrapping_add(i);
+                            regs.push(unsafe { core::ptr::read_unaligned(ptr) });
+                        }
+                        crate::ui::shell_svc::set_panel_regions(&regs, desc.a != 0, desc.b != 0);
+                        true
+                    }
+                }
+                shell_op::SHELL_MUTATE => {
+                    if let Some(cmd) = read_in_str(desc.in_ptr, desc.in_len, 512) {
+                        crate::ui::shell_svc::queue_action(
+                            crate::ui::shell_svc::ShellPendingAction::ShellMutate(cmd),
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+                shell_op::SEARCH_FILES => {
+                    let q = read_in_str(desc.in_ptr, desc.in_len, 128).unwrap_or_default();
+                    let found = crate::ui::shell_svc::search_user_files(&q);
+                    write_out_str(&mut desc, &found, 4096)
+                }
+                shell_op::REGISTER_SHELL => {
+                    if exec_path.eq_ignore_ascii_case(crate::ui::shell_svc::PANEL_SHELL_PATH) {
+                        crate::ui::shell_svc::register_panel_pid(pid).is_ok()
+                    } else {
+                        serial_println!(
+                            "[SECURITY] Denied PID={} ('{}') REGISTER_SHELL from untrusted path",
+                            pid,
+                            exec_path
+                        );
+                        false
+                    }
+                }
+                _ => false,
+            };
+
+            if ok {
+                unsafe {
+                    core::ptr::write_unaligned(arg1 as *mut ShellOpDesc, desc);
                 }
                 f.rax = 0;
             } else {

@@ -85,6 +85,8 @@ pub struct ArtanDesktop {
     pending_wallpaper_sync: Option<Option<String>>,
     prev_left_btn: bool,
     prev_right_btn: bool,
+    layer1_capture: bool,
+    ring3_dock_hover: Option<(Vec<crate::ui::lifecycle::WindowId>, Rect)>,
     startup_term_placed: bool,
     startup_mon_placed: bool,
     startup_fm_placed: bool,
@@ -178,6 +180,8 @@ impl ArtanDesktop {
             pending_wallpaper_sync: initial_wp,
             prev_left_btn: false,
             prev_right_btn: false,
+            layer1_capture: false,
+            ring3_dock_hover: None,
             startup_term_placed: false,
             startup_mon_placed: false,
             startup_fm_placed: false,
@@ -188,14 +192,21 @@ impl ArtanDesktop {
             ),
         };
 
+        // Publish initial WorkArea geometry for Hybrid Layer-Shell services (`Phase 22`).
+        crate::ui::shell_svc::set_geometry(wa, screen_w, screen_h, 0);
+
         // If boot sign-in is required, open directly on the full-screen Sign-In screen (apps start after login).
         if security::require_login_on_boot() {
             serial_println!("[SESSION] Boot sign-in enabled — presenting full-screen Sign-In screen.");
             desktop.lock_screen.open_sign_in(false);
-        } else if safe_mode {
-            serial_println!("[SAFE MODE] Skipping all autostart .artapp entries and custom wallpapers.");
         } else {
-            let _ = crate::task::autostart::launch_enabled_entries();
+            desktop.publish_panel_state(false);
+            crate::ui::shell_svc::start_all_shells();
+            if safe_mode {
+                serial_println!("[SAFE MODE] Skipping all autostart .artapp entries and custom wallpapers.");
+            } else {
+                let _ = crate::task::autostart::launch_enabled_entries();
+            }
         }
         desktop.sync_surface_focus();
 
@@ -226,6 +237,12 @@ impl ArtanDesktop {
         self.snap_flyout.dismiss(now);
 
         let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        crate::ui::shell_svc::set_geometry(
+            new_wa,
+            self.screen_w,
+            self.screen_h,
+            self.wm.active_workspace(),
+        );
         self.surface.onWorkAreaChanged(new_wa);
         let actions = self.wm.on_work_area_changed(new_wa);
         self.process_actions(actions);
@@ -315,6 +332,15 @@ impl ArtanDesktop {
 
     /// Displays the Artan 1.0 graphical Crash Feedback Dialog for an isolated Ring 3 crash.
     pub fn on_app_crash(&mut self, report: crate::crash::CrashReport) {
+        if crate::ui::shell_svc::is_managed_shell_path(&report.exec_path) {
+            serial_println!(
+                "[SHELL-WATCHDOG] Logged crash for '{}' (PID={}, cause='{}') — auto-recovery active.",
+                report.app_name,
+                report.pid,
+                report.reason
+            );
+            return;
+        }
         let log_line = match &report.log_path {
             Some(p) => alloc::format!("Log: {}", p),
             None => String::from("Log: written to serial console"),
@@ -440,8 +466,19 @@ impl ArtanDesktop {
         self.start_menu.set_config(self.config.launcher);
 
         let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        crate::ui::shell_svc::set_geometry(
+            new_wa,
+            self.screen_w,
+            self.screen_h,
+            self.wm.active_workspace(),
+        );
         self.surface.onWorkAreaChanged(new_wa);
         self.surface.reload_for_active_user();
+        if crate::ui::shell_svc::is_desktop_shell_active() {
+            crate::ui::shell_svc::bump_user_gen();
+        } else {
+            crate::ui::shell_svc::on_user_session_started();
+        }
         let actions = self.wm.on_work_area_changed(new_wa);
         self.process_actions(actions);
 
@@ -457,6 +494,7 @@ impl ArtanDesktop {
             crate::ui::request_session_welcome();
         }
         self.sync_surface_focus();
+        self.publish_panel_state(true);
         serial_println!(
             "[SESSION] Loaded desktop profile for '{}' (theme={}, panel={}, wp={}).",
             user.username,
@@ -622,6 +660,14 @@ impl ArtanDesktop {
 
     /// Toggles the Artan Start Menu open/closed with slide/fade animation.
     pub fn toggle_start_menu(&mut self) {
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            if crate::ui::shell_svc::is_panel_shell_ready() {
+                let _ = self.dock_preview.dismiss(timer::ticks());
+                self.ring3_dock_hover = None;
+                crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::TOGGLE_START_MENU);
+            }
+            return;
+        }
         let now = timer::ticks();
         let _ = self.dock_preview.dismiss(now);
         let _ = self.calendar_popup.close(now);
@@ -633,6 +679,18 @@ impl ArtanDesktop {
 
     /// Explicitly opens or closes the Artan Start Menu overlay.
     pub fn set_start_menu_open(&mut self, open: bool) {
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            if crate::ui::shell_svc::is_panel_shell_ready() {
+                let _ = self.dock_preview.dismiss(timer::ticks());
+                self.ring3_dock_hover = None;
+                crate::ui::shell_svc::send_panel_cmd(if open {
+                    artan_shared::shell_cmd::TOGGLE_START_MENU
+                } else {
+                    artan_shared::shell_cmd::DISMISS_OVERLAYS
+                });
+            }
+            return;
+        }
         let now = timer::ticks();
         if open {
             let _ = self.dock_preview.dismiss(now);
@@ -658,6 +716,7 @@ impl ArtanDesktop {
         if self.config.launcher != cfg {
             self.config.launcher = cfg;
             let saved = self.config.save();
+            self.publish_panel_state(true);
             serial_println!(
                 "[START] Launcher config updated -> mode={}, view={}, sort={}, size={} (persisted={}).",
                 cfg.display.as_cfg_str(),
@@ -671,6 +730,14 @@ impl ArtanDesktop {
 
     /// Toggles the Artan 1.0 frosted Calendar popup open/closed with slide/fade animation.
     pub fn toggle_calendar_popup(&mut self) {
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            if crate::ui::shell_svc::is_panel_shell_ready() {
+                let _ = self.dock_preview.dismiss(timer::ticks());
+                self.ring3_dock_hover = None;
+                crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::TOGGLE_CALENDAR);
+            }
+            return;
+        }
         let now = timer::ticks();
         self.start_menu.close(now);
         let _ = self.quick_settings.close(now);
@@ -683,6 +750,14 @@ impl ArtanDesktop {
 
     /// Toggles the Artan 1.0 frosted Quick Settings Control Center popup open/closed with slide/fade animation.
     pub fn toggle_quick_settings(&mut self) {
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            if crate::ui::shell_svc::is_panel_shell_ready() {
+                let _ = self.dock_preview.dismiss(timer::ticks());
+                self.ring3_dock_hover = None;
+                crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::TOGGLE_QUICK_SETTINGS);
+            }
+            return;
+        }
         let now = timer::ticks();
         self.start_menu.close(now);
         let _ = self.calendar_popup.close(now);
@@ -694,6 +769,14 @@ impl ArtanDesktop {
 
     /// Phase 17B: Toggles the frosted-glass Notification Center drawer.
     pub fn toggle_notifications(&mut self) {
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            if crate::ui::shell_svc::is_panel_shell_ready() {
+                let _ = self.dock_preview.dismiss(timer::ticks());
+                self.ring3_dock_hover = None;
+                crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::TOGGLE_NOTIFICATIONS);
+            }
+            return;
+        }
         let now = timer::ticks();
         self.start_menu.close(now);
         let _ = self.calendar_popup.close(now);
@@ -800,6 +883,16 @@ impl ArtanDesktop {
 
     /// Spawns a desktop window hosting a standalone Ring 3 SHM GUI application (`SYS_WIN_CREATE`).
     pub fn spawn_remote_window(&mut self, spawn: crate::ui::ipc::PendingRemoteSpawn) {
+        if (spawn.flags & artan_shared::win_flags::LAYER_BACKGROUND) != 0 {
+            crate::ui::shell_svc::attach_background_surface(spawn.owner_pid, spawn.handle);
+            return;
+        }
+        if (spawn.flags & artan_shared::win_flags::LAYER_PANEL) != 0 {
+            self.publish_panel_state(false);
+            crate::ui::shell_svc::attach_panel_surface(spawn.owner_pid, spawn.handle);
+            return;
+        }
+        crate::ui::notify_app_window_ready(spawn.owner_pid);
         let wa = self.panel.work_area(self.screen_w, self.screen_h);
         let left_margin = 114;
         let right_col_w = 436.min((wa.w - left_margin) / 2 - 20);
@@ -873,6 +966,7 @@ impl ArtanDesktop {
                 .spawn_window_with_flags(app, target_rect, should_focus, wa, spawn.flags);
         self.process_actions(actions);
         self.sync_surface_focus();
+        self.publish_panel_state(true);
     }
 
     /// Executes a Ring 3 `SYS_WIN_CTL` window-control command (free-area drag, minimize, maximize, close, pin, menu).
@@ -892,6 +986,7 @@ impl ArtanDesktop {
         }
         if dirty {
             self.sync_surface_focus();
+            self.publish_panel_state(true);
         }
         dirty
     }
@@ -925,9 +1020,16 @@ impl ArtanDesktop {
         self.config.panel_mode = mode;
         let _ = self.config.save();
         let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        crate::ui::shell_svc::set_geometry(
+            new_wa,
+            self.screen_w,
+            self.screen_h,
+            self.wm.active_workspace(),
+        );
         self.surface.onWorkAreaChanged(new_wa);
         let actions = self.wm.on_work_area_changed(new_wa);
         self.process_actions(actions);
+        self.publish_panel_state(true);
     }
 
     /// Toggles floating inset panel mode (edge margins + rounded corners) live & persists.
@@ -939,9 +1041,16 @@ impl ArtanDesktop {
         self.config.panel_floating = floating;
         let _ = self.config.save();
         let new_wa = self.panel.work_area(self.screen_w, self.screen_h);
+        crate::ui::shell_svc::set_geometry(
+            new_wa,
+            self.screen_w,
+            self.screen_h,
+            self.wm.active_workspace(),
+        );
         self.surface.onWorkAreaChanged(new_wa);
         let actions = self.wm.on_work_area_changed(new_wa);
         self.process_actions(actions);
+        self.publish_panel_state(true);
     }
 
     /// Switches Dockbar window display between `IconAndTitle` and `IconOnly` live & persists (Phase 8A).
@@ -952,6 +1061,7 @@ impl ArtanDesktop {
         self.panel.set_dock_mode(mode);
         self.config.dock_mode = mode;
         let _ = self.config.save();
+        self.publish_panel_state(true);
     }
 
     /// Switches Dockbar width between `FullWidth` and `ContentWidth` live & persists.
@@ -962,6 +1072,7 @@ impl ArtanDesktop {
         self.panel.set_dock_width(mode);
         self.config.dock_width = mode;
         let _ = self.config.save();
+        self.publish_panel_state(true);
     }
 
     /// Switches Dockbar horizontal alignment (`Left`, `Center`, `Right`) live & persists.
@@ -972,6 +1083,7 @@ impl ArtanDesktop {
         self.panel.set_dock_align(align);
         self.config.dock_align = align;
         let _ = self.config.save();
+        self.publish_panel_state(true);
     }
 
     /// Switches between **Koyu Tema (`Dark`)** and **Aydınlık Tema (`Light`)** live & persists.
@@ -983,6 +1095,7 @@ impl ArtanDesktop {
         crate::ui::ipc::publish_theme(&self.theme, true);
         self.config.theme_mode = mode;
         let saved = self.config.save();
+        self.publish_panel_state(true);
         serial_println!(
             "[THEME] Switched theme -> '{}' ({}, persisted={}).",
             mode.as_cfg_str(),
@@ -1066,6 +1179,7 @@ impl ArtanDesktop {
                     let wa = self.panel.work_area(self.screen_w, self.screen_h);
                     let more = self.wm.close_window(wid, wa);
                     queue.extend(more);
+                    self.publish_panel_state(true);
                 }
                 DesktopAction::ShowDialog(req) => {
                     self.show_dialog(req);
@@ -1080,6 +1194,7 @@ impl ArtanDesktop {
                     self.sign_out_session();
                 }
                 DesktopAction::LaunchArtApp { path, args } => {
+                    crate::ui::notify_background_busy(700);
                     match crate::task::artapp::spawn_artapp_from_vfs(&path, &args) {
                         Ok((pid, _)) => {
                             self.push_async_output(&alloc::format!(
@@ -1219,8 +1334,20 @@ impl ArtanDesktop {
             || crate::ui::ipc::dnd_is_active()
     }
 
-    /// Returns the appropriate cursor sprite shape (`Arrow` vs 8-way resize arrows) at `(mx, my)`.
+    /// Returns the appropriate cursor sprite shape (`Arrow`, 8-way resize arrows, or animated `AppStarting`/`Wait`) at `(mx, my)`.
     pub fn cursor_shape_at(&self, mx: i32, my: i32) -> CursorShape {
+        let base = self.base_cursor_shape_at(mx, my);
+        if !self.lock_screen.is_locked()
+            && !self.is_dragging()
+            && matches!(base, CursorShape::Arrow | CursorShape::Hand)
+            && crate::ui::is_cursor_busy(timer::ticks())
+        {
+            return CursorShape::AppStarting;
+        }
+        base
+    }
+
+    fn base_cursor_shape_at(&self, mx: i32, my: i32) -> CursorShape {
         if self.lock_screen.is_locked()
             || self.dialog.is_open()
             || self.screenshot_region_mode
@@ -1272,6 +1399,18 @@ impl ArtanDesktop {
         if self.surface.is_pointer_captured() {
             return CursorShape::Arrow;
         }
+        if crate::ui::shell_svc::is_panel_shell_ready()
+            && (crate::ui::shell_svc::panel_contains_point(mx, my)
+                || crate::ui::shell_svc::has_panel_modal_overlay())
+        {
+            return match crate::ui::shell_svc::panel_cursor_kind() {
+                artan_shared::cursor_kind::HAND => CursorShape::Hand,
+                artan_shared::cursor_kind::IBEAM => CursorShape::IBeam,
+                artan_shared::cursor_kind::APP_STARTING => CursorShape::AppStarting,
+                artan_shared::cursor_kind::WAIT => CursorShape::Wait,
+                _ => CursorShape::Arrow,
+            };
+        }
         let entries = self.wm.taskbar_entries();
         if self
             .panel
@@ -1280,7 +1419,380 @@ impl ArtanDesktop {
         {
             return CursorShape::Arrow;
         }
-        self.wm.cursor_shape_at(mx, my)
+        let wm_cur = self.wm.cursor_shape_at(mx, my);
+        if wm_cur != CursorShape::Arrow {
+            return wm_cur;
+        }
+        if crate::ui::shell_svc::is_desktop_shell_active() {
+            return match crate::ui::shell_svc::cursor_kind() {
+                artan_shared::cursor_kind::HAND => CursorShape::Hand,
+                artan_shared::cursor_kind::IBEAM => CursorShape::IBeam,
+                artan_shared::cursor_kind::APP_STARTING => CursorShape::AppStarting,
+                artan_shared::cursor_kind::WAIT => CursorShape::Wait,
+                _ => CursorShape::Arrow,
+            };
+        }
+        CursorShape::Arrow
+    }
+
+    /// Publishes current panel/dock/workspace/window state to Ring 3 `artan.shell` (`GET_SHELL_STATE`).
+    pub fn publish_panel_state(&self, notify: bool) {
+        let entries = self.wm.taskbar_entries();
+        let active_ws = self.wm.active_workspace();
+        let ws_counts = self.wm.workspace_window_counts();
+        let focused_title = entries
+            .iter()
+            .find(|e| e.is_focused && !e.is_minimized)
+            .map(|e| e.title.clone())
+            .unwrap_or_else(|| String::from("Desktop"));
+        let windows = entries
+            .into_iter()
+            .map(|e| crate::ui::shell_svc::ShellWinEntry {
+                id: e.id as u32,
+                workspace: active_ws,
+                focused: e.is_focused,
+                minimized: e.is_minimized,
+                app_id: e.app_id,
+                title: e.title,
+            })
+            .collect();
+        let dock_order: Vec<String> = self
+            .panel
+            .pinned_order()
+            .iter()
+            .map(|k| {
+                String::from(match k {
+                    BuiltinAppKind::FileManager => "filemanager",
+                    BuiltinAppKind::Terminal => "terminal",
+                    BuiltinAppKind::DeviceManager => "devices",
+                    BuiltinAppKind::Appearance => "settings",
+                    BuiltinAppKind::SystemMonitor => "monitor",
+                    BuiltinAppKind::UiKitDemo => "uikit",
+                })
+            })
+            .collect();
+        crate::ui::shell_svc::publish_shell_state(
+            crate::ui::shell_svc::ShellStateCache {
+                panel_mode: self.panel.mode(),
+                floating: self.panel.floating(),
+                dock_mode: self.panel.dock_mode(),
+                dock_width: self.panel.dock_width(),
+                dock_align: self.panel.dock_align(),
+                dock_order,
+                launcher: self.config.launcher,
+                active_ws,
+                ws_counts: [
+                    ws_counts[0] as usize,
+                    ws_counts[1] as usize,
+                    ws_counts[2] as usize,
+                    ws_counts[3] as usize,
+                ],
+                focused_title,
+                is_light: self.theme.is_light(),
+                windows,
+            },
+            notify,
+        );
+    }
+
+    fn apply_shell_mutate(&mut self, raw: &str, wa: Rect) {
+        let trimmed = raw.trim();
+        let mut parts = trimmed.splitn(2, ' ');
+        let verb = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        match verb {
+            "ws" => {
+                if let Ok(ws) = arg.parse::<u8>() {
+                    self.switch_workspace(ws.min(3));
+                }
+            }
+            "win" => {
+                let mut sub = arg.split_whitespace();
+                let op = sub.next().unwrap_or("");
+                if let Some(id) = sub.next().and_then(|s| s.parse::<usize>().ok()) {
+                    let wid = id as crate::ui::lifecycle::WindowId;
+                    let acts = match op {
+                        "toggle" => self.wm.toggle_taskbar_pill(wid, wa),
+                        "focus" => self.wm.focus_window(wid, wa),
+                        "minimize" => self.wm.minimize_window(wid, wa),
+                        "close" => self.wm.close_window(wid, wa),
+                        _ => Vec::new(),
+                    };
+                    self.process_actions(acts);
+                    self.sync_surface_focus();
+                }
+            }
+            "panel" => {
+                if arg == "cycle" {
+                    let next = self.panel.mode().cycle_next();
+                    self.set_panel_mode(next);
+                } else if arg == "float_toggle" {
+                    let next = !self.panel.floating();
+                    self.set_panel_floating(next);
+                }
+            }
+            "dock_hover" => {
+                let now = timer::ticks();
+                let m = crate::drivers::mouse::state();
+                if arg == "dismiss" {
+                    self.ring3_dock_hover = None;
+                    let _ = self.dock_preview.dismiss(now);
+                    return;
+                }
+                let mut toks = arg.split_whitespace();
+                let ids_tok = toks.next().unwrap_or("0");
+                let wids: Vec<crate::ui::lifecycle::WindowId> = ids_tok
+                    .split(',')
+                    .filter_map(|s| s.parse::<usize>().ok())
+                    .filter(|&id| id > 0)
+                    .map(|id| id as crate::ui::lifecycle::WindowId)
+                    .collect();
+                if wids.is_empty() {
+                    self.ring3_dock_hover = None;
+                    let _ = self.dock_preview.on_mouse_move(
+                        m.x,
+                        m.y,
+                        None,
+                        self.panel.mode(),
+                        self.screen_w,
+                        self.screen_h,
+                        now,
+                    );
+                } else if let (Some(x), Some(y), Some(w), Some(h)) = (
+                    toks.next().and_then(|s| s.parse::<i32>().ok()),
+                    toks.next().and_then(|s| s.parse::<i32>().ok()),
+                    toks.next().and_then(|s| s.parse::<i32>().ok()),
+                    toks.next().and_then(|s| s.parse::<i32>().ok()),
+                ) {
+                    let pill = Rect::new(x, y, w, h);
+                    self.ring3_dock_hover = Some((wids, pill));
+                    let hov_ref = self
+                        .ring3_dock_hover
+                        .as_ref()
+                        .map(|(ids, r)| (ids.as_slice(), *r));
+                    let _ = self.dock_preview.on_mouse_move(
+                        m.x,
+                        m.y,
+                        hov_ref,
+                        self.panel.mode(),
+                        self.screen_w,
+                        self.screen_h,
+                        now,
+                    );
+                }
+                return;
+            }
+            "dock_order" => {
+                let order: Vec<BuiltinAppKind> = arg
+                    .split(',')
+                    .filter_map(|s| match s.trim() {
+                        "filemanager" => Some(BuiltinAppKind::FileManager),
+                        "terminal" => Some(BuiltinAppKind::Terminal),
+                        "devices" => Some(BuiltinAppKind::DeviceManager),
+                        "settings" => Some(BuiltinAppKind::Appearance),
+                        "monitor" => Some(BuiltinAppKind::SystemMonitor),
+                        "uikit" => Some(BuiltinAppKind::UiKitDemo),
+                        _ => None,
+                    })
+                    .collect();
+                if !order.is_empty() {
+                    self.panel.set_pinned_order(&order);
+                    self.config.dock_order = self.panel.pinned_order().to_vec();
+                    let _ = self.config.save();
+                }
+            }
+            "launcher_cfg" => {
+                let items: Vec<&str> = arg.split(',').collect();
+                if items.len() == 4 {
+                    let mut cfg = self.config.launcher;
+                    if let Some(d) = crate::ui::start_menu::LauncherDisplayMode::from_name(items[0]) {
+                        cfg.display = d;
+                    }
+                    if let Some(v) = crate::ui::start_menu::LauncherViewMode::from_name(items[1]) {
+                        cfg.view = v;
+                    }
+                    if let Some(s) = crate::ui::start_menu::LauncherSortMode::from_name(items[2]) {
+                        cfg.sort = s;
+                    }
+                    if let Some(z) = crate::ui::start_menu::LauncherIconSize::from_name(items[3]) {
+                        cfg.icon_size = z;
+                    }
+                    self.set_launcher_config(cfg);
+                }
+            }
+            "qs" => {
+                let mut sub = arg.split_whitespace();
+                match sub.next().unwrap_or("") {
+                    "wifi" => {
+                        let on = !crate::drivers::net::snapshot().wifi_enabled;
+                        crate::drivers::net::set_wifi_enabled(on);
+                    }
+                    "bt" => {
+                        let on = !crate::drivers::bluetooth::snapshot().powered;
+                        crate::drivers::bluetooth::set_powered(on);
+                    }
+                    "night" => {
+                        crate::drivers::display::set_night_light(
+                            !crate::drivers::display::night_light(),
+                        );
+                    }
+                    "theme" => {
+                        let next = self.theme.mode.toggle();
+                        let custom = self.config.wallpaper_path.is_some();
+                        self.set_theme_mode(next, custom);
+                    }
+                    "powersaver" => {
+                        let next = if crate::drivers::battery::is_power_saver() {
+                            crate::drivers::battery::PowerProfile::Balanced
+                        } else {
+                            crate::drivers::battery::PowerProfile::PowerSaver
+                        };
+                        crate::drivers::battery::set_profile(next);
+                    }
+                    "float" => {
+                        let next = !self.panel.floating();
+                        self.set_panel_floating(next);
+                    }
+                    "vol" => {
+                        if let Some(v) = sub.next().and_then(|s| s.parse::<u8>().ok()) {
+                            crate::drivers::audio::set_volume(v.min(100));
+                        }
+                    }
+                    "mute" => {
+                        crate::drivers::audio::set_muted(!crate::drivers::audio::is_muted());
+                    }
+                    "bright" => {
+                        if let Some(v) = sub.next().and_then(|s| s.parse::<u8>().ok()) {
+                            crate::drivers::display::set_brightness(v.clamp(40, 100));
+                        }
+                    }
+                    "kbd" => {
+                        let next = crate::drivers::keyboard::layout().cycle_next();
+                        security::with_system_write(|| crate::drivers::keyboard::set_layout(next));
+                    }
+                    _ => {}
+                }
+            }
+            "notif" => {
+                let mut sub = arg.split_whitespace();
+                match sub.next().unwrap_or("") {
+                    "dnd" => {
+                        let _ = notifications::toggle_dnd();
+                    }
+                    "clear" => notifications::clear_all(),
+                    "markread" => {
+                        notifications::mark_all_read();
+                        notifications::dismiss_all_toasts();
+                    }
+                    "dismiss_toast" => {
+                        if let Some(id) = sub.next().and_then(|s| s.parse::<u64>().ok()) {
+                            notifications::dismiss_toast(id);
+                        }
+                    }
+                    "remove" => {
+                        if let Some(id) = sub.next().and_then(|s| s.parse::<u64>().ok()) {
+                            notifications::remove_item(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "rec" => {
+                if arg == "stop" {
+                    crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
+                }
+            }
+            "launch" => {
+                if !arg.is_empty() {
+                    self.process_actions(vec![DesktopAction::LaunchArtApp {
+                        path: String::from(arg),
+                        args: String::new(),
+                    }]);
+                }
+            }
+            "open_path" => {
+                if !arg.is_empty() {
+                    self.process_actions(vec![DesktopAction::OpenVfsPath(String::from(arg))]);
+                }
+            }
+            "copy" => {
+                if !arg.is_empty() {
+                    self.process_actions(vec![DesktopAction::CopyToClipboard(String::from(arg))]);
+                }
+            }
+            "screenshot" => {
+                crate::ui::notify_background_busy(450);
+                self.request_screenshot(false);
+            }
+            "screenshot_region" => self.request_screenshot(true),
+            "lock" => self.lock_session(),
+            "switch_user" => self.switch_user_session(),
+            "sign_out" => self.sign_out_session(),
+            "reboot" => crate::ui::request_power_reboot(),
+            "shutdown" => crate::ui::request_power_shutdown(),
+            _ => {}
+        }
+        self.publish_panel_state(true);
+    }
+
+    /// Drains asynchronous `SYS_SHELL_OP` requests emitted by Ring 3 Layer-Shell services (`artan.desktop`, `artan.shell`).
+    pub fn process_shell_svc_actions(&mut self) -> bool {
+        let pending = crate::ui::shell_svc::take_pending_actions();
+        if pending.is_empty() {
+            return false;
+        }
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+        for act in pending {
+            match act {
+                crate::ui::shell_svc::ShellPendingAction::OpenPath(path) => {
+                    self.process_actions(vec![DesktopAction::OpenVfsPath(path)]);
+                }
+                crate::ui::shell_svc::ShellPendingAction::OpenDesktopMenu { x, y, on_shortcut } => {
+                    self.open_desktop_context_menu(x, y, on_shortcut);
+                }
+                crate::ui::shell_svc::ShellPendingAction::TriggerAction(code) => {
+                    use artan_shared::shell_action;
+                    match code {
+                        shell_action::LOCK_SESSION => self.lock_session(),
+                        shell_action::SWITCH_USER => self.switch_user_session(),
+                        shell_action::SIGN_OUT => self.sign_out_session(),
+                        shell_action::TOGGLE_THEME => {
+                            let next = self.theme.mode.toggle();
+                            let custom = self.config.wallpaper_path.is_some();
+                            self.set_theme_mode(next, custom);
+                        }
+                        shell_action::TOGGLE_FLOATING => {
+                            let next = !self.panel.floating();
+                            self.set_panel_floating(next);
+                        }
+                        shell_action::TAKE_SCREENSHOT => self.request_screenshot(false),
+                        shell_action::NEW_FOLDER_DIALOG => {
+                            self.run_context_command(ContextMenuCommand::NewDesktopFolder);
+                        }
+                        shell_action::ABOUT_DIALOG => {
+                            self.run_context_command(ContextMenuCommand::ShowAboutDialog);
+                        }
+                        shell_action::TOGGLE_START_MENU => self.toggle_start_menu(),
+                        _ => {}
+                    }
+                }
+                crate::ui::shell_svc::ShellPendingAction::ControlWindow { win_id, op } => {
+                    let wid = win_id as crate::ui::lifecycle::WindowId;
+                    let acts = match op {
+                        1 => self.wm.focus_window(wid, wa),
+                        2 => self.wm.minimize_window(wid, wa),
+                        3 => self.wm.close_window(wid, wa),
+                        _ => Vec::new(),
+                    };
+                    self.process_actions(acts);
+                    self.publish_panel_state(true);
+                }
+                crate::ui::shell_svc::ShellPendingAction::ShellMutate(cmd) => {
+                    self.apply_shell_mutate(&cmd, wa);
+                }
+            }
+        }
+        true
     }
 
     /// Routes asynchronous system/dialog messages to Ring 3 `terminal.artapp` via `CONSOLE_OUTPUT_QUEUE`.
@@ -1450,6 +1962,13 @@ impl ArtanDesktop {
             _ => {}
         }
 
+        // Stage B: When Ring 3 `artan.shell` has an active modal overlay (Start Menu / Spotlight / Popups),
+        // route keyboard input directly into `artan.shell` (`Esc` dismisses, typing searches Spotlight).
+        if crate::ui::shell_svc::has_panel_modal_overlay() {
+            crate::ui::shell_svc::forward_panel_key(ch);
+            return false;
+        }
+
         if ch == '\t' {
             self.start_menu.close(now);
             let actions = self.wm.cycle_focus(wa);
@@ -1464,9 +1983,14 @@ impl ArtanDesktop {
                 dirty
             }
             FocusTarget::Desktop => {
-                let (dirty, actions) = self.surface.onKey(ch);
-                self.process_actions(actions);
-                dirty
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::forward_key(ch);
+                    false
+                } else {
+                    let (dirty, actions) = self.surface.onKey(ch);
+                    self.process_actions(actions);
+                    dirty
+                }
             }
         }
     }
@@ -1496,7 +2020,13 @@ impl ArtanDesktop {
         if self.notifications.on_tick(tick) {
             full_dirty = true;
         }
-        if self.surface.poll_fs_sync() {
+        if crate::ui::shell_svc::tick_watchdog_and_sync(tick) {
+            full_dirty = true;
+        }
+        if self.process_shell_svc_actions() {
+            full_dirty = true;
+        }
+        if !crate::ui::shell_svc::is_desktop_shell_active() && self.surface.poll_fs_sync() {
             full_dirty = true;
         }
 
@@ -1521,6 +2051,9 @@ impl ArtanDesktop {
         if !clock_changed {
             return TickDirty::None;
         }
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            return TickDirty::None;
+        }
 
         // Only use the ultra-fast partial clock-bar repaint when no modal/overlay/filter overlaps the bar.
         let bar_rect = self.panel.clock_bar_dirty_rect(self.screen_w, self.screen_h);
@@ -1536,7 +2069,7 @@ impl ArtanDesktop {
             && !self.task_switcher.is_open()
             && !self.dialog.is_open()
             && !self.snap_flyout.is_open()
-            && self.dock_preview.visible_window_id().is_none()
+            && self.dock_preview.visible_window_ids().is_empty()
             && !self.has_active_animations(tick)
             && cur_fx.0 == 100
             && !cur_fx.1
@@ -1562,6 +2095,7 @@ impl ArtanDesktop {
         let _ = self.context_menu.close(now);
         let actions = self.wm.switch_workspace(target, wa);
         self.process_actions(actions);
+        self.publish_panel_state(true);
     }
 
     /// Phase 17C: Moves the currently focused window to workspace `target` (`0..4`).
@@ -1570,6 +2104,7 @@ impl ArtanDesktop {
             let wa = self.panel.work_area(self.screen_w, self.screen_h);
             let actions = self.wm.move_window_to_workspace(fid, target, follow, wa);
             self.process_actions(actions);
+            self.publish_panel_state(true);
         }
     }
 
@@ -1705,6 +2240,7 @@ impl ArtanDesktop {
 
         // 0c. Right-click Context Menu (`Layer 4`) when open.
         if self.context_menu.is_open() {
+            self.layer1_capture = false;
             if just_pressed {
                 match self.context_menu.handle_click(mouse.x, mouse.y, tick) {
                     ContextMenuClick::Command(cmd) => {
@@ -1750,19 +2286,44 @@ impl ArtanDesktop {
                 .on_mouse_move(mouse.x, mouse.y, self.screen_w, self.screen_h);
         }
 
-        // 0d. Phase 17A Cross-App Drag-and-Drop tracking (`SYS_DND_BEGIN` -> drop onto target window).
+        // 0d. Phase 17A Cross-App Drag-and-Drop tracking (`SYS_DND_BEGIN` -> drop onto target window or Desktop).
         if crate::ui::ipc::dnd_is_active() {
             if just_right_pressed {
                 let _ = crate::ui::ipc::dnd_cancel();
                 return true;
             }
             if just_released || !mouse.left {
-                if let Some((target_wid, handle, lx, ly)) =
+                let is_shortcut_drag = crate::ui::ipc::dnd_active_mime()
+                    == Some(artan_shared::clipboard_mime::APP_SHORTCUT);
+                let over_panel = crate::ui::shell_svc::is_panel_shell_ready()
+                    && crate::ui::shell_svc::panel_contains_point(mouse.x, mouse.y);
+
+                if is_shortcut_drag {
+                    if !over_panel && wa.contains(mouse.x, mouse.y) {
+                        if let Some(desk_h) = crate::ui::shell_svc::desktop_handle() {
+                            let lx = (mouse.x - wa.x).max(0);
+                            let ly = (mouse.y - wa.y).max(0);
+                            let _ = crate::ui::ipc::dnd_deliver_drop(desk_h, lx, ly);
+                        } else {
+                            let _ = crate::ui::ipc::dnd_cancel();
+                        }
+                    } else {
+                        let _ = crate::ui::ipc::dnd_cancel();
+                    }
+                } else if let Some((target_wid, handle, lx, ly)) =
                     self.wm.remote_drop_target_at(mouse.x, mouse.y)
                 {
                     if crate::ui::ipc::dnd_deliver_drop(handle, lx, ly) {
                         let actions = self.wm.focus_window(target_wid, wa);
                         self.process_actions(actions);
+                    }
+                } else if !over_panel && wa.contains(mouse.x, mouse.y) {
+                    if let Some(desk_h) = crate::ui::shell_svc::desktop_handle() {
+                        let lx = (mouse.x - wa.x).max(0);
+                        let ly = (mouse.y - wa.y).max(0);
+                        let _ = crate::ui::ipc::dnd_deliver_drop(desk_h, lx, ly);
+                    } else {
+                        let _ = crate::ui::ipc::dnd_cancel();
                     }
                 } else {
                     let _ = crate::ui::ipc::dnd_cancel();
@@ -1805,6 +2366,221 @@ impl ArtanDesktop {
                     .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
             self.process_actions(actions);
             return dirty;
+        }
+
+        // 1b. Stage B Ring 3 Panel/Dock/Launcher/Popups (`artan.shell`, Layers 3 & 4)!
+        //     Also suppresses legacy Ring 0 panel input when `artan.shell` is intentionally Stopped.
+        if crate::ui::shell_svc::is_panel_managed_by_ring3() {
+            let panel_ready = crate::ui::shell_svc::is_panel_shell_ready();
+            let modal_open = panel_ready && crate::ui::shell_svc::has_panel_modal_overlay();
+
+            // Live Dockbar Window Thumbnail Preview (`Layer 4`) click & hover over card/close `[x]`
+            if !modal_open {
+                if just_pressed {
+                    match self.dock_preview.handle_click(
+                        mouse.x,
+                        mouse.y,
+                        self.panel.mode(),
+                        self.screen_w,
+                        self.screen_h,
+                        tick,
+                    ) {
+                        DockPreviewClick::FocusWindow(wid) => {
+                            self.ring3_dock_hover = None;
+                            let actions = self.wm.focus_window(wid, wa);
+                            self.process_actions(actions);
+                            self.publish_panel_state(true);
+                            return true;
+                        }
+                        DockPreviewClick::CloseWindow(wid) => {
+                            self.ring3_dock_hover = None;
+                            let actions = self.wm.close_window(wid, wa);
+                            self.process_actions(actions);
+                            self.publish_panel_state(true);
+                            return true;
+                        }
+                        DockPreviewClick::Outside => {}
+                    }
+                }
+                if self.dock_preview.contains_point(
+                    mouse.x,
+                    mouse.y,
+                    self.panel.mode(),
+                    self.screen_w,
+                    self.screen_h,
+                    tick,
+                ) {
+                    self.ring3_dock_hover = None;
+                    let _ = self.wm.clear_hover();
+                    let _ = self.surface.clear_hover();
+                    crate::ui::shell_svc::clear_hover();
+                    crate::ui::shell_svc::clear_panel_hover();
+                    return self.dock_preview.on_mouse_move(
+                        mouse.x,
+                        mouse.y,
+                        None,
+                        self.panel.mode(),
+                        self.screen_w,
+                        self.screen_h,
+                        tick,
+                    );
+                }
+            } else {
+                self.ring3_dock_hover = None;
+                let _ = self.dock_preview.dismiss(tick);
+            }
+
+            if panel_ready {
+                let captured = crate::ui::shell_svc::is_panel_pointer_captured();
+                let in_panel = crate::ui::shell_svc::panel_contains_point(mouse.x, mouse.y);
+                if captured || in_panel {
+                    let _ = self.wm.clear_hover();
+                    let _ = self.surface.clear_hover();
+                    crate::ui::shell_svc::clear_hover();
+                    crate::ui::shell_svc::forward_panel_mouse(
+                        mouse,
+                        just_pressed,
+                        just_right_pressed,
+                        just_released,
+                    );
+                    let mut p_dirty = false;
+                    if just_pressed || just_right_pressed || captured || modal_open {
+                        self.ring3_dock_hover = None;
+                        if self.dock_preview.dismiss(tick) {
+                            p_dirty = true;
+                        }
+                    } else {
+                        let hov_ref = self
+                            .ring3_dock_hover
+                            .as_ref()
+                            .map(|(ids, r)| (ids.as_slice(), *r));
+                        if self.dock_preview.on_mouse_move(
+                            mouse.x,
+                            mouse.y,
+                            hov_ref,
+                            self.panel.mode(),
+                            self.screen_w,
+                            self.screen_h,
+                            tick,
+                        ) {
+                            p_dirty = true;
+                        }
+                    }
+                    return p_dirty;
+                }
+                if modal_open {
+                    if just_pressed || just_right_pressed {
+                        crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+                        return false;
+                    }
+                    crate::ui::shell_svc::clear_panel_hover();
+                    return false;
+                }
+                crate::ui::shell_svc::clear_panel_hover();
+            }
+
+            self.ring3_dock_hover = None;
+            let preview_dirty = self.dock_preview.on_mouse_move(
+                mouse.x,
+                mouse.y,
+                None,
+                self.panel.mode(),
+                self.screen_w,
+                self.screen_h,
+                tick,
+            );
+
+            // Skip Ring 0 panel/popup hit-testing -> go straight to Layer 2 (Windows) & Layer 1 (`desktop.artapp`)!
+            if self.layer1_capture {
+                if !mouse.left {
+                    self.layer1_capture = false;
+                }
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::forward_mouse(
+                        mouse,
+                        just_pressed,
+                        just_right_pressed,
+                        just_released,
+                        wa,
+                    );
+                    return preview_dirty;
+                }
+            }
+
+            let hovered_max = if self.snap_flyout.contains_point(mouse.x, mouse.y) {
+                None
+            } else {
+                self.wm.max_button_at(mouse.x, mouse.y)
+            };
+            let snap_dirty = self.snap_flyout.on_mouse_move(
+                mouse.x,
+                mouse.y,
+                hovered_max,
+                wa,
+                self.screen_w,
+                self.screen_h,
+                tick,
+            );
+            if self.snap_flyout.is_open() && just_pressed {
+                match self.snap_flyout.handle_click(mouse.x, mouse.y, tick) {
+                    SnapFlyoutClick::SelectZone { window_id, zone } => {
+                        let actions = self.wm.snap_window(window_id, zone, wa);
+                        self.process_actions(actions);
+                        return true;
+                    }
+                    SnapFlyoutClick::ConsumedInside => return true,
+                    SnapFlyoutClick::Outside => {}
+                }
+            }
+            if self.snap_flyout.contains_point(mouse.x, mouse.y) {
+                let _ = self.wm.clear_hover();
+                crate::ui::shell_svc::clear_hover();
+                return snap_dirty || preview_dirty;
+            }
+
+            let (win_dirty, hit_window, actions) =
+                self.wm
+                    .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
+            if hit_window {
+                let cleared_surf = self.surface.clear_hover();
+                crate::ui::shell_svc::clear_hover();
+                let had_acts = !actions.is_empty();
+                self.process_actions(actions);
+                if just_pressed || had_acts {
+                    self.publish_panel_state(true);
+                }
+                if let Some((ctx_wid, cx, cy)) = self.wm.take_title_context_menu() {
+                    self.open_window_context_menu(ctx_wid, cx, cy);
+                    return true;
+                }
+                return win_dirty || snap_dirty || cleared_surf || preview_dirty;
+            }
+
+            let mut desktop_dirty = snap_dirty || preview_dirty;
+            if just_pressed || just_right_pressed {
+                if self.focus_desktop() {
+                    desktop_dirty = true;
+                    self.publish_panel_state(true);
+                }
+            }
+            if crate::ui::shell_svc::is_desktop_shell_active() {
+                if just_pressed {
+                    self.layer1_capture = true;
+                }
+                crate::ui::shell_svc::forward_mouse(
+                    mouse,
+                    just_pressed,
+                    just_right_pressed,
+                    just_released,
+                    wa,
+                );
+                return desktop_dirty;
+            }
+            if just_right_pressed {
+                self.open_desktop_context_menu(mouse.x, mouse.y, false);
+                return true;
+            }
+            return desktop_dirty;
         }
 
         // 2. Ongoing desktop pointer capture (future marquee drag).
@@ -1895,10 +2671,18 @@ impl ArtanDesktop {
             let hovered_pill =
                 self.panel
                     .pill_at(mouse.x, mouse.y, self.screen_w, self.screen_h, &entries);
+            let single_buf;
+            let hov_slice = match hovered_pill {
+                Some((wid, pr)) => {
+                    single_buf = [wid];
+                    Some((single_buf.as_slice(), pr))
+                }
+                None => None,
+            };
             if self.dock_preview.on_mouse_move(
                 mouse.x,
                 mouse.y,
-                hovered_pill,
+                hov_slice,
                 self.panel.mode(),
                 self.screen_w,
                 self.screen_h,
@@ -2285,6 +3069,7 @@ impl ArtanDesktop {
                 if self.surface.clear_hover() {
                     hover_dirty = true;
                 }
+                crate::ui::shell_svc::clear_hover();
                 return hover_dirty;
             }
 
@@ -2319,6 +3104,7 @@ impl ArtanDesktop {
                 if self.surface.clear_hover() {
                     hover_dirty = true;
                 }
+                crate::ui::shell_svc::clear_hover();
                 return hover_dirty;
             }
 
@@ -2346,9 +3132,28 @@ impl ArtanDesktop {
                 if self.surface.clear_hover() {
                     hover_dirty = true;
                 }
+                crate::ui::shell_svc::clear_hover();
                 return hover_dirty;
             }
             menu_closed_dirty = hover_dirty;
+        }
+
+        // 1. If a Layer 1 Ring 3 Desktop Shell drag (marquee or multi-icon drag) is captured,
+        //    keep routing pointer updates until mouse release so crossing a panel never sticks the drag.
+        if self.layer1_capture {
+            if !mouse.left {
+                self.layer1_capture = false;
+            }
+            if crate::ui::shell_svc::is_desktop_shell_active() {
+                crate::ui::shell_svc::forward_mouse(
+                    mouse,
+                    just_pressed,
+                    just_right_pressed,
+                    just_released,
+                    wa,
+                );
+                return false;
+            }
         }
 
         // 4. Hit-test visible windows (`Layer 2`).
@@ -2357,6 +3162,7 @@ impl ArtanDesktop {
                 .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
         if hit_window {
             let cleared_surf = self.surface.clear_hover();
+            crate::ui::shell_svc::clear_hover();
             self.process_actions(actions);
             if let Some((ctx_wid, cx, cy)) = self.wm.take_title_context_menu() {
                 self.open_window_context_menu(ctx_wid, cx, cy);
@@ -2365,23 +3171,31 @@ impl ArtanDesktop {
             return win_dirty || menu_closed_dirty || cleared_surf;
         }
 
-        // 5. Missed Panels and Windows -> event landed on `DesktopSurface` (`Layer 1`)!
+        // 5. Missed Panels and Windows -> event landed on `Layer 1` Desktop Workspace!
         let mut desktop_dirty = menu_closed_dirty;
         if just_pressed || just_right_pressed {
             if self.focus_desktop() {
                 desktop_dirty = true;
             }
         }
+        if crate::ui::shell_svc::is_desktop_shell_active() {
+            if just_pressed {
+                self.layer1_capture = true;
+            }
+            crate::ui::shell_svc::forward_mouse(
+                mouse,
+                just_pressed,
+                just_right_pressed,
+                just_released,
+                wa,
+            );
+            return desktop_dirty;
+        }
         if just_right_pressed {
-            let on_shortcut = self.surface.select_on_right_click(mouse.x, mouse.y);
-            self.open_desktop_context_menu(mouse.x, mouse.y, on_shortcut);
+            self.open_desktop_context_menu(mouse.x, mouse.y, false);
             return true;
         }
-        let (surf_dirty, surf_actions) =
-            self.surface
-                .onMouse(mouse, just_pressed, just_right_pressed);
-        self.process_actions(surf_actions);
-        desktop_dirty || surf_dirty
+        desktop_dirty
     }
 
     fn open_desktop_context_menu(&mut self, mx: i32, my: i32, on_shortcut: bool) {
@@ -2553,8 +3367,12 @@ impl ArtanDesktop {
                 self.process_actions(actions);
             }
             ContextMenuCommand::OpenSelectedShortcuts => {
-                let acts = self.surface.launch_selected();
-                self.process_actions(acts);
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::OPEN_SELECTED);
+                } else {
+                    let acts = self.surface.launch_selected();
+                    self.process_actions(acts);
+                }
             }
             ContextMenuCommand::NewDesktopFolder => {
                 self.show_dialog(DialogRequest::Input {
@@ -2571,7 +3389,11 @@ impl ArtanDesktop {
                 });
             }
             ContextMenuCommand::ResetDesktopShortcuts => {
-                self.surface.reset_shortcuts();
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::request_reset_shortcuts();
+                } else {
+                    self.surface.reset_shortcuts();
+                }
             }
             ContextMenuCommand::ToggleTheme => {
                 let next = self.theme.mode.toggle();
@@ -2639,70 +3461,78 @@ impl ArtanDesktop {
             self.lock_screen
                 .render(comp, &self.theme, self.brand_icon.as_ref(), tick);
         } else {
-            self.surface.onRender(comp, &self.theme, tick);
+            let wa = self.panel.work_area(self.screen_w, self.screen_h);
+            let _ = crate::ui::shell_svc::render_layer1(comp, wa);
 
-            let preview_wid = self
-                .task_switcher
-                .selected_window_id()
-                .or_else(|| self.dock_preview.visible_window_id());
-            self.wm.render_windows(comp, &self.theme, tick, preview_wid);
+            let mut preview_targets: Vec<crate::ui::lifecycle::WindowId> =
+                self.dock_preview.visible_window_ids().to_vec();
+            if let Some(swid) = self.task_switcher.selected_window_id() {
+                if !preview_targets.contains(&swid) {
+                    preview_targets.push(swid);
+                }
+            }
+            self.wm.render_windows(comp, &self.theme, tick, &preview_targets);
             self.snap_flyout.render_desktop_preview(comp, &self.theme, tick);
 
             let entries = self.wm.taskbar_entries();
-            self.panel.render(
-                comp,
-                &self.theme,
-                self.brand_icon.as_ref(),
-                &entries,
-                self.wm.active_workspace(),
-                self.wm.workspace_window_counts(),
-                self.start_menu.is_open(),
-                self.calendar_popup.is_open(),
-                self.quick_settings.is_open(),
-                self.notifications.is_open(),
-                self.dock_preview.hovered_pill_id(),
-                tick,
-            );
-
-            let preview_thumb = self
-                .dock_preview
-                .render_window_id()
-                .and_then(|id| self.wm.preview_thumbnail(id));
-            self.dock_preview.render(
-                comp,
-                &self.theme,
-                self.panel.mode(),
-                &entries,
-                preview_thumb,
-                tick,
-            );
-            self.start_menu
-                .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
-            self.calendar_popup
-                .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
-            let tray_anchor = self.panel.tray_rect(self.screen_w, self.screen_h);
-            self.quick_settings.render(
-                comp,
-                &self.theme,
-                self.panel.mode(),
-                self.panel.floating(),
-                tray_anchor,
-                tick,
-            );
-            self.notifications.render_drawer(
-                comp,
-                &self.theme,
-                self.panel.mode(),
-                self.panel.floating(),
-                tick,
-            );
-            self.notifications.render_toasts(
-                comp,
-                &self.theme,
-                self.panel.mode(),
-                self.panel.floating(),
-                tick,
-            );
+            let ring3_panel_owned = crate::ui::shell_svc::is_panel_managed_by_ring3();
+            let ring3_panel_drawn =
+                crate::ui::shell_svc::render_layer3_4(comp, &self.theme, self.panel.floating());
+            if !ring3_panel_owned && !ring3_panel_drawn {
+                self.panel.render(
+                    comp,
+                    &self.theme,
+                    self.brand_icon.as_ref(),
+                    &entries,
+                    self.wm.active_workspace(),
+                    self.wm.workspace_window_counts(),
+                    self.start_menu.is_open(),
+                    self.calendar_popup.is_open(),
+                    self.quick_settings.is_open(),
+                    self.notifications.is_open(),
+                    self.dock_preview.hovered_pill_id(),
+                    tick,
+                );
+            }
+            if !crate::ui::shell_svc::has_panel_modal_overlay() && !self.start_menu.is_open() {
+                self.dock_preview.render(
+                    comp,
+                    &self.theme,
+                    self.panel.mode(),
+                    &entries,
+                    |id| self.wm.preview_thumbnail(id),
+                    tick,
+                );
+            }
+            if !ring3_panel_owned && !ring3_panel_drawn {
+                self.start_menu
+                    .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
+                self.calendar_popup
+                    .render(comp, &self.theme, self.panel.mode(), self.panel.floating(), tick);
+                let tray_anchor = self.panel.tray_rect(self.screen_w, self.screen_h);
+                self.quick_settings.render(
+                    comp,
+                    &self.theme,
+                    self.panel.mode(),
+                    self.panel.floating(),
+                    tray_anchor,
+                    tick,
+                );
+                self.notifications.render_drawer(
+                    comp,
+                    &self.theme,
+                    self.panel.mode(),
+                    self.panel.floating(),
+                    tick,
+                );
+                self.notifications.render_toasts(
+                    comp,
+                    &self.theme,
+                    self.panel.mode(),
+                    self.panel.floating(),
+                    tick,
+                );
+            }
             self.context_menu.render(comp, &self.theme, tick);
             self.snap_flyout.render(comp, &self.theme, tick);
             self.task_switcher.render(
@@ -2764,29 +3594,79 @@ impl ArtanDesktop {
             }
 
             // Phase 17A: Floating frosted-glass Drag-and-Drop Ghost Pill following the cursor.
-            if let Some((dnd_label, dnd_mime)) = crate::ui::ipc::dnd_active_badge() {
+            if let Some((dnd_label, dnd_mime, dnd_icon)) = crate::ui::ipc::dnd_active_badge() {
                 let m = crate::drivers::mouse::state();
-                let icon_id = if dnd_mime == artan_shared::clipboard_mime::FILE_PATHS {
+                let is_shortcut = dnd_mime == artan_shared::clipboard_mime::APP_SHORTCUT;
+                let icon_id = if is_shortcut {
+                    let low = dnd_icon.to_ascii_lowercase();
+                    if low.contains("terminal") {
+                        IconId::Terminal
+                    } else if low.contains("filemanager") || low.contains("files") {
+                        IconId::FileManager
+                    } else if low.contains("monitor") {
+                        IconId::SystemMonitor
+                    } else if low.contains("settings") || low.contains("appearance") {
+                        IconId::Settings
+                    } else if low.contains("uikit") {
+                        IconId::UiKit
+                    } else if low.contains("devices") {
+                        IconId::DeviceManager
+                    } else if low.contains("notepad") || low.contains("note") {
+                        IconId::Notes
+                    } else if low.contains("calculator") {
+                        IconId::Calculator
+                    } else if low.contains("photos") || low.contains("image") {
+                        IconId::FileImage
+                    } else if low.contains("clock") {
+                        IconId::Clock
+                    } else if low.contains("video") {
+                        IconId::FileVideo
+                    } else if low.contains("media") || low.contains("audio") {
+                        IconId::Audio
+                    } else if low.contains("archive") {
+                        IconId::Package
+                    } else if low.contains("capture") || low.contains("camera") {
+                        IconId::Capture
+                    } else if low.contains("installer") {
+                        IconId::Installer
+                    } else {
+                        IconId::Package
+                    }
+                } else if dnd_mime == artan_shared::clipboard_mime::FILE_PATHS {
                     IconId::Folder
                 } else {
                     IconId::Notes
                 };
                 let tw = Compositor::measure_text_px(&dnd_label);
-                let pw = (tw + 38).clamp(84, 280);
-                let ph = 28;
+                let extra_w = if is_shortcut { 58 } else { 38 };
+                let pw = (tw + extra_w).clamp(96, 300);
+                let ph = 30;
                 let px = (m.x + 16).clamp(8, (self.screen_w - pw - 8).max(8));
                 let py = (m.y + 18).clamp(8, (self.screen_h - ph - 8).max(8));
+                let border_col = if is_shortcut {
+                    RgbColor::new(34, 197, 94)
+                } else {
+                    self.theme.accent
+                };
                 comp.draw_soft_shadow(px, py, pw, ph, 10, 6, self.theme.shadow_focused);
-                comp.fill_rounded_rect_alpha(px, py, pw, ph, 10, self.theme.surface, 232);
-                comp.stroke_rounded_rect_alpha(px, py, pw, ph, 10, self.theme.accent, 210);
-                crate::ui::icons::draw_icon(comp, &self.theme, icon_id, px + 8, py + 6, 16, 255);
+                comp.fill_rounded_rect_alpha(px, py, pw, ph, 10, self.theme.surface, 236);
+                comp.stroke_rounded_rect_alpha(px, py, pw, ph, 10, border_col, 220);
+                crate::ui::icons::draw_icon(comp, &self.theme, icon_id, px + 8, py + 7, 16, 255);
                 comp.draw_text_clipped(
                     px + 28,
-                    py + 6,
+                    py + 7,
                     &dnd_label,
                     self.theme.text_primary,
-                    pw - 36,
+                    pw - extra_w + 6,
                 );
+                if is_shortcut {
+                    // Crisp green `+` shortcut badge on the right side of the ghost pill
+                    let bx = px + pw - 22;
+                    let by = py + 7;
+                    comp.fill_rounded_rect_alpha(bx, by, 16, 16, 8, RgbColor::new(34, 197, 94), 235);
+                    comp.fill_rect(bx + 4, by + 7, 8, 2, RgbColor::new(255, 255, 255));
+                    comp.fill_rect(bx + 7, by + 4, 2, 8, RgbColor::new(255, 255, 255));
+                }
             }
 
             // Phase 15A: Unmistakable amber Safe Mode indicator pill in top-right desktop corner.

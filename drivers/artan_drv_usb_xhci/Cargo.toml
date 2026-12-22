@@ -1,0 +1,25 @@
+[package]
+name = "artan-drv-usb-xhci"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Official Artan OS USB 3.x xHCI Host Controller & USB HID Input .artdrv system driver."
+
+[[bin]]
+name = "usb_xhci"
+path = "src/main.rs"
+
+[dependencies]
+libartan-drv = { path = "../../sdk/libartan-drv" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+strip = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+strip = true

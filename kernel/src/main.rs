@@ -86,6 +86,10 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     // 2. Memory Subsystem: PMM + 4-level VMM + Coalescing Kernel Heap (`alloc`).
     let mem_report = memory::init(info);
 
+    // 2a. Early-Boot Embedded Artan Sans TrueType font so Frame #1 of Boot Splash renders
+    //     in the real modern system typeface with zero bitmap-to-TTF jump!
+    font::init_early();
+
     // 2b. Phase 15B: Launch early graphical Boot Splash Animation immediately on GOP framebuffer!
     let mut active_fb = info.framebuffer;
     let mut splash = ui::boot_splash::BootSplash::begin(active_fb);
@@ -93,6 +97,12 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
 
     // 3. Hardware Peripherals: PIT, PS/2 Keyboard/Mouse, PIC, PCI, AHCI, Net, Audio, CPU/ACPI, GPU, USB.
     drivers::init(info);
+
+    // 3b. Unmask 100 Hz PIT IRQ0 and activate the lock-free 50 FPS background boot spinner so the
+    //     rotating ring NEVER freezes during crypto self-tests, VFS mount, `.artapp`, or `.artdrv` loading!
+    arch::enable_interrupts();
+    splash.enable_irq_spinner();
+
     let _crypto_report = crypto::run_self_tests();
     splash.set_stage(36, "Mounting Artan OS filesystem...");
 
@@ -113,10 +123,12 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     {
         if let Some((pw, ph)) = drivers::display::saved_preferred_mode() {
             if pw != active_fb.width || ph != active_fb.height {
+                splash.disable_irq_spinner();
                 if let Ok(new_fb) = drivers::display::set_mode(pw, ph) {
                     active_fb = new_fb;
                     splash.resize(active_fb);
                 }
+                splash.enable_irq_spinner();
             }
         }
     }
@@ -159,10 +171,10 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         &i18n::tr("boot.stage.ready", "Preparing Artan UI Desktop..."),
     );
 
-    // 7. Complete animated pure-black Boot Splash (~2.4s, listening live for F8 Safe Mode / F9 Recovery),
-    //    run offline System Update screen if queued, or jump straight to Ring 0 Recovery!
+    // 7. Complete animated pure-black Boot Splash (~1.3s smooth tail after continuous 50 FPS loading,
+    //    listening live for F8 Safe Mode / F9 Recovery), run offline System Update if queued, or jump to Recovery!
     if boot_mode != recovery::BootMode::Recovery && !splash.recovery_requested() {
-        splash.animate_boot_completion(240);
+        splash.animate_boot_completion(130);
     }
 
     if boot_mode == recovery::BootMode::Recovery || splash.recovery_requested() {

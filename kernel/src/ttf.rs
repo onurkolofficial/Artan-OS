@@ -561,24 +561,38 @@ impl TrueTypeFont {
         }
     }
 
-    /// Computes horizontal pixel advance for `ch` at pixel line height `px_height`.
-    pub fn measure_char(&mut self, ch: char, px_height: i32) -> i32 {
-        let g = self.get_or_rasterize(ch, px_height);
+    /// Clears all cached rasterized glyphs (invoked when system FontSize changes).
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+    }
+
+    /// Computes horizontal pixel advance for `ch` scaled from `slot_px` to `render_px`.
+    pub fn measure_char_scaled(&mut self, ch: char, slot_px: i32, render_px: i32) -> i32 {
+        let g = self.get_or_rasterize_scaled(ch, slot_px, render_px);
         g.advance
     }
 
-    /// Returns (and caches) the anti-aliased rasterized glyph for `(ch, px_height)`.
-    pub fn get_or_rasterize(&mut self, ch: char, px_height: i32) -> &RasterGlyph {
-        let px_h = px_height.clamp(10, 48);
+    /// Returns (and caches) the anti-aliased rasterized glyph for `(ch, slot_px)` rendered at `render_px`
+    /// and vertically centered within the `slot_px` text line box.
+    pub fn get_or_rasterize_scaled(
+        &mut self,
+        ch: char,
+        slot_px: i32,
+        render_px: i32,
+    ) -> &RasterGlyph {
+        let s_px = slot_px.clamp(8, 48);
+        let r_px = render_px.clamp(10, 48);
         if let Some(pos) = self
             .cache
             .iter()
-            .position(|g| g.ch == ch && g.px_height == px_h)
+            .position(|g| g.ch == ch && g.px_height == s_px)
         {
             return &self.cache[pos];
         }
 
-        let glyph = self.rasterize_glyph(ch, px_h);
+        let mut glyph = self.rasterize_glyph(ch, r_px);
+        glyph.px_height = s_px;
+        glyph.y_off += (s_px - r_px) / 2;
         if self.cache.len() >= MAX_GLYPH_CACHE {
             self.cache.remove(0);
         }

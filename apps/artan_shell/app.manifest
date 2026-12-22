@@ -1,0 +1,10 @@
+id=artan.shell
+name=Artan Panel, Dock & Launcher Shell
+name_key=shell.panel.title
+version=1.0.0.2701
+category=Shell
+author=Artan OS Team
+description=Isolated Ring 3 Layer 3/4 Panel, Dockbar, 2-Mode Start Menu, Spotlight, Quick Settings, Calendar & Notifications Shell
+entry=shell
+min_os_version=1.0.0.2701
+permissions=system.shell,storage.read,process.spawn

@@ -22,13 +22,16 @@ In this phase, Artan OS introduces a crash-isolated, CRC32 + RFC 8032 Ed25519 si
 
 ## 4. Official Driver SDK (`sdk/libartan-drv`) & Official System / 3rd-Party `.artdrv` Drivers
 - **`sdk/libartan-drv`:** High-level `ArtanDriver` lifecycle trait (`on_probe`, `on_start`, `on_poll`, `on_stop`), `DriverContext`, `MmioRegion`, RAII `DmaBuffer`, `driver_main!`, `list_drivers()`, and kernel Class Bridge APIs (`PUBLISH_STATE`, `POLL_WORK`, `COMPLETE_WORK`, `GET_PCI_IO_BAR`).
-- **5 Migrated Hybrid-Model System Drivers + Telemetry (`/System/Drivers/`):**
+- **9 Migrated Hybrid-Model System Drivers + Telemetry (`/System/Drivers/`):**
   - `bluetooth.artdrv` (`artan.drv.bluetooth`): PCI Wireless HCI (`0D:11`) & virtual Bluetooth controller stack.
   - `battery.artdrv` (`artan.drv.battery`): ACPI Embedded Controller (`0x0062`/`0x0066`) power & battery telemetry.
   - `gpu.artdrv` (`artan.drv.gpu`): PCI class `0x03:*` display/GPU discovery & BAR0 VRAM inventory.
   - `display_modeset.artdrv` (`artan.drv.display_modeset`): Bochs VBE/BGA (`0x01CE`–`0x01D0`) & VMware SVGA II (`15AD:0405`, `pci_io_bars=0`) live resolution modesetting (UEFI GOP stays resident in Ring 0).
-  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Asynchronous 48 kHz 16-bit stereo Bus-Master DMA audio for Intel HDA (`04:03`, CORB/RIRB + 4-entry BDL) and AC'97 (`04:01`, `NAMBAR`/`NABMBAR`), cleanly falling back to PC Speaker if unloaded.
+  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Asynchronous 48 kHz 16-bit stereo Bus-Master DMA audio for Intel HDA (`04:03`) and AC'97 (`04:01`), cleanly falling back to PC Speaker if stopped.
+  - `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`: Ring 3 DMA Ethernet NIC drivers for Intel `e1000`, VirtIO-Net Split Virtqueues, and Realtek `RTL8139`/`RTL8169`/`RTL8168` bridged to the kernel TCP/IP/TLS 1.3 stack.
+  - `usb_xhci.artdrv` (`artan.drv.usb_xhci`): USB 3.x xHCI Host Controller & live HID Report Descriptor parser (Keyboard, Mouse, Seamless Absolute Tablet; PS/2 remains resident as fallback).
   - `sys_telemetry.artdrv` (`artan.drv.sys_telemetry`): PCI Host Bridge (`class:06:00`), `< 4 GiB` DMA allocation, and embedded `assets/telemetry.fw` firmware verification.
+- **System Service Protection & Service Manager:** The kernel (`kill_pid_checked` / `SYSCALL_ERR_PROTECTED`) blocks raw process termination of `.artdrv` driver services and emits a live security warning toast. **System Monitor (`monitor.artapp`)** displays `[SVC]` protection warnings in the Processes tab and provides a dedicated **Services** tab (`Start`, `Stop`, `Restart`) alongside the `service <list|start|stop|restart>` shell CLI.
 - **3rd-Party Vendor Driver (`/Artan/Drivers/sample_vendor_gpu.artdrv`):** PCI GPU `BAR0` MMIO mapping & unauthorized port `0x03F8` sandbox denial self-check.
 - **Removed Static `loaded.txt`:** Replaced the legacy static `/System/Drivers/loaded.txt` list with live discovery of `/System/Drivers/*.artdrv` and `drv list`.
 

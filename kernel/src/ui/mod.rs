@@ -26,6 +26,7 @@ pub mod lock_screen;
 pub mod notifications;
 pub mod panel;
 pub mod quick_settings;
+pub mod shell_svc;
 pub mod snap_flyout;
 pub mod start_menu;
 pub mod surface;
@@ -36,7 +37,7 @@ pub mod window;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use artan_shared::FramebufferInfo;
 
@@ -168,6 +169,109 @@ static PENDING_SNAP_CMD: IrqSpinLock<Option<PendingSnapCmd>> = IrqSpinLock::new(
 
 /// Active workspace snapshot readable from shell (`ws`).
 static ACTIVE_WS_SNAPSHOT: AtomicU8 = AtomicU8::new(0);
+
+// ============================================================================
+// Lock-Free App-Launch & Background Activity Cursor Spinner Tracker
+// ============================================================================
+
+static DESKTOP_LOOP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static BUSY_UNTIL_TICK: AtomicU64 = AtomicU64::new(0);
+static LAUNCHING_PID: AtomicU64 = AtomicU64::new(0);
+static LAUNCHING_TIMEOUT_TICK: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_BG_OPS: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+fn extend_busy_until(target_tick: u64) {
+    let mut cur = BUSY_UNTIL_TICK.load(Ordering::Relaxed);
+    while target_tick > cur {
+        match BUSY_UNTIL_TICK.compare_exchange_weak(
+            cur,
+            target_tick,
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Signals that a Ring 3 application (`pid`) is starting up so the cursor displays a smooth
+/// spinning ring (`CursorShape::AppStarting`) until its window appears (with a minimum visible pulse).
+pub fn notify_app_launching(pid: u64) {
+    if !DESKTOP_LOOP_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let now = timer::ticks();
+    LAUNCHING_PID.store(pid, Ordering::Release);
+    LAUNCHING_TIMEOUT_TICK.store(now.saturating_add(260), Ordering::Release);
+    extend_busy_until(now.saturating_add(90));
+}
+
+/// Signals that `pid` has created its window, letting the spinning cursor finish smoothly.
+pub fn notify_app_window_ready(pid: u64) {
+    if LAUNCHING_PID.load(Ordering::Acquire) == pid {
+        LAUNCHING_PID.store(0, Ordering::Release);
+        let now = timer::ticks();
+        let tail = now.saturating_add(35);
+        let cur = BUSY_UNTIL_TICK.load(Ordering::Acquire);
+        if cur > tail {
+            let _ = BUSY_UNTIL_TICK.compare_exchange(cur, tail, Ordering::Release, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Pulses the background-working cursor spinner for at least `duration_ms` milliseconds.
+pub fn notify_background_busy(duration_ms: u64) {
+    if !DESKTOP_LOOP_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let ticks = (duration_ms / 10).max(20);
+    extend_busy_until(timer::ticks().saturating_add(ticks));
+}
+
+/// RAII guard that shows the animated busy cursor while a background kernel/syscall operation runs.
+pub struct BusyGuard {
+    active: bool,
+}
+
+impl BusyGuard {
+    pub fn enter() -> Self {
+        if DESKTOP_LOOP_ACTIVE.load(Ordering::Acquire) {
+            ACTIVE_BG_OPS.fetch_add(1, Ordering::AcqRel);
+            Self { active: true }
+        } else {
+            Self { active: false }
+        }
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if self.active {
+            ACTIVE_BG_OPS.fetch_sub(1, Ordering::AcqRel);
+            extend_busy_until(timer::ticks().saturating_add(35));
+        }
+    }
+}
+
+/// Returns `true` while an application is starting or a background task is active.
+pub fn is_cursor_busy(now_ticks: u64) -> bool {
+    if ACTIVE_BG_OPS.load(Ordering::Acquire) > 0 {
+        return true;
+    }
+    if now_ticks < BUSY_UNTIL_TICK.load(Ordering::Acquire) {
+        return true;
+    }
+    let pid = LAUNCHING_PID.load(Ordering::Acquire);
+    if pid != 0 {
+        if now_ticks < LAUNCHING_TIMEOUT_TICK.load(Ordering::Acquire) && task::is_pid_running(pid) {
+            return true;
+        }
+        LAUNCHING_PID.store(0, Ordering::Release);
+    }
+    false
+}
 
 /// Pending `.artapp` desktop shortcuts created by the Artan App Installer (`SYS_INSTALL_APP`).
 static PENDING_SHORTCUTS: IrqSpinLock<Vec<(String, String, icons::AppIcon, String)>> =
@@ -654,6 +758,7 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
     let mut prev_cy = initial_mouse.y;
     let mut prev_shape = initial_shape;
 
+    DESKTOP_LOOP_ACTIVE.store(true, Ordering::Release);
     arch::enable_interrupts();
     serial_println!(
         "[UI] Artan UI Desktop active ({}x{}, StartMenu + DualTheme + Animations).",
@@ -663,6 +768,7 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
 
     let mut last_periodic_tick = 0u64;
     let mut last_scene_tick = 0u64;
+    let mut last_cursor_anim_tick = 0u64;
     let mut deferred_drag_dirty = false;
     let mut was_animating = false;
 
@@ -762,6 +868,7 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             scene_dirty = true;
         }
         if notifications::take_dirty() {
+            shell_svc::notify_panel_state_changed();
             scene_dirty = true;
         }
 
@@ -795,8 +902,8 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             cursor_moved = true;
         }
 
-        // 1d. Fast-path frame sync whenever a Ring 3 GUI app calls `SYS_WIN_PRESENT`.
-        if ipc::take_present_flag() {
+        // 1d. Fast-path frame sync whenever a Ring 3 GUI app or Hybrid Desktop Shell presents / emits actions.
+        if ipc::take_present_flag() || shell_svc::has_pending_actions() {
             if desktop.handle_tick(now_ticks) {
                 scene_dirty = true;
             }
@@ -1029,6 +1136,9 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             scene_dirty = true;
         }
 
+        let cursor_anim_due = (prev_shape.is_animated() || is_cursor_busy(now_ticks))
+            && now_ticks.saturating_sub(last_cursor_anim_tick) >= 2;
+
         if scene_dirty {
             let cur = mouse::state();
             let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
@@ -1039,6 +1149,7 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             prev_cy = cur.y;
             prev_shape = cur_shape;
             last_scene_tick = now_ticks;
+            last_cursor_anim_tick = now_ticks;
         } else if clock_bar_dirty {
             let cur = mouse::state();
             let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
@@ -1051,15 +1162,21 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             prev_cy = cur.y;
             prev_shape = cur_shape;
             last_scene_tick = now_ticks;
-        } else if cursor_moved {
+            last_cursor_anim_tick = now_ticks;
+        } else if cursor_moved || cursor_anim_due {
             let cur = mouse::state();
             let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
-            if cur.x != prev_cx || cur.y != prev_cy || cur_shape != prev_shape {
+            if cur.x != prev_cx
+                || cur.y != prev_cy
+                || cur_shape != prev_shape
+                || cur_shape.is_animated()
+            {
                 comp.move_cursor_fast(prev_cx, prev_cy, prev_shape, cur.x, cur.y, cur_shape);
                 comp.present_dirty();
                 prev_cx = cur.x;
                 prev_cy = cur.y;
                 prev_shape = cur_shape;
+                last_cursor_anim_tick = now_ticks;
             }
         }
 

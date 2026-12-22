@@ -690,10 +690,50 @@ pub fn unload_driver(id_or_pid: &str) -> Result<(), &'static str> {
             .ok_or("ARTDRV: Driver is not currently loaded")?
     };
 
-    if !crate::task::kill_pid(target_pid) {
+    if !crate::task::kill_pid_force(target_pid) {
         on_pid_exit(target_pid, false);
     }
     Ok(())
+}
+
+/// Restarts a `.artdrv` driver service by ID, filename, or active PID (stops if running, then reloads).
+pub fn restart_driver(id_or_pid: &str) -> Result<u64, &'static str> {
+    let resolved_path = if let Ok(p) = id_or_pid.trim().parse::<u64>() {
+        let mgr = DRV_MGR.lock();
+        mgr.grants
+            .iter()
+            .find(|g| g.pid == p)
+            .map(|g| g.vfs_path.clone())
+            .ok_or("ARTDRV: No active driver with that PID")?
+    } else {
+        resolve_driver_path(id_or_pid)?
+    };
+    let drv_id = {
+        let mgr = DRV_MGR.lock();
+        mgr.drivers
+            .iter()
+            .find(|d| d.path.eq_ignore_ascii_case(&resolved_path))
+            .map(|d| d.manifest.id.clone())
+    };
+    if let Some(id) = drv_id {
+        let _ = unload_driver(&id);
+    } else {
+        let _ = unload_driver(id_or_pid);
+    }
+    load_driver(&resolved_path, false)
+}
+
+/// Returns `Some((driver_id, display_name))` when `pid` belongs to an active protected `.artdrv` service.
+pub fn is_protected_driver_pid(pid: u64) -> Option<(String, String)> {
+    let mgr = DRV_MGR.lock();
+    let grant = mgr.grants.iter().find(|g| g.pid == pid)?;
+    let disp_name = mgr
+        .drivers
+        .iter()
+        .find(|d| d.manifest.id.eq_ignore_ascii_case(&grant.driver_id))
+        .map(|d| d.manifest.name.clone())
+        .unwrap_or_else(|| grant.driver_id.clone());
+    Some((grant.driver_id.clone(), disp_name))
 }
 
 /// Validates and installs a 3rd-party `.artdrv` package into `/Artan/Drivers/`.
@@ -777,6 +817,8 @@ pub fn on_pid_exit(pid: u64, crashed: bool) {
     crate::drivers::gpu::on_driver_exit(pid);
     crate::drivers::display::on_driver_exit(pid);
     crate::drivers::audio::on_driver_exit(pid);
+    crate::drivers::net::on_driver_exit(pid);
+    crate::drivers::usb_xhci::on_driver_exit(pid);
     serial_println!(
         "[ARTDRV] Unloaded '{}' (PID={}, crashed={}) — revoked {} MMIO map(s) ({} pages, base0=0x{:X}), freed {} DMA frame(s).",
         removed.driver_id,
@@ -1245,6 +1287,57 @@ pub fn op_publish_state(
             );
             Ok(())
         }
+        drv_class::NETWORK if grant_class == drv_class::NETWORK => {
+            let mut mac = [0u8; 6];
+            mac.copy_from_slice(&desc.extra[0..6]);
+            let link_up = (desc.flags_or_aux & 1) != 0;
+            let speed_mbps = desc.port_or_offset;
+            crate::drivers::net::register_artdrv_nic(pid, in_str, mac, link_up, speed_mbps);
+            Ok(())
+        }
+        drv_class::USB if grant_class == drv_class::USB => {
+            if desc.bar_or_width == 0 {
+                // USB Host Controller registration
+                let ver_maj = (desc.port_or_offset & 0xFF) as u8;
+                let ver_min = ((desc.port_or_offset >> 8) & 0xFF) as u8;
+                let max_slots = ((desc.port_or_offset >> 16) & 0xFF) as u8;
+                let max_ports = ((desc.port_or_offset >> 24) & 0xFF) as u8;
+                let connected_ports = (desc.flags_or_aux & 0xFF) as u8;
+                let kind_code = ((desc.flags_or_aux >> 8) & 0xFF) as u8;
+                let pci_addr = format!("{:02x}:{:02x}.{}", desc.bus, desc.device, desc.function);
+                crate::drivers::usb_xhci::register_artdrv_controller(
+                    pid,
+                    kind_code,
+                    in_str,
+                    pci_addr,
+                    (ver_maj, ver_min),
+                    max_slots,
+                    max_ports,
+                    connected_ports,
+                    desc.phys_addr,
+                );
+                Ok(())
+            } else {
+                // USB HID Device registration (`bar_or_width == 1`)
+                let kind_code = (desc.flags_or_aux & 0xFF) as u8;
+                let speed_code = ((desc.flags_or_aux >> 8) & 0xFF) as u8;
+                let max_packet = ((desc.flags_or_aux >> 16) & 0xFFFF) as u16;
+                let vid = (desc.port_or_offset & 0xFFFF) as u16;
+                let pid_usb = ((desc.port_or_offset >> 16) & 0xFFFF) as u16;
+                crate::drivers::usb_xhci::register_artdrv_hid(
+                    pid,
+                    kind_code,
+                    desc.bus,      // port
+                    desc.device,   // slot_id
+                    vid,
+                    pid_usb,
+                    speed_code,
+                    desc.function, // endpoint_dci
+                    max_packet,
+                );
+                Ok(())
+            }
+        }
         _ => Err("ARTDRV: Class mismatch or unsupported PUBLISH_STATE target"),
     }
 }
@@ -1288,12 +1381,27 @@ pub fn op_poll_work(
             }
             Ok(())
         }
+        drv_class::NETWORK if grant_class == drv_class::NETWORK => {
+            if let Some(buf) = out_buf {
+                let n = crate::drivers::net::poll_artdrv_tx(pid, buf);
+                desc.out_len = n as u64;
+                desc.flags_or_aux = if n > 0 { 1 } else { 0 };
+            } else {
+                desc.out_len = 0;
+                desc.flags_or_aux = 0;
+            }
+            Ok(())
+        }
         _ => Err("ARTDRV: Unsupported POLL_WORK class"),
     }
 }
 
-/// Reports completion of a class-subsystem work item (`DISPLAY` modeset or `AUDIO` PCM frames).
-pub fn op_complete_work(pid: u64, desc: &artan_shared::DrvOpDesc) -> Result<(), &'static str> {
+/// Reports completion of a class-subsystem work item (`DISPLAY` modeset, `AUDIO` PCM, `NETWORK` RX, `USB` HID).
+pub fn op_complete_work(
+    pid: u64,
+    desc: &artan_shared::DrvOpDesc,
+    in_bytes: Option<&[u8]>,
+) -> Result<(), &'static str> {
     let grant_class = {
         let mgr = DRV_MGR.lock();
         mgr.grants
@@ -1324,8 +1432,87 @@ pub fn op_complete_work(pid: u64, desc: &artan_shared::DrvOpDesc) -> Result<(), 
                 Err("ARTDRV: Audio driver not registered")
             }
         }
+        drv_class::NETWORK if grant_class == drv_class::NETWORK => {
+            let frame = in_bytes.ok_or("ARTDRV: Missing Ethernet RX frame bytes")?;
+            if crate::drivers::net::inject_artdrv_rx(pid, frame) {
+                Ok(())
+            } else {
+                Err("ARTDRV: Network driver not bound")
+            }
+        }
+        drv_class::USB if grant_class == drv_class::USB => {
+            let slot_id = desc.device;
+            let dci = desc.function;
+            match desc.bar_or_width {
+                0 => {
+                    // USB HID Keyboard 8-byte boot report
+                    let rep = in_bytes.ok_or("ARTDRV: Missing HID keyboard report")?;
+                    if rep.len() < 8 {
+                        return Err("ARTDRV: Short HID keyboard report");
+                    }
+                    let mut buf = [0u8; 8];
+                    buf.copy_from_slice(&rep[..8]);
+                    crate::drivers::usb_xhci::inject_artdrv_keyboard(pid, slot_id, dci, &buf);
+                    Ok(())
+                }
+                1 => {
+                    // USB HID Absolute Pointer (Tablet)
+                    let ax = (desc.port_or_offset >> 16) & 0xFFFF;
+                    let ay = desc.port_or_offset & 0xFFFF;
+                    let x_max = ((desc.flags_or_aux >> 16) & 0xFFFF).max(1);
+                    let y_max = (desc.flags_or_aux & 0xFFFF).max(1);
+                    let btns = (desc.byte_len & 0xFF) as u8;
+                    let wheel = ((desc.byte_len >> 8) & 0xFF) as u8 as i8;
+                    crate::drivers::usb_xhci::inject_artdrv_pointer_abs(
+                        pid, slot_id, dci, ax, ay, x_max, y_max, btns, wheel,
+                    );
+                    Ok(())
+                }
+                2 => {
+                    // USB HID Relative Pointer (Mouse)
+                    let dx = ((desc.port_or_offset >> 16) as u16 as i16) as i32;
+                    let dy = ((desc.port_or_offset & 0xFFFF) as u16 as i16) as i32;
+                    let btns = (desc.byte_len & 0xFF) as u8;
+                    let wheel = ((desc.byte_len >> 8) & 0xFF) as u8 as i8;
+                    crate::drivers::usb_xhci::inject_artdrv_pointer_rel(
+                        pid, slot_id, dci, dx, dy, btns, wheel,
+                    );
+                    Ok(())
+                }
+                _ => Err("ARTDRV: Unknown USB HID injection kind"),
+            }
+        }
         _ => Err("ARTDRV: Unsupported COMPLETE_WORK class"),
     }
+}
+
+/// Formats structured pipe-delimited service records for System Monitor (`Services` tab):
+/// `id|name|tier|class|state|pid|sig|bus|status\n`
+pub fn format_services_table() -> String {
+    let mut out = String::new();
+    out.push_str(&crate::ui::shell_svc::format_service_lines());
+    for d in snapshot_drivers() {
+        let tier = if d.is_system { "SYS" } else { "3P" };
+        let pid_num = d.pid.unwrap_or(0);
+        let clean = |s: &str| s.replace('|', "/").replace('\n', " ");
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            clean(&d.manifest.id),
+            clean(&d.manifest.name),
+            tier,
+            drv_class::name(d.manifest.class_id),
+            d.state.label(),
+            pid_num,
+            clean(d.signature.short_label()),
+            clean(if d.bus_addr.is_empty() {
+                d.manifest.bus.as_str()
+            } else {
+                d.bus_addr.as_str()
+            }),
+            clean(&d.status_line),
+        ));
+    }
+    out
 }
 
 /// Returns a snapshot of all indexed `.artdrv` packages for CLI (`drv list`) & Device Manager.
