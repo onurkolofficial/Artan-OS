@@ -221,20 +221,58 @@ impl ImageBuffer {
         Ok(native.scale_cover(dst_w, dst_h))
     }
 
-    /// Resamples this image to `(dst_w, dst_h)` using area-integration for downscaling
-    /// and bilinear interpolation for upscaling.
+    /// Resamples this image to `(dst_w, dst_h)` using premultiplied-alpha area-integration
+    /// for downscaling and 2-pass separable Catmull-Rom bicubic interpolation for upscaling.
     pub fn scale_smooth(&self, dst_w: u32, dst_h: u32) -> Self {
         let dw = dst_w.max(1);
         let dh = dst_h.max(1);
         if dw == self.width && dh == self.height {
             return self.clone();
         }
+        // High-quality upsampling: premultiplied-alpha bilinear for transparent icons/UI
+        // (avoids Catmull-Rom negative-lobe dark fringes), bicubic for opaque photos.
+        if dw > self.width || dh > self.height {
+            if self.has_alpha {
+                let sw = self.width.max(1) as usize;
+                let sh = self.height.max(1) as usize;
+                let mut out = vec![0u32; (dw as usize) * (dh as usize)];
+                for dy in 0..dh as usize {
+                    let fy = (((dy as u64) * 2 + 1) * (sh as u64) * 128) / (dh as u64);
+                    let sy_f = fy.saturating_sub(128);
+                    let y0 = ((sy_f >> 8) as usize).min(sh - 1);
+                    let y1 = (y0 + 1).min(sh - 1);
+                    let wy = (sy_f & 0xFF) as u32;
+                    for dx in 0..dw as usize {
+                        let fx = (((dx as u64) * 2 + 1) * (sw as u64) * 128) / (dw as u64);
+                        let sx_f = fx.saturating_sub(128);
+                        let x0 = ((sx_f >> 8) as usize).min(sw - 1);
+                        let x1 = (x0 + 1).min(sw - 1);
+                        let wx = (sx_f & 0xFF) as u32;
+                        let p00 = self.pixels[y0 * sw + x0];
+                        let p10 = self.pixels[y0 * sw + x1];
+                        let p01 = self.pixels[y1 * sw + x0];
+                        let p11 = self.pixels[y1 * sw + x1];
+                        out[dy * (dw as usize) + dx] = bilerp_argb(p00, p10, p01, p11, wx, wy);
+                    }
+                }
+                return Self {
+                    width: dw,
+                    height: dh,
+                    orig_width: self.orig_width,
+                    orig_height: self.orig_height,
+                    format: self.format,
+                    has_alpha: self.has_alpha,
+                    pixels: out,
+                };
+            }
+            return self.scale_bicubic_crop(0, 0, self.width.max(1), self.height.max(1), dw, dh);
+        }
 
         let sw = self.width as usize;
         let sh = self.height as usize;
         let mut out = vec![0u32; (dw as usize) * (dh as usize)];
 
-        if (dw as usize) <= sw && (dh as usize) <= sh {
+        {
             // Area/box averaging downsampler (produces crisp anti-aliased icons & thumbnails).
             for dy in 0..dh as usize {
                 let sy0 = (dy * sh) / (dh as usize);
@@ -273,36 +311,6 @@ impl ImageBuffer {
                         (0, 0, 0)
                     };
                     out[dy * (dw as usize) + dx] = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
-                }
-            }
-        } else {
-            // Fixed-point 16.8 bilinear interpolation upsampler.
-            for dy in 0..dh as usize {
-                let fy = if dh > 1 {
-                    (dy * (sh.saturating_sub(1)) * 256) / ((dh as usize) - 1)
-                } else {
-                    0
-                };
-                let y0 = (fy >> 8).min(sh.saturating_sub(1));
-                let y1 = (y0 + 1).min(sh.saturating_sub(1));
-                let wy = (fy & 0xFF) as u32;
-
-                for dx in 0..dw as usize {
-                    let fx = if dw > 1 {
-                        (dx * (sw.saturating_sub(1)) * 256) / ((dw as usize) - 1)
-                    } else {
-                        0
-                    };
-                    let x0 = (fx >> 8).min(sw.saturating_sub(1));
-                    let x1 = (x0 + 1).min(sw.saturating_sub(1));
-                    let wx = (fx & 0xFF) as u32;
-
-                    let p00 = self.pixels[y0 * sw + x0];
-                    let p10 = self.pixels[y0 * sw + x1];
-                    let p01 = self.pixels[y1 * sw + x0];
-                    let p11 = self.pixels[y1 * sw + x1];
-
-                    out[dy * (dw as usize) + dx] = bilerp_argb(p00, p10, p01, p11, wx, wy);
                 }
             }
         }
@@ -470,22 +478,33 @@ pub fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u
 
 #[inline]
 fn bilerp_argb(p00: u32, p10: u32, p01: u32, p11: u32, wx: u32, wy: u32) -> u32 {
-    let ix = 256 - wx;
-    let iy = 256 - wy;
+    let ix = (256 - wx) as u64;
+    let iy = (256 - wy) as u64;
     let w00 = ix * iy;
-    let w10 = wx * iy;
-    let w01 = ix * wy;
-    let w11 = wx * wy;
+    let w10 = (wx as u64) * iy;
+    let w01 = ix * (wy as u64);
+    let w11 = (wx as u64) * (wy as u64);
+
+    let a00 = ((p00 >> 24) & 0xFF) as u64;
+    let a10 = ((p10 >> 24) & 0xFF) as u64;
+    let a01 = ((p01 >> 24) & 0xFF) as u64;
+    let a11 = ((p11 >> 24) & 0xFF) as u64;
+    let sa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+    let oa = ((sa + 32768) >> 16).min(255) as u32;
+    if sa == 0 || oa == 0 {
+        return 0;
+    }
 
     let chan = |shift: u32| -> u32 {
-        let c00 = (p00 >> shift) & 0xFF;
-        let c10 = (p10 >> shift) & 0xFF;
-        let c01 = (p01 >> shift) & 0xFF;
-        let c11 = (p11 >> shift) & 0xFF;
-        (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11 + 32768) >> 16
+        let c00 = (((p00 >> shift) & 0xFF) as u64) * a00;
+        let c10 = (((p10 >> shift) & 0xFF) as u64) * a10;
+        let c01 = (((p01 >> shift) & 0xFF) as u64) * a01;
+        let c11 = (((p11 >> shift) & 0xFF) as u64) * a11;
+        let num = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
+        ((num + sa / 2) / sa).min(255) as u32
     };
 
-    (chan(24) << 24) | (chan(16) << 16) | (chan(8) << 8) | chan(0)
+    (oa << 24) | (chan(16) << 16) | (chan(8) << 8) | chan(0)
 }
 
 /// Flattened 1D filter tap table storing `(source_index, weight_q12)` slices per output coordinate.

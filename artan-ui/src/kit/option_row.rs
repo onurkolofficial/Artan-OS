@@ -1,7 +1,7 @@
-//! # Artan UI Unified SettingRow & SectionHeader Components (`artan-ui/src/kit/settingrow.rs`)
+//! # Artan UI Unified OptionRow & SectionHeader Components (`artan-ui/src/kit/option_row.rs`)
 //!
-//! Reusable settings-list building blocks: a rounded setting row card with
-//! optional icon tile, title, description, reserved trailing control area,
+//! Reusable preference-row building blocks: a translucent rounded row with
+//! optional icon tile, title, description, reserved trailing control slot,
 //! plus an accent-bar section heading.
 
 use crate::color::{Color, Rect, Theme};
@@ -9,27 +9,27 @@ use crate::icons::{draw_icon, IconId};
 use crate::painter::UiPainter;
 use crate::state::{PointerEvent, UiState, WidgetId};
 
-/// Standard Artan UI setting row height (`72px`).
-pub const SETTING_ROW_HEIGHT: i32 = 72;
+/// Standard Artan UI option row height (`68px`).
+pub const OPTION_ROW_HEIGHT: i32 = 68;
 
-/// Horizontal padding between a setting row edge and its content/trailing control (`14px`).
-pub const SETTING_ROW_PADDING: i32 = 14;
+/// Horizontal padding between an option row edge and its content/trailing control (`14px`).
+pub const OPTION_ROW_PADDING: i32 = 14;
 
-/// Declarative Artan UI setting row with title, description, optional icon, and trailing control reservation.
+/// Declarative Artan UI option row with title, description, optional icon, and trailing control slot.
 #[derive(Debug, Clone, Copy)]
-pub struct SettingRow<'a> {
+pub struct OptionRow<'a> {
     pub id: WidgetId,
     pub rect: Rect,
     pub title: &'a str,
     pub description: &'a str,
     pub icon: Option<IconId>,
-    /// Width reserved on the right for an external button/switch/segmented control.
+    /// Width reserved on the right for an external button, switch, slider, or segmented control.
     pub trailing_w: i32,
-    /// Whether the whole row reacts to hover/press (e.g. toggle rows).
+    /// Whether the entire row reacts to hover/press (e.g. toggle rows).
     pub interactive: bool,
 }
 
-impl<'a> SettingRow<'a> {
+impl<'a> OptionRow<'a> {
     pub const fn new(id: WidgetId, rect: Rect, title: &'a str) -> Self {
         Self {
             id,
@@ -62,13 +62,12 @@ impl<'a> SettingRow<'a> {
         self
     }
 
-    /// Left edge of the reserved trailing control area (or right content edge if none).
     #[inline]
     pub const fn trailing_left(&self) -> i32 {
         if self.trailing_w > 0 {
-            self.rect.right() - SETTING_ROW_PADDING - self.trailing_w
+            self.rect.right() - OPTION_ROW_PADDING - self.trailing_w
         } else {
-            self.rect.right() - SETTING_ROW_PADDING
+            self.rect.right() - OPTION_ROW_PADDING
         }
     }
 
@@ -79,7 +78,7 @@ impl<'a> SettingRow<'a> {
 
     #[inline]
     pub fn draw<P: UiPainter>(&self, painter: &mut P, theme: &Theme, ui: &UiState) {
-        draw_setting_row(
+        draw_option_row(
             painter,
             theme,
             ui,
@@ -94,9 +93,9 @@ impl<'a> SettingRow<'a> {
     }
 }
 
-/// Renders a setting row card; the caller draws its control inside the reserved trailing area.
+/// Renders a translucent option row; caller draws its control inside the reserved trailing slot.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_setting_row<P: UiPainter>(
+pub fn draw_option_row<P: UiPainter>(
     painter: &mut P,
     theme: &Theme,
     ui: &UiState,
@@ -116,39 +115,38 @@ pub fn draw_setting_row<P: UiPainter>(
 
     let base = if theme.is_light {
         Color::rgb(255, 255, 255)
-            .mix(theme.surface, 38)
-            .with_alpha(if hovered { 196 } else { 142 })
+            .mix(theme.surface, 34)
+            .with_alpha(if hovered { 184 } else { 126 })
     } else {
         theme
             .surface_alt
-            .mix(theme.surface, 108)
-            .mix(if hovered { theme.accent } else { theme.surface }, if hovered { 18 } else { 0 })
-            .with_alpha(if hovered { 118 } else { 76 })
+            .mix(theme.surface, 98)
+            .mix(if hovered { theme.accent } else { theme.surface }, if hovered { 20 } else { 0 })
+            .with_alpha(if hovered { 112 } else { 66 })
     };
-    let bg = if pressed { base.darken(18) } else { base };
+    let bg = if pressed { base.darken(16) } else { base };
     painter.fill_rounded_rect(rect, 12, bg);
 
     let rim = if hovered {
-        theme.accent.with_alpha(if theme.is_light { 120 } else { 108 })
+        theme.accent.with_alpha(if theme.is_light { 122 } else { 114 })
     } else if theme.is_light {
-        theme.border.with_alpha(64)
+        theme.border.with_alpha(52)
     } else {
-        Color::rgba(255, 255, 255, 22)
+        Color::rgba(255, 255, 255, 18)
     };
     painter.stroke_rounded_rect(rect, 12, rim);
 
     let trailing = trailing_w.max(0);
     let text_x = if let Some(icon_id) = icon {
-        let tile_size = 38;
-        let tx = rect.x + SETTING_ROW_PADDING;
+        let tile_size = 36;
+        let tx = rect.x + OPTION_ROW_PADDING;
         let ty = rect.y + (rect.h - tile_size) / 2;
         let tile = Rect::new(tx, ty, tile_size, tile_size);
         painter.fill_rounded_rect(
             tile,
             10,
-            theme.accent.with_alpha(if hovered { 44 } else { 28 }),
+            theme.accent.with_alpha(if hovered { 48 } else { 28 }),
         );
-        painter.stroke_rounded_rect(tile, 10, theme.accent.with_alpha(64));
         draw_icon(
             painter,
             theme,
@@ -160,19 +158,19 @@ pub fn draw_setting_row<P: UiPainter>(
         );
         tx + tile_size + 12
     } else {
-        rect.x + SETTING_ROW_PADDING + 2
+        rect.x + OPTION_ROW_PADDING + 2
     };
 
-    let control_left = rect.right() - SETTING_ROW_PADDING - trailing;
+    let control_left = rect.right() - OPTION_ROW_PADDING - trailing;
     let text_right = if trailing > 0 {
         control_left - 12
     } else {
-        rect.right() - SETTING_ROW_PADDING
+        rect.right() - OPTION_ROW_PADDING
     };
     let max_w = (text_right - text_x).max(24);
     let has_desc = !description.is_empty();
     let title_y = if has_desc {
-        rect.y + ((rect.h - 40) / 2).max(8)
+        rect.y + ((rect.h - 38) / 2).max(7)
     } else {
         rect.y + (rect.h - 16) / 2
     };
@@ -183,12 +181,12 @@ pub fn draw_setting_row<P: UiPainter>(
         if hovered {
             theme.text_primary
         } else {
-            theme.text_primary.mix(theme.text_muted, 14)
+            theme.text_primary.mix(theme.text_muted, 10)
         },
         max_w,
     );
     if has_desc {
-        painter.draw_text(text_x, title_y + 21, description, theme.text_muted, max_w);
+        painter.draw_text_px(text_x, title_y + 20, description, theme.text_muted, 13, max_w);
     }
 }
 
@@ -240,11 +238,12 @@ pub fn draw_section_header<P: UiPainter>(
             theme.accent,
             (rect.w - 11).max(16),
         );
-        painter.draw_text(
+        painter.draw_text_px(
             rect.x + 11,
             rect.y + 22,
             sub,
             theme.text_muted,
+            13,
             (rect.w - 11).max(16),
         );
     } else {

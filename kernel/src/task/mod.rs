@@ -372,6 +372,87 @@ pub fn register_user_process_hardened(
     owned_frames: Vec<u64>,
     caps: AppCapabilities,
 ) -> u64 {
+    register_user_process_inner(
+        name,
+        app_id,
+        exec_path,
+        cmdline_args,
+        user_entry,
+        user_rsp,
+        user_stack_top,
+        user_stack_guard,
+        arg_ptr,
+        arg_len,
+        user_cr3,
+        owned_frames,
+        caps,
+        false,
+    )
+}
+
+/// Registers a Ring 3 user process initially paused (`wake_tick = u64::MAX`) until the caller
+/// finishes installing kernel grants/metadata and explicitly invokes [`mark_task_ready`].
+#[allow(clippy::too_many_arguments)]
+pub fn register_user_process_paused(
+    name: &str,
+    app_id: &str,
+    exec_path: &str,
+    cmdline_args: &str,
+    user_entry: u64,
+    user_rsp: u64,
+    user_stack_top: u64,
+    user_stack_guard: u64,
+    arg_ptr: u64,
+    arg_len: u64,
+    user_cr3: u64,
+    owned_frames: Vec<u64>,
+    caps: AppCapabilities,
+) -> u64 {
+    register_user_process_inner(
+        name,
+        app_id,
+        exec_path,
+        cmdline_args,
+        user_entry,
+        user_rsp,
+        user_stack_top,
+        user_stack_guard,
+        arg_ptr,
+        arg_len,
+        user_cr3,
+        owned_frames,
+        caps,
+        true,
+    )
+}
+
+/// Transitions a task registered with [`register_user_process_paused`] into `TaskState::Ready`.
+pub fn mark_task_ready(pid: u64) {
+    let mut sched = SCHEDULER.lock();
+    if let Some(t) = sched.tasks.iter_mut().find(|t| t.pid == pid) {
+        if matches!(t.state, TaskState::Sleeping { wake_tick: u64::MAX }) {
+            t.state = TaskState::Ready;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_user_process_inner(
+    name: &str,
+    app_id: &str,
+    exec_path: &str,
+    cmdline_args: &str,
+    user_entry: u64,
+    user_rsp: u64,
+    user_stack_top: u64,
+    user_stack_guard: u64,
+    arg_ptr: u64,
+    arg_len: u64,
+    user_cr3: u64,
+    owned_frames: Vec<u64>,
+    caps: AppCapabilities,
+    start_paused: bool,
+) -> u64 {
     let frame = InterruptFrame {
         r15: 0,
         r14: 0,
@@ -419,7 +500,11 @@ pub fn register_user_process_hardened(
         cmdline_args: String::from(cmdline_args),
         ring: 3,
         caps,
-        state: TaskState::Ready,
+        state: if start_paused {
+            TaskState::Sleeping { wake_tick: u64::MAX }
+        } else {
+            TaskState::Ready
+        },
         saved_rsp: frame_addr,
         kernel_stack_top,
         kernel_stack_guard: kguard,

@@ -13,9 +13,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use artan_ui::{
-    draw_dialog_scrim, draw_dialog_shell, Button, ButtonVariant, Easing, IconId, Label, Layout,
-    LayoutDirection, ListItem, ListView, MouseInput, Rect, ScalarTween, TextInput, TextTone,
-    UiContext, WidgetEvent, WidgetId, BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT,
+    draw_dialog_scrim, draw_dialog_shell, Button, ButtonVariant, ColorPicker, Easing, IconId,
+    Label, Layout, LayoutDirection, ListItem, ListView, MouseInput, PointerEvent, Rect,
+    ScalarTween, TextInput, TextTone, UiContext, WidgetEvent, WidgetId, BUTTON_HEIGHT,
+    BUTTON_HEIGHT_COMPACT,
 };
 
 use crate::drivers::timer;
@@ -30,6 +31,7 @@ const ID_BTN_CANCEL: WidgetId = 501;
 const ID_BTN_UP: WidgetId = 502;
 const ID_INPUT_BOX: WidgetId = 510;
 const ID_FILE_LIST: WidgetId = 511;
+const ID_COLOR_PICKER: WidgetId = 512;
 
 /// Semantic icon & tone for a modal dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,17 @@ pub enum DialogRequest {
         initial_dir: String,
         initial_name: String,
     },
+    ColorPicker {
+        tag: String,
+        title: String,
+        initial_rgb: u32,
+    },
+    AdminAuth {
+        tag: String,
+        title: String,
+        prompt: String,
+        app_name: String,
+    },
 }
 
 /// Result emitted back to [`crate::ui::desktop::ArtanDesktop`] when the user closes a dialog.
@@ -101,6 +114,8 @@ pub enum DialogResult {
     Confirmed { tag: String },
     SubmittedText { tag: String, value: String },
     SelectedPath { tag: String, path: String },
+    SelectedColor { tag: String, rgb24: u32 },
+    AdminAuthenticated { tag: String },
     Cancelled { tag: String },
 }
 
@@ -135,6 +150,19 @@ enum ActiveDialog {
         list: ListView,
         filename: TextInput,
     },
+    ColorPicker {
+        tag: String,
+        title: String,
+        picker: ColorPicker,
+    },
+    AdminAuth {
+        tag: String,
+        title: String,
+        prompt: String,
+        app_name: String,
+        input: TextInput,
+        error_msg: Option<String>,
+    },
 }
 
 /// Modal dialog host managed by [`crate::ui::desktop::ArtanDesktop`] on `Layer 5`.
@@ -143,6 +171,7 @@ pub struct DialogManager {
     closing: Option<ActiveDialog>,
     reveal: ScalarTween,
     ui: UiContext,
+    requester: Option<(u64, u32)>,
 }
 
 impl DialogManager {
@@ -153,7 +182,19 @@ impl DialogManager {
             closing: None,
             reveal: ScalarTween::settled(0),
             ui: UiContext::new(),
+            requester: None,
         }
+    }
+
+    /// Opens a modal dialog on behalf of a Ring 3 window (`SYS_DIALOG::OPEN`).
+    pub fn open_for_remote(&mut self, req: DialogRequest, handle: u64, user_tag: u32) {
+        self.requester = Some((handle, user_tag));
+        self.open(req);
+    }
+
+    /// Consumes the requesting Ring 3 window `(handle, user_tag)` once a dialog closes.
+    pub fn take_requester(&mut self) -> Option<(u64, u32)> {
+        self.requester.take()
     }
 
     #[inline]
@@ -247,6 +288,38 @@ impl DialogManager {
                     filename,
                 });
             }
+            DialogRequest::ColorPicker {
+                tag,
+                title,
+                initial_rgb,
+            } => {
+                serial_println!("[DIALOG] ColorPicker('{}', #{:06X})", title, initial_rgb);
+                self.active = Some(ActiveDialog::ColorPicker {
+                    tag,
+                    title,
+                    picker: ColorPicker::from_rgb24(initial_rgb),
+                });
+            }
+            DialogRequest::AdminAuth {
+                tag,
+                title,
+                prompt,
+                app_name,
+            } => {
+                serial_println!("[DIALOG] AdminAuth('{}', app='{}')", title, app_name);
+                let ph = crate::i18n::tr("uac.password_placeholder", "Administrator password");
+                let mut input = TextInput::new(&ph).with_max_len(64);
+                input.password_mode = true;
+                self.ui.set_focus(Some(ID_INPUT_BOX));
+                self.active = Some(ActiveDialog::AdminAuth {
+                    tag,
+                    title,
+                    prompt,
+                    app_name,
+                    input,
+                    error_msg: None,
+                });
+            }
         }
     }
 
@@ -283,6 +356,8 @@ impl DialogManager {
     fn panel_rect_for(dlg: Option<&ActiveDialog>, screen_w: i32, screen_h: i32) -> Rect {
         let (w, h) = match dlg {
             Some(ActiveDialog::File { .. }) => (504, 396),
+            Some(ActiveDialog::ColorPicker { .. }) => (440, 384),
+            Some(ActiveDialog::AdminAuth { .. }) => (456, 248),
             Some(ActiveDialog::Input { .. }) => (436, 206),
             Some(ActiveDialog::Message { body, .. }) | Some(ActiveDialog::Confirm { body, .. }) => {
                 let line_count = body.lines().count().clamp(1, 5) as i32;
@@ -406,6 +481,37 @@ impl DialogManager {
                     }
                 }
             }
+            Some(ActiveDialog::ColorPicker { tag, picker, .. }) => {
+                if ch == '\n' {
+                    close_with = Some(DialogResult::SelectedColor {
+                        tag: tag.clone(),
+                        rgb24: picker.rgb24(),
+                    });
+                }
+            }
+            Some(ActiveDialog::AdminAuth {
+                tag,
+                input,
+                error_msg,
+                ..
+            }) => {
+                let in_rect = Rect::new(18, 126, client.w - 36, 34);
+                match input.handle_key_ctx(ID_INPUT_BOX, &mut self.ui, in_rect, ch) {
+                    WidgetEvent::Submitted => {
+                        if crate::security::elevate(&input.text).is_ok() {
+                            close_with = Some(DialogResult::AdminAuthenticated { tag: tag.clone() });
+                        } else {
+                            *error_msg = Some(crate::i18n::tr(
+                                "uac.denied",
+                                "Incorrect administrator password.",
+                            ));
+                            input.set_text("");
+                            dirty = true;
+                        }
+                    }
+                    ev => dirty = ev.is_dirty(),
+                }
+            }
             None => {}
         }
 
@@ -421,7 +527,9 @@ impl DialogManager {
             Some(ActiveDialog::Message { tag, .. })
             | Some(ActiveDialog::Confirm { tag, .. })
             | Some(ActiveDialog::Input { tag, .. })
-            | Some(ActiveDialog::File { tag, .. }) => tag.clone(),
+            | Some(ActiveDialog::File { tag, .. })
+            | Some(ActiveDialog::ColorPicker { tag, .. })
+            | Some(ActiveDialog::AdminAuth { tag, .. }) => tag.clone(),
             None => String::new(),
         }
     }
@@ -575,6 +683,80 @@ impl DialogManager {
                     }
                 }
             }
+            Some(ActiveDialog::ColorPicker { tag, picker, .. }) => {
+                let picker_r = Rect::new(14, 48, panel.w - 28, panel.h - 104);
+                let pev = if left_pressed {
+                    PointerEvent::Down {
+                        x: ev.x,
+                        y: ev.y,
+                        button: 1,
+                    }
+                } else if left_released {
+                    PointerEvent::Up {
+                        x: ev.x,
+                        y: ev.y,
+                        button: 1,
+                    }
+                } else {
+                    PointerEvent::Move {
+                        x: ev.x,
+                        y: ev.y,
+                    }
+                };
+                if picker.interact(picker_r, ID_COLOR_PICKER, pev).is_some() {
+                    let _ = left_held;
+                }
+
+                let cancel_r = Rect::new(panel.w - 224, panel.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(panel.w - 118, panel.h - 46, 102, BUTTON_HEIGHT);
+                if Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Standard)
+                    .handle_mouse(&mut self.ui, ev)
+                    == WidgetEvent::Clicked
+                {
+                    result = Some(DialogResult::Cancelled { tag: tag.clone() });
+                }
+                if Button::new(ID_BTN_OK, ok_r, "Select", ButtonVariant::Primary)
+                    .handle_mouse(&mut self.ui, ev)
+                    == WidgetEvent::Clicked
+                {
+                    result = Some(DialogResult::SelectedColor {
+                        tag: tag.clone(),
+                        rgb24: picker.rgb24(),
+                    });
+                }
+            }
+            Some(ActiveDialog::AdminAuth {
+                tag,
+                input,
+                error_msg,
+                ..
+            }) => {
+                let in_r = Rect::new(18, 126, panel.w - 36, 34);
+                let _ = input.handle_mouse_ctx(ID_INPUT_BOX, &mut self.ui, in_r, ev);
+
+                let cancel_r = Rect::new(panel.w - 224, panel.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(panel.w - 118, panel.h - 46, 102, BUTTON_HEIGHT);
+                if Button::new(ID_BTN_CANCEL, cancel_r, "Cancel", ButtonVariant::Standard)
+                    .handle_mouse(&mut self.ui, ev)
+                    == WidgetEvent::Clicked
+                {
+                    result = Some(DialogResult::Cancelled { tag: tag.clone() });
+                }
+                if Button::new(ID_BTN_OK, ok_r, "Allow", ButtonVariant::Primary)
+                    .handle_mouse(&mut self.ui, ev)
+                    == WidgetEvent::Clicked
+                {
+                    if crate::security::elevate(&input.text).is_ok() {
+                        result = Some(DialogResult::AdminAuthenticated { tag: tag.clone() });
+                    } else {
+                        *error_msg = Some(crate::i18n::tr(
+                            "uac.denied",
+                            "Incorrect administrator password.",
+                        ));
+                        input.set_text("");
+                    }
+                }
+            }
             None => {}
         }
 
@@ -621,6 +803,12 @@ impl DialogManager {
                 (tone.icon(), col, title.as_str())
             }
             ActiveDialog::File { title, .. } => (IconId::Folder, ui_theme.accent, title.as_str()),
+            ActiveDialog::ColorPicker { title, .. } => {
+                (IconId::Palette, ui_theme.accent, title.as_str())
+            }
+            ActiveDialog::AdminAuth { title, .. } => {
+                (IconId::ShieldAdmin, ui_theme.warn_amber, title.as_str())
+            }
         };
 
         draw_dialog_shell(
@@ -774,6 +962,61 @@ impl DialogManager {
                 Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Standard)
                     .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
                 Button::new(ID_BTN_OK, ok_r, &ok_lbl, ButtonVariant::Primary)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+            }
+            ActiveDialog::ColorPicker { picker, .. } => {
+                if op >= 72 {
+                    let picker_r = Rect::new(p.x + 14, p.y + 48, p.w - 28, p.h - 104);
+                    picker.draw(&mut painter, &ui_theme, picker_r);
+                }
+                let cancel_r = Rect::new(p.w - 224, p.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(p.w - 118, p.h - 46, 102, BUTTON_HEIGHT);
+                let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
+                let ok_txt = crate::i18n::tr("common.select", "Select");
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_OK, ok_r, &ok_txt, ButtonVariant::Primary)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+            }
+            ActiveDialog::AdminAuth {
+                prompt,
+                app_name,
+                input,
+                error_msg,
+                ..
+            } => {
+                if op >= 72 {
+                    Label::new(Rect::new(66, 42, p.w - 84, 22), prompt)
+                        .tone(TextTone::Muted)
+                        .render(&mut painter, &ui_theme, p.x, p.y);
+                    Label::new(Rect::new(18, 86, p.w - 36, 22), app_name)
+                        .tone(TextTone::Accent)
+                        .render(&mut painter, &ui_theme, p.x, p.y);
+                    let in_r = Rect::new(18, 126, p.w - 36, 34);
+                    input.render_ctx(
+                        ID_INPUT_BOX,
+                        &mut painter,
+                        &ui_theme,
+                        &self.ui,
+                        in_r,
+                        p.x,
+                        p.y,
+                        true,
+                        tick,
+                    );
+                    if let Some(err) = error_msg {
+                        Label::new(Rect::new(18, 166, p.w - 36, 22), err)
+                            .tone(TextTone::Danger)
+                            .render(&mut painter, &ui_theme, p.x, p.y);
+                    }
+                }
+                let cancel_r = Rect::new(p.w - 224, p.h - 46, 98, BUTTON_HEIGHT);
+                let ok_r = Rect::new(p.w - 118, p.h - 46, 102, BUTTON_HEIGHT);
+                let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
+                let ok_txt = crate::i18n::tr("uac.allow", "Allow");
+                Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_OK, ok_r, &ok_txt, ButtonVariant::Primary)
                     .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
         }

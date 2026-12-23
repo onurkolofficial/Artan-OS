@@ -25,15 +25,16 @@ use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
 use libartan::{
     clipboard_get_with_mime, clipboard_mime, clipboard_set_with_mime, create_dir, cursor_kind,
-    is_archive_extension, is_audio_extension, is_image_extension, is_text_extension,
-    is_video_extension, list_dir_entries, read_file, remove, spawn_app, sync, write_file, VfsEntry,
+    image_decode, is_archive_extension, is_audio_extension, is_image_extension, is_text_extension,
+    is_video_extension, list_dir_entries, read_file, read_file_vec, remove, spawn_app, sync,
+    write_file, VfsEntry,
 };
 use libartan_ui::{
     draw_button, draw_card, draw_divider, draw_label, keys, AppHandler, ArtanApp, ArtanWindow,
-    ButtonVariant, Canvas, Color, ContextMenuState, CsdState, DragRegionState, IconId, ListAction,
-    ListItem, ListView, MenuEntry, ModalDialog, ModalResult, PointerEvent, Rect, TextAlign,
-    TextTone, Theme, UiState, WidgetEvent, WidgetId, WindowConfig, BUTTON_HEIGHT_COMPACT,
-    CSD_HEADER_H,
+    ButtonVariant, Canvas, Color, ContextMenuState, CsdState, DragRegionState, GridAction,
+    GridItem, GridView, IconId, ListAction, ListItem, ListView, MenuEntry, ModalDialog,
+    ModalResult, PointerEvent, Rect, TextAlign, TextInput, TextTone, Theme, UiState, WidgetEvent,
+    WidgetId, WindowConfig, BUTTON_HEIGHT_COMPACT, CSD_HEADER_H,
 };
 
 libartan::entry_point!(run);
@@ -42,6 +43,8 @@ const ID_BTN_UP: WidgetId = 10;
 const ID_BTN_HOME: WidgetId = 11;
 const ID_BTN_REFRESH: WidgetId = 12;
 const ID_BTN_NEWDIR: WidgetId = 13;
+const ID_BTN_VIEW: WidgetId = 14;
+const ID_BTN_EMPTY_TRASH: WidgetId = 15;
 const ID_PLACE_BASE: WidgetId = 20;
 
 const CTX_OPEN: u32 = 1;
@@ -49,11 +52,17 @@ const CTX_NOTEPAD: u32 = 2;
 const CTX_COPY_PATH: u32 = 3;
 const CTX_NEW_DIR: u32 = 4;
 const CTX_DELETE: u32 = 5;
+const CTX_RUN_ADMIN: u32 = 6;
+const CTX_RESTORE: u32 = 7;
 
 const TAG_NEW_DIR: u32 = 1;
 const TAG_DELETE: u32 = 2;
+const TAG_RUN_ADMIN: u32 = 3;
+const TAG_EMPTY_TRASH: u32 = 4;
 
-const PLACES: [(&str, &str); 9] = [
+const TRASH_DIR: &str = "/Artan/Users/artan/.Trash";
+
+const PLACES: [(&str, &str); 10] = [
     ("Root /", "/"),
     ("Home", "/Artan/Users/artan"),
     ("Desktop", "/Artan/Users/artan/Desktop"),
@@ -61,6 +70,7 @@ const PLACES: [(&str, &str); 9] = [
     ("Pictures", "/Artan/Users/artan/Pictures"),
     ("Music", "/Artan/Users/artan/Music"),
     ("Videos", "/Artan/Users/artan/Videos"),
+    ("Trash", TRASH_DIR),
     ("Sys Apps", "/System/Apps"),
     ("Wallpapers", "/System/ui/Wallpapers"),
 ];
@@ -70,12 +80,17 @@ struct FileManagerWindow {
     csd: CsdState,
     drag: DragRegionState,
     list: ListView,
+    grid: GridView,
+    view_grid: bool,
+    search: TextInput,
+    thumb_cache: Vec<(String, u32, u32, Vec<u32>)>,
     ctx_menu: ContextMenuState,
     modal: ModalDialog,
     loc: LocaleCatalog,
     settings: AppSettings,
     cwd: String,
     entries: Vec<VfsEntry>,
+    visible_indices: Vec<usize>,
     drag_candidate: Option<(String, i32, i32)>,
     pending_delete: String,
     preview: String,
@@ -94,48 +109,196 @@ impl FileManagerWindow {
         };
         let loc = LocaleCatalog::for_current_app("artan.filemanager");
         let empty = loc.tr("filemanager.empty_dir", "This folder is empty.");
+        let mut search = TextInput::new("Filter...").with_max_len(48);
+        search.leading_icon = Some("search");
+        search.show_clear_btn = true;
         let mut s = Self {
             ui: UiState::new(),
             csd: CsdState::new(),
             drag: DragRegionState::new(),
-            list: ListView::new().with_empty_text(empty),
+            list: ListView::new().with_empty_text(empty.clone()),
+            grid: GridView::new().with_cell_size(128, 102, 10).with_empty_text(empty),
+            view_grid: false,
+            search,
+            thumb_cache: Vec::new(),
             ctx_menu: ContextMenuState::new(),
             modal: ModalDialog::new(),
             loc,
             settings,
             cwd: start,
             entries: Vec::new(),
+            visible_indices: Vec::new(),
             drag_candidate: None,
             pending_delete: String::new(),
             preview: String::from("Click to select, double-click or right-click to open"),
             width: 720,
             height: 520,
         };
+        let _ = create_dir(TRASH_DIR);
         s.refresh();
         s
     }
 
-    fn sync_list_items(&mut self, theme: &Theme) {
-        let items: Vec<ListItem> = self
+    #[inline]
+    fn in_trash(&self) -> bool {
+        self.cwd.trim_end_matches('/') == TRASH_DIR
+    }
+
+    fn delete_or_trash(&mut self, full_path: &str) -> bool {
+        let name = full_path.rsplit('/').next().unwrap_or(full_path);
+        let is_dir = self
             .entries
             .iter()
-            .map(|ent| {
-                let (tag, col, icon) = Self::file_meta(ent, theme);
-                let disp_name = if ent.is_dir {
-                    format!("{}/", ent.name)
+            .find(|e| e.name == name)
+            .map(|e| e.is_dir)
+            .unwrap_or(false);
+        if self.in_trash() || is_dir {
+            let ok = remove(full_path);
+            if self.in_trash() {
+                let _ = remove(&format!("{}/{}.trashinfo", TRASH_DIR, name));
+            }
+            if ok {
+                let _ = sync();
+                self.preview = format!("Deleted permanently: {}", name);
+            }
+            return ok;
+        }
+        let _ = create_dir(TRASH_DIR);
+        if let Some(bytes) = read_file_vec(full_path) {
+            let dst = format!("{}/{}", TRASH_DIR, name);
+            let info = format!("{}.trashinfo", dst);
+            let meta = format!("orig={}\n", full_path);
+            if write_file(&dst, &bytes).is_some() && write_file(&info, meta.as_bytes()).is_some() {
+                if remove(full_path) {
+                    let _ = sync();
+                    self.preview = format!("Moved to Trash: {}", name);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn restore_from_trash(&mut self, name: &str) -> bool {
+        let src = format!("{}/{}", TRASH_DIR, name);
+        let info = format!("{}.trashinfo", src);
+        let orig_path = read_file_vec(&info)
+            .and_then(|b| core::str::from_utf8(&b).ok().map(String::from))
+            .and_then(|txt| {
+                txt.lines()
+                    .find_map(|l| l.strip_prefix("orig=").map(|v| String::from(v.trim())))
+            })
+            .unwrap_or_else(|| format!("/Artan/Users/artan/{}", name));
+        if let Some(bytes) = read_file_vec(&src) {
+            if write_file(&orig_path, &bytes).is_some() {
+                let _ = remove(&src);
+                let _ = remove(&info);
+                let _ = sync();
+                self.preview = format!("Restored -> {}", orig_path);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn empty_trash(&mut self) {
+        let items = list_dir_entries(TRASH_DIR);
+        let mut count = 0usize;
+        for it in items {
+            let p = format!("{}/{}", TRASH_DIR, it.name);
+            if remove(&p) {
+                count += 1;
+            }
+        }
+        let _ = sync();
+        self.preview = format!("Trash emptied ({} items removed)", count);
+    }
+
+    fn lookup_thumb(&mut self, full_path: &str) -> Option<(u32, u32, Vec<u32>)> {
+        if let Some(pos) = self.thumb_cache.iter().position(|(p, _, _, _)| p == full_path) {
+            let (_, w, h, ref px) = self.thumb_cache[pos];
+            return Some((w, h, px.clone()));
+        }
+        if self.thumb_cache.len() >= 24 {
+            return None;
+        }
+        let mut buf = vec![0u32; 112 * 68];
+        let meta = image_decode(full_path, 112, 68, &mut buf)?;
+        let n = (meta.width as usize) * (meta.height as usize);
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        let px = buf[..n].to_vec();
+        self.thumb_cache.push((String::from(full_path), meta.width, meta.height, px.clone()));
+        Some((meta.width, meta.height, px))
+    }
+
+    fn sync_list_items(&mut self, theme: &Theme) {
+        let q = self.search.text.trim().to_ascii_lowercase();
+        let in_trash = self.in_trash();
+        self.visible_indices.clear();
+        let mut list_items = Vec::new();
+        let mut grid_items = Vec::new();
+        let paths: Vec<(usize, String, VfsEntry)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, ent)| {
+                if in_trash && ent.name.ends_with(".trashinfo") {
+                    return false;
+                }
+                if q.is_empty() {
+                    true
                 } else {
-                    ent.name.clone()
-                };
-                ListItem::new(disp_name, ent.size_label.clone())
+                    ent.name.to_ascii_lowercase().contains(&q)
+                }
+            })
+            .map(|(i, e)| (i, self.join_path(&e.name), e.clone()))
+            .collect();
+
+        for (orig_idx, full_path, ent) in paths {
+            self.visible_indices.push(orig_idx);
+            let (tag, col, icon) = Self::file_meta(&ent, theme);
+            let disp_name = if ent.is_dir {
+                format!("{}/", ent.name)
+            } else {
+                ent.name.clone()
+            };
+            list_items.push(
+                ListItem::new(disp_name.clone(), ent.size_label.clone())
                     .with_subtitle(tag)
                     .with_icon(icon)
-                    .with_title_color(col)
-            })
-            .collect();
-        self.list.set_items(items);
+                    .with_title_color(col),
+            );
+            if self.view_grid {
+                if !ent.is_dir && is_image_extension(&ent.name) {
+                    if let Some((tw, th, px)) = self.lookup_thumb(&full_path) {
+                        grid_items.push(GridItem::thumb(orig_idx as u32, ent.name.clone(), tw, th, px));
+                        continue;
+                    }
+                }
+                grid_items.push(
+                    GridItem::icon(orig_idx as u32, disp_name, ent.size_label.clone(), icon)
+                        .with_accent(col),
+                );
+            }
+        }
+        self.list.set_items(list_items);
+        self.grid.set_items(grid_items);
+    }
+
+    fn selected_entry(&self) -> Option<VfsEntry> {
+        let vis = if self.view_grid {
+            self.grid.selected
+        } else {
+            self.list.selected
+        }?;
+        let orig = *self.visible_indices.get(vis)?;
+        self.entries.get(orig).cloned()
     }
 
     fn refresh(&mut self) {
+        self.thumb_cache.clear();
         self.entries = list_dir_entries(&self.cwd);
         self.entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
             (true, false) => core::cmp::Ordering::Less,
@@ -239,16 +402,19 @@ impl FileManagerWindow {
         }
     }
 
-    fn layout_rects(&self) -> (Rect, [Rect; 4], Rect, Rect, Rect, Rect) {
+    fn layout_rects(&self) -> (Rect, [Rect; 5], Rect, Rect, Rect, Rect, Rect) {
         let tbar = Rect::new(0, CSD_HEADER_H, self.width, 44);
         let ty = tbar.y + (tbar.h - BUTTON_HEIGHT_COMPACT) / 2;
         let tbtns = [
-            Rect::new(12, ty, 58, BUTTON_HEIGHT_COMPACT),
-            Rect::new(76, ty, 60, BUTTON_HEIGHT_COMPACT),
-            Rect::new(142, ty, 68, BUTTON_HEIGHT_COMPACT),
-            Rect::new((self.width - 102).max(220), ty, 90, BUTTON_HEIGHT_COMPACT),
+            Rect::new(12, ty, 50, BUTTON_HEIGHT_COMPACT),
+            Rect::new(66, ty, 54, BUTTON_HEIGHT_COMPACT),
+            Rect::new(124, ty, 60, BUTTON_HEIGHT_COMPACT),
+            Rect::new((self.width - 100).max(320), ty, 88, BUTTON_HEIGHT_COMPACT),
+            Rect::new((self.width - 156).max(264), ty, 50, BUTTON_HEIGHT_COMPACT),
         ];
-        let path_r = Rect::new(218, ty, (self.width - 328).max(80), BUTTON_HEIGHT_COMPACT);
+        let search_w = (self.width * 22 / 100).clamp(116, 176);
+        let search_r = Rect::new((tbtns[4].x - search_w - 8).max(260), ty, search_w, BUTTON_HEIGHT_COMPACT);
+        let path_r = Rect::new(192, ty, (search_r.x - 200).max(70), BUTTON_HEIGHT_COMPACT);
 
         let body_y = tbar.bottom() + 6;
         let body_h = (self.height - body_y - 34).max(100);
@@ -257,7 +423,7 @@ impl FileManagerWindow {
         let list_x = if side_w > 0 { 12 + side_w + 10 } else { 12 };
         let list_r = Rect::new(list_x, body_y, (self.width - list_x - 12).max(140), body_h);
         let foot_r = Rect::new(12, self.height - 26, (self.width - 24).max(120), 20);
-        (tbar, tbtns, path_r, side_r, list_r, foot_r)
+        (tbar, tbtns, path_r, search_r, side_r, list_r, foot_r)
     }
 
     fn file_meta(ent: &VfsEntry, theme: &Theme) -> (&'static str, Color, IconId) {
@@ -324,12 +490,12 @@ impl FileManagerWindow {
             if let Some(cmd) = picked {
                 match cmd {
                     CTX_OPEN => {
-                        if let Some(ent) = self.list.selected.and_then(|i| self.entries.get(i)).cloned() {
+                        if let Some(ent) = self.selected_entry() {
                             self.open_entry(&ent);
                         }
                     }
                     CTX_NOTEPAD => {
-                        if let Some(ent) = self.list.selected.and_then(|i| self.entries.get(i)).cloned() {
+                        if let Some(ent) = self.selected_entry() {
                             if !ent.is_dir {
                                 let p = self.join_path(&ent.name);
                                 let _ = spawn_app("/System/Apps/notepad.artapp", &p);
@@ -337,7 +503,7 @@ impl FileManagerWindow {
                         }
                     }
                     CTX_COPY_PATH => {
-                        if let Some(ent) = self.list.selected.and_then(|i| self.entries.get(i)) {
+                        if let Some(ent) = self.selected_entry() {
                             let p = self.join_path(&ent.name);
                             let _ = clipboard_set_with_mime(&p, clipboard_mime::FILE_PATHS);
                             self.preview = format!("Copied path: {}", p);
@@ -347,11 +513,44 @@ impl FileManagerWindow {
                         let title = self.loc.tr("filemanager.new_folder", "New Folder");
                         self.modal.open_prompt(TAG_NEW_DIR, &title, "Enter folder name:", "NewFolder", "Folder name...", "Create");
                     }
+                    CTX_RESTORE => {
+                        if let Some(ent) = self.selected_entry() {
+                            if self.restore_from_trash(&ent.name) {
+                                self.refresh();
+                            }
+                        }
+                    }
                     CTX_DELETE => {
-                        if let Some(ent) = self.list.selected.and_then(|i| self.entries.get(i)) {
+                        if let Some(ent) = self.selected_entry() {
                             self.pending_delete = self.join_path(&ent.name);
-                            let body = format!("Delete '{}'?", self.pending_delete);
-                            self.modal.open_confirm(TAG_DELETE, "Delete Item", &body, "Delete");
+                            let (title, body, ok_lbl) = if self.in_trash() {
+                                (
+                                    "Delete Permanently",
+                                    format!("Permanently delete '{}'?", ent.name),
+                                    "Delete",
+                                )
+                            } else {
+                                (
+                                    "Move to Trash",
+                                    format!("Move '{}' to Trash?", ent.name),
+                                    "Move to Trash",
+                                )
+                            };
+                            if !win.confirmDialog(TAG_DELETE, 1, title, &body, ok_lbl) {
+                                self.modal.open_confirm(TAG_DELETE, title, &body, ok_lbl);
+                            }
+                        }
+                    }
+                    CTX_RUN_ADMIN => {
+                        if let Some(ent) = self.selected_entry() {
+                            let target = self.join_path(&ent.name);
+                            self.pending_delete = target.clone();
+                            let _ = win.adminAuthDialog(
+                                TAG_RUN_ADMIN,
+                                "Administrator Authentication",
+                                "Enter Administrator password to run this application:",
+                                &target,
+                            );
                         }
                     }
                     _ => {}
@@ -370,8 +569,15 @@ impl FileManagerWindow {
             return true;
         }
 
-        let (tbar, tbtns, path_r, side_r, list_r, _) = self.layout_rects();
+        let (tbar, tbtns, path_r, search_r, side_r, list_r, _) = self.layout_rects();
         let mut acted = false;
+
+        let (s_dirty, _) = self.search.interact(search_r, ev);
+        if s_dirty {
+            let theme = libartan_ui::current_theme();
+            self.sync_list_items(&theme);
+            acted = true;
+        }
 
         if self.ui.interact(ID_BTN_UP, tbtns[0], ev) {
             self.navigate_up();
@@ -380,6 +586,7 @@ impl FileManagerWindow {
         if self.ui.interact(ID_BTN_HOME, tbtns[1], ev) {
             self.cwd = String::from("/Artan/Users/artan");
             self.list.selected = None;
+            self.grid.selected = None;
             self.list.scroll.offset = 0;
             self.refresh();
             acted = true;
@@ -388,16 +595,41 @@ impl FileManagerWindow {
             self.refresh();
             acted = true;
         }
-        if self.ui.interact(ID_BTN_NEWDIR, tbtns[3], ev) {
+        if self.in_trash() {
+            if self.ui.interact(ID_BTN_EMPTY_TRASH, tbtns[3], ev) {
+                if !win.confirmDialog(
+                    TAG_EMPTY_TRASH,
+                    1,
+                    "Empty Trash",
+                    "Permanently delete all items in Trash?",
+                    "Empty Trash",
+                ) {
+                    self.modal.open_confirm(
+                        TAG_EMPTY_TRASH,
+                        "Empty Trash",
+                        "Permanently delete all items in Trash?",
+                        "Empty Trash",
+                    );
+                }
+                acted = true;
+            }
+        } else if self.ui.interact(ID_BTN_NEWDIR, tbtns[3], ev) {
             let title = self.loc.tr("filemanager.new_folder", "New Folder");
             self.modal.open_prompt(TAG_NEW_DIR, &title, "Enter folder name:", "NewFolder", "Folder name...", "Create");
+            acted = true;
+        }
+        if self.ui.interact(ID_BTN_VIEW, tbtns[4], ev) {
+            self.view_grid = !self.view_grid;
+            let theme = libartan_ui::current_theme();
+            self.sync_list_items(&theme);
             acted = true;
         }
 
         // Toolbar empty space + path bar allows free-area window dragging!
         let mut tbar_ex = Vec::from(tbtns);
         tbar_ex.push(path_r);
-        if self.drag.interact(win, tbar, ev, &tbtns, true) {
+        tbar_ex.push(search_r);
+        if self.drag.interact(win, tbar, ev, &tbar_ex, true) {
             let _ = self.ui.finish(ev);
             return true;
         }
@@ -428,11 +660,67 @@ impl FileManagerWindow {
             }
         }
 
-        // Unified Artan UI 44px ListView interaction (hover, select, double-click, right-click, scrollbar)
+        // Unified Artan UI GridView (Thumbnails) or 44px ListView
         let (mx, my) = ev.coords();
+        if self.view_grid {
+            let (dirty_g, gact) = self.grid.interact(list_r, ev);
+            if dirty_g {
+                acted = true;
+            }
+            match gact {
+                GridAction::Selected(vis_idx) => {
+                    if let Some(ent) = self.visible_indices.get(vis_idx).and_then(|&i| self.entries.get(i)) {
+                        self.preview = format!(
+                            "{} ({}) — double-click to open",
+                            self.join_path(&ent.name),
+                            ent.size_label
+                        );
+                    }
+                    acted = true;
+                }
+                GridAction::Activated(vis_idx) => {
+                    if let Some(ent) = self.visible_indices.get(vis_idx).and_then(|&i| self.entries.get(i)).cloned() {
+                        self.open_entry(&ent);
+                    }
+                    acted = true;
+                }
+                GridAction::ContextMenu(vis_idx, cx, cy) => {
+                    self.grid.selected = Some(vis_idx);
+                    if let Some(ent) = self.visible_indices.get(vis_idx).and_then(|&i| self.entries.get(i)).cloned() {
+                        let items = if self.in_trash() {
+                            vec![
+                                MenuEntry::item(CTX_RESTORE, "Restore").with_icon(IconId::Reboot),
+                                MenuEntry::danger(CTX_DELETE, "Delete Permanently").with_shortcut("Del"),
+                            ]
+                        } else {
+                            let mut v = vec![
+                                MenuEntry::item(CTX_OPEN, "Open").with_icon(IconId::Folder),
+                                MenuEntry::item(CTX_COPY_PATH, "Copy VFS Path")
+                                    .with_icon(IconId::FileText)
+                                    .with_shortcut("Ctrl+C"),
+                            ];
+                            if !ent.is_dir {
+                                let low = ent.name.to_ascii_lowercase();
+                                if low.ends_with(".artapp") || low.ends_with(".elf") {
+                                    v.insert(1, MenuEntry::item(CTX_RUN_ADMIN, "Run as Administrator").with_icon(IconId::ShieldAdmin));
+                                } else {
+                                    v.insert(1, MenuEntry::item(CTX_NOTEPAD, "Open in Notepad").with_icon(IconId::Notes));
+                                }
+                            }
+                            v.push(MenuEntry::danger(CTX_DELETE, "Move to Trash").with_shortcut("Del"));
+                            v
+                        };
+                        self.ctx_menu.show(cx, cy, self.width, self.height, items);
+                        let _ = self.ui.finish(ev);
+                        return true;
+                    }
+                }
+                GridAction::None => {}
+            }
+        } else {
         match self.list.interact(list_r, ev) {
-            ListAction::Selected(idx) => {
-                if let Some(ent) = self.entries.get(idx).cloned() {
+            ListAction::Selected(vis_idx) => {
+                if let Some(ent) = self.visible_indices.get(vis_idx).and_then(|&i| self.entries.get(i)).cloned() {
                     if ent.is_dir {
                         self.open_entry(&ent);
                     } else {
@@ -445,24 +733,50 @@ impl FileManagerWindow {
                 }
                 acted = true;
             }
-            ListAction::Activated(idx) => {
-                if let Some(ent) = self.entries.get(idx).cloned() {
+            ListAction::Activated(vis_idx) => {
+                if let Some(ent) = self.visible_indices.get(vis_idx).and_then(|&i| self.entries.get(i)).cloned() {
                     self.open_entry(&ent);
                 }
                 acted = true;
             }
-            ListAction::RightClicked(idx) => {
-                let mut items = vec![
-                    MenuEntry::item(CTX_OPEN, "Open"),
-                    MenuEntry::item(CTX_COPY_PATH, "Copy VFS Path"),
-                    MenuEntry::item(CTX_NEW_DIR, "New Folder"),
-                ];
-                if let Some(ent) = self.entries.get(idx) {
-                    if !ent.is_dir {
-                        items.insert(1, MenuEntry::item(CTX_NOTEPAD, "Open in Notepad"));
+            ListAction::RightClicked(vis_idx) => {
+                self.list.selected = Some(vis_idx);
+                let items = if self.in_trash() {
+                    vec![
+                        MenuEntry::item(CTX_RESTORE, "Restore").with_icon(IconId::Reboot),
+                        MenuEntry::danger(CTX_DELETE, "Delete Permanently").with_shortcut("Del"),
+                    ]
+                } else {
+                    let mut v = vec![
+                        MenuEntry::item(CTX_OPEN, "Open").with_icon(IconId::Folder),
+                        MenuEntry::item(CTX_COPY_PATH, "Copy VFS Path")
+                            .with_icon(IconId::FileText)
+                            .with_shortcut("Ctrl+C"),
+                        MenuEntry::item(CTX_NEW_DIR, "New Folder").with_icon(IconId::Folder),
+                    ];
+                    if let Some(ent) = self.visible_indices.get(vis_idx).and_then(|&i| self.entries.get(i)) {
+                        if !ent.is_dir {
+                            let low = ent.name.to_ascii_lowercase();
+                            if low.ends_with(".artapp") || low.ends_with(".elf") {
+                                v.insert(
+                                    1,
+                                    MenuEntry::item(CTX_RUN_ADMIN, "Run as Administrator")
+                                        .with_icon(IconId::ShieldAdmin),
+                                );
+                            } else {
+                                v.insert(
+                                    1,
+                                    MenuEntry::item(CTX_NOTEPAD, "Open in Notepad")
+                                        .with_icon(IconId::Notes),
+                                );
+                            }
+                        }
                     }
-                }
-                items.push(MenuEntry::danger(CTX_DELETE, "Delete"));
+                    v.push(
+                        MenuEntry::danger(CTX_DELETE, "Move to Trash").with_shortcut("Del"),
+                    );
+                    v
+                };
                 self.ctx_menu.show(mx, my, self.width, self.height, items);
                 let _ = self.ui.finish(ev);
                 return true;
@@ -477,13 +791,19 @@ impl FileManagerWindow {
                             y,
                             self.width,
                             self.height,
-                            vec![MenuEntry::item(CTX_NEW_DIR, "New Folder")],
+                            vec![
+                                MenuEntry::item(CTX_NEW_DIR, "New Folder")
+                                    .with_icon(IconId::Folder),
+                                MenuEntry::item(CTX_COPY_PATH, "Copy Folder Path")
+                                    .with_icon(IconId::FileText),
+                            ],
                         );
                         let _ = self.ui.finish(ev);
                         return true;
                     }
                 }
             }
+        }
         }
 
         win.setCursor(if self.ui.hovered.is_some() || self.list.hovered_row.is_some() {
@@ -535,11 +855,48 @@ impl AppHandler for FileManagerWindow {
         self.dispatch_pointer(win, PointerEvent::Move { x, y })
     }
 
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        _value: &str,
+    ) -> bool {
+        if !accepted {
+            return false;
+        }
+        if tag == TAG_EMPTY_TRASH {
+            self.empty_trash();
+            self.refresh();
+            return true;
+        }
+        if self.pending_delete.is_empty() {
+            return false;
+        }
+        if tag == TAG_DELETE {
+            let target = core::mem::take(&mut self.pending_delete);
+            if self.delete_or_trash(&target) {
+                self.list.selected = None;
+                self.grid.selected = None;
+                self.refresh();
+            }
+            return true;
+        }
+        if tag == TAG_RUN_ADMIN {
+            let target = core::mem::take(&mut self.pending_delete);
+            let _ = spawn_app(&target, "");
+            self.preview = format!("Launched elevated: {}", target);
+            return true;
+        }
+        false
+    }
+
     fn onMouseDown(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
-        if button == 1 && !self.modal.open && !self.ctx_menu.open {
-            let (_, _, _, _, list_r, _) = self.layout_rects();
-            if let Some(idx) = self.list.item_at(list_r, x, y) {
-                if let Some(ent) = self.entries.get(idx) {
+        if button == 1 && !self.modal.open && !self.ctx_menu.open && !self.view_grid {
+            let (_, _, _, _, _, list_r, _) = self.layout_rects();
+            if let Some(vis) = self.list.item_at(list_r, x, y) {
+                if let Some(ent) = self.visible_indices.get(vis).and_then(|&i| self.entries.get(i)) {
                     let full = self.join_path(&ent.name);
                     self.drag_candidate = Some((full, x, y));
                 }
@@ -557,8 +914,12 @@ impl AppHandler for FileManagerWindow {
         if self.modal.open || self.ctx_menu.open {
             return false;
         }
-        let (_, _, _, _, list_r, _) = self.layout_rects();
-        self.list.on_scroll(list_r, delta_y)
+        let (_, _, _, _, _, list_r, _) = self.layout_rects();
+        if self.view_grid {
+            self.grid.scroll_wheel(list_r, delta_y)
+        } else {
+            self.list.on_scroll(list_r, delta_y)
+        }
     }
 
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
@@ -578,22 +939,37 @@ impl AppHandler for FileManagerWindow {
                     return true;
                 }
                 ModalResult::Confirmed(TAG_DELETE, _) => {
-                    if !self.pending_delete.is_empty() && remove(&self.pending_delete) {
-                        let _ = sync();
+                    let target = core::mem::take(&mut self.pending_delete);
+                    if !target.is_empty() && self.delete_or_trash(&target) {
                         self.list.selected = None;
+                        self.grid.selected = None;
                         self.refresh();
-                        self.preview = format!("Deleted: {}", self.pending_delete);
                     }
+                    return true;
+                }
+                ModalResult::Confirmed(TAG_EMPTY_TRASH, _) => {
+                    self.empty_trash();
+                    self.refresh();
                     return true;
                 }
                 ModalResult::Cancelled => return true,
                 _ => return dirty,
             }
         }
-        let (_, _, _, _, list_r, _) = self.layout_rects();
+        let (_, _, _, search_r, _, list_r, _) = self.layout_rects();
+        if self.search.focused {
+            match self.search.handle_key_ex(Some(search_r), ch) {
+                WidgetEvent::TextChanged => {
+                    let theme = libartan_ui::current_theme();
+                    self.sync_list_items(&theme);
+                    return true;
+                }
+                ev => return ev.is_dirty(),
+            }
+        }
         match ch {
             keys::ENTER => {
-                if let Some(ent) = self.list.selected.and_then(|i| self.entries.get(i)).cloned() {
+                if let Some(ent) = self.selected_entry() {
                     self.open_entry(&ent);
                     return true;
                 }
@@ -607,7 +983,7 @@ impl AppHandler for FileManagerWindow {
                 matches!(self.list.handle_key(list_r, ch), WidgetEvent::Selected(_))
             }
             keys::CTRL_C => {
-                if let Some(ent) = self.list.selected.and_then(|i| self.entries.get(i)) {
+                if let Some(ent) = self.selected_entry() {
                     let path = self.join_path(&ent.name);
                     let _ = clipboard_set_with_mime(&path, clipboard_mime::FILE_PATHS);
                     self.preview = format!("Copied path: {}", path);
@@ -647,18 +1023,33 @@ impl AppHandler for FileManagerWindow {
         canvas.clear(Color::TRANSPARENT);
 
         let title = self.loc.tr("filemanager.title", "File Manager");
-        let badge = format!("{} items", self.entries.len());
+        let badge = format!("{} items", self.visible_indices.len());
         CsdState::draw_header(canvas, theme, &self.ui, &title, &badge);
 
-        let (tbar, tbtns, path_r, side_r, list_r, foot_r) = self.layout_rects();
+        let (tbar, tbtns, path_r, search_r, side_r, list_r, foot_r) = self.layout_rects();
         let l_up = self.loc.tr("filemanager.up_btn", "Up");
         let l_home = self.loc.tr("filemanager.home_btn", "Home");
         let l_ref = self.loc.tr("filemanager.refresh_btn", "Refresh");
-        let l_new = self.loc.tr("filemanager.new_folder", "New Folder");
         draw_button(canvas, theme, &self.ui, ID_BTN_UP, tbtns[0], &l_up, ButtonVariant::Standard, 1);
         draw_button(canvas, theme, &self.ui, ID_BTN_HOME, tbtns[1], &l_home, ButtonVariant::Standard, 1);
         draw_button(canvas, theme, &self.ui, ID_BTN_REFRESH, tbtns[2], &l_ref, ButtonVariant::Subtle, 1);
-        draw_button(canvas, theme, &self.ui, ID_BTN_NEWDIR, tbtns[3], &l_new, ButtonVariant::Primary, 1);
+        if self.in_trash() {
+            draw_button(canvas, theme, &self.ui, ID_BTN_EMPTY_TRASH, tbtns[3], "Empty Trash", ButtonVariant::Danger, 1);
+        } else {
+            let l_new = self.loc.tr("filemanager.new_folder", "New Folder");
+            draw_button(canvas, theme, &self.ui, ID_BTN_NEWDIR, tbtns[3], &l_new, ButtonVariant::Primary, 1);
+        }
+        draw_button(
+            canvas,
+            theme,
+            &self.ui,
+            ID_BTN_VIEW,
+            tbtns[4],
+            if self.view_grid { "List" } else { "Grid" },
+            ButtonVariant::Standard,
+            1,
+        );
+        self.search.draw(canvas, theme, search_r);
 
         canvas.fill_rounded_rect(
             path_r,
@@ -705,8 +1096,12 @@ impl AppHandler for FileManagerWindow {
             }
         }
 
-        // Unified Artan UI 44px ListView for directory entries
-        self.list.draw(canvas, theme, list_r, true);
+        // Unified Artan UI GridView (thumbnails) or 44px ListView for directory entries
+        if self.view_grid {
+            self.grid.draw(canvas, theme, list_r);
+        } else {
+            self.list.draw(canvas, theme, list_r, true);
+        }
 
         draw_label(canvas, theme, foot_r, &self.preview, TextTone::Muted, TextAlign::Left);
         self.ctx_menu.draw(canvas, theme);

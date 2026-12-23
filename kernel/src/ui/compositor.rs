@@ -1436,6 +1436,9 @@ impl Compositor {
 
     /// Draws an outlined mouse cursor sprite (`shape`) centered around its hotspot at `(cx, cy)`.
     pub fn draw_cursor(&mut self, cx: i32, cy: i32, shape: CursorShape) {
+        if crate::drivers::mouse::is_pointer_locked() {
+            return;
+        }
         let outline = RgbColor::new(10, 14, 20).encode(self.info.pixel_format);
         let fill = RgbColor::new(245, 248, 255).encode(self.info.pixel_format);
         let stride = self.width as usize;
@@ -1887,7 +1890,38 @@ impl Compositor {
         self.present_dirty();
     }
 
+    /// Phase 17D: Fast non-blocking raw pixel snapshot of `scene_cache` (`full` or `region`)
+    /// so PNG compression + VFS disk write can run off `PID 0` on a background kernel thread!
+    pub fn snapshot_region_pixels(
+        &self,
+        region: Option<Rect>,
+    ) -> Option<(Vec<u32>, usize, usize, PixelFormat)> {
+        let r = match region {
+            Some(req) => {
+                let x0 = req.x.clamp(0, self.width);
+                let y0 = req.y.clamp(0, self.height);
+                let x1 = req.right().clamp(0, self.width);
+                let y1 = req.bottom().clamp(0, self.height);
+                if x1 <= x0 || y1 <= y0 {
+                    return None;
+                }
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+            None => Rect::new(0, 0, self.width, self.height),
+        };
+        let rw = r.w as usize;
+        let rh = r.h as usize;
+        let stride = self.width as usize;
+        let mut copy = Vec::with_capacity(rw * rh);
+        for y in 0..rh {
+            let off = (r.y as usize + y) * stride + (r.x as usize);
+            copy.extend_from_slice(&self.scene_cache[off..off + rw]);
+        }
+        Some((copy, rw, rh, self.info.pixel_format))
+    }
+
     /// Phase 17D: Encodes the clean cursor-free `scene_cache` (full screen or `region`) into a valid RGB24 PNG.
+    #[allow(dead_code)]
     pub fn capture_png(&self, region: Option<Rect>) -> Option<Vec<u8>> {
         let r = match region {
             Some(req) => {

@@ -96,6 +96,14 @@ pub struct ShellWindow {
 }
 
 #[derive(Clone)]
+pub struct AppTrayIcon {
+    pub win_handle: u64,
+    pub icon_name: String,
+    #[allow(dead_code)]
+    pub tooltip: String,
+}
+
+#[derive(Clone)]
 pub struct LiveToast {
     pub id: u64,
     pub tone: ToastTone,
@@ -132,6 +140,9 @@ pub struct ShellState {
     pub focused_title: String,
 
     pub wifi_on: bool,
+    pub wifi_signal_pct: u8,
+    pub wifi_ssid: String,
+    pub ip_str: String,
     pub eth_up: bool,
     pub bt_on: bool,
     pub audio_vol: u8,
@@ -139,6 +150,7 @@ pub struct ShellState {
     pub bat_pct: u8,
     pub bat_ac: bool,
     pub power_saver: bool,
+    pub power_profile: String,
     pub brightness: u8,
     pub night_light: bool,
     pub kbd_badge: String,
@@ -154,6 +166,7 @@ pub struct ShellState {
     pub windows: Vec<ShellWindow>,
     pub toasts: Vec<LiveToast>,
     pub notifications: Vec<NotifEntry>,
+    pub tray_icons: Vec<AppTrayIcon>,
 }
 
 impl ShellState {
@@ -179,6 +192,9 @@ impl ShellState {
             is_light: false,
             focused_title: String::from("Desktop"),
             wifi_on: false,
+            wifi_signal_pct: 88,
+            wifi_ssid: String::from("Artan-5G"),
+            ip_str: String::from("10.0.2.15"),
             eth_up: true,
             bt_on: true,
             audio_vol: 75,
@@ -186,6 +202,7 @@ impl ShellState {
             bat_pct: 100,
             bat_ac: true,
             power_saver: false,
+            power_profile: String::from("bal"),
             brightness: 100,
             night_light: false,
             kbd_badge: String::from("TR-Q"),
@@ -200,6 +217,7 @@ impl ShellState {
             windows: Vec::new(),
             toasts: Vec::new(),
             notifications: Vec::new(),
+            tray_icons: Vec::new(),
         }
     }
 
@@ -211,6 +229,7 @@ impl ShellState {
         self.windows.clear();
         self.toasts.clear();
         self.notifications.clear();
+        self.tray_icons.clear();
 
         let parse_tone = |s: &str| match s {
             "1" => ToastTone::Success,
@@ -302,6 +321,21 @@ impl ShellState {
                     self.username = String::from(p[17]);
                     self.display_name = String::from(p[18]);
                     self.is_admin = p[19] == "admin";
+                    if p.len() >= 24 {
+                        self.wifi_signal_pct = p[20].parse().unwrap_or(88);
+                        self.power_profile = String::from(p[21]);
+                        self.wifi_ssid = String::from(p[22]);
+                        self.ip_str = String::from(p[23]);
+                    }
+                }
+                "TR" if p.len() >= 4 => {
+                    if let Ok(h) = p[1].parse::<u64>() {
+                        self.tray_icons.push(AppTrayIcon {
+                            win_handle: h,
+                            icon_name: String::from(p[2]),
+                            tooltip: String::from(p[3]),
+                        });
+                    }
                 }
                 "W" if p.len() >= 7 => {
                     if let Ok(id) = p[1].parse::<u32>() {

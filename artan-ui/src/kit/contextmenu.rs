@@ -18,10 +18,25 @@ use crate::state::PointerEvent;
 /// Standard CSD header reserve so popup menus do not overlap top chrome.
 const MENU_TOP_MARGIN: i32 = 42;
 
+/// Standard Artan UI context menu row height (`40px`).
+pub const CONTEXT_MENU_ITEM_HEIGHT: i32 = 40;
+
+/// Standard Artan UI context menu divider height (`10px`).
+pub const CONTEXT_MENU_SEP_HEIGHT: i32 = 10;
+
 /// Visual row descriptor for [`draw_context_menu_animated`].
 #[derive(Debug, Clone, Copy)]
 pub enum ContextMenuRow<'a> {
-    Action { icon: IconId, label: &'a str },
+    Action {
+        icon: IconId,
+        label: &'a str,
+        checked: bool,
+    },
+    Submenu {
+        icon: IconId,
+        label: &'a str,
+        expanded: bool,
+    },
     Separator,
 }
 
@@ -93,7 +108,7 @@ pub fn draw_context_menu_animated<P: UiPainter>(
     let mut cy = base_rect.y + 5;
     for (i, row) in rows.iter().enumerate() {
         let h = match row {
-            ContextMenuRow::Action { .. } => item_h,
+            ContextMenuRow::Action { .. } | ContextMenuRow::Submenu { .. } => item_h,
             ContextMenuRow::Separator => sep_h,
         };
         let ir = Rect::new(base_rect.x + 5, cy + item_dy, base_rect.w - 10, h);
@@ -104,16 +119,79 @@ pub fn draw_context_menu_animated<P: UiPainter>(
                     theme.border.with_alpha(modulate_alpha(115, op)),
                 );
             }
-            ContextMenuRow::Action { icon, label } => {
+            ContextMenuRow::Action {
+                icon,
+                label,
+                checked,
+            } => {
                 let h_str = hover.strength(i, now_tick);
-                draw_icon(painter, theme, icon, ir.x + 10, ir.y + 7, 16, op);
+                draw_icon(painter, theme, icon, ir.x + 12, ir.y + (ir.h - 18) / 2, 18, op);
                 if op >= 72 {
                     let fg = if theme.is_light {
                         theme.text_primary.mix(theme.accent, h_str)
                     } else {
                         theme.text_primary
                     };
-                    painter.draw_text(ir.x + 34, ir.y + 7, label, fg, (ir.w - 42).max(0));
+                    let right_pad = if checked { 32 } else { 10 };
+                    painter.draw_text(
+                        ir.x + 40,
+                        ir.y + (ir.h - 16) / 2,
+                        label,
+                        fg,
+                        (ir.w - 40 - right_pad).max(0),
+                    );
+                    if checked {
+                        let cx = ir.right() - 16;
+                        let cy_mid = ir.y + ir.h / 2;
+                        let chk_c = theme.accent.with_alpha(op);
+                        for k in 0..3 {
+                            painter.fill_rect(Rect::new(cx - 4 + k, cy_mid + k, 2, 2), chk_c);
+                        }
+                        for k in 0..6 {
+                            painter.fill_rect(Rect::new(cx - 1 + k, cy_mid + 2 - k, 2, 2), chk_c);
+                        }
+                    }
+                }
+            }
+            ContextMenuRow::Submenu {
+                icon,
+                label,
+                expanded,
+            } => {
+                if expanded {
+                    let eff_a = modulate_alpha(if theme.is_light { 32 } else { 42 }, op);
+                    painter.fill_rounded_rect(
+                        Rect::new(ir.x + 2, ir.y + 1, ir.w - 4, ir.h - 2),
+                        8,
+                        theme.accent.with_alpha(eff_a),
+                    );
+                }
+                let h_str = hover.strength(i, now_tick);
+                draw_icon(painter, theme, icon, ir.x + 12, ir.y + (ir.h - 18) / 2, 18, op);
+                if op >= 72 {
+                    let fg = if expanded || (theme.is_light && h_str > 120) {
+                        theme.text_primary.mix(theme.accent, if expanded { 180 } else { h_str })
+                    } else {
+                        theme.text_primary
+                    };
+                    painter.draw_text(
+                        ir.x + 40,
+                        ir.y + (ir.h - 16) / 2,
+                        label,
+                        fg,
+                        (ir.w - 68).max(0),
+                    );
+                    let cx = ir.right() - 15;
+                    let cy_mid = ir.y + ir.h / 2;
+                    let chev = if expanded {
+                        theme.accent.with_alpha(op)
+                    } else {
+                        theme.text_muted.with_alpha(op)
+                    };
+                    for k in 0..4 {
+                        painter.fill_rect(Rect::new(cx - 2 + k, cy_mid - 4 + k, 2, 2), chev);
+                        painter.fill_rect(Rect::new(cx - 2 + k, cy_mid + 3 - k, 2, 2), chev);
+                    }
                 }
             }
         }
@@ -128,6 +206,8 @@ pub fn draw_context_menu_animated<P: UiPainter>(
 pub struct MenuEntry {
     pub id: u32,
     pub label: String,
+    pub icon: Option<IconId>,
+    pub shortcut: String,
     pub danger: bool,
     pub divider_before: bool,
 }
@@ -137,6 +217,8 @@ impl MenuEntry {
         Self {
             id,
             label: String::from(label),
+            icon: None,
+            shortcut: String::new(),
             danger: false,
             divider_before: false,
         }
@@ -146,9 +228,26 @@ impl MenuEntry {
         Self {
             id,
             label: String::from(label),
+            icon: Some(IconId::Trash),
+            shortcut: String::new(),
             danger: true,
             divider_before: true,
         }
+    }
+
+    pub fn with_icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn with_shortcut(mut self, shortcut: &str) -> Self {
+        self.shortcut = String::from(shortcut);
+        self
+    }
+
+    pub fn with_divider(mut self) -> Self {
+        self.divider_before = true;
+        self
     }
 }
 
@@ -180,11 +279,17 @@ impl ContextMenuState {
             self.open = false;
             return;
         }
-        let mut max_w = 148i32;
+        let mut max_w = 196i32;
         for e in &entries {
-            max_w = max_w.max(measure_text(&e.label, 1) + 32);
+            let ic_w = if e.icon.is_some() { 26 } else { 0 };
+            let sc_w = if e.shortcut.is_empty() {
+                0
+            } else {
+                measure_text(&e.shortcut, 1) + 22
+            };
+            max_w = max_w.max(measure_text(&e.label, 1) + ic_w + sc_w + 36);
         }
-        self.w = max_w.min(260);
+        self.w = max_w.min(310);
         self.entries = entries;
         let total_h = self.total_height();
         self.x = x.clamp(8, (win_w - self.w - 8).max(8));
@@ -202,9 +307,9 @@ impl ContextMenuState {
         let mut h = 10;
         for e in &self.entries {
             if e.divider_before {
-                h += 7;
+                h += CONTEXT_MENU_SEP_HEIGHT;
             }
-            h += 28;
+            h += CONTEXT_MENU_ITEM_HEIGHT;
         }
         h
     }
@@ -213,12 +318,12 @@ impl ContextMenuState {
         let mut y = self.y + 5;
         for (i, e) in self.entries.iter().enumerate() {
             if e.divider_before {
-                y += 7;
+                y += CONTEXT_MENU_SEP_HEIGHT;
             }
             if i == idx {
-                return Rect::new(self.x + 5, y, self.w - 10, 26);
+                return Rect::new(self.x + 5, y + 2, self.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
             }
-            y += 28;
+            y += CONTEXT_MENU_ITEM_HEIGHT;
         }
         Rect::default()
     }
@@ -275,20 +380,20 @@ impl ContextMenuState {
         for (i, e) in self.entries.iter().enumerate() {
             if e.divider_before {
                 painter.fill_rect(
-                    Rect::new(self.x + 10, y + 3, self.w - 20, 1),
+                    Rect::new(self.x + 12, y + CONTEXT_MENU_SEP_HEIGHT / 2, self.w - 24, 1),
                     theme.border.with_alpha(95),
                 );
-                y += 7;
+                y += CONTEXT_MENU_SEP_HEIGHT;
             }
-            let r = Rect::new(self.x + 5, y, self.w - 10, 26);
+            let r = Rect::new(self.x + 5, y + 2, self.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
             let hov = self.hovered_idx == Some(i);
             if hov {
                 let bg = if e.danger {
-                    theme.danger_red.with_alpha(210)
+                    theme.danger_red.with_alpha(212)
                 } else {
-                    theme.accent.with_alpha(if theme.is_light { 42 } else { 58 })
+                    theme.accent.with_alpha(if theme.is_light { 42 } else { 56 })
                 };
-                painter.fill_rounded_rect(r, 7, bg);
+                painter.fill_rounded_rect(r, 10, bg);
             }
             let fg = if hov && e.danger {
                 Color::rgb(255, 255, 255)
@@ -297,8 +402,30 @@ impl ContextMenuState {
             } else {
                 theme.text_primary
             };
-            painter.draw_text(r.x + 10, r.y + 5, &e.label, fg, r.w - 16);
-            y += 28;
+            let text_x = if let Some(ic) = e.icon {
+                draw_icon(painter, theme, ic, r.x + 11, r.y + (r.h - 18) / 2, 18, 255);
+                r.x + 38
+            } else {
+                r.x + 14
+            };
+            let sc_reserve = if e.shortcut.is_empty() { 0 } else { measure_text(&e.shortcut, 1) + 18 };
+            painter.draw_text(
+                text_x,
+                r.y + (r.h - 16) / 2,
+                &e.label,
+                fg,
+                (r.right() - text_x - sc_reserve - 8).max(24),
+            );
+            if !e.shortcut.is_empty() {
+                painter.draw_text_right(
+                    r,
+                    &e.shortcut,
+                    if hov && e.danger { Color::rgba(255, 255, 255, 210) } else { theme.text_muted },
+                    1,
+                    12,
+                );
+            }
+            y += CONTEXT_MENU_ITEM_HEIGHT;
         }
     }
 }

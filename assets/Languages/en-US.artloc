@@ -54,6 +54,7 @@ properties=Properties
 up=Up
 home=Home
 exit=Exit
+select=Select
 
 [user]
 role.admin=Administrator
@@ -63,6 +64,22 @@ role.standard=Standard User
 ctx.open_selected=Open Selected
 ctx.new_folder=New Folder
 ctx.new_folder_prompt=Folder name (in Desktop):
+ctx.new_text_file=New Text File
+ctx.new_text_prompt=Text file name (in Desktop):
+ctx.new_text_default=New Text Document.txt
+ctx.paste=Paste
+ctx.paste_empty=Clipboard is empty
+ctx.icon_size=Icon Size
+ctx.size_small=Small
+ctx.size_medium=Medium
+ctx.size_large=Large
+ctx.appearance=Appearance
+ctx.light_theme=Light Theme
+ctx.dark_theme=Dark Theme
+ctx.panel=Panel
+ctx.panel_single=Single Panel
+ctx.panel_dual=Dual Panel
+ctx.open_terminal=Open in Terminal
 ctx.capture_app=Screen Capture & Record
 ctx.screenshot=Take Screenshot (PNG)
 ctx.screenshot_region=Capture Screen Region
@@ -270,6 +287,38 @@ cat.desktop.desc=Panel layout, dock geometry and alignment
 cat.desktop.title=Desktop & Panel
 cat.display.desc=Resolution, brightness, night light and visuals
 cat.display.title=Display
+cat.about.title=About System
+cat.about.desc=OS version, hardware specs and license
+display.native_lbl=Monitor native
+display.native_tag=Recommended
+display.detect_btn=Auto Detect
+display.multi_section=Multiple Displays & Arrangement
+display.multi_subtitle=Drag monitors left or right to arrange, or switch between Extend and Mirror
+display.second_mon=Second Display (External / Virtual)
+display.second_mon_desc=Enable a secondary display output for Extend or Mirror mode
+display.layout_mode=Display Projection Mode
+display.layout_mode_desc=Choose Single Display, Extend across monitors, or Mirror (Duplicate)
+display.mode_single=Single
+display.mode_extend=Extend
+display.mode_mirror=Mirror
+display.hint_single=Single display active — enable Second Display below to arrange or mirror
+display.hint_mirror=Mirror mode: Display 1 and Display 2 show the same desktop
+display.hint_drag=Extend mode: drag Display 1 or Display 2 left/right to reorder screens
+about.tagline=64-bit Bare-Metal Rust Operating System · UEFI x86_64 · Zero External Crates
+about.os_section=Operating System
+about.os_name=Operating System
+about.kernel=Kernel
+about.user=User
+about.locale=Locale
+about.uptime=Uptime
+about.hw_section=Hardware Specifications
+about.memory=Memory (RAM)
+about.runtime=Runtime
+about.display=Display
+about.legal_section=Build & License
+about.lic_line1=Architecture: Pure Rust #![no_std] + x86_64 Assembly (Zero External Crates)
+about.lic_line2=UI Framework: Unified Artan UI Toolkit + Hybrid Ring 3 Desktop Shell
+about.lic_line3=License: MIT License — Copyright (c) 2026 Onur (Artan OS Project)
 cat.fonts.desc=System font family and text size
 cat.fonts.title=Fonts & Typography
 cat.keyboard.desc=Keyboard layouts and input devices
@@ -598,3 +647,45 @@ recovered_title=Desktop Shell Recovered
 recovered_body=Artan Desktop Shell restarted automatically after an unexpected exit. Your open windows were preserved.
 panel_recovered_title=Panel & Launcher Recovered
 panel_recovered_body=Artan Panel, Dock & Launcher Shell restarted automatically. Open windows and desktop were preserved.
+
+[win]
+ctx.fullscreen=Fullscreen (F11)
+
+[dock]
+ctx.open_new=Open New Window
+ctx.pin=Pin to Dockbar
+ctx.unpin=Unpin from Dockbar
+ctx.toggle_window=Show / Minimize
+ctx.close_all=Close All Windows
+
+[panel]
+ctx.top=Top Panel Only
+ctx.bottom=Bottom Panel Only
+ctx.both=Top + Bottom Panels
+ctx.dock_mode=Toggle Icon / Title Mode
+ctx.settings=Panel Settings
+
+[uac]
+title=Administrator Authentication
+prompt=Enter Administrator password to continue:
+password_placeholder=Administrator password
+allow=Allow
+granted=Running with elevated privileges.
+denied=Incorrect administrator password.
+
+[dialog]
+color_picker=Select Color
+delete_confirm=Confirm Delete
+
+[settings]
+appearance.wallpapers=Wallpapers
+appearance.wallpapers_desc=Select a desktop background from Artan OS wallpaper gallery
+appearance.procedural=Artan Default
+appearance.accent=Accent Color
+appearance.accent_desc=Pick a custom highlight color or click any Artan swatch
+appearance.reset_accent=Reset
+fx.blur_label=Blur Radius
+fx.blur_desc=Gaussian frosted glass radius (0 - 16 px)
+fx.alpha_label=Surface Opacity
+fx.alpha_desc=Glass translucency alpha (96 - 255)
+audio.volume_slider=Master Volume

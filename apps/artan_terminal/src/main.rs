@@ -18,10 +18,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
-use libartan::{clipboard_get, clipboard_set, cursor_kind, exec_shell, poll_console, sys_config};
+use libartan::{
+    clipboard_get, clipboard_set, create_dir, cursor_kind, exec_shell, list_dir_entries,
+    poll_console, read_file_vec, spawn_app, sys_config, write_file,
+};
 use libartan_ui::{
-    draw_button, keys, AppHandler, ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color, CsdState,
-    PointerEvent, Rect, ScrollState, Theme, UiState, WidgetId, WindowConfig, CSD_HEADER_H,
+    draw_button, keys, AppHandler, ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color,
+    ContextMenuState, CsdState, IconId, MenuEntry, PointerEvent, Rect, ScrollState, Theme, UiState,
+    WidgetId, WindowConfig, CSD_HEADER_H,
 };
 
 libartan::entry_point!(run);
@@ -30,6 +34,10 @@ const MAX_LINES: usize = 320;
 const LINE_H: i32 = 18;
 const ID_CLEAR: WidgetId = 10;
 const ID_COPY: WidgetId = 11;
+const CTX_COPY: u32 = 1;
+const CTX_PASTE: u32 = 2;
+const CTX_CLEAR: u32 = 3;
+const CTX_MONITOR: u32 = 4;
 
 struct TermLine {
     text: String,
@@ -41,6 +49,7 @@ struct TerminalWindow {
     ui: UiState,
     csd: CsdState,
     scroll: ScrollState,
+    ctx_menu: ContextMenuState,
     lines: Vec<TermLine>,
     input: String,
     history: Vec<String>,
@@ -52,7 +61,90 @@ struct TerminalWindow {
     height: i32,
 }
 
+const HISTORY_PATH: &str = "/Data/Apps/artan.terminal/history.txt";
+const BUILTIN_CMDS: &[&str] = &[
+    "help", "ls", "cd", "cat", "mkdir", "rm", "cp", "mv", "grep", "head", "tail", "wc", "sort",
+    "uniq", "theme", "wallpaper", "screenshot", "panel", "display", "audio", "net", "bt", "drv",
+    "sysinfo", "ps", "clear", "sync", "reboot", "shutdown", "dialog", "lang", "font", "users",
+];
+
 impl TerminalWindow {
+    fn load_history(&mut self) {
+        if let Some(bytes) = read_file_vec(HISTORY_PATH) {
+            if let Ok(text) = core::str::from_utf8(&bytes) {
+                for line in text.lines() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        self.history.push(String::from(t));
+                    }
+                }
+                if self.history.len() > 100 {
+                    let drop_n = self.history.len() - 100;
+                    self.history.drain(0..drop_n);
+                }
+            }
+        }
+    }
+
+    fn save_history(&self) {
+        let _ = create_dir("/Data/Apps");
+        let _ = create_dir("/Data/Apps/artan.terminal");
+        let mut out = String::new();
+        for h in &self.history {
+            out.push_str(h);
+            out.push('\n');
+        }
+        let _ = write_file(HISTORY_PATH, out.as_bytes());
+    }
+
+    fn tab_complete(&mut self) {
+        let cur = self.input.clone();
+        if let Some(space_pos) = cur.rfind(' ') {
+            let prefix = &cur[space_pos + 1..];
+            let (dir_path, file_prefix, show_dir) = if let Some(sl) = prefix.rfind('/') {
+                let d = if sl == 0 { "/" } else { &prefix[..sl] };
+                (String::from(d), &prefix[sl + 1..], &prefix[..sl + 1])
+            } else {
+                (self.cwd.clone(), prefix, "")
+            };
+            let matches: Vec<(String, bool)> = list_dir_entries(&dir_path)
+                .into_iter()
+                .filter(|e| e.name.starts_with(file_prefix))
+                .map(|e| (e.name, e.is_dir))
+                .collect();
+            if matches.len() == 1 {
+                let (mname, is_dir) = &matches[0];
+                let mut next = String::from(&cur[..space_pos + 1]);
+                next.push_str(show_dir);
+                next.push_str(mname);
+                if *is_dir {
+                    next.push('/');
+                }
+                self.input = next;
+            } else if matches.len() > 1 {
+                let list_str: Vec<String> = matches
+                    .iter()
+                    .take(8)
+                    .map(|(n, d)| if *d { format!("{}/", n) } else { n.clone() })
+                    .collect();
+                self.push_line(list_str.join("  "), 0);
+            }
+        } else {
+            let matches: Vec<&str> = BUILTIN_CMDS
+                .iter()
+                .copied()
+                .filter(|c| c.starts_with(cur.as_str()))
+                .collect();
+            if matches.len() == 1 {
+                self.input = String::from(matches[0]);
+                self.input.push(' ');
+            } else if matches.len() > 1 {
+                self.push_line(matches.join("  "), 0);
+            }
+        }
+        self.scroll_to_bottom();
+    }
+
     fn new() -> Self {
         let loc = LocaleCatalog::for_current_app("artan.terminal");
         let welcome_msg = loc.tr(
@@ -64,6 +156,7 @@ impl TerminalWindow {
             ui: UiState::new(),
             csd: CsdState::new(),
             scroll: ScrollState::new(),
+            ctx_menu: ContextMenuState::new(),
             lines: Vec::new(),
             input: String::new(),
             history: Vec::new(),
@@ -82,6 +175,7 @@ impl TerminalWindow {
             1,
         );
         s.push_line(welcome_msg, 0);
+        s.load_history();
         s.sync_cwd();
         s
     }
@@ -153,9 +247,12 @@ impl TerminalWindow {
             self.scroll_to_bottom();
             return;
         }
-        self.history.push(cmd.clone());
-        if self.history.len() > 48 {
-            self.history.remove(0);
+        if self.history.last().map(|s| s.as_str()) != Some(cmd.as_str()) {
+            self.history.push(cmd.clone());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+            self.save_history();
         }
 
         if cmd == "clear" {
@@ -175,6 +272,47 @@ impl TerminalWindow {
     }
 
     fn handle_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
+        if self.ctx_menu.open {
+            let (consumed, picked) = self.ctx_menu.interact(ev);
+            if let Some(id) = picked {
+                match id {
+                    CTX_COPY => {
+                        let mut all = String::new();
+                        for l in &self.lines {
+                            all.push_str(&l.text);
+                            all.push('\n');
+                        }
+                        let _ = clipboard_set(&all);
+                    }
+                    CTX_PASTE => {
+                        let txt = clipboard_get();
+                        if !txt.is_empty() {
+                            for ch in txt.chars() {
+                                if ch == '\n' || ch == '\r' {
+                                    break;
+                                }
+                                if !ch.is_control() && self.input.len() < 160 {
+                                    self.input.push(ch);
+                                }
+                            }
+                        }
+                    }
+                    CTX_CLEAR => {
+                        self.lines.clear();
+                        self.scroll_to_bottom();
+                    }
+                    CTX_MONITOR => {
+                        let _ = spawn_app("/System/Apps/monitor.artapp", "");
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            if consumed {
+                return true;
+            }
+        }
+
         self.ui.begin(ev);
         let hbtns = self.header_btns();
         let mut dirty = false;
@@ -200,6 +338,31 @@ impl TerminalWindow {
         }
 
         let area = self.area_rect();
+        if let PointerEvent::Down { x, y, button: 2 } = ev {
+            if area.contains(x, y) {
+                self.ctx_menu.show(
+                    x,
+                    y,
+                    self.width,
+                    self.height,
+                    alloc::vec![
+                        MenuEntry::item(CTX_COPY, "Copy Output")
+                            .with_icon(IconId::FileText)
+                            .with_shortcut("Ctrl+C"),
+                        MenuEntry::item(CTX_PASTE, "Paste")
+                            .with_icon(IconId::Notes)
+                            .with_shortcut("Ctrl+V"),
+                        MenuEntry::item(CTX_CLEAR, "Clear Terminal")
+                            .with_icon(IconId::Trash)
+                            .with_divider(),
+                        MenuEntry::item(CTX_MONITOR, "System Monitor")
+                            .with_icon(IconId::SystemMonitor),
+                    ],
+                );
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+        }
         let sb_track = Rect::new(area.right() - 10, area.y + 6, 7, area.h - 12);
         if self.scroll.interact_scrollbar(sb_track, ev) {
             dirty = true;
@@ -341,6 +504,10 @@ impl AppHandler for TerminalWindow {
                 self.submit();
                 true
             }
+            '\t' => {
+                self.tab_complete();
+                true
+            }
             keys::BACKSPACE => {
                 self.scroll_to_bottom();
                 self.input.pop();
@@ -444,6 +611,7 @@ impl AppHandler for TerminalWindow {
 
         self.scroll
             .draw_scrollbar(canvas, theme, Rect::new(area.right() - 10, area.y + 6, 7, area.h - 12));
+        self.ctx_menu.draw(canvas, theme);
     }
 }
 

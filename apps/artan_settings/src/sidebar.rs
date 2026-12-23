@@ -14,7 +14,6 @@ const SIDEBAR_SIDE_PAD: i32 = 14;
 const SIDEBAR_TOP_PAD: i32 = 8;
 const SIDEBAR_BOTTOM_PAD: i32 = 34;
 const SIDEBAR_HOME_H: i32 = 36;
-const SIDEBAR_SEARCH_H: i32 = 32;
 const SIDEBAR_SECTION_H: i32 = 24;
 
 enum SidebarEntryKind {
@@ -34,20 +33,9 @@ impl SettingsWindow {
         Rect::new(SIDEBAR_SIDE_PAD, y, SIDEBAR_WIDTH, h)
     }
 
-    pub(crate) fn sidebar_search_rect(&self) -> Rect {
-        let sb = self.sidebar_rect();
-        Rect::new(sb.x + 10, sb.y + 10, sb.w - 20, SIDEBAR_SEARCH_H)
-    }
-
     pub(crate) fn sidebar_home_rect(&self) -> Rect {
-        let search = self.sidebar_search_rect();
         let sb = self.sidebar_rect();
-        Rect::new(
-            sb.x + 10,
-            search.bottom() + 8,
-            sb.w - 20,
-            SIDEBAR_HOME_H,
-        )
+        Rect::new(sb.x + 10, sb.y + 10, sb.w - 20, SIDEBAR_HOME_H)
     }
 
     pub(crate) fn sidebar_nav_rect(&self) -> Rect {
@@ -133,12 +121,6 @@ impl SettingsWindow {
     pub(crate) fn draw_sidebar(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         let sb = self.sidebar_rect();
         draw_sidebar_panel(canvas, theme, sb);
-
-        let search = self.sidebar_search_rect();
-        let search_focus = self.search.focused && self.search_in_sidebar;
-        let search_hover = search.contains(self.ui.mouse_x, self.ui.mouse_y);
-        self.search
-            .draw_styled(canvas, theme, search, search_focus, search_hover, true);
 
         let home = self.sidebar_home_rect();
         let home_label = self.loc.tr("settings.home.page", "Home Page");

@@ -38,4 +38,4 @@ In this phase, Artan OS introduces a crash-isolated, CRC32 + RFC 8032 Ed25519 si
 ## 5. Cross-Platform Tooling & Runtime CLI
 - **Bit-Identical Packagers:** Zero-dependency `scripts/lib/artdrv_packer.py` and `scripts/dotnet/ArtDrvPacker.cs`, standalone `scripts/build-drv.{py,ps1,bat,sh}` (`--system`, `--third-party`, `--firmware`, `--key`, `--unsigned`), and automatic staging in `scripts/build.py` and `scripts/build.ps1`.
 - **Shell CLI & UI Integration:** `drv list`, `drv info`, `drv verify`, `drv load [--allow-unsigned]`, `drv unload`, `drv install`, `drv scan`; live display in **Device Manager** (`devices.artapp`) and `.artdrv` recognition in **File Manager**.
-- **Developer Guide:** [`docs/dev/DRIVER_SDK_GUIDE.md`](../dev/DRIVER_SDK_GUIDE.md).
+- **Developer Guide:** [`docs/en/sdk/DRIVER-SDK-GUIDE.md`](../sdk/DRIVER-SDK-GUIDE.md).

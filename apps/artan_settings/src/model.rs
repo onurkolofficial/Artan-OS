@@ -14,8 +14,6 @@ pub const ID_SIDEBAR_HOME: WidgetId = 220;
 pub const ID_SIDEBAR_NAV_BASE: WidgetId = 230;
 
 // ── Appearance & Theme ─────────────────────────────────────────────────────
-pub const ID_THEME_DARK: WidgetId = 20;
-pub const ID_THEME_LIGHT: WidgetId = 21;
 pub const ID_POWER_SAVER_TOG: WidgetId = 29;
 pub const ID_PANEL_BLUR_DEC: WidgetId = 30;
 pub const ID_PANEL_BLUR_INC: WidgetId = 31;
@@ -30,28 +28,26 @@ pub const ID_LNCH_BLUR_DEC: WidgetId = 70;
 pub const ID_LNCH_BLUR_INC: WidgetId = 71;
 pub const ID_LNCH_ALPHA_DEC: WidgetId = 72;
 pub const ID_LNCH_ALPHA_INC: WidgetId = 73;
+pub const ID_ACCENT_PICKER: WidgetId = 74;
+pub const ID_ACCENT_RESET: WidgetId = 75;
+pub const ID_SLIDER_VOLUME: WidgetId = 94;
+pub const ID_SLIDER_BRIGHT: WidgetId = 95;
+pub const ID_SEG_THEME: WidgetId = 150;
+pub const ID_SEG_PANEL: WidgetId = 155;
+pub const ID_SEG_DOCK_W: WidgetId = 160;
+pub const ID_SEG_DOCK_A: WidgetId = 165;
+pub const ID_SEG_FSIZE: WidgetId = 170;
+pub const ID_SEG_KBD: WidgetId = 175;
 
 // ── Desktop & Panel ────────────────────────────────────────────────────────
-pub const ID_PANEL_TOP: WidgetId = 22;
-pub const ID_PANEL_BOT: WidgetId = 23;
-pub const ID_PANEL_BOTH: WidgetId = 24;
 pub const ID_FLOAT_TOG: WidgetId = 25;
 pub const ID_DOCK_TOG: WidgetId = 26;
-pub const ID_DOCK_W_FULL: WidgetId = 27;
-pub const ID_DOCK_W_CONTENT: WidgetId = 28;
-pub const ID_DOCK_A_LEFT: WidgetId = 50;
-pub const ID_DOCK_A_CENTER: WidgetId = 51;
-pub const ID_DOCK_A_RIGHT: WidgetId = 52;
 
 // ── Display ────────────────────────────────────────────────────────────────
-pub const ID_RES_1024: WidgetId = 80;
-pub const ID_RES_1280: WidgetId = 81;
-pub const ID_RES_1600: WidgetId = 82;
-pub const ID_RES_1920: WidgetId = 83;
+pub const ID_RES_DETECT: WidgetId = 81;
+pub const ID_DISP_SECOND_TOG: WidgetId = 82;
 pub const ID_NIGHT_TOG: WidgetId = 84;
-pub const ID_BRIGHT_70: WidgetId = 85;
-pub const ID_BRIGHT_85: WidgetId = 86;
-pub const ID_BRIGHT_100: WidgetId = 87;
+pub const ID_SEG_DISP_LAYOUT: WidgetId = 180;
 
 // ── Sound ──────────────────────────────────────────────────────────────────
 pub const ID_AUD_VOLDN: WidgetId = 88;
@@ -61,15 +57,8 @@ pub const ID_AUD_CHIME: WidgetId = 91;
 
 // ── Language / Keyboard / Fonts / Session ─────────────────────────────────
 pub const ID_LANG_BASE: WidgetId = 60;
-pub const ID_KBD_TRQ: WidgetId = 40;
-pub const ID_KBD_TRF: WidgetId = 41;
-pub const ID_KBD_US: WidgetId = 42;
 pub const ID_FONT_PREV: WidgetId = 49;
 pub const ID_FONT_NEXT: WidgetId = 43;
-pub const ID_FSIZE_SM: WidgetId = 53;
-pub const ID_FSIZE_MD: WidgetId = 54;
-pub const ID_FSIZE_LG: WidgetId = 55;
-pub const ID_FSIZE_XL: WidgetId = 56;
 pub const ID_LOCK_NOW: WidgetId = 44;
 pub const ID_RECOVERY_OPEN: WidgetId = 45;
 pub const ID_SWITCH_USER: WidgetId = 46;
@@ -104,7 +93,8 @@ pub const PAGE_KEYBOARD: usize = 11;
 pub const PAGE_FONTS: usize = 12;
 pub const PAGE_USERS: usize = 13;
 pub const PAGE_RECOVERY: usize = 14;
-pub const PAGE_COUNT: usize = 15;
+pub const PAGE_ABOUT: usize = 15;
+pub const PAGE_COUNT: usize = 16;
 pub const PAGE_HOME: usize = PAGE_COUNT;
 
 #[derive(Debug, Clone, Copy)]
@@ -249,6 +239,14 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         desc_def: "Kernel recovery tools and privacy options",
         icon: IconId::ShieldAdmin,
     },
+    CategoryDef {
+        group: 3,
+        title_key: "settings.cat.about.title",
+        title_def: "About System",
+        desc_key: "settings.cat.about.desc",
+        desc_def: "OS version, hardware specs and license",
+        icon: IconId::Info,
+    },
 ];
 
 /// Returns the prominent accent color used for a category's icon tile and hover rim.
@@ -269,6 +267,7 @@ pub fn category_accent(theme: &Theme, page: usize) -> Color {
         Color::rgb(198, 126, 245),
         Color::rgb(104, 204, 192),
         Color::rgb(126, 142, 255),
+        Color::rgb(56, 189, 248),
     ];
     let c = pal[page % pal.len()];
     if theme.is_light {
@@ -316,6 +315,7 @@ pub fn is_live_page(page: usize) -> bool {
             | PAGE_MOUSE
             | PAGE_POWER
             | PAGE_STORAGE
+            | PAGE_ABOUT
     )
 }
 

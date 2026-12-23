@@ -182,6 +182,26 @@ impl Rect {
             && py >= self.y
             && py < self.y + self.h
     }
+
+    #[inline]
+    pub const fn intersect(self, other: Self) -> Self {
+        let x0 = if self.x > other.x { self.x } else { other.x };
+        let y0 = if self.y > other.y { self.y } else { other.y };
+        let r0 = self.x + self.w;
+        let r1 = other.x + other.w;
+        let b0 = self.y + self.h;
+        let b1 = other.y + other.h;
+        let x1 = if r0 < r1 { r0 } else { r1 };
+        let y1 = if b0 < b1 { b0 } else { b1 };
+        let w = x1 - x0;
+        let h = y1 - y0;
+        Self {
+            x: x0,
+            y: y0,
+            w: if w > 0 { w } else { 0 },
+            h: if h > 0 { h } else { 0 },
+        }
+    }
 }
 
 /// Active Artan UI Light/Dark semantic color palette shared across Ring 0 and Ring 3.

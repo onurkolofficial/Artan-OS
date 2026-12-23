@@ -4,8 +4,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan_ui::{
-    draw_icon, CategoryCard, Color, IconId, PointerEvent, Rect, Theme, WidgetId,
-    CATEGORY_CARD_HEIGHT, CSD_HEADER_H,
+    draw_icon, Color, IconId, PointerEvent, Rect, Theme, Tile, WidgetId,
+    CSD_HEADER_H, TILE_HEIGHT,
 };
 
 use crate::app::SettingsWindow;
@@ -80,10 +80,10 @@ impl SettingsWindow {
                     let x = viewport.x + col as i32 * (col_w + HOME_CELL_GAP);
                     entries.push(HomeEntry {
                         kind: HomeEntryKind::Card(page),
-                        rect: Rect::new(x, y, col_w, CATEGORY_CARD_HEIGHT),
+                        rect: Rect::new(x, y, col_w, TILE_HEIGHT),
                     });
                 }
-                y += CATEGORY_CARD_HEIGHT + HOME_ROW_GAP;
+                y += TILE_HEIGHT + HOME_ROW_GAP;
             }
             y += HOME_GROUP_GAP;
         }
@@ -128,13 +128,13 @@ impl SettingsWindow {
     fn draw_hero(&self, canvas: &mut libartan_ui::Canvas<'_>, theme: &Theme, hero: Rect) {
         let bg = if theme.is_light {
             Color::rgb(255, 255, 255)
-                .mix(theme.surface, 34)
-                .with_alpha(178)
+                .mix(theme.surface, 26)
+                .with_alpha(128)
         } else {
             theme
                 .surface_alt
                 .mix(theme.surface, 86)
-                .with_alpha(118)
+                .with_alpha(78)
         };
         canvas.fill_rounded_rect(hero, 18, bg);
         canvas.stroke_rounded_rect(
@@ -235,7 +235,7 @@ impl SettingsWindow {
                     let desc = category_desc(&self.loc, page);
                     let accent = category_accent(theme, page);
                     let id = ID_HOME_CARD_BASE + page as WidgetId;
-                    let card = CategoryCard::new(
+                    let card = Tile::new(
                         id,
                         entry.rect,
                         &title,

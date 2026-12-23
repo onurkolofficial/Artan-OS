@@ -32,6 +32,15 @@ pub const ARTAN_THEME_CFG_PATH: &str = "/System/ui/Themes/artan-ui.cfg";
 /// Atomic mirror of the active [`ThemeMode`] (`0 = Dark`, `1 = Light`) for lock-free shell queries.
 static ACTIVE_THEME_MODE: AtomicU8 = AtomicU8::new(0);
 
+/// Parses a `#RRGGBB` or `RRGGBB` hex color string into `0x00RRGGBB` using pure integer math.
+pub fn parse_hex_rgb24(raw: &str) -> Option<u32> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok().map(|v| v & 0x00FF_FFFF)
+}
+
 /// Axis-aligned 2D rectangle in screen or client coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -149,6 +158,8 @@ pub struct DesktopConfig {
     /// User-chosen left-to-right order of pinned Dockbar icons.
     pub dock_order: Vec<BuiltinAppKind>,
     pub theme_mode: ThemeMode,
+    /// Optional user-selected custom accent color (`0x00RRGGBB`). `None` uses theme default.
+    pub accent_rgb: Option<u32>,
     /// Start Menu / Launcher layout preferences (Panel/FullScreen, List/Grid, A-Z/Flat, icon size).
     pub launcher: LauncherConfig,
     /// Per-surface frosted-glass blur & opacity settings (Panels, Windows, Launcher).
@@ -168,6 +179,7 @@ impl DesktopConfig {
             dock_align: DockAlignment::Center,
             dock_order: default_dock_order(),
             theme_mode: ThemeMode::Dark,
+            accent_rgb: None,
             launcher: LauncherConfig::default(),
             effects: EffectsConfig {
                 blur_radius: 0,
@@ -201,6 +213,7 @@ impl DesktopConfig {
             dock_align: DockAlignment::Center,
             dock_order: default_dock_order(),
             theme_mode: ThemeMode::Dark,
+            accent_rgb: None,
             launcher: LauncherConfig::default(),
             effects: EffectsConfig::default(),
             wallpaper_path: None,
@@ -242,6 +255,13 @@ impl DesktopConfig {
                         } else if let Some(v) = t.strip_prefix(CFG_KEY.THEME) {
                             if let Some(tm) = ThemeMode::from_name(v) {
                                 cfg.theme_mode = tm;
+                            }
+                        } else if let Some(v) = t.strip_prefix("accent=") {
+                            let av = v.trim();
+                            if av.eq_ignore_ascii_case("default") || av.is_empty() {
+                                cfg.accent_rgb = None;
+                            } else if let Some(rgb) = parse_hex_rgb24(av) {
+                                cfg.accent_rgb = Some(rgb);
                             }
                         } else if let Some(v) = t.strip_prefix(CFG_KEY.LAUNCHER_MODE) {
                             if let Some(m) = LauncherDisplayMode::from_name(v) {
@@ -317,11 +337,15 @@ impl DesktopConfig {
     /// Saves `panel_mode`, `theme_mode`, and `wallpaper` for `username` (and system defaults if Admin).
     pub fn save_for_user(&self, username: &str) -> bool {
         let wp_val = self.wallpaper_path.as_deref().unwrap_or(THEME.WALLPAPER.PROCEDURAL);
+        let accent_val = match self.accent_rgb {
+            Some(rgb) => format!("#{:06X}", rgb & 0x00FF_FFFF),
+            None => String::from("default"),
+        };
 
         let dock_order_str = format_dock_order(&self.dock_order);
         let fx = self.effects;
         let desktop_payload = format!(
-            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nfx_panel_blur={}\nfx_panel_alpha={}\nfx_window_blur={}\nfx_window_alpha={}\nfx_launcher_blur={}\nfx_launcher_alpha={}\nfx_shadow={}\nfx_radius={}\nwallpaper={}\n",
+            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\naccent={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nfx_panel_blur={}\nfx_panel_alpha={}\nfx_window_blur={}\nfx_window_alpha={}\nfx_launcher_blur={}\nfx_launcher_alpha={}\nfx_shadow={}\nfx_radius={}\nwallpaper={}\n",
             self.panel_mode.as_cfg_str(),
             self.panel_floating,
             self.dock_mode.as_cfg_str(),
@@ -329,6 +353,7 @@ impl DesktopConfig {
             self.dock_align.as_cfg_str(),
             dock_order_str,
             self.theme_mode.as_cfg_str(),
+            accent_val,
             self.launcher.display.as_cfg_str(),
             self.launcher.view.as_cfg_str(),
             self.launcher.sort.as_cfg_str(),
@@ -483,11 +508,27 @@ impl ArtanTheme {
 
     /// Builds an [`ArtanTheme`] for `mode` and updates the global atomic indicator.
     pub fn for_mode(mode: ThemeMode) -> Self {
+        Self::for_mode_with_accent(mode, None)
+    }
+
+    /// Builds an [`ArtanTheme`] for `mode` with an optional custom accent color (`0x00RRGGBB`).
+    pub fn for_mode_with_accent(mode: ThemeMode, accent: Option<u32>) -> Self {
         ACTIVE_THEME_MODE.store(mode as u8, Ordering::Relaxed);
-        match mode {
+        let mut t = match mode {
             ThemeMode::Dark => Self::dark_preset(),
             ThemeMode::Light => Self::light_preset(),
+        };
+        if let Some(rgb) = accent {
+            let c = RgbColor::new(
+                ((rgb >> 16) & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                (rgb & 0xFF) as u8,
+            );
+            t.accent = c;
+            t.border_active = c;
+            t.dir_cyan = c;
         }
+        t
     }
 
     /// Returns `true` when [`ThemeMode::Light`] is active.

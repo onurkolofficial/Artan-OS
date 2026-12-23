@@ -36,6 +36,11 @@ struct LauncherEntry {
     target: LaunchTarget,
 }
 
+enum LauncherNode {
+    LetterHeader { letter: char, rect: Rect },
+    Item { entry_idx: usize, rect: Rect },
+}
+
 #[derive(Clone, Copy)]
 struct PendingAppDrag {
     idx: usize,
@@ -120,7 +125,7 @@ impl LauncherOverlay {
         }
     }
 
-    pub fn rebuild(&mut self, st: &ShellState) {
+    pub fn rebuild(&mut self, _st: &ShellState) {
         self.entries.clear();
         let q = self.query.trim();
         let qlow = q.to_ascii_lowercase();
@@ -162,9 +167,7 @@ impl LauncherOverlay {
                 });
             }
         }
-        if st.launcher_sort == LauncherSort::Alphabet {
-            app_items.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()));
-        }
+        app_items.sort_by(|a, b| Self::cmp_titles(&a.title, &b.title));
         self.entries.extend(app_items);
 
         // 3. Spotlight Quick Actions & Live User File Search when typing
@@ -354,32 +357,156 @@ impl LauncherOverlay {
         }
     }
 
-    fn content_height(&self, st: &ShellState, list_r: Rect) -> i32 {
-        let (_, _, ih, cols) = self.item_metrics(st, list_r.w);
-        let rows = (self.entries.len() + cols - 1) / cols.max(1);
-        (rows as i32) * (ih + 6) + 8
+    fn sort_weight(ch: char) -> u32 {
+        match ch {
+            '0'..='9' => 10 + (ch as u32 - '0' as u32),
+            'a' | 'A' => 100,
+            'b' | 'B' => 110,
+            'c' | 'C' => 120,
+            'ç' | 'Ç' => 125,
+            'd' | 'D' => 130,
+            'e' | 'E' => 140,
+            'f' | 'F' => 150,
+            'g' | 'G' => 160,
+            'ğ' | 'Ğ' => 165,
+            'h' | 'H' => 170,
+            'ı' | 'I' | 'i' => 180,
+            'İ' => 185,
+            'j' | 'J' => 190,
+            'k' | 'K' => 200,
+            'l' | 'L' => 210,
+            'm' | 'M' => 220,
+            'n' | 'N' => 230,
+            'o' | 'O' => 240,
+            'ö' | 'Ö' => 245,
+            'p' | 'P' => 250,
+            'q' | 'Q' => 260,
+            'r' | 'R' => 270,
+            's' | 'S' => 280,
+            'ş' | 'Ş' => 285,
+            't' | 'T' => 290,
+            'u' | 'U' => 300,
+            'ü' | 'Ü' => 305,
+            'v' | 'V' => 310,
+            'w' | 'W' => 320,
+            'x' | 'X' => 330,
+            'y' | 'Y' => 340,
+            'z' | 'Z' => 350,
+            other => 1000 + (other as u32),
+        }
     }
 
-    fn item_rect(&self, idx: usize, st: &ShellState, list_r: Rect) -> Rect {
+    fn cmp_titles(a: &str, b: &str) -> core::cmp::Ordering {
+        let mut ia = a.trim().chars();
+        let mut ib = b.trim().chars();
+        loop {
+            match (ia.next(), ib.next()) {
+                (Some(ca), Some(cb)) => {
+                    let ord = Self::sort_weight(ca).cmp(&Self::sort_weight(cb));
+                    if ord != core::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
+                (None, Some(_)) => return core::cmp::Ordering::Less,
+                (Some(_), None) => return core::cmp::Ordering::Greater,
+                (None, None) => return core::cmp::Ordering::Equal,
+            }
+        }
+    }
+
+    fn group_letter(title: &str) -> char {
+        let first = match title.trim().chars().next() {
+            Some(c) => c,
+            None => return '#',
+        };
+        match first {
+            'a'..='z' => (first as u8 - 32) as char,
+            'A'..='Z' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' => first,
+            'ç' => 'Ç',
+            'ğ' => 'Ğ',
+            'ı' => 'I',
+            'ö' => 'Ö',
+            'ş' => 'Ş',
+            'ü' => 'Ü',
+            _ => '#',
+        }
+    }
+
+    fn build_layout(&self, st: &ShellState, list_r: Rect) -> (Vec<LauncherNode>, i32) {
+        let mut nodes = Vec::new();
+        if self.entries.is_empty() {
+            return (nodes, 0);
+        }
         let (_, iw, ih, cols) = self.item_metrics(st, list_r.w);
         if cols <= 1 {
-            Rect::new(
-                list_r.x,
-                list_r.y + (idx as i32) * (ih + 6) - self.scroll.offset,
-                iw,
-                ih,
-            )
+            let mut cur_y = 4i32;
+            let show_headers =
+                st.launcher_sort == LauncherSort::Alphabet && self.query.trim().is_empty();
+            if show_headers {
+                let mut last_letter: Option<char> = None;
+                for (idx, ent) in self.entries.iter().enumerate() {
+                    let letter = Self::group_letter(&ent.title);
+                    if last_letter != Some(letter) {
+                        if last_letter.is_some() {
+                            cur_y += 6;
+                        }
+                        nodes.push(LauncherNode::LetterHeader {
+                            letter,
+                            rect: Rect::new(0, cur_y, iw, 24),
+                        });
+                        cur_y += 28;
+                        last_letter = Some(letter);
+                    }
+                    nodes.push(LauncherNode::Item {
+                        entry_idx: idx,
+                        rect: Rect::new(0, cur_y, iw, ih),
+                    });
+                    cur_y += ih + 6;
+                }
+            } else {
+                for idx in 0..self.entries.len() {
+                    nodes.push(LauncherNode::Item {
+                        entry_idx: idx,
+                        rect: Rect::new(0, cur_y, iw, ih),
+                    });
+                    cur_y += ih + 6;
+                }
+            }
+            (nodes, cur_y + 4)
         } else {
-            let c = (idx % cols) as i32;
-            let r = (idx / cols) as i32;
             let cell_w = ((list_r.w - 14) / (cols as i32)).max(iw);
-            Rect::new(
-                list_r.x + c * cell_w + (cell_w - iw) / 2,
-                list_r.y + r * (ih + 8) - self.scroll.offset,
-                iw,
-                ih,
-            )
+            for idx in 0..self.entries.len() {
+                let c = (idx % cols) as i32;
+                let r = (idx / cols) as i32;
+                nodes.push(LauncherNode::Item {
+                    entry_idx: idx,
+                    rect: Rect::new(c * cell_w + (cell_w - iw) / 2, r * (ih + 8), iw, ih),
+                });
+            }
+            let rows = (self.entries.len() + cols - 1) / cols.max(1);
+            (nodes, (rows as i32) * (ih + 8) + 8)
         }
+    }
+
+    fn hit_test_item(&self, st: &ShellState, list_r: Rect, mx: i32, my: i32) -> Option<usize> {
+        if !list_r.contains(mx, my) {
+            return None;
+        }
+        let (nodes, _) = self.build_layout(st, list_r);
+        for node in nodes {
+            if let LauncherNode::Item { entry_idx, rect } = node {
+                let ir = Rect::new(
+                    list_r.x + rect.x,
+                    list_r.y + rect.y - self.scroll.offset,
+                    rect.w,
+                    rect.h,
+                );
+                if ir.bottom() >= list_r.y && ir.y <= list_r.bottom() && ir.contains(mx, my) {
+                    return Some(entry_idx);
+                }
+            }
+        }
+        None
     }
 
     fn activate_entry(&mut self, idx: usize) {
@@ -466,14 +593,8 @@ impl LauncherOverlay {
             next = LauncherHover::Reboot;
         } else if pwr[4].contains(mx, my) {
             next = LauncherHover::Power;
-        } else if list_r.contains(mx, my) {
-            for i in 0..self.entries.len() {
-                let ir = self.item_rect(i, st, list_r);
-                if ir.bottom() >= list_r.y && ir.y <= list_r.bottom() && ir.contains(mx, my) {
-                    next = LauncherHover::Item(i);
-                    break;
-                }
-            }
+        } else if let Some(i) = self.hit_test_item(st, list_r, mx, my) {
+            next = LauncherHover::Item(i);
         }
         if next != self.hover {
             self.hover = next;
@@ -487,7 +608,8 @@ impl LauncherOverlay {
             return false;
         }
         let (_, _, _, list_r, _, _) = self.layout_rects(sw, sh, st);
-        self.scroll.set_bounds(self.content_height(st, list_r), list_r.h);
+        let (_, total_h) = self.build_layout(st, list_r);
+        self.scroll.set_bounds(total_h, list_r.h);
         self.scroll.scroll_wheel(delta_y, 44)
     }
 
@@ -507,6 +629,7 @@ impl LauncherOverlay {
             } else {
                 LauncherDisplay::FullScreen
             };
+            self.scroll.offset = 0;
             Self::save_cfg(st.launcher_display, st.launcher_view, st.launcher_sort, st.launcher_size);
             return true;
         }
@@ -516,12 +639,14 @@ impl LauncherOverlay {
             } else {
                 LauncherSort::Alphabet
             };
+            self.scroll.offset = 0;
             Self::save_cfg(st.launcher_display, st.launcher_view, st.launcher_sort, st.launcher_size);
             self.rebuild(st);
             return true;
         }
         if btns[2].contains(mx, my) {
             st.launcher_size = st.launcher_size.cycle();
+            self.scroll.offset = 0;
             Self::save_cfg(st.launcher_display, st.launcher_view, st.launcher_sort, st.launcher_size);
             return true;
         }
@@ -531,6 +656,7 @@ impl LauncherOverlay {
             } else {
                 LauncherView::Grid
             };
+            self.scroll.offset = 0;
             Self::save_cfg(st.launcher_display, st.launcher_view, st.launcher_sort, st.launcher_size);
             return true;
         }
@@ -559,23 +685,18 @@ impl LauncherOverlay {
             let _ = shell_mutate("shutdown");
             return true;
         }
-        if list_r.contains(mx, my) {
-            for i in 0..self.entries.len() {
-                let ir = self.item_rect(i, st, list_r);
-                if ir.bottom() >= list_r.y && ir.y <= list_r.bottom() && ir.contains(mx, my) {
-                    if matches!(self.entries[i].target, LaunchTarget::App(_)) {
-                        // Defer app launch until mouse-up so dragging > 8px creates a Desktop shortcut!
-                        self.pending_drag = Some(PendingAppDrag {
-                            idx: i,
-                            start_x: mx,
-                            start_y: my,
-                        });
-                        return true;
-                    }
-                    self.activate_entry(i);
-                    return true;
-                }
+        if let Some(i) = self.hit_test_item(st, list_r, mx, my) {
+            if matches!(self.entries[i].target, LaunchTarget::App(_)) {
+                // Defer app launch until mouse-up so dragging > 8px creates a Desktop shortcut!
+                self.pending_drag = Some(PendingAppDrag {
+                    idx: i,
+                    start_x: mx,
+                    start_y: my,
+                });
+                return true;
             }
+            self.activate_entry(i);
+            return true;
         }
         if search_r.contains(mx, my) || footer_r.contains(mx, my) {
             return true;
@@ -702,50 +823,80 @@ impl LauncherOverlay {
             canvas.draw_text(br.x + 28, br.y + (br.h - 16) / 2, lbl, fg, (br.w - 34).max(16));
         }
 
-        // 3. Scrollable App / Spotlight Results
-        self.scroll.set_bounds(self.content_height(st, list_r), list_r.h);
+        // 3. Scrollable App / Spotlight Results (with A-Z letter headers in Alphabet List mode)
+        let (nodes, total_h) = self.build_layout(st, list_r);
+        self.scroll.set_bounds(total_h, list_r.h);
         canvas.set_clip(Some(list_r));
         if self.entries.is_empty() {
             let empty_msg = tr("startmenu.no_results", "No matching applications");
             canvas.draw_text_centered(list_r, &empty_msg, theme.text_muted, 1);
         }
         let (icon_sz, _, _, cols) = self.item_metrics(st, list_r.w);
-        for (i, ent) in self.entries.iter().enumerate() {
-            let ir = self.item_rect(i, st, list_r);
-            if ir.bottom() < list_r.y || ir.y > list_r.bottom() {
-                continue;
-            }
-            let is_hov = self.hover == LauncherHover::Item(i);
-            let is_sel = i == self.selected && !self.query.is_empty();
-            if is_sel {
-                canvas.fill_rounded_rect(ir, 11, theme.accent.with_alpha(58));
-                canvas.stroke_rounded_rect(ir, 11, theme.accent.with_alpha(170));
-            } else if is_hov {
-                canvas.fill_rounded_rect(ir, 11, hov_bg);
-            }
+        let sep_col = if theme.is_light {
+            Color::rgba(0, 0, 0, 44)
+        } else {
+            Color::rgba(255, 255, 255, 44)
+        };
+        for node in nodes {
+            match node {
+                LauncherNode::LetterHeader { letter, rect } => {
+                    let sy = list_r.y + rect.y - self.scroll.offset;
+                    if sy + rect.h < list_r.y || sy > list_r.bottom() {
+                        continue;
+                    }
+                    let sx = list_r.x + rect.x;
+                    let mut lbuf = [0u8; 4];
+                    let lstr = letter.encode_utf8(&mut lbuf);
+                    canvas.draw_text(sx + 8, sy + 2, lstr, theme.accent, 24);
+                    canvas.fill_rect(
+                        Rect::new(sx + 4, sy + rect.h - 2, (rect.w - 8).max(8), 1),
+                        sep_col,
+                    );
+                }
+                LauncherNode::Item { entry_idx: i, rect } => {
+                    let ir = Rect::new(
+                        list_r.x + rect.x,
+                        list_r.y + rect.y - self.scroll.offset,
+                        rect.w,
+                        rect.h,
+                    );
+                    if ir.bottom() < list_r.y || ir.y > list_r.bottom() {
+                        continue;
+                    }
+                    let ent = &self.entries[i];
+                    let is_hov = self.hover == LauncherHover::Item(i);
+                    let is_sel = i == self.selected && !self.query.is_empty();
+                    if is_sel {
+                        canvas.fill_rounded_rect(ir, 11, theme.accent.with_alpha(58));
+                        canvas.stroke_rounded_rect(ir, 11, theme.accent.with_alpha(170));
+                    } else if is_hov {
+                        canvas.fill_rounded_rect(ir, 11, hov_bg);
+                    }
 
-            if cols <= 1 {
-                draw_icon(canvas, theme, ent.icon, ir.x + 10, ir.y + (ir.h - icon_sz) / 2, icon_sz, 255);
-                let tx = ir.x + icon_sz + 22;
-                let cat_w = Canvas::measure_text(&ent.category, 1) + 18;
-                let max_tw = (ir.w - (tx - ir.x) - cat_w - 16).max(60);
-                canvas.draw_text(tx, ir.y + 8, &ent.title, theme.text_primary, max_tw);
-                canvas.draw_text(tx, ir.y + 27, &ent.subtitle, theme.text_muted, max_tw);
-                let cat_r = Rect::new(ir.right() - cat_w - 10, ir.y + (ir.h - 22) / 2, cat_w, 22);
-                canvas.fill_rounded_rect(cat_r, 9, pill_bg);
-                canvas.draw_text_centered(cat_r, &ent.category, theme.text_muted, 1);
-            } else {
-                draw_icon(
-                    canvas,
-                    theme,
-                    ent.icon,
-                    ir.x + (ir.w - icon_sz) / 2,
-                    ir.y + 14,
-                    icon_sz,
-                    255,
-                );
-                let cap_r = Rect::new(ir.x + 6, ir.bottom() - 28, ir.w - 12, 22);
-                canvas.draw_text_centered(cap_r, &ent.title, theme.text_primary, 1);
+                    if cols <= 1 {
+                        draw_icon(canvas, theme, ent.icon, ir.x + 10, ir.y + (ir.h - icon_sz) / 2, icon_sz, 255);
+                        let tx = ir.x + icon_sz + 22;
+                        let cat_w = Canvas::measure_text(&ent.category, 1) + 18;
+                        let max_tw = (ir.w - (tx - ir.x) - cat_w - 16).max(60);
+                        canvas.draw_text(tx, ir.y + 8, &ent.title, theme.text_primary, max_tw);
+                        canvas.draw_text(tx, ir.y + 27, &ent.subtitle, theme.text_muted, max_tw);
+                        let cat_r = Rect::new(ir.right() - cat_w - 10, ir.y + (ir.h - 22) / 2, cat_w, 22);
+                        canvas.fill_rounded_rect(cat_r, 9, pill_bg);
+                        canvas.draw_text_centered(cat_r, &ent.category, theme.text_muted, 1);
+                    } else {
+                        draw_icon(
+                            canvas,
+                            theme,
+                            ent.icon,
+                            ir.x + (ir.w - icon_sz) / 2,
+                            ir.y + 14,
+                            icon_sz,
+                            255,
+                        );
+                        let cap_r = Rect::new(ir.x + 6, ir.bottom() - 28, ir.w - 12, 22);
+                        canvas.draw_text_centered(cap_r, &ent.title, theme.text_primary, 1);
+                    }
+                }
             }
         }
         canvas.set_clip(None);

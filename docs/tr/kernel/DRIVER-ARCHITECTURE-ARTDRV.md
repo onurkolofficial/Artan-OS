@@ -38,4 +38,4 @@ Bu aşamada Artan OS, yerleşik önyükleme sürücülerine (Ring 0) ek olarak *
 ## 5. Çapraz Platform Paketleyici ve Yönetim Araçları
 - **Paketleyiciler:** Sıfır dış bağımlılıklı, SHA-256 bit-özdeş `scripts/lib/artdrv_packer.py` ve `scripts/dotnet/ArtDrvPacker.cs`; bağımsız sürücü derleme betikleri `scripts/build-drv.{py,ps1,bat,sh}` (`--system`, `--third-party`, `--firmware`, `--key`, `--unsigned`) ve `build.py`/`build.ps1` otomatik entegrasyonu.
 - **Kabuk ve Donanım Yöneticisi:** `drv list`, `drv info`, `drv verify`, `drv load [--allow-unsigned]`, `drv unload`, `drv install`, `drv scan` komutları; **Donanım Yöneticisi** (`devices.artapp`) Sistem & Sürücüler sekmesi ve **Dosya Yöneticisi** `.artdrv` tanıma desteği.
-- **Geliştirici Kılavuzu:** [`docs/dev/DRIVER_SDK_GUIDE.md`](../dev/DRIVER_SDK_GUIDE.md).
+- **Geliştirici Kılavuzu:** [`docs/tr/sdk/DRIVER-SDK-GUIDE.md`](../sdk/DRIVER-SDK-GUIDE.md).

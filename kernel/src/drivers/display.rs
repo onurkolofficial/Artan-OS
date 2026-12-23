@@ -7,6 +7,8 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use artan_shared::{FramebufferInfo, PixelFormat, HHDM_OFFSET};
@@ -20,12 +22,85 @@ use crate::{arch, fs, serial_println};
 pub const DISPLAY_CFG_PATH: &str = PATH.CFG.DISPLAY;
 
 /// Standard desktop resolutions offered by Artan OS Display Settings & `display mode`.
-pub const SUPPORTED_MODES: [(u32, u32); 4] = [
+pub const SUPPORTED_MODES: [(u32, u32); 6] = [
     (1024, 768),
     (1280, 720),
+    (1366, 768),
+    (1440, 900),
     (1600, 900),
     (1920, 1080),
 ];
+
+/// Multi-monitor display topology mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DisplayLayoutMode {
+    Single = 0,
+    Extend = 1,
+    Mirror = 2,
+}
+
+impl DisplayLayoutMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Extend => "extend",
+            Self::Mirror => "mirror",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        let t = s.trim();
+        if t.eq_ignore_ascii_case("single") || t.eq_ignore_ascii_case("primary") {
+            Some(Self::Single)
+        } else if t.eq_ignore_ascii_case("extend") || t.eq_ignore_ascii_case("extended") {
+            Some(Self::Extend)
+        } else if t.eq_ignore_ascii_case("mirror") || t.eq_ignore_ascii_case("duplicate") {
+            Some(Self::Mirror)
+        } else {
+            None
+        }
+    }
+}
+
+/// Multi-monitor topology state persisted in `/Data/System/display.cfg`.
+#[derive(Debug, Clone, Copy)]
+pub struct DisplayTopology {
+    pub layout: DisplayLayoutMode,
+    pub primary_idx: u8,       // 1 or 2
+    pub secondary_connected: bool,
+    pub secondary_on_left: bool,
+    pub secondary_offset_y: i32,
+    pub mon2_w: u32,
+    pub mon2_h: u32,
+}
+
+impl DisplayTopology {
+    pub const fn default_single() -> Self {
+        Self {
+            layout: DisplayLayoutMode::Single,
+            primary_idx: 1,
+            secondary_connected: false,
+            secondary_on_left: false,
+            secondary_offset_y: 0,
+            mon2_w: 1280,
+            mon2_h: 720,
+        }
+    }
+
+    pub fn monitor_positions(&self, mon1_w: u32) -> ((i32, i32), (i32, i32)) {
+        match self.layout {
+            DisplayLayoutMode::Single | DisplayLayoutMode::Mirror => ((0, 0), (0, 0)),
+            DisplayLayoutMode::Extend => {
+                if self.secondary_on_left {
+                    ((self.mon2_w as i32, 0), (0, self.secondary_offset_y))
+                } else {
+                    ((0, 0), (mon1_w as i32, self.secondary_offset_y))
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -89,8 +164,11 @@ struct ModesetBridge {
 static BRIGHTNESS: AtomicU8 = AtomicU8::new(100);
 static NIGHT_LIGHT: AtomicBool = AtomicBool::new(false);
 static SUPPORTS_MODESET: AtomicBool = AtomicBool::new(false);
+static NATIVE_W: AtomicU32 = AtomicU32::new(1280);
+static NATIVE_H: AtomicU32 = AtomicU32::new(720);
 static SAVED_PREF_W: AtomicU32 = AtomicU32::new(0);
 static SAVED_PREF_H: AtomicU32 = AtomicU32::new(0);
+static TOPOLOGY: IrqSpinLock<DisplayTopology> = IrqSpinLock::new(DisplayTopology::default_single());
 
 static MODESET_BRIDGE: IrqSpinLock<ModesetBridge> = IrqSpinLock::new(ModesetBridge {
     owner_pid: None,
@@ -127,6 +205,23 @@ static DISPLAY_INFO: IrqSpinLock<DisplaySnapshot> = IrqSpinLock::new(DisplaySnap
 pub fn init(fb: FramebufferInfo) {
     *ACTIVE_FB.lock() = fb;
     SUPPORTS_MODESET.store(false, Ordering::Release);
+    if fb.width >= 640 && fb.height >= 480 {
+        NATIVE_W.store(fb.width, Ordering::Release);
+        NATIVE_H.store(fb.height, Ordering::Release);
+    }
+
+    // Auto-detect secondary PCI display adapter if present on bus.
+    let display_adapters = crate::drivers::pci::enumerate_all()
+        .into_iter()
+        .filter(|d| d.class_code == 0x03)
+        .count();
+    if display_adapters > 1 {
+        let mut topo = TOPOLOGY.lock();
+        topo.secondary_connected = true;
+        if topo.layout == DisplayLayoutMode::Single {
+            topo.layout = DisplayLayoutMode::Extend;
+        }
+    }
 
     let fmt_str = match fb.pixel_format {
         PixelFormat::Rgb => DRIVER.DISPLAY.PIXEL_FMT.RGBX8888,
@@ -245,6 +340,84 @@ pub fn on_driver_exit(pid: u64) {
 #[inline]
 pub fn supports_modesetting() -> bool {
     SUPPORTS_MODESET.load(Ordering::Acquire)
+}
+
+/// Returns the monitor's auto-detected native boot resolution (from UEFI GOP).
+#[inline]
+pub fn native_mode() -> (u32, u32) {
+    (
+        NATIVE_W.load(Ordering::Acquire).max(640),
+        NATIVE_H.load(Ordering::Acquire).max(480),
+    )
+}
+
+/// Returns monitor-aware available resolutions sorted ascending by width, always
+/// including the monitor's detected native resolution.
+pub fn detected_modes() -> Vec<(u32, u32)> {
+    let native = native_mode();
+    if !supports_modesetting() {
+        return vec![native];
+    }
+    let mut modes: Vec<(u32, u32)> = SUPPORTED_MODES.to_vec();
+    if !modes.contains(&native) && (640..=1920).contains(&native.0) && (480..=1200).contains(&native.1) {
+        modes.push(native);
+    }
+    modes.sort_by_key(|&(w, h)| (w, h));
+    modes
+}
+
+/// Returns a copy of the active multi-monitor topology state.
+pub fn topology() -> DisplayTopology {
+    *TOPOLOGY.lock()
+}
+
+/// Updates the multi-monitor layout mode (`Single`, `Extend`, `Mirror`) and persists it.
+pub fn set_layout_mode(mode: DisplayLayoutMode) {
+    {
+        let mut topo = TOPOLOGY.lock();
+        topo.layout = mode;
+        if mode != DisplayLayoutMode::Single {
+            topo.secondary_connected = true;
+        }
+    }
+    save_config();
+}
+
+/// Enables or disables the secondary display output (physical or virtual test monitor).
+pub fn set_secondary_connected(connected: bool) {
+    {
+        let mut topo = TOPOLOGY.lock();
+        topo.secondary_connected = connected;
+        if !connected {
+            topo.layout = DisplayLayoutMode::Single;
+            topo.primary_idx = 1;
+        } else if topo.layout == DisplayLayoutMode::Single {
+            topo.layout = DisplayLayoutMode::Extend;
+        }
+    }
+    save_config();
+}
+
+/// Updates the left/right arrangement and vertical alignment offset of Display 2 relative to Display 1.
+pub fn set_arrangement(secondary_on_left: bool, offset_y: i32) {
+    {
+        let mut topo = TOPOLOGY.lock();
+        topo.secondary_on_left = secondary_on_left;
+        topo.secondary_offset_y = offset_y.clamp(-300, 300);
+        if topo.secondary_connected && topo.layout == DisplayLayoutMode::Single {
+            topo.layout = DisplayLayoutMode::Extend;
+        }
+    }
+    save_config();
+}
+
+/// Selects which display (`1` or `2`) is designated Primary.
+pub fn set_primary_monitor(idx: u8) {
+    {
+        let mut topo = TOPOLOGY.lock();
+        topo.primary_idx = if idx == 2 && topo.secondary_connected { 2 } else { 1 };
+    }
+    save_config();
 }
 
 /// Returns a saved preferred `(width, height)` from `/Data/System/display.cfg`, if configured.
@@ -382,6 +555,26 @@ pub fn load_config() {
                         if let Ok(h) = v.trim().parse::<u32>() {
                             SAVED_PREF_H.store(h, Ordering::Relaxed);
                         }
+                    } else if key == "layout" {
+                        if let Some(m) = DisplayLayoutMode::from_str(v) {
+                            TOPOLOGY.lock().layout = m;
+                        }
+                    } else if key == "secondary_connected" {
+                        if let Some(c) = parse_bool_flag(v) {
+                            TOPOLOGY.lock().secondary_connected = c;
+                        }
+                    } else if key == "secondary_on_left" {
+                        if let Some(l) = parse_bool_flag(v) {
+                            TOPOLOGY.lock().secondary_on_left = l;
+                        }
+                    } else if key == "secondary_offset_y" {
+                        if let Ok(oy) = v.trim().parse::<i32>() {
+                            TOPOLOGY.lock().secondary_offset_y = oy.clamp(-300, 300);
+                        }
+                    } else if key == "primary_monitor" {
+                        if let Ok(pm) = v.trim().parse::<u8>() {
+                            TOPOLOGY.lock().primary_idx = if pm == 2 { 2 } else { 1 };
+                        }
                     }
                 }
             }
@@ -391,14 +584,20 @@ pub fn load_config() {
 
 fn save_config() {
     let fb = *ACTIVE_FB.lock();
+    let topo = *TOPOLOGY.lock();
     let body = format!(
-        "# Artan OS Display Settings (Phase 16D)\n{}={}\n{}={}\nwidth={}\nheight={}\n",
+        "# Artan OS Display Settings (Phase 16D + Multi-Monitor)\n{}={}\n{}={}\nwidth={}\nheight={}\nlayout={}\nsecondary_connected={}\nsecondary_on_left={}\nsecondary_offset_y={}\nprimary_monitor={}\n",
         DRIVER.DISPLAY.KEY.BRIGHTNESS,
         brightness(),
         DRIVER.DISPLAY.KEY.NIGHT_LIGHT,
         night_light(),
         fb.width,
-        fb.height
+        fb.height,
+        topo.layout.as_str(),
+        topo.secondary_connected,
+        topo.secondary_on_left,
+        topo.secondary_offset_y,
+        topo.primary_idx
     );
     let _ = fs::write_file(DISPLAY_CFG_PATH, body.as_bytes());
 }

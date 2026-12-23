@@ -20,20 +20,21 @@ use core::sync::atomic::{AtomicU64, Ordering};
 pub use artan_shared::syscall::{
     SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
     SYS_CLIPBOARD_SET,
-    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
-    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
-    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
-    SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
-    SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP,
-    SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE,
-    SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE,
-    SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID,
+    SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
+    SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
+    SYS_LIST_TASKS, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
+    SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP,
+    SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS,
+    SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT,
+    SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    audio_op, capture_cmd, drv_op, image_op, net_op, shell_op, video_op, win_flags, AudioOpDesc,
-    CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc,
-    NotifyDesc, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion,
-    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
+    audio_op, capture_cmd, dialog_kind, dialog_op, drv_op, image_op, net_op, shell_op, video_op,
+    win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice,
+    ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics,
+    SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc,
+    WinCreateDesc, WinEvent,
 };
 
 use crate::arch::gdt::KERNEL_CODE_SELECTOR;
@@ -937,9 +938,15 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let dalign = crate::ui::panel::current_dock_align();
             let user = crate::security::active_user();
             let pwr = crate::drivers::battery::snapshot();
+            let accent = crate::ui::ipc::current_shared_theme().accent & 0x00FF_FFFF;
+            let wp_cur = crate::ui::theme::DesktopConfig::load()
+                .wallpaper_path
+                .unwrap_or_else(|| String::from("procedural"));
             let out = format!(
-                "theme={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\npower_profile={}\npower_saver={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
+                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\npower_profile={}\npower_saver={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
                 theme.as_cfg_str(),
+                accent,
+                wp_cur,
                 pmode.as_cfg_str(),
                 pfloat,
                 dmode.as_cfg_str(),
@@ -2506,10 +2513,15 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_SHELL_OP => {
-            if !require_cap(
-                crate::security::AppCapabilities::SYSTEM_SHELL,
-                "SYS_SHELL_OP",
-            ) {
+            // Any Ring 3 application may register/unregister its own System Tray icon;
+            // all other shell operations require the privileged SYSTEM_SHELL capability.
+            if arg0 != shell_op::TRAY_REGISTER
+                && arg0 != shell_op::TRAY_UNREGISTER
+                && !require_cap(
+                    crate::security::AppCapabilities::SYSTEM_SHELL,
+                    "SYS_SHELL_OP",
+                )
+            {
                 f.rax = SYSCALL_ERR;
                 return frame;
             }
@@ -2688,6 +2700,25 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                         false
                     }
                 }
+                shell_op::TRAY_REGISTER => {
+                    if crate::ui::ipc::window_belongs_to(pid, desc.aux0) {
+                        let raw = read_in_str(desc.in_ptr, desc.in_len, 160).unwrap_or_default();
+                        let (icon, tip) = raw.split_once('|').unwrap_or((raw.as_str(), ""));
+                        crate::ui::shell_svc::register_tray_icon(
+                            pid,
+                            desc.aux0,
+                            icon.trim(),
+                            tip.trim(),
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                }
+                shell_op::TRAY_UNREGISTER => {
+                    crate::ui::shell_svc::unregister_tray_icon(pid, desc.aux0);
+                    true
+                }
                 _ => false,
             };
 
@@ -2699,6 +2730,191 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             } else {
                 f.rax = SYSCALL_ERR;
             }
+            frame
+        }
+        SYS_DIALOG => {
+            let need = size_of::<SysDialogDesc>();
+            if !vmm::is_user_range_accessible(arg1, need, true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const SysDialogDesc) };
+            let pid = crate::task::current_pid();
+            let read_str = |ptr: u64, len: u64, max: usize| -> String {
+                let n = (len as usize).min(max);
+                if n == 0 || !vmm::is_user_range_accessible(ptr, n, false) {
+                    return String::new();
+                }
+                let b = unsafe { core::slice::from_raw_parts(ptr as *const u8, n) };
+                core::str::from_utf8(b).map(String::from).unwrap_or_default()
+            };
+            let ok = match arg0 {
+                dialog_op::OPEN => {
+                    if !crate::ui::ipc::window_belongs_to(pid, desc.win_handle) {
+                        false
+                    } else {
+                        use crate::ui::dialog::{DialogRequest, DialogTone, FileDialogMode};
+                        let tone = match desc.tone {
+                            1 => DialogTone::Warning,
+                            2 => DialogTone::Error,
+                            3 => DialogTone::Question,
+                            4 => DialogTone::Security,
+                            _ => DialogTone::Info,
+                        };
+                        let title = read_str(desc.title_ptr, desc.title_len, 160);
+                        let body = read_str(desc.body_ptr, desc.body_len, 512);
+                        let init = read_str(desc.init_ptr, desc.init_len, 256);
+                        let tag = format!("app_{}", desc.tag);
+                        let req = match desc.kind {
+                            dialog_kind::CONFIRM => DialogRequest::Confirm {
+                                tag,
+                                tone,
+                                title,
+                                body,
+                                ok_label: if init.is_empty() {
+                                    crate::i18n::tr("common.ok", "OK")
+                                } else {
+                                    init
+                                },
+                            },
+                            dialog_kind::INPUT => DialogRequest::Input {
+                                tag,
+                                tone,
+                                title,
+                                prompt: body,
+                                initial: init,
+                                password: false,
+                                ok_label: crate::i18n::tr("common.ok", "OK"),
+                            },
+                            dialog_kind::FILE_OPEN => DialogRequest::File {
+                                tag,
+                                mode: FileDialogMode::Open,
+                                title,
+                                initial_dir: if body.is_empty() {
+                                    crate::security::active_user().home_dir
+                                } else {
+                                    body
+                                },
+                                initial_name: init,
+                            },
+                            dialog_kind::FILE_SAVE => DialogRequest::File {
+                                tag,
+                                mode: FileDialogMode::SaveAs,
+                                title,
+                                initial_dir: if body.is_empty() {
+                                    crate::security::active_user().home_dir
+                                } else {
+                                    body
+                                },
+                                initial_name: init,
+                            },
+                            dialog_kind::ADMIN_AUTH => DialogRequest::AdminAuth {
+                                tag,
+                                title: if title.is_empty() {
+                                    crate::i18n::tr("uac.title", "Administrator Authentication")
+                                } else {
+                                    title
+                                },
+                                prompt: if body.is_empty() {
+                                    crate::i18n::tr(
+                                        "uac.prompt",
+                                        "Enter Administrator password to continue:",
+                                    )
+                                } else {
+                                    body
+                                },
+                                app_name: init,
+                            },
+                            dialog_kind::COLOR_PICKER => DialogRequest::ColorPicker {
+                                tag,
+                                title: if title.is_empty() {
+                                    crate::i18n::tr("dialog.color_picker", "Select Color")
+                                } else {
+                                    title
+                                },
+                                initial_rgb: desc.color_rgb & 0x00FF_FFFF,
+                            },
+                            _ => DialogRequest::Message {
+                                tag,
+                                tone,
+                                title,
+                                body,
+                            },
+                        };
+                        crate::ui::request_remote_dialog(req, desc.win_handle, desc.tag);
+                        true
+                    }
+                }
+                dialog_op::TAKE_RESULT => {
+                    if let Some((tag, accepted, color_rgb, text)) =
+                        crate::ui::ipc::take_dialog_result(pid, desc.win_handle)
+                    {
+                        desc.tag = tag;
+                        desc.accepted = if accepted { 1 } else { 0 };
+                        desc.color_rgb = color_rgb;
+                        let cap = (desc.out_cap as usize).min(1024);
+                        let take = text.len().min(cap);
+                        if take > 0 && vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    text.as_ptr(),
+                                    desc.out_ptr as *mut u8,
+                                    take,
+                                );
+                            }
+                            desc.out_len = take as u64;
+                        } else {
+                            desc.out_len = 0;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if ok {
+                unsafe {
+                    core::ptr::write_unaligned(arg1 as *mut SysDialogDesc, desc);
+                }
+                f.rax = 0;
+            } else {
+                f.rax = SYSCALL_ERR;
+            }
+            frame
+        }
+        SYS_INPUT_POLL => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<RawInputState>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let pid = crate::task::current_pid();
+            if !crate::ui::ipc::window_belongs_to(pid, arg0) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let state = if crate::ui::ipc::focused_ipc_handle() == Some(arg0) {
+                let (keys_lo, keys_hi) = crate::drivers::keyboard::raw_key_state();
+                let (mouse_dx, mouse_dy) = crate::drivers::mouse::take_raw_deltas();
+                RawInputState {
+                    keys_lo,
+                    keys_hi,
+                    mouse_dx,
+                    mouse_dy,
+                    mouse_buttons: crate::drivers::mouse::buttons_mask() as u32,
+                    pointer_locked: if crate::drivers::mouse::is_pointer_locked() {
+                        1
+                    } else {
+                        0
+                    },
+                }
+            } else {
+                RawInputState::default()
+            };
+            unsafe {
+                core::ptr::write_unaligned(arg1 as *mut RawInputState, state);
+            }
+            f.rax = 0;
             frame
         }
         SYS_EXIT => {

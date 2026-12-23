@@ -54,6 +54,7 @@ properties=Özellikler
 up=Yukarı
 home=Ana Dizin
 exit=Çıkış
+select=Seç
 
 [user]
 role.admin=Yönetici
@@ -63,6 +64,22 @@ role.standard=Standart Kullanıcı
 ctx.open_selected=Seçileni Aç
 ctx.new_folder=Yeni Klasör
 ctx.new_folder_prompt=Klasör adı (Masaüstü):
+ctx.new_text_file=Yeni Metin Dosyası
+ctx.new_text_prompt=Metin dosyası adı (Masaüstü):
+ctx.new_text_default=Yeni Metin Belgesi.txt
+ctx.paste=Yapıştır
+ctx.paste_empty=Pano boş
+ctx.icon_size=Simge Boyutu
+ctx.size_small=Küçük
+ctx.size_medium=Orta
+ctx.size_large=Büyük
+ctx.appearance=Görünüm
+ctx.light_theme=Aydınlık Tema
+ctx.dark_theme=Koyu Tema
+ctx.panel=Panel
+ctx.panel_single=Tek Panel
+ctx.panel_dual=Çift Panel
+ctx.open_terminal=Terminalde Aç
 ctx.capture_app=Ekran Yakalama ve Video Kaydı
 ctx.screenshot=Ekran Görüntüsü Al (PNG)
 ctx.screenshot_region=Bölge Ekran Görüntüsü Al
@@ -270,6 +287,38 @@ cat.desktop.desc=Panel düzeni, dock geometrisi ve hizalama
 cat.desktop.title=Masaüstü ve Panel
 cat.display.desc=Çözünürlük, parlaklık, gece ışığı ve görseller
 cat.display.title=Ekran
+cat.about.title=Sistem Hakkında
+cat.about.desc=İşletim sistemi sürümü, donanım ve lisans
+display.native_lbl=Monitör önerilen çözünürlük
+display.native_tag=Önerilen
+display.detect_btn=Monitörü Algıla
+display.multi_section=Çoklu Ekran ve Yerleşim
+display.multi_subtitle=Ekranları sağa veya sola sürükleyerek konumlandırın ya da Genişlet / Yansıt seçin
+display.second_mon=İkinci Ekran (Harici / Sanal)
+display.second_mon_desc=Genişletme veya Yansıtma için ikinci ekran çıkışını etkinleştirin
+display.layout_mode=Ekran Yansıtma / Genişletme Modu
+display.layout_mode_desc=Tek Ekran, Ekranı Genişlet veya Ekranı Yansıt modunu seçin
+display.mode_single=Tek Ekran
+display.mode_extend=Genişlet
+display.mode_mirror=Yansıt
+display.hint_single=Tek ekran etkin — çoklu ekran düzeni için aşağıdan İkinci Ekran'ı açın
+display.hint_mirror=Yansıtma modu: Ekran 1 ve Ekran 2 aynı görüntüyü gösterir
+display.hint_drag=Genişletme modu: Ekran 1 veya Ekran 2'yi sağa-sola sürükleyerek sıralayın
+about.tagline=64-bit Saf Rust İşletim Sistemi · UEFI x86_64 · Sıfır Dış Bağımlılık
+about.os_section=İşletim Sistemi
+about.os_name=İşletim Sistemi
+about.kernel=Çekirdek
+about.user=Kullanıcı
+about.locale=Dil
+about.uptime=Çalışma Süresi
+about.hw_section=Donanım Özellikleri
+about.memory=Bellek (RAM)
+about.runtime=Çalışma Zamanı
+about.display=Ekran
+about.legal_section=Yapı ve Lisans
+about.lic_line1=Mimari: Saf Rust #![no_std] + x86_64 Assembly (Sıfır Dış Crate)
+about.lic_line2=Arayüz Çerçevesi: Birleşik Artan UI Bileşen Kiti + Hibrit Ring 3 Kabuk
+about.lic_line3=Lisans: MIT Lisansı — Telif Hakkı (c) 2026 Onur (Artan OS Projesi)
 cat.fonts.desc=Sistem yazı tipi ailesi ve metin boyutu
 cat.fonts.title=Yazı Tipleri ve Tipografi
 cat.keyboard.desc=Klavye düzenleri ve giriş aygıtları
@@ -598,3 +647,45 @@ recovered_title=Masaüstü Kabuğu Yeniden Başlatıldı
 recovered_body=Artan Masaüstü Kabuğu beklenmeyen çıkış sonrası otomatik olarak kurtarıldı. Açık pencereleriniz korundu.
 panel_recovered_title=Panel ve Başlatıcı Yeniden Başlatıldı
 panel_recovered_body=Artan Panel, Dock ve Başlatıcı Kabuğu otomatik olarak kurtarıldı. Açık pencereler ve masaüstü korundu.
+
+[win]
+ctx.fullscreen=Tam Ekran (F11)
+
+[dock]
+ctx.open_new=Yeni Pencere Aç
+ctx.pin=Dock'a Sabitle
+ctx.unpin=Dock'tan Kaldır
+ctx.toggle_window=Göster / Küçült
+ctx.close_all=Tüm Pencereleri Kapat
+
+[panel]
+ctx.top=Yalnızca Üst Panel
+ctx.bottom=Yalnızca Alt Panel
+ctx.both=Üst + Alt Paneller
+ctx.dock_mode=Simge / Başlık Modunu Değiştir
+ctx.settings=Panel Ayarları
+
+[uac]
+title=Yönetici Kimlik Doğrulaması
+prompt=Devam etmek için yönetici parolasını girin:
+password_placeholder=Yönetici parolası
+allow=İzin Ver
+granted=Yükseltilmiş yetkilerle çalıştırılıyor.
+denied=Hatalı yönetici parolası.
+
+[dialog]
+color_picker=Renk Seç
+delete_confirm=Silmeyi Onayla
+
+[settings]
+appearance.wallpapers=Duvar Kağıtları
+appearance.wallpapers_desc=Artan OS galerisinden bir masaüstü arka planı seçin
+appearance.procedural=Artan Varsayılan
+appearance.accent=Vurgu Rengi
+appearance.accent_desc=Özel bir vurgu rengi seçin veya hazır renklerden birine tıklayın
+appearance.reset_accent=Sıfırla
+fx.blur_label=Bulanıklık Yarıçapı
+fx.blur_desc=Buzlu cam bulanıklık yarıçapı (0 - 16 px)
+fx.alpha_label=Yüzey Saydamlığı
+fx.alpha_desc=Cam saydamlık değeri (96 - 255)
+audio.volume_slider=Ana Ses Seviyesi

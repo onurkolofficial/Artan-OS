@@ -29,22 +29,23 @@ use core::fmt;
 pub use artan_shared::syscall::{
     SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
     SYS_CLIPBOARD_SET,
-    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID, SYS_GET_DATETIME,
-    SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO, SYS_GET_THEME,
-    SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES, SYS_LIST_TASKS, SYS_MKDIR,
-    SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE, SYS_REMOVE, SYS_REPORT_CRASH,
-    SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP, SYS_SLEEP_MS, SYS_SPAWN_APP,
-    SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS, SYS_VIDEO_OP, SYS_WIN_CLOSE,
-    SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT, SYS_WIN_SET_TITLE,
-    SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID,
+    SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
+    SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
+    SYS_LIST_TASKS, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
+    SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP,
+    SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS,
+    SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT,
+    SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
-    artcut, artdrv, audio_op, capture_cmd, clipboard_mime, cursor_kind, drv_op, image_op, net_op,
-    notify_tone, shell_action, shell_cmd, shell_op, shell_region_flags, shell_region_style,
-    video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc,
-    DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RtcDateTime, SharedGlyphMetrics,
-    SharedThemeInfo, ShellOpDesc, ShellRegion, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc,
-    WinEvent, ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
+    artcut, artdrv, audio_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind, dialog_op,
+    drv_op, image_op, net_op, notify_tone, shell_action, shell_cmd, shell_op, shell_region_flags,
+    shell_region_style, video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc,
+    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState,
+    RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
+    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION,
+    ARTAN_OS_VERSION,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -1197,6 +1198,94 @@ pub fn win_toggle_always_on_top(handle: u64) -> bool {
 /// Opens the native Window Actions context menu at the current pointer position.
 pub fn win_open_window_menu(handle: u64) -> bool {
     win_ctl_cmd(handle, win_ctl::OPEN_WINDOW_MENU, 0)
+}
+
+/// Toggles edge-to-edge F11 Fullscreen mode for `handle`.
+pub fn win_toggle_fullscreen(handle: u64) -> bool {
+    win_ctl_cmd(handle, win_ctl::TOGGLE_FULLSCREEN, 0)
+}
+
+/// Enables or disables focus-scoped relative Pointer Lock for low-latency games.
+pub fn win_set_pointer_lock(handle: u64, locked: bool) -> bool {
+    win_ctl_cmd(handle, win_ctl::SET_POINTER_LOCK, if locked { 1 } else { 0 })
+}
+
+/// Registers or updates an application System Tray icon beside Quick Settings.
+pub fn tray_register(win_handle: u64, icon_name: &str, tooltip: &str) -> bool {
+    let payload = alloc::format!("{}|{}", icon_name, tooltip);
+    let mut desc = ShellOpDesc {
+        aux0: win_handle,
+        in_ptr: payload.as_ptr() as u64,
+        in_len: payload.len() as u64,
+        ..ShellOpDesc::default()
+    };
+    syscall2(SYS_SHELL_OP, shell_op::TRAY_REGISTER, (&mut desc as *mut ShellOpDesc) as u64) == 0
+}
+
+/// Removes an application System Tray icon owned by `win_handle`.
+pub fn tray_unregister(win_handle: u64) -> bool {
+    let mut desc = ShellOpDesc {
+        aux0: win_handle,
+        ..ShellOpDesc::default()
+    };
+    syscall2(SYS_SHELL_OP, shell_op::TRAY_UNREGISTER, (&mut desc as *mut ShellOpDesc) as u64) == 0
+}
+
+/// Opens a native `Layer 5` System Dialog (`dialog_kind::*`) on behalf of `win_handle`.
+#[allow(clippy::too_many_arguments)]
+pub fn dialog_open(
+    win_handle: u64,
+    kind: u32,
+    tone: u32,
+    tag: u32,
+    color_rgb: u32,
+    title: &str,
+    body: &str,
+    init: &str,
+) -> bool {
+    let mut desc = SysDialogDesc {
+        win_handle,
+        kind,
+        tone,
+        tag,
+        color_rgb,
+        title_ptr: title.as_ptr() as u64,
+        title_len: title.len() as u64,
+        body_ptr: body.as_ptr() as u64,
+        body_len: body.len() as u64,
+        init_ptr: init.as_ptr() as u64,
+        init_len: init.len() as u64,
+        ..SysDialogDesc::default()
+    };
+    syscall2(SYS_DIALOG, dialog_op::OPEN, (&mut desc as *mut SysDialogDesc) as u64) == 0
+}
+
+/// Consumes the result of a closed native System Dialog (`(tag, accepted, color_rgb, value)`).
+pub fn dialog_take_result(win_handle: u64) -> Option<(u32, bool, u32, alloc::string::String)> {
+    let mut buf = vec![0u8; 1024];
+    let mut desc = SysDialogDesc {
+        win_handle,
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..SysDialogDesc::default()
+    };
+    if syscall2(SYS_DIALOG, dialog_op::TAKE_RESULT, (&mut desc as *mut SysDialogDesc) as u64) != 0 {
+        return None;
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    buf.truncate(n);
+    let val = alloc::string::String::from_utf8(buf).unwrap_or_default();
+    Some((desc.tag, desc.accepted != 0, desc.color_rgb, val))
+}
+
+/// Polls low-latency raw keyboard bitmask + relative mouse deltas (focused window only).
+pub fn input_poll(win_handle: u64) -> Option<RawInputState> {
+    let mut st = RawInputState::default();
+    if syscall2(SYS_INPUT_POLL, win_handle, (&mut st as *mut RawInputState) as u64) == 0 {
+        Some(st)
+    } else {
+        None
+    }
 }
 
 /// Returns `true` if `name` has a supported Artan OS image file extension (8 formats).

@@ -554,13 +554,26 @@ if ($Run -or $BootOnly) {
         @("-drive", "format=raw,file=$DiskImgPath")
     }
 
-    $DisplayArgs = if ($Display -ne "") {
-        @("-display", $Display)
+    $EffectiveDisplay = if ($Display -ne "") {
+        $Display
+    } else {
+        $dispHelp = & $QemuExe.Source -display help 2>$null
+        if ($dispHelp -and ($dispHelp | Where-Object { $_.Trim() -eq "sdl" })) {
+            "sdl"
+        } else {
+            ""
+        }
+    }
+
+    $DisplayArgs = if ($EffectiveDisplay -ne "") {
+        @("-display", $EffectiveDisplay)
     } else {
         @()
     }
 
-    Write-Host "[Artan OS] Launching QEMU ($Cpus vCPUs, $Memory RAM, Accel=$($AccelArgs[1]), Media=$(Split-Path -Leaf $bootTarget))..." -ForegroundColor Cyan
+    $UsbPointerDev = if ($EffectiveDisplay -like "sdl*") { "usb-mouse" } else { "usb-tablet" }
+    $DisplayLabel = if ($EffectiveDisplay -ne "") { $EffectiveDisplay } else { "default" }
+    Write-Host "[Artan OS] Launching QEMU ($Cpus vCPUs, $Memory RAM, Accel=$($AccelArgs[1]), Display=$DisplayLabel, Pointer=$UsbPointerDev, Media=$(Split-Path -Leaf $bootTarget))..." -ForegroundColor Cyan
     & $QemuExe.Source `
         @AccelArgs `
         @DisplayArgs `
@@ -573,7 +586,7 @@ if ($Run -or $BootOnly) {
         -device ich9-intel-hda `
         -device hda-duplex `
         -device qemu-xhci `
-        -device usb-tablet `
+        -device $UsbPointerDev `
         -device usb-kbd `
         -drive if=pflash,format=raw,readonly=on,file="$OvmfPath" `
         @MediaArgs `

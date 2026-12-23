@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use libartan::{
     datetime, shell_region_flags, shell_region_style, ShellRegion,
 };
-use libartan_ui::{draw_icon, Canvas, Color, IconId, Rect, Theme};
+use libartan_ui::{draw_icon, Canvas, Color, IconId, Rect, Theme, UiPainter};
 
 use crate::state::{
     icon_for_app_id, pinned_app_meta, tr, DockAlign, DockDisplayMode, DockWidthMode, PanelMode,
@@ -28,6 +28,7 @@ pub enum PanelHit {
     StopRec,
     Clock,
     Tray,
+    AppTray(usize),
     Bell,
     DockItem(usize),
 }
@@ -56,6 +57,7 @@ pub struct PanelLayout {
     pub rec_rect: Option<Rect>,
     pub clock_rect: Rect,
     pub tray_rect: Rect,
+    pub app_tray_rects: Vec<Rect>,
     pub bell_rect: Rect,
     pub dock_slots: Vec<DockSlot>,
 }
@@ -218,28 +220,34 @@ impl PanelLayout {
             Rect::default()
         };
 
-        // Auto-sized Clock & System Tray pills (scales cleanly with Large / Extra Large system font)
+        // Auto-sized Clock & System Tray pills (larger 18px reactive icons + compact 13px text)
         let clock_w = (Canvas::measure_text("00:00:00  -  00.00.0000", 1) + 28).max(166);
         let tray_txt = format!("%{} {}", st.bat_pct, st.kbd_badge);
-        let tray_w = (Canvas::measure_text(&tray_txt, 1) + 108).max(188);
+        let tray_w = (Canvas::measure_text_px(&tray_txt, 13) + 114).max(182);
 
-        // Dual mode (`TopAndBottom`): centered Clock, right-aligned [REC?] [Tray] [Bell]
-        // Single-panel mode (`TopOnly` / `BottomOnly`): far-right Clock -> [REC?] [Tray] [Bell] [Clock]
-        // (No panel-mode cycle button on the panel bar; layout is configured cleanly in Settings.)
+        // Dual mode (`TopAndBottom`): centered Clock, right-aligned [REC?] [AppTray...] [Tray] [Bell]
+        // Single-panel mode (`TopOnly` / `BottomOnly`): far-right Clock -> [REC?] [AppTray...] [Tray] [Bell] [Clock]
         let (clock_rect, bell_rect, tray_rect) = if st.panel_mode == PanelMode::TopAndBottom {
             let clk = Rect::new(status_bar.x + (status_bar.w - clock_w) / 2, cy - 15, clock_w, 30);
             let bell = Rect::new(status_bar.right() - 40, cy - 15, 32, 30);
-            let tray = Rect::new(bell.x - tray_w - 8, cy - 15, tray_w, 30);
+            let tray = Rect::new(bell.x - tray_w - 8, cy - 16, tray_w, 32);
             (clk, bell, tray)
         } else {
             let clk = Rect::new(status_bar.right() - clock_w - 8, cy - 15, clock_w, 30);
             let bell = Rect::new(clk.x - 32 - 6, cy - 15, 32, 30);
-            let tray = Rect::new(bell.x - tray_w - 8, cy - 15, tray_w, 30);
+            let tray = Rect::new(bell.x - tray_w - 8, cy - 16, tray_w, 32);
             (clk, bell, tray)
         };
 
+        let mut app_tray_rects = Vec::with_capacity(st.tray_icons.len());
+        let mut atx = tray_rect.x - 6;
+        for _ in &st.tray_icons {
+            atx -= 30;
+            app_tray_rects.push(Rect::new(atx, cy - 14, 28, 28));
+            atx -= 2;
+        }
         let rec_rect = if st.recording {
-            Some(Rect::new(tray_rect.x - 98, cy - 14, 90, 28))
+            Some(Rect::new(atx - 96, cy - 14, 90, 28))
         } else {
             None
         };
@@ -254,7 +262,7 @@ impl PanelLayout {
                 (dock_bar.x + 14, (dock_bar.w - 28).max(40))
             } else {
                 let left = ws_capsule.right() + 12;
-                let right_cluster = rec_rect.map(|r| r.x).unwrap_or(tray_rect.x);
+                let right_cluster = rec_rect.map(|r| r.x).unwrap_or(atx);
                 let right = right_cluster - 10;
                 (left, (right - left).max(40))
             };
@@ -282,6 +290,7 @@ impl PanelLayout {
             rec_rect,
             clock_rect,
             tray_rect,
+            app_tray_rects,
             bell_rect,
             dock_slots: slots,
         }
@@ -337,6 +346,11 @@ impl PanelLayout {
         }
         if self.tray_rect.contains(mx, my) {
             return PanelHit::Tray;
+        }
+        for (i, r) in self.app_tray_rects.iter().enumerate() {
+            if r.contains(mx, my) {
+                return PanelHit::AppTray(i);
+            }
         }
         if self.bell_rect.contains(mx, my) {
             return PanelHit::Bell;
@@ -460,11 +474,24 @@ impl PanelLayout {
             canvas.draw_text(rr.x + 22, rr.y + 6, &rec_txt, Color::rgb(255, 255, 255), rr.w - 26);
         }
 
-        // 6. System Tray Pill (Net, BT, Audio, Battery %, KBD)
+        // 5b. Registered Ring 3 Application System Tray Icons
+        for (i, atr) in self.app_tray_rects.iter().enumerate() {
+            if *hovered == PanelHit::AppTray(i) {
+                canvas.fill_rounded_rect(*atr, 9, hov_bg);
+            }
+            if let Some(ti) = st.tray_icons.get(i) {
+                let fg = if theme.is_light { theme.text_primary } else { Color::rgb(235, 242, 255) };
+                if !UiPainter::draw_named_icon(canvas, &ti.icon_name, atr.x + 5, atr.y + 5, 18, Some(fg), 255) {
+                    draw_icon(canvas, theme, IconId::Bell, atr.x + 5, atr.y + 5, 18, 255);
+                }
+            }
+        }
+
+        // 6. System Tray Pill (Larger 18px reactive icons + compact 13px status text)
         let tray_act = open_menu == 3;
         canvas.fill_rounded_rect(
             self.tray_rect,
-            14,
+            15,
             if tray_act {
                 theme.accent.with_alpha(52)
             } else if *hovered == PanelHit::Tray {
@@ -473,53 +500,106 @@ impl PanelLayout {
                 pill_bg
             },
         );
-        let ty = self.tray_rect.y + 7;
-        let mut tx = self.tray_rect.x + 10;
-        let net_ic = if st.wifi_on {
-            IconId::Wifi
-        } else if st.eth_up {
-            IconId::Network
+        let icon_fg = if theme.is_light {
+            theme.text_primary
         } else {
-            IconId::WifiOff
+            Color::rgb(238, 244, 255)
         };
-        draw_icon(canvas, theme, net_ic, tx, ty, 16, 255);
-        tx += 22;
+        let ty = self.tray_rect.y + (self.tray_rect.h - 18) / 2;
+        let mut tx = self.tray_rect.x + 11;
+
+        // Reactive Wi-Fi signal / Ethernet icon
+        let net_name = if st.wifi_on {
+            if st.wifi_signal_pct <= 33 {
+                "wifi_low"
+            } else if st.wifi_signal_pct <= 66 {
+                "wifi_medium"
+            } else {
+                "wifi_high"
+            }
+        } else if st.eth_up {
+            "network"
+        } else {
+            "wifi_off"
+        };
+        if !UiPainter::draw_named_icon(canvas, net_name, tx, ty, 18, Some(icon_fg), if st.wifi_on || st.eth_up { 255 } else { 150 }) {
+            let fallback = if st.wifi_on { IconId::Wifi } else if st.eth_up { IconId::Network } else { IconId::WifiOff };
+            draw_icon(canvas, theme, fallback, tx, ty, 18, 255);
+        }
+        tx += 23;
+
+        // Bluetooth state icon
         draw_icon(
             canvas,
             theme,
             if st.bt_on { IconId::Bluetooth } else { IconId::BluetoothOff },
             tx,
             ty,
-            16,
-            235,
+            18,
+            if st.bt_on { 255 } else { 145 },
         );
-        tx += 22;
-        draw_icon(
-            canvas,
-            theme,
-            if st.audio_muted || st.audio_vol == 0 {
-                IconId::AudioMuted
-            } else {
-                IconId::Audio
-            },
-            tx,
-            ty,
-            16,
-            255,
-        );
-        tx += 22;
-        draw_icon(
-            canvas,
-            theme,
-            if st.bat_ac { IconId::BatteryCharging } else { IconId::Battery },
-            tx,
-            ty,
-            16,
-            255,
-        );
-        tx += 20;
+        tx += 23;
+
+        // Reactive Volume icon (mute / low / medium / high)
+        let vol_name = if st.audio_muted || st.audio_vol == 0 {
+            "volume_mute"
+        } else if st.audio_vol <= 33 {
+            "volume_low"
+        } else if st.audio_vol <= 66 {
+            "volume_medium"
+        } else {
+            "volume_high"
+        };
+        if !UiPainter::draw_named_icon(canvas, vol_name, tx, ty, 18, Some(icon_fg), 255) {
+            draw_icon(
+                canvas,
+                theme,
+                if st.audio_muted || st.audio_vol == 0 { IconId::AudioMuted } else { IconId::Audio },
+                tx,
+                ty,
+                18,
+                255,
+            );
+        }
+        tx += 24;
+
+        // Dynamic vector Battery icon proportional to `bat_pct` + charging bolt!
+        let by = self.tray_rect.y + (self.tray_rect.h - 12) / 2;
+        let body = Rect::new(tx, by, 18, 12);
+        canvas.stroke_rounded_rect(body, 3, icon_fg.with_alpha(225));
+        canvas.fill_rect(Rect::new(body.right(), by + 3, 2, 6), icon_fg.with_alpha(210));
+        let fill_max = 14;
+        let fw = ((st.bat_pct.min(100) as i32 * fill_max + 50) / 100).max(if st.bat_pct > 0 { 2 } else { 0 });
+        let fill_col = if st.bat_ac {
+            Color::rgb(52, 211, 153)
+        } else if st.bat_pct <= 20 {
+            theme.danger_red
+        } else if st.bat_pct <= 45 {
+            theme.warn_amber
+        } else {
+            icon_fg
+        };
+        if fw > 0 {
+            canvas.fill_rounded_rect(Rect::new(body.x + 2, body.y + 2, fw, 8), 1, fill_col);
+        }
+        if st.bat_ac {
+            // Crisp mini lightning bolt centered inside the battery
+            let bx = body.x + 9;
+            canvas.fill_rect(Rect::new(bx, by + 2, 2, 4), Color::rgb(8, 22, 16));
+            canvas.fill_rect(Rect::new(bx - 1, by + 5, 4, 2), Color::rgb(8, 22, 16));
+            canvas.fill_rect(Rect::new(bx - 1, by + 7, 2, 3), Color::rgb(8, 22, 16));
+        }
+        tx += 24;
+
         let bat_txt = format!("%{} {}", st.bat_pct, st.kbd_badge);
-        canvas.draw_text(tx, self.tray_rect.y + 7, &bat_txt, theme.text_primary, self.tray_rect.right() - tx - 6);
+        canvas.draw_text_px(
+            tx,
+            self.tray_rect.y + (self.tray_rect.h - 13) / 2,
+            &bat_txt,
+            theme.text_primary,
+            13,
+            self.tray_rect.right() - tx - 6,
+        );
 
         // 7. Notification Bell Button
         let bell_act = open_menu == 4;

@@ -87,6 +87,7 @@ struct DesktopShell {
     height: i32,
     username: String,
     desktop_dir: String,
+    icon_size_mode: u8, // 0 = Small, 1 = Medium, 2 = Large
     installed_apps: Vec<InstalledAppInfo>,
     shortcuts: Vec<ShortcutItem>,
     hovered: Option<usize>,
@@ -105,6 +106,7 @@ impl DesktopShell {
             height: wa.height.max(64),
             username: String::from("artan"),
             desktop_dir: String::from("/Artan/Users/artan/Desktop"),
+            icon_size_mode: 1,
             installed_apps: Vec::new(),
             shortcuts: Vec::new(),
             hovered: None,
@@ -115,25 +117,68 @@ impl DesktopShell {
         }
     }
 
+    fn cell_w(&self) -> i32 {
+        match self.icon_size_mode {
+            0 => 74,
+            2 => 104,
+            _ => CELL_W,
+        }
+    }
+
+    fn cell_h(&self) -> i32 {
+        match self.icon_size_mode {
+            0 => 78,
+            2 => 108,
+            _ => CELL_H,
+        }
+    }
+
+    fn icon_px(&self) -> i32 {
+        match self.icon_size_mode {
+            0 => 28,
+            2 => 48,
+            _ => 36,
+        }
+    }
+
+    fn load_icon_size(&mut self) {
+        let path = format!("/Artan/Users/{}/Data/desktop_icon_size.cfg", self.username);
+        self.icon_size_mode = 1;
+        if let Some(bytes) = read_file_vec(&path) {
+            if let Ok(txt) = core::str::from_utf8(&bytes) {
+                let low = txt.trim().to_ascii_lowercase();
+                if low.contains("small") || low == "0" {
+                    self.icon_size_mode = 0;
+                } else if low.contains("large") || low == "2" {
+                    self.icon_size_mode = 2;
+                }
+            }
+        }
+    }
+
     fn grid_dims(&self) -> (usize, usize) {
-        let usable_w = (self.width - GRID_PAD * 2).max(CELL_W);
-        let usable_h = (self.height - GRID_PAD * 2).max(CELL_H);
-        ((usable_w / CELL_W).max(1) as usize, (usable_h / CELL_H).max(1) as usize)
+        let cw = self.cell_w();
+        let ch = self.cell_h();
+        let usable_w = (self.width - GRID_PAD * 2).max(cw);
+        let usable_h = (self.height - GRID_PAD * 2).max(ch);
+        ((usable_w / cw).max(1) as usize, (usable_h / ch).max(1) as usize)
     }
 
     fn cell_rect(&self, col: usize, row: usize) -> Rect {
+        let cw = self.cell_w();
+        let ch = self.cell_h();
         Rect::new(
-            GRID_PAD + (col as i32) * CELL_W,
-            GRID_PAD + (row as i32) * CELL_H,
-            CELL_W,
-            CELL_H,
+            GRID_PAD + (col as i32) * cw,
+            GRID_PAD + (row as i32) * ch,
+            cw,
+            ch,
         )
     }
 
     fn point_to_cell(&self, x: i32, y: i32) -> (usize, usize) {
         let (cols, rows) = self.grid_dims();
-        let col = ((x - GRID_PAD) / CELL_W).clamp(0, (cols - 1) as i32) as usize;
-        let row = ((y - GRID_PAD) / CELL_H).clamp(0, (rows - 1) as i32) as usize;
+        let col = ((x - GRID_PAD) / self.cell_w()).clamp(0, (cols - 1) as i32) as usize;
+        let row = ((y - GRID_PAD) / self.cell_h()).clamp(0, (rows - 1) as i32) as usize;
         (col, row)
     }
 
@@ -286,6 +331,7 @@ impl DesktopShell {
             self.username = u.username;
             self.desktop_dir = u.desktop_dir;
         }
+        self.load_icon_size();
         self.installed_apps = shell_list_installed_apps();
     }
 
@@ -410,6 +456,41 @@ impl DesktopShell {
                 selected: prev_sel.contains(&id),
             });
         }
+
+        // Persistent virtual Trash icon pinned to bottom-right slot unless user moved it.
+        let trash_dir = format!("/Artan/Users/{}/.Trash", self.username);
+        let _ = create_dir(&trash_dir);
+        let trash_count = list_dir_entries(&trash_dir)
+            .iter()
+            .filter(|e| !e.name.ends_with(".trashinfo"))
+            .count();
+        let trash_id = String::from("sys:trash");
+        let trash_pref = saved_pos
+            .iter()
+            .find(|(k, _, _)| k == &trash_id)
+            .map(|(_, c, r)| (*c, *r))
+            .unwrap_or((max_c.saturating_sub(1), max_r.saturating_sub(1)));
+        let (tc, tr) = if !occupied.contains(&trash_pref) {
+            trash_pref
+        } else {
+            find_free(&occupied)
+        };
+        occupied.push((tc, tr));
+        next_list.push(ShortcutItem {
+            id: trash_id.clone(),
+            label: if trash_count > 0 {
+                format!("Trash ({})", trash_count)
+            } else {
+                translate_system("desktop.trash").unwrap_or_else(|| String::from("Trash"))
+            },
+            label_key: None,
+            source_file: trash_dir.clone(),
+            target_path: trash_dir,
+            icon: IconId::Trash,
+            col: tc,
+            row: tr,
+            selected: prev_sel.contains(&trash_id),
+        });
 
         self.shortcuts = next_list;
         if let Some(h) = self.hovered {
@@ -998,7 +1079,7 @@ impl AppHandler for DesktopShell {
                 canvas.fill_rounded_rect(cell, 12, bg);
             }
 
-            let icon_sz = 36;
+            let icon_sz = self.icon_px();
             let lift = if is_hov { 2 } else { 0 };
             let ix = cell.x + (cell.w - icon_sz) / 2;
             let iy = cell.y + 8 - lift;
@@ -1007,7 +1088,7 @@ impl AppHandler for DesktopShell {
             let label = self.display_label(sc);
             let tw = Canvas::measure_text(&label, 1);
             let tx = cell.x + ((cell.w - tw) / 2).max(4);
-            let ty = cell.y + 52;
+            let ty = cell.y + icon_sz + 16;
             let shadow = Color::rgb(4, 6, 12);
             let fg = Color::rgb(250, 252, 255);
             canvas.draw_text(tx, ty + 1, &label, shadow, cell.w - 8);

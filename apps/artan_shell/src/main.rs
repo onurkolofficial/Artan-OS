@@ -107,8 +107,7 @@ impl ShellApp {
     fn close_all_overlays(&mut self) {
         self.dismiss_dock_hover();
         self.launcher.close();
-        self.qs.open = false;
-        self.qs.dragging_slider = None;
+        self.qs.close();
         self.cal.open = false;
         self.notif.open = false;
     }
@@ -321,6 +320,10 @@ impl AppHandler for ShellApp {
 
     fn onTick(&mut self, _win: &mut ArtanWindow, now_ms: u64) -> bool {
         let mut dirty = false;
+        if self.qs.open && self.qs.poll_long_press(now_ms) {
+            self.st.refresh();
+            dirty = true;
+        }
         if let Some(dt) = datetime() {
             if dt.second != self.last_sec {
                 self.last_sec = dt.second;
@@ -427,15 +430,41 @@ impl AppHandler for ShellApp {
     }
 
     fn onMouseDown(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
-        if button != 1 {
-            return false;
-        }
         let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
         let phit = if self.launcher.is_fullscreen(&self.st) {
             PanelHit::None
         } else {
             layout.hit_test(x, y)
         };
+
+        // Right-click (`button == 2`) -> 44px Dockbar item or Panel context menu!
+        if button == 2 {
+            self.close_all_overlays();
+            if let PanelHit::DockItem(idx) = phit {
+                if let Some(slot) = layout.dock_slots.get(idx) {
+                    let pk = slot.pinned_key.as_deref().unwrap_or("");
+                    let mut wids = String::new();
+                    for (i, id) in slot.win_ids.iter().enumerate() {
+                        if i > 0 {
+                            wids.push(',');
+                        }
+                        wids.push_str(&format!("{}", id));
+                    }
+                    let _ = shell_mutate(&format!(
+                        "ctx_dock {}|{}|{}|{} {} {}",
+                        slot.app_id, slot.launch_path, pk, wids, x, y
+                    ));
+                    self.sync_regions(&layout);
+                    return true;
+                }
+            }
+            let _ = shell_mutate(&format!("ctx_panel {} {}", x, y));
+            self.sync_regions(&layout);
+            return true;
+        }
+        if button != 1 {
+            return false;
+        }
 
         // 1. Top / Bottom panel buttons always respond cleanly (even while another popup is open)
         match phit {
@@ -456,6 +485,12 @@ impl AppHandler for ShellApp {
                     self.cal.open_now();
                 }
                 self.sync_regions(&layout);
+                return true;
+            }
+            PanelHit::AppTray(idx) => {
+                if let Some(ti) = self.st.tray_icons.get(idx) {
+                    let _ = shell_mutate(&format!("tray_click {}", ti.win_handle));
+                }
                 return true;
             }
             PanelHit::Tray => {
@@ -525,9 +560,10 @@ impl AppHandler for ShellApp {
         if self.launcher.on_mouse_up(x, y) {
             dirty = true;
         }
-        if self.qs.dragging_slider.is_some() {
-            self.qs.on_mouse_up();
-            dirty = true;
+        if self.qs.dragging_slider.is_some() || self.qs.has_pending_long_press() {
+            if self.qs.on_mouse_up() {
+                dirty = true;
+            }
         }
         if let Some(d) = self.dock_drag.take() {
             let layout = PanelLayout::compute(self.sw, self.sh, &self.st);

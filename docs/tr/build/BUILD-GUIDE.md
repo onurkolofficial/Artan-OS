@@ -82,7 +82,7 @@ scripts\build.bat -BootOnly -Display sdl
 | `-SoftwareTcg` | `--software-tcg` | `false` | Donanım sanallaştırması (`WHPX`/`KVM`/`HVF`) yerine çok çekirdekli yazılım TCG (`-accel tcg,thread=multi`) kullanır |
 | `-Memory <boyut>` | `--memory <boyut>` | `"4G"` | QEMU sanal bellek miktarı (ör. `2G`) |
 | `-Cpus <adet>` | `--cpus <adet>` | `6` | QEMU sanal işlemci çekirdeği sayısı |
-| `-Display <ad>` | `--display <ad>` | *(varsayılan)* | İsteğe bağlı QEMU görüntü arka ucu (ör. `sdl`, `gtk`, `none`) |
+| `-Display <ad>` | `--display <ad>` | Windows'ta `sdl` (destekleniyorsa) | İsteğe bağlı QEMU görüntü arka ucu (`sdl`, `gtk`, `none` vb.). Windows'ta `sdl` otomatik olarak `-device usb-mouse` ile eşleştirilir (GTK3 Win32 `DestroyCursor`/SVG uyarılarını ve QEMU 11.1.0 Windows SDL2 `usb-tablet` kilitlenmesini önler; tıklayınca yakalar, `Ctrl+Alt+G` ile bırakır). `gtk` gibi SDL dışı arka uçlarda yakalamasız `-device usb-tablet` kullanılır |
 | — | `--ovmf <yol>` | *(otomatik)* | Python/`sh` çalıştırıcılarında özel OVMF/EDK2 UEFI yazılım dosyası yolu |
 
 ---

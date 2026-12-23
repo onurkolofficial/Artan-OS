@@ -18,6 +18,17 @@ pub trait UiPainter {
     fn stroke_circle(&mut self, cx: i32, cy: i32, radius: i32, color: Color);
 
     fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, max_w: i32);
+    fn draw_text_px(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: Color,
+        _px_height: i32,
+        max_w: i32,
+    ) {
+        self.draw_text(x, y, text, color, max_w);
+    }
     fn draw_text_scaled(
         &mut self,
         x: i32,

@@ -43,6 +43,41 @@ static MOUSE_Y: AtomicI32 = AtomicI32::new(360);
 /// Live button bitmask (`bit 0` = Left, `bit 1` = Right, `bit 2` = Middle).
 static MOUSE_BUTTONS: AtomicU8 = AtomicU8::new(0);
 
+/// Raw relative mouse motion accumulators for low-latency games (`SYS_INPUT_POLL`).
+static RAW_REL_DX: AtomicI32 = AtomicI32::new(0);
+static RAW_REL_DY: AtomicI32 = AtomicI32::new(0);
+static POINTER_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables focus-scoped Pointer Lock (game camera / raw delta mode).
+#[inline]
+pub fn set_pointer_locked(locked: bool) {
+    POINTER_LOCKED.store(locked, Ordering::Release);
+    if locked {
+        RAW_REL_DX.store(0, Ordering::Relaxed);
+        RAW_REL_DY.store(0, Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub fn is_pointer_locked() -> bool {
+    POINTER_LOCKED.load(Ordering::Acquire)
+}
+
+/// Drains accumulated raw relative `(dx, dy)` mouse deltas since last game poll.
+#[inline]
+pub fn take_raw_deltas() -> (i32, i32) {
+    (
+        RAW_REL_DX.swap(0, Ordering::AcqRel),
+        RAW_REL_DY.swap(0, Ordering::AcqRel),
+    )
+}
+
+/// Returns live button bitmask (`bit0=left`, `bit1=right`, `bit2=middle`).
+#[inline]
+pub fn buttons_mask() -> u8 {
+    MOUSE_BUTTONS.load(Ordering::Relaxed)
+}
+
 /// True when the mouse accepted IntelliMouse 4-byte scroll-wheel mode (`Device ID == 0x03`).
 static HAS_WHEEL: AtomicBool = AtomicBool::new(false);
 
@@ -273,6 +308,9 @@ fn commit_packet(b0: u8, b1: u8, b2: u8, b3_wheel: Option<u8>) {
     let max_x = SCREEN_W.load(Ordering::Relaxed) - 1;
     let max_y = SCREEN_H.load(Ordering::Relaxed) - 1;
 
+    RAW_REL_DX.fetch_add(dx, Ordering::Relaxed);
+    RAW_REL_DY.fetch_add(dy, Ordering::Relaxed);
+
     let new_x = (MOUSE_X.load(Ordering::Relaxed) + dx).clamp(0, max_x);
     let new_y = (MOUSE_Y.load(Ordering::Relaxed) + dy).clamp(0, max_y);
 
@@ -388,6 +426,8 @@ pub fn inject_absolute(
     let prev_x = MOUSE_X.swap(px, Ordering::Relaxed);
     let prev_y = MOUSE_Y.swap(py, Ordering::Relaxed);
     let prev_b = MOUSE_BUTTONS.swap(btns, Ordering::Relaxed);
+    RAW_REL_DX.fetch_add(px - prev_x, Ordering::Relaxed);
+    RAW_REL_DY.fetch_add(py - prev_y, Ordering::Relaxed);
     if px == prev_x && py == prev_y && btns == prev_b && scroll_y == 0 {
         return;
     }
@@ -426,6 +466,8 @@ pub fn inject_relative(dx: i32, dy: i32, buttons: u8, scroll_y: i8) {
     let prev_x = MOUSE_X.swap(new_x, Ordering::Relaxed);
     let prev_y = MOUSE_Y.swap(new_y, Ordering::Relaxed);
     let prev_b = MOUSE_BUTTONS.swap(btns, Ordering::Relaxed);
+    RAW_REL_DX.fetch_add(sdx, Ordering::Relaxed);
+    RAW_REL_DY.fetch_add(sdy, Ordering::Relaxed);
     if new_x == prev_x && new_y == prev_y && btns == prev_b && scroll_y == 0 {
         return;
     }

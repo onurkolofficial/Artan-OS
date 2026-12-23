@@ -37,8 +37,8 @@ const ID_WP: WidgetId = 16;
 const ID_OPEN: WidgetId = 17;
 const TAG_OPEN: u32 = 1;
 
-const MAX_DECODE_W: u32 = 960;
-const MAX_DECODE_H: u32 = 640;
+const MAX_DECODE_W: u32 = 1600;
+const MAX_DECODE_H: u32 = 1080;
 
 struct PhotosApp {
     loc: LocaleCatalog,
@@ -62,6 +62,7 @@ struct PhotosApp {
     status: String,
     win_w: i32,
     win_h: i32,
+    fullscreen: bool,
     init_arg: String,
 }
 
@@ -89,6 +90,7 @@ impl PhotosApp {
             status: String::new(),
             win_w: 820,
             win_h: 560,
+            fullscreen: false,
             init_arg: String::from(arg.trim()),
         }
     }
@@ -197,7 +199,11 @@ impl PhotosApp {
     }
 
     fn viewport_rect(&self) -> Rect {
-        Rect::new(12, CSD_HEADER_H + 50, (self.win_w - 24).max(160), (self.win_h - CSD_HEADER_H - 84).max(120))
+        if self.fullscreen {
+            Rect::new(0, 0, self.win_w.max(1), self.win_h.max(1))
+        } else {
+            Rect::new(12, CSD_HEADER_H + 50, (self.win_w - 24).max(160), (self.win_h - CSD_HEADER_H - 84).max(120))
+        }
     }
 
     fn handle_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
@@ -259,15 +265,17 @@ impl PhotosApp {
             }
         }
         if self.ui.interact(ID_OPEN, btns[7], ev) {
-            let cur = self
-                .gallery
-                .get(self.cur_idx)
-                .cloned()
-                .unwrap_or_else(|| String::from("/System/ui/Wallpapers"));
-            let title = self.loc.tr("photos.open", "Open");
-            let body = self.loc.tr("photos.open_prompt", "Enter image file or folder path:");
-            self.modal
-                .open_prompt(TAG_OPEN, &title, &body, &cur, "/System/ui/Wallpapers", &title);
+            let title = self.loc.tr("photos.open", "Open Image");
+            if !win.openFileDialog(TAG_OPEN, &title, "/System/ui/Wallpapers") {
+                let cur = self
+                    .gallery
+                    .get(self.cur_idx)
+                    .cloned()
+                    .unwrap_or_else(|| String::from("/System/ui/Wallpapers"));
+                let body = self.loc.tr("photos.open_prompt", "Enter image file or folder path:");
+                self.modal
+                    .open_prompt(TAG_OPEN, &title, &body, &cur, "/System/ui/Wallpapers", &title);
+            }
             dirty = true;
         }
         if self.drag.interact(win, tbar, ev, &btns, true) {
@@ -321,6 +329,28 @@ impl AppHandler for PhotosApp {
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
         self.win_w = width;
         self.win_h = height;
+    }
+
+    fn onFullscreenChanged(&mut self, _win: &mut ArtanWindow, fullscreen: bool) -> bool {
+        self.fullscreen = fullscreen;
+        self.pan_x = 0;
+        self.pan_y = 0;
+        true
+    }
+
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        value: &str,
+    ) -> bool {
+        if accepted && tag == TAG_OPEN && !value.is_empty() {
+            self.open_target(value);
+            return true;
+        }
+        false
     }
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
@@ -425,6 +455,25 @@ impl AppHandler for PhotosApp {
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        if self.fullscreen {
+            canvas.clear(Color::rgb(0, 0, 0));
+            let vp = self.viewport_rect();
+            if let Some(m) = &self.meta {
+                draw_image_view(
+                    canvas,
+                    theme,
+                    vp,
+                    m.width,
+                    m.height,
+                    &self.pixels,
+                    m.has_alpha,
+                    self.zoom_pct,
+                    self.pan_x,
+                    self.pan_y,
+                );
+            }
+            return;
+        }
         canvas.clear(Color::TRANSPARENT);
 
         let title = self.loc.tr("photos.title", "Artan Photos");

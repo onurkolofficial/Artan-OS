@@ -582,16 +582,6 @@ pub fn load_driver(path_or_id: &str, allow_untrusted: bool) -> Result<u64, &'sta
         return Err("ARTDRV: No matching PCI hardware detected on bus");
     }
 
-    let caps = AppCapabilities(AppCapabilities::STORAGE_APPDATA | AppCapabilities::DRIVER_HW);
-    let (pid, entry) = elf_loader::spawn_elf_from_bytes_sandboxed(
-        &manifest.name,
-        &manifest.id,
-        &vfs_path,
-        elf_slice,
-        &manifest.id,
-        caps,
-    )?;
-
     let mut allowed_io_ports = manifest.io_ports.clone();
     if manifest.pci_io_bars != 0 {
         for p in &allowed_pci {
@@ -604,6 +594,16 @@ pub fn load_driver(path_or_id: &str, allow_untrusted: bool) -> Result<u64, &'sta
             }
         }
     }
+
+    let caps = AppCapabilities(AppCapabilities::STORAGE_APPDATA | AppCapabilities::DRIVER_HW);
+    let (pid, entry) = elf_loader::spawn_elf_from_bytes_sandboxed_paused(
+        &manifest.name,
+        &manifest.id,
+        &vfs_path,
+        elf_slice,
+        &manifest.id,
+        caps,
+    )?;
 
     let grant = DriverGrant {
         pid,
@@ -651,6 +651,9 @@ pub fn load_driver(path_or_id: &str, allow_untrusted: bool) -> Result<u64, &'sta
             });
         }
     }
+
+    // Wake driver process only AFTER its hardware grant & metadata are installed in `DRV_MGR`.
+    crate::task::mark_task_ready(pid);
 
     serial_println!(
         "[ARTDRV] Loaded '{}' v{} (id='{}', {}) -> PID={} entry=0x{:X} pci_grants={} bars=0x{:02x} dma_cap={}KiB sig='{}'",

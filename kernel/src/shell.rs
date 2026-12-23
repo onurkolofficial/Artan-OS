@@ -246,6 +246,184 @@ pub fn execute_command_gui(line: &str, sink: &mut dyn ShellSink) -> Option<u64> 
     execute_command_internal(line, sink, false)
 }
 
+struct StringShellSink {
+    buf: String,
+}
+
+impl StringShellSink {
+    fn new() -> Self {
+        Self { buf: String::new() }
+    }
+}
+
+impl ShellSink for StringShellSink {
+    fn set_color(&mut self, _fg: RgbColor) {}
+    fn write_text(&mut self, s: &str) {
+        self.buf.push_str(s);
+    }
+    fn clear(&mut self) {
+        self.buf.clear();
+    }
+}
+
+/// Splits `s` on top-level `delim` characters (outside `'...'` / `"..."` quotes).
+fn split_unquoted<'a>(s: &'a str, delim: char) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    for (i, ch) in s.char_indices() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == delim => {
+                parts.push(s[start..i].trim());
+                start = i + ch.len_utf8();
+            }
+            None => {}
+        }
+    }
+    parts.push(s[start..].trim());
+    parts
+}
+
+/// Finds top-level output redirection (`>>` append or `>` truncate) outside quotes.
+fn split_redirect<'a>(s: &'a str) -> (&'a str, Option<(bool, &'a str)>) {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => {
+                let append = i + 1 < bytes.len() && bytes[i + 1] == b'>';
+                let lhs = s[..i].trim();
+                let rhs = s[i + if append { 2 } else { 1 }..].trim();
+                if !rhs.is_empty() {
+                    return (lhs, Some((append, rhs)));
+                }
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    (s, None)
+}
+
+/// Executes a downstream stream filter stage (`grep`, `head`, `tail`, `wc`, `sort`, `uniq`, `cat`).
+fn run_pipe_filter(stage: &str, input: &str) -> Result<String, String> {
+    let (cmd, rest) = match stage.find(' ') {
+        Some(idx) => (&stage[..idx], stage[idx + 1..].trim()),
+        None => (stage, ""),
+    };
+    let mut lines: Vec<&str> = input.lines().collect();
+    match cmd {
+        "cat" => Ok(String::from(input)),
+        "grep" => {
+            let mut case_ins = false;
+            let mut invert = false;
+            let mut pattern = "";
+            for tok in rest.split_whitespace() {
+                if tok == "-i" {
+                    case_ins = true;
+                } else if tok == "-v" {
+                    invert = true;
+                } else if tok == "-iv" || tok == "-vi" {
+                    case_ins = true;
+                    invert = true;
+                } else {
+                    pattern = tok.trim_matches('"').trim_matches('\'');
+                }
+            }
+            if pattern.is_empty() {
+                return Err(String::from("grep: missing pattern"));
+            }
+            let pat_low = pattern.to_ascii_lowercase();
+            let mut out = String::new();
+            for l in lines {
+                let matched = if case_ins {
+                    l.to_ascii_lowercase().contains(&pat_low)
+                } else {
+                    l.contains(pattern)
+                };
+                if matched ^ invert {
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+            Ok(out)
+        }
+        "head" => {
+            let n = rest
+                .trim_start_matches("-n")
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(10);
+            let mut out = String::new();
+            for l in lines.into_iter().take(n) {
+                out.push_str(l);
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        "tail" => {
+            let n = rest
+                .trim_start_matches("-n")
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(10);
+            let skip = lines.len().saturating_sub(n);
+            let mut out = String::new();
+            for l in lines.into_iter().skip(skip) {
+                out.push_str(l);
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        "wc" => {
+            let lc = lines.len();
+            let wc_n: usize = input.split_whitespace().count();
+            let bc = input.len();
+            let out = match rest {
+                "-l" => alloc::format!("{}\n", lc),
+                "-w" => alloc::format!("{}\n", wc_n),
+                "-c" => alloc::format!("{}\n", bc),
+                _ => alloc::format!("{} lines  {} words  {} bytes\n", lc, wc_n, bc),
+            };
+            Ok(out)
+        }
+        "sort" => {
+            let rev = rest.split_whitespace().any(|t| t == "-r");
+            lines.sort();
+            if rev {
+                lines.reverse();
+            }
+            let mut out = String::new();
+            for l in lines {
+                out.push_str(l);
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        "uniq" => {
+            let mut prev: Option<&str> = None;
+            let mut out = String::new();
+            for l in lines {
+                if prev != Some(l) {
+                    out.push_str(l);
+                    out.push('\n');
+                    prev = Some(l);
+                }
+            }
+            Ok(out)
+        }
+        other => Err(alloc::format!("pipe: unsupported filter '{}' (use grep|head|tail|wc|sort|uniq|cat)", other)),
+    }
+}
+
 fn execute_command_internal(
     line: &str,
     sink: &mut dyn ShellSink,
@@ -256,6 +434,64 @@ fn execute_command_internal(
         return None;
     }
 
+    // Handle POSIX output redirection (`>` / `>>`) and multi-stage pipes (`|`).
+    let (pipeline_str, redir) = split_redirect(trimmed);
+    let stages = split_unquoted(pipeline_str, '|');
+    if stages.len() > 1 || redir.is_some() {
+        serial_println!("[SHELL] > {}", trimmed);
+        let mut cap = StringShellSink::new();
+        let _ = execute_single_command(stages[0], &mut cap, blocking_fg);
+        let mut data = cap.buf;
+        for stage in &stages[1..] {
+            match run_pipe_filter(stage, &data) {
+                Ok(next) => data = next,
+                Err(err) => {
+                    sink.set_color(RgbColor::new(210, 153, 34));
+                    let _ = writeln!(SinkWriter(sink), "{}", err);
+                    return None;
+                }
+            }
+        }
+        if let Some((append, target_raw)) = redir {
+            let target = resolve_path(target_raw.trim_matches('"').trim_matches('\''));
+            let final_bytes = if append {
+                let mut prev = fs::read_file(&target).unwrap_or_default();
+                prev.extend_from_slice(data.as_bytes());
+                prev
+            } else {
+                data.into_bytes()
+            };
+            match fs::write_file(&target, &final_bytes) {
+                Ok(()) => {
+                    let _ = fs::sync();
+                    sink.set_color(RgbColor::new(63, 185, 80));
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Wrote {} bytes -> {}",
+                        final_bytes.len(),
+                        target
+                    );
+                }
+                Err(err) => {
+                    sink.set_color(RgbColor::new(210, 153, 34));
+                    let _ = writeln!(SinkWriter(sink), "redirect error ({}): {}", target, err);
+                }
+            }
+        } else {
+            sink.set_color(RgbColor::new(230, 237, 243));
+            sink.write_text(&data);
+        }
+        return None;
+    }
+
+    execute_single_command(trimmed, sink, blocking_fg)
+}
+
+fn execute_single_command(
+    trimmed: &str,
+    sink: &mut dyn ShellSink,
+    blocking_fg: bool,
+) -> Option<u64> {
     serial_println!("[SHELL] > {}", trimmed);
 
     let (cmd, rest) = match trimmed.find(' ') {
@@ -854,13 +1090,36 @@ fn execute_command_internal(
         "theme" | "tema" => {
             if rest.is_empty() {
                 let cur = ui::theme::current_theme_mode();
+                let acc = ui::ipc::current_shared_theme().accent;
                 sink.set_color(dir_cyan);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Active Theme: {} ({}) | Usage: theme <dark | light | toggle>",
+                    "Active Theme: {} ({}) Accent: #{:06X} | Usage: theme <dark|light|toggle|accent #RRGGBB|accent default>",
                     cur.as_cfg_str(),
-                    cur.label()
+                    cur.label(),
+                    acc & 0x00FF_FFFF
                 );
+            } else if let Some(arg) = rest.strip_prefix("accent").map(str::trim) {
+                if arg.is_empty() {
+                    let acc = ui::ipc::current_shared_theme().accent;
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "Accent: #{:06X}", acc & 0x00FF_FFFF);
+                } else if arg.eq_ignore_ascii_case("default") || arg.eq_ignore_ascii_case("reset") {
+                    ui::request_accent_color(None);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Accent color reset to theme default.");
+                } else if let Some(rgb) = ui::theme::parse_hex_rgb24(arg) {
+                    ui::request_accent_color(Some(rgb));
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Accent color updated -> #{:06X}", rgb);
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Invalid accent color '{}'. Use #RRGGBB or 'default'.",
+                        arg
+                    );
+                }
             } else if rest.eq_ignore_ascii_case("toggle") {
                 let next = ui::theme::current_theme_mode().toggle();
                 ui::request_theme_mode(next);
@@ -3496,6 +3755,9 @@ fn execute_command_internal(
             match it.next() {
                 None => {
                     let s = crate::drivers::display::snapshot();
+                    let (nw, nh) = crate::drivers::display::native_mode();
+                    let topo = crate::drivers::display::topology();
+                    let ((x1, y1), (x2, y2)) = topo.monitor_positions(s.width);
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
@@ -3510,7 +3772,7 @@ fn execute_command_internal(
                     );
                     sink.set_color(text_primary);
                     let mut modes_str = alloc::string::String::new();
-                    for (idx, (mw, mh)) in crate::drivers::display::SUPPORTED_MODES.iter().enumerate() {
+                    for (idx, (mw, mh)) in crate::drivers::display::detected_modes().iter().enumerate() {
                         if idx > 0 {
                             modes_str.push_str(", ");
                         }
@@ -3518,10 +3780,96 @@ fn execute_command_internal(
                     }
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Backend: {} | Runtime Modeset: {} | Modes: {}",
+                        "Native: {}x{} | Backend: {} | Runtime Modeset: {} | Modes: {}",
+                        nw,
+                        nh,
                         s.modeset_backend,
                         if s.supports_modeset { "Supported" } else { "Fixed GOP" },
                         modes_str
+                    );
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Topology: layout={} primary={} second={} side={} offy={} mon1={}x{}@{},{} mon2={}x{}@{},{}",
+                        topo.layout.as_str(),
+                        topo.primary_idx,
+                        if topo.secondary_connected { "on" } else { "off" },
+                        if topo.secondary_on_left { "left" } else { "right" },
+                        topo.secondary_offset_y,
+                        s.width,
+                        s.height,
+                        x1,
+                        y1,
+                        topo.mon2_w,
+                        topo.mon2_h,
+                        x2,
+                        y2
+                    );
+                }
+                Some("auto") | Some("detect") => {
+                    let (nw, nh) = crate::drivers::display::native_mode();
+                    if crate::drivers::display::supports_modesetting() {
+                        crate::ui::request_display_mode(nw, nh);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Detected monitor native mode {}x{} — applying...",
+                            nw, nh
+                        );
+                    } else {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Detected monitor native GOP mode {}x{}.",
+                            nw, nh
+                        );
+                    }
+                }
+                Some("layout") => {
+                    if let Some(m) = it.next().and_then(crate::drivers::display::DisplayLayoutMode::from_str) {
+                        crate::drivers::display::set_layout_mode(m);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Display layout: {}", m.as_str());
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: display layout <single|extend|mirror>");
+                    }
+                }
+                Some("second") | Some("monitor2") => {
+                    let cur = crate::drivers::display::topology().secondary_connected;
+                    let next = match it.next() {
+                        Some("on") | Some("add") | Some("true") => true,
+                        Some("off") | Some("remove") | Some("false") => false,
+                        _ => !cur,
+                    };
+                    crate::drivers::display::set_secondary_connected(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Secondary monitor: {}",
+                        if next { "Connected" } else { "Disconnected" }
+                    );
+                }
+                Some("arrange") => {
+                    let side = it.next().unwrap_or("right");
+                    let on_left = side.eq_ignore_ascii_case("left");
+                    let off_y = it.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+                    crate::drivers::display::set_arrangement(on_left, off_y);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Monitor arrangement: Display 2 on {} (offset_y={})",
+                        if on_left { "left" } else { "right" },
+                        off_y
+                    );
+                }
+                Some("primary") => {
+                    let idx = it.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
+                    crate::drivers::display::set_primary_monitor(idx);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Primary display: Display {}",
+                        crate::drivers::display::topology().primary_idx
                     );
                 }
                 Some("mode") | Some("res") | Some("resolution") => {
@@ -3546,7 +3894,7 @@ fn execute_command_internal(
                                 sink.set_color(warn_amber);
                                 let _ = writeln!(
                                     SinkWriter(sink),
-                                    "Unsupported mode {}x{}. Try: 1024x768, 1280x720, 1600x900, 1920x1080",
+                                    "Unsupported mode {}x{}. Try: 1024x768, 1280x720, 1366x768, 1440x900, 1600x900, 1920x1080",
                                     w, h
                                 );
                             } else {
@@ -3562,14 +3910,14 @@ fn execute_command_internal(
                             sink.set_color(warn_amber);
                             let _ = writeln!(
                                 SinkWriter(sink),
-                                "Usage: display mode <1024x768 | 1280x720 | 1600x900 | 1920x1080>"
+                                "Usage: display mode <1024x768 | 1280x720 | 1366x768 | 1440x900 | 1600x900 | 1920x1080>"
                             );
                         }
                     } else {
                         sink.set_color(text_primary);
                         let _ = writeln!(
                             SinkWriter(sink),
-                            "Supported modes: 1024x768, 1280x720, 1600x900, 1920x1080"
+                            "Supported modes: 1024x768, 1280x720, 1366x768, 1440x900, 1600x900, 1920x1080"
                         );
                     }
                 }

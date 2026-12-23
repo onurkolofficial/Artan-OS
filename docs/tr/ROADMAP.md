@@ -1,0 +1,55 @@
+# Artan OS — Geliştirme Yol Haritası (`1.0.0.2701+`)
+
+Bu sıfırlanmış yol haritası tamamlanan v1.0 temelini (`1.0.0.2701`) özetler ve **Artan OS** için seçili aktif geliştirme adımlarını listeler.
+
+## Tamamlanan v1.0 Temeli (Faz 0–22)
+
+| Alan | Özet |
+| :--- | :--- |
+| **Çekirdek ve SMP** | Özel UEFI bootloader (`artan-boot`), 64-bit `#![no_std]` Rust çekirdek, APIC/IOAPIC/HPET, çok çekirdekli SMP, Ring 3 ELF64 yalıtımı, ASLR, `W^X`, 4 KiB yığın koruma sayfaları. |
+| **Depolama ve Çoklu FS** | AHCI SATA, PCIe NVMe, Legacy ATA/IDE, UEFI Live ISO (`ARTAN_LIVE`), günlüklü **AFS v1**, R/W **FAT12/16/32**, R/O **NTFS 3.x**, R/W **ext4** ve POSIX izinleri. |
+| **Ağ ve Kriptografi** | Durumlu TCP, DNS, DHCP, VirtIO-Net/e1000/RTL81xx, saf Rust SHA-256/512, ChaCha20-Poly1305, AES-128-GCM, X25519, **TLS 1.3 HTTPS**, SNTP ve **Ed25519** imzalama. |
+| **`.artdrv` Sürücü Mimarisi** | Ring 3 `.artdrv` v1 sürücü kapsayıcısı ve `libartan-drv` SDK; 10 sistem sürücüsü (Ağ, USB xHCI/HID, HDA Ses, Ekran, GPU, Bluetooth, Batarya, Telemetri), 3. parti örnek sürücü ve `[SVC]` koruması. |
+| **Hibrit Kabuk ve Artan UI** | Ring 0 ve Ring 3 arasında tek kaynaklı **`artan-ui`** çerçevesi, izole **`desktop.artapp`** + **`shell.artapp`** + Watchdog kurtarma, 5 ağırlıklı **Artan Sans** TrueType varsayılan font, `.artloc` yerelleştirme, 8 formatlı görsel / video / ses motoru ve 18 yerel `.artapp` uygulaması. |
+
+---
+
+## Aktif Yol Haritası
+
+### Aşama A — Artan UI Kit Yenilemesi, Ayarlar 2.0, 44px Bağlam Menüleri, Hızlı Ayarlar ve Performans ✅
+- [x] **UI Kit Düzenlemesi ve Yeni Bileşenler (`artan-ui/src/kit/`):** `category_card` -> `tile` ve `settingrow` -> `option_row` yeniden adlandırmaları; yeniden kullanılabilir **`GridView`**, **`Slider`**, **`ColorPicker`** ve piksel boyutlu `draw_text_px`.
+- [x] **Her Yerde 44px Bağlam Menüleri:** Masaüstü, Panel, Dockbar, Pencere Başlık Çubuğu ve uygulama içi özel menülerde (`Dosya Yöneticisi`, `Terminal`, `Not Defteri`) simgeli `44px` satır standardı.
+- [x] **Hızlı Ayarlar Kapsülü ve Alt Menüler:** Daha büyük `18px` canlı tepkili simgeler (Wi-Fi sinyali, ses kademeleri, dinamik pil doluluğu ve şarj simgesi) + daha kompakt `13px` yazı; kısa tıklamada satır içi alt menü (Wi-Fi, Bluetooth, Güç), uzun basmada (`420ms`) doğrudan aç/kapat.
+- [x] **Ayarlar 2.0 (Gerçek Buzlu Cam):** Pencere saydamlık/bulanıklık geçirgenliği düzeltmesi (`Color::TRANSPARENT`), gerçek duvar kağıdı küçük resimli **`GridView`** ana sayfa/görünüm sekmeleri, `Slider`, `SegmentedControl` ve canlı **`ColorPicker`** vurgu renkleri.
+- [x] **Pürüzsüz Resim/Simge Ölçekleme ve Donmasız Ekran Görüntüsü:** Premultiplied-alpha çift doğrusal/bikübik ölçekleme; hızlı Sabit-Huffman LZ77 DEFLATE PNG kodlayıcı + arka plan çekirdek iş parçacığı ile 2–3 saniyelik donmanın tamamen giderilmesi.
+
+### Aşama B — Sistem Eksikleri (Sistem Tepsisi, Yerel Diyaloglar, F11 Tam Ekran ve Oyun Desteği) ✅
+- [x] **Panel Sistem Tepsisi API'si (`SYS_SHELL_OP`):** Uygulamaların Hızlı Ayarlar kapsülünün yanında kendi tepsi simgelerini kaydedip tıklama olaylarını yakalaması.
+- [x] **Birleşik Ring 3 Sistem Diyalogları (`SYS_DIALOG = 53`):** Asenkron (`WIN_EVENT_DIALOG_RESULT`) Dosya Aç/Farklı Kaydet, Silme Onayı, Hata/Bilgi, **Yönetici Olarak Çalıştır (UAC)** parola doğrulama ve **Sistem Renk Seçici** diyalogları (`Not Defteri`, `Fotoğraflar`, `Dosya Yöneticisi` entegrasyonu).
+- [x] **F11 Tam Ekran Uygulama Sistemi:** Panelleri, Dockbar'ı ve CSD başlık çubuğunu gizleyerek kenardan kenara tam ekran (`Fotoğraflar`, `Video`, oyunlar) ve ikinci `F11` ile temiz geri dönüş.
+- [x] **Oyun Desteği Temeli (`SYS_INPUT_POLL = 54`):** Düşük gecikmeli 128-bit ham tuş durum maskesi, göreli fare deltaları ve odak-kısıtlı Fare Kilidi (*Pointer Lock*, `Esc`/`Alt+Tab` ile çıkış).
+
+### Faz 23 — Masaüstü Üretkenlik 2.0, Çoklu Ses/Medya ve Kişiselleştirme
+- [x] **23A — Çöp Kutusu, Gelişmiş Dosya Yöneticisi ve Akıllı Terminal:** Kullanıcı başına `/Artan/Users/<kullanici>/.Trash` (masaüstü simgesi, geri yükleme, boşaltma); Dosya Yöneticisi klasör içi arama ve `GridView` küçük resimler; Terminal POSIX borulama/yönlendirme (`|`, `>`, `>>`), `Tab` otomatik tamamlama ve kalıcı komut geçmişi (`/Data/Apps/artan.terminal/history.txt`).
+- **23B — Gerçek MP3 / Ogg Vorbis Çözücüleri, Çoklu Ses Mikseri ve Mikrofon:** Sabit noktalı çalınabilir `.mp3` ve `.ogg` Vorbis çözücüleri, uygulama bazlı ses düzeyli yazılım PCM mikseri ve Intel HDA mikrofon kaydı (`capture.artapp`).
+- **23C — Tema Stüdyosu (`.arttheme`), Özel Vurgu Renkleri ve VirtIO-GPU 2D `.artdrv`:** Paylaşılabilir `.arttheme` paketleri, zamanlı duvar kağıdı slayt gösterisi ve donanım imleçli VirtIO-GPU 2D (`1AF4:1050`) `.artdrv` sürücüsü.
+
+### Faz 24A — TLS 1.3 Tam X.509 Kök CA Zinciri Doğrulama, IPv6 ve Ağ Yöneticisi Arayüzü
+- Gömülü Kök CA deposu (`/System/Security/roots.ca`) üzerinde saf Rust `RSA-PSS` / `ECDSA P-256` X.509 zinciri, SAN alan adı ve geçerlilik doğrulaması.
+- IPv6 (NDP/SLAAC + ICMPv6) yığını ve ayrıntılı Ağ Yöneticisi ayarları.
+
+### Faz 25 — Gerçek Çok Çekirdekli SMP Zamanlayıcı, USB Depolama ve Güvenlik 2.0
+- **25A — Gerçek Çok Çekirdekli AP Zamanlayıcı ve Donanım Güvenlik Sertleştirme:** Çekirdek başına çalışma kuyrukları (*per-CPU runqueues*) ve iş çalma (*work stealing*) ile Ring 3 uygulamalarının tüm AP çekirdeklerinde paralel çalışması; `CR4.SMEP`/`SMAP` + `FSGSBASE`; etkileşimli **Çalışma Zamanı İzin Onay Diyalogları**; isteğe bağlı `ChaCha20-Poly1305` **Şifreli AFS Kullanıcı Kasası**.
+- **25B — Tak-Çalıştır USB Depolama (BOT/UAS) ve Gerçek ACPI Telemetrisi:** `/Volumes/USB*` altında otomatik bağlanan USB bellekler ve güvenli çıkar, gerçek ACPI AML `_BST`/`_BIF`/`_TMP` batarya ve sıcaklık okumaları, USB Ses/UVC altyapısı.
+
+### Faz 26A — Artan Betik Motoru (`.artsc`) ve Zamanlanmış Görev Yöneticisi (`artand`)
+- **`.artsc`** uzantılı hafif kabuk betik dili (değişkenler, koşullar, döngüler, çıkış kodları) ve Sistem Monitörü Hizmetler sekmesine entegre arka plan zamanlayıcısı.
+
+### Son Aşama (`15E`) — Grafik Artan OS Kurucu, OOBE ve Hibrit USB İmajı
+- En son aşamada geliştirilecek: canlı ISO üzerinden GPT + AFS/FAT32 ESP kurulumu, ilk başlangıç OOBE sihirbazı ve hibrit GPT+ISO (`isohybrid`) gerçek donanım USB imajı.
+
+---
+
+## Belge Dizini
+
+Kategorilere ayrılmış tüm belgeler için [`docs/README.md`](../README.md) dosyasına bakın (`build/`, `artan-ui/`, `kernel/`, `development/`, `sdk/`).

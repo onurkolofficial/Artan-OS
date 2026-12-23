@@ -1,6 +1,7 @@
 //! # Ring 3 Quick Settings, Calendar, Notification Center & Live Toasts (`apps/artan_shell/src/popups.rs`)
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan::{
@@ -32,12 +33,24 @@ fn popup_y(sh: i32, h: i32, st: &ShellState) -> i32 {
 }
 
 // ============================================================================
-// 1. Quick Settings Control Center
+// 1. Quick Settings Control Center (Short-Click Submenus + Long-Press Toggle)
 // ============================================================================
+
+const LONG_PRESS_MS: u64 = 420;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QsSubmenu {
+    None,
+    Wifi,
+    Bluetooth,
+    Power,
+}
 
 pub struct QuickSettingsOverlay {
     pub open: bool,
+    pub submenu: QsSubmenu,
     pub dragging_slider: Option<u8>, // 0 = volume, 1 = brightness
+    tile_press: Option<(usize, u64)>,
     hover_tile: Option<usize>,
     hover_foot: Option<usize>,
 }
@@ -46,10 +59,41 @@ impl QuickSettingsOverlay {
     pub const fn new() -> Self {
         Self {
             open: false,
+            submenu: QsSubmenu::None,
             dragging_slider: None,
+            tile_press: None,
             hover_tile: None,
             hover_foot: None,
         }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.submenu = QsSubmenu::None;
+        self.dragging_slider = None;
+        self.tile_press = None;
+    }
+
+    pub fn has_pending_long_press(&self) -> bool {
+        self.tile_press.is_some()
+    }
+
+    /// Fires direct ON/OFF toggle once a submenu-capable tile (Wi-Fi/BT/Power) is held >= 420ms.
+    pub fn poll_long_press(&mut self, now_ms: u64) -> bool {
+        let Some((idx, start_ms)) = self.tile_press else {
+            return false;
+        };
+        if now_ms.saturating_sub(start_ms) >= LONG_PRESS_MS {
+            self.tile_press = None;
+            match idx {
+                0 => { let _ = shell_mutate("qs wifi"); }
+                1 => { let _ = shell_mutate("qs bt"); }
+                4 => { let _ = shell_mutate("qs powersaver"); }
+                _ => {}
+            }
+            return true;
+        }
+        now_ms.saturating_sub(start_ms) >= 90
     }
 
     pub fn bounds(&self, sw: i32, sh: i32, tray_rect: Rect, st: &ShellState) -> Rect {
@@ -96,6 +140,18 @@ impl QuickSettingsOverlay {
         Rect::new(r.x + 14 + (idx as i32) * (bw + 8), r.bottom() - 48, bw, 34)
     }
 
+    fn sub_back_btn(r: Rect) -> Rect {
+        Rect::new(r.x + 12, r.y + 12, 34, 30)
+    }
+
+    fn sub_toggle_btn(r: Rect) -> Rect {
+        Rect::new(r.right() - 78, r.y + 13, 64, 28)
+    }
+
+    fn sub_row(r: Rect, idx: usize) -> Rect {
+        Rect::new(r.x + 14, r.y + 60 + (idx as i32) * 52, r.w - 28, 46)
+    }
+
     pub fn on_mouse_move(&mut self, mx: i32, my: i32, left_held: bool, sw: i32, sh: i32, tray_rect: Rect, st: &mut ShellState) -> bool {
         if !self.open {
             return false;
@@ -125,18 +181,30 @@ impl QuickSettingsOverlay {
 
         let mut nt = None;
         let mut nf = None;
-        for i in 0..6 {
-            if Self::tile_rect(r, i).contains(mx, my) {
-                nt = Some(i);
-                break;
-            }
-        }
-        if nt.is_none() {
-            for i in 0..3 {
-                if Self::foot_btn(r, i).contains(mx, my) {
-                    nf = Some(i);
+        if self.submenu == QsSubmenu::None {
+            for i in 0..6 {
+                if Self::tile_rect(r, i).contains(mx, my) {
+                    nt = Some(i);
                     break;
                 }
+            }
+            if nt.is_none() {
+                for i in 0..3 {
+                    if Self::foot_btn(r, i).contains(mx, my) {
+                        nf = Some(i);
+                        break;
+                    }
+                }
+            }
+        } else {
+            for i in 0..4 {
+                if Self::sub_row(r, i).contains(mx, my) {
+                    nt = Some(i);
+                    break;
+                }
+            }
+            if Self::sub_back_btn(r).contains(mx, my) {
+                nf = Some(9);
             }
         }
         if nt != self.hover_tile || nf != self.hover_foot {
@@ -153,12 +221,68 @@ impl QuickSettingsOverlay {
         }
         let r = self.bounds(sw, sh, tray_rect, st);
         if !r.contains(mx, my) {
-            self.open = false;
-            self.dragging_slider = None;
+            self.close();
             return true;
         }
-        let cmds = ["qs wifi", "qs bt", "qs night", "qs theme", "qs powersaver", "qs float"];
-        for (i, cmd) in cmds.iter().enumerate() {
+
+        if self.submenu != QsSubmenu::None {
+            if Self::sub_back_btn(r).contains(mx, my) {
+                self.submenu = QsSubmenu::None;
+                return true;
+            }
+            if Self::sub_toggle_btn(r).contains(mx, my) {
+                match self.submenu {
+                    QsSubmenu::Wifi => { let _ = shell_mutate("qs wifi"); }
+                    QsSubmenu::Bluetooth => { let _ = shell_mutate("qs bt"); }
+                    QsSubmenu::Power => { let _ = shell_mutate("qs powersaver"); }
+                    QsSubmenu::None => {}
+                }
+                return true;
+            }
+            match self.submenu {
+                QsSubmenu::Wifi => {
+                    let profiles = ["Artan-5G", "Artan-Lab", "Artan-Guest"];
+                    for (i, ssid) in profiles.iter().enumerate() {
+                        if Self::sub_row(r, i).contains(mx, my) {
+                            let _ = shell_mutate(&format!("qs wifi_connect {}", ssid));
+                            return true;
+                        }
+                    }
+                    if Self::sub_row(r, 3).contains(mx, my) {
+                        let _ = shell_mutate("qs dhcp");
+                        return true;
+                    }
+                }
+                QsSubmenu::Bluetooth => {
+                    if Self::sub_row(r, 2).contains(mx, my) {
+                        self.close();
+                        let _ = shell_mutate("launch /System/Apps/devices.artapp");
+                        return true;
+                    }
+                }
+                QsSubmenu::Power => {
+                    let profs = ["perf", "bal", "save"];
+                    for (i, p) in profs.iter().enumerate() {
+                        if Self::sub_row(r, i).contains(mx, my) {
+                            let _ = shell_mutate(&format!("qs power {}", p));
+                            return true;
+                        }
+                    }
+                }
+                QsSubmenu::None => {}
+            }
+            return true;
+        }
+
+        // Tiles with submenus (0=Wi-Fi, 1=BT, 4=Power): short-click opens submenu, long-press toggles ON/OFF!
+        for i in [0usize, 1, 4] {
+            if Self::tile_rect(r, i).contains(mx, my) {
+                self.tile_press = Some((i, libartan::uptime_ms()));
+                return true;
+            }
+        }
+        // Instant toggle tiles
+        for (i, cmd) in [(2usize, "qs night"), (3, "qs theme"), (5, "qs float")] {
             if Self::tile_rect(r, i).contains(mx, my) {
                 let _ = shell_mutate(cmd);
                 return true;
@@ -186,25 +310,37 @@ impl QuickSettingsOverlay {
             return true;
         }
         if Self::foot_btn(r, 0).contains(mx, my) {
-            self.open = false;
+            self.close();
             let _ = shell_mutate("launch /System/Apps/devices.artapp");
             return true;
         }
         if Self::foot_btn(r, 1).contains(mx, my) {
-            self.open = false;
+            self.close();
             let _ = shell_mutate("launch /System/Apps/settings.artapp");
             return true;
         }
         if Self::foot_btn(r, 2).contains(mx, my) {
-            self.open = false;
+            self.close();
             let _ = shell_mutate("lock");
             return true;
         }
         true
     }
 
-    pub fn on_mouse_up(&mut self) {
+    pub fn on_mouse_up(&mut self) -> bool {
         self.dragging_slider = None;
+        if let Some((idx, _)) = self.tile_press.take() {
+            // Released before LONG_PRESS_MS -> open inline submenu!
+            self.submenu = match idx {
+                0 => QsSubmenu::Wifi,
+                1 => QsSubmenu::Bluetooth,
+                4 => QsSubmenu::Power,
+                _ => QsSubmenu::None,
+            };
+            self.hover_tile = None;
+            return true;
+        }
+        false
     }
 
     pub fn render(&self, canvas: &mut Canvas<'_>, theme: &Theme, sw: i32, sh: i32, tray_rect: Rect, st: &ShellState) {
@@ -215,15 +351,114 @@ impl QuickSettingsOverlay {
         let pill = if theme.is_light { Color::rgba(0, 0, 0, 18) } else { Color::rgba(255, 255, 255, 22) };
         let hov = if theme.is_light { Color::rgba(0, 0, 0, 32) } else { Color::rgba(255, 255, 255, 36) };
 
+        if self.submenu != QsSubmenu::None {
+            let back = Self::sub_back_btn(r);
+            canvas.fill_rounded_rect(back, 9, if self.hover_foot == Some(9) { hov } else { pill });
+            canvas.draw_text_centered(back, "<", theme.text_primary, 1);
+
+            let (title, is_on) = match self.submenu {
+                QsSubmenu::Wifi => (tr("quicksettings.wifi", "Wi-Fi"), st.wifi_on),
+                QsSubmenu::Bluetooth => (tr("quicksettings.bluetooth", "Bluetooth"), st.bt_on),
+                QsSubmenu::Power => (tr("quicksettings.power_saver", "Power Profile"), st.power_saver),
+                QsSubmenu::None => (String::new(), false),
+            };
+            canvas.draw_text(back.right() + 10, r.y + 18, &title, theme.text_primary, 180);
+            let tgl = Self::sub_toggle_btn(r);
+            canvas.fill_rounded_rect(tgl, 12, if is_on { theme.accent } else { pill });
+            canvas.draw_text_centered(
+                tgl,
+                if is_on { "ON" } else { "OFF" },
+                if is_on { Color::rgb(8, 16, 28) } else { theme.text_muted },
+                1,
+            );
+
+            match self.submenu {
+                QsSubmenu::Wifi => {
+                    let profiles = [
+                        ("Artan-5G", format!("{}% • {}", st.wifi_signal_pct, st.ip_str)),
+                        ("Artan-Lab", String::from("WPA3 • 5 GHz")),
+                        ("Artan-Guest", String::from("Open • 2.4 GHz")),
+                    ];
+                    for (i, (ssid, desc)) in profiles.iter().enumerate() {
+                        let rr = Self::sub_row(r, i);
+                        let active = st.wifi_on && st.wifi_ssid == *ssid;
+                        canvas.fill_rounded_rect(
+                            rr,
+                            11,
+                            if active {
+                                theme.accent.with_alpha(54)
+                            } else if self.hover_tile == Some(i) {
+                                hov
+                            } else {
+                                pill
+                            },
+                        );
+                        draw_icon(canvas, theme, IconId::Wifi, rr.x + 12, rr.y + 14, 18, 255);
+                        canvas.draw_text(rr.x + 38, rr.y + 6, ssid, theme.text_primary, rr.w - 50);
+                        canvas.draw_text_px(rr.x + 38, rr.y + 25, desc, theme.text_muted, 13, rr.w - 50);
+                    }
+                    let dr = Self::sub_row(r, 3);
+                    canvas.fill_rounded_rect(dr, 11, if self.hover_tile == Some(3) { hov } else { pill });
+                    canvas.draw_text_centered(dr, &tr("quicksettings.renew_dhcp", "Renew DHCP Lease"), theme.accent, 1);
+                }
+                QsSubmenu::Bluetooth => {
+                    let rr0 = Self::sub_row(r, 0);
+                    canvas.fill_rounded_rect(rr0, 11, pill);
+                    draw_icon(canvas, theme, if st.bt_on { IconId::Bluetooth } else { IconId::BluetoothOff }, rr0.x + 12, rr0.y + 14, 18, 255);
+                    canvas.draw_text(rr0.x + 38, rr0.y + 6, if st.bt_on { "Bluetooth Ready" } else { "Bluetooth Off" }, theme.text_primary, rr0.w - 50);
+                    canvas.draw_text_px(rr0.x + 38, rr0.y + 25, "Discoverable to nearby devices", theme.text_muted, 13, rr0.w - 50);
+
+                    let rr2 = Self::sub_row(r, 2);
+                    canvas.fill_rounded_rect(rr2, 11, if self.hover_tile == Some(2) { hov } else { pill });
+                    canvas.draw_text_centered(rr2, &tr("quicksettings.devices", "Open Device Manager"), theme.accent, 1);
+                }
+                QsSubmenu::Power => {
+                    let profs = [
+                        ("perf", "High Performance", "Full blur & maximum responsiveness"),
+                        ("bal", "Balanced", "Smooth visuals & adaptive power"),
+                        ("save", "Power Saver", "Solid surfaces, disables blur & shadows"),
+                    ];
+                    for (i, (code, name, desc)) in profs.iter().enumerate() {
+                        let rr = Self::sub_row(r, i);
+                        let act = st.power_profile == *code;
+                        canvas.fill_rounded_rect(
+                            rr,
+                            11,
+                            if act {
+                                theme.accent.with_alpha(58)
+                            } else if self.hover_tile == Some(i) {
+                                hov
+                            } else {
+                                pill
+                            },
+                        );
+                        draw_icon(canvas, theme, if st.bat_ac { IconId::BatteryCharging } else { IconId::Battery }, rr.x + 12, rr.y + 14, 18, 255);
+                        canvas.draw_text(rr.x + 38, rr.y + 6, name, theme.text_primary, rr.w - 50);
+                        canvas.draw_text_px(rr.x + 38, rr.y + 25, desc, theme.text_muted, 13, rr.w - 50);
+                    }
+                    let info_r = Self::sub_row(r, 3);
+                    let bat_lbl = format!(
+                        "Battery: %{} • {}",
+                        st.bat_pct,
+                        if st.bat_ac { "AC Charging" } else { "Discharging" }
+                    );
+                    canvas.draw_text_centered(info_r, &bat_lbl, theme.text_muted, 1);
+                }
+                QsSubmenu::None => {}
+            }
+            return;
+        }
+
         let tiles = [
-            (IconId::Wifi, tr("quicksettings.wifi", "Wi-Fi"), st.wifi_on),
-            (IconId::Bluetooth, tr("quicksettings.bluetooth", "Bluetooth"), st.bt_on),
-            (IconId::Sun, tr("quicksettings.night_light", "Night Light"), st.night_light),
-            (IconId::Moon, tr("quicksettings.dark_theme", "Dark Theme"), !st.is_light),
-            (IconId::Battery, tr("quicksettings.power_saver", "Power Saver"), st.power_saver),
-            (IconId::UiKit, tr("quicksettings.floating_bar", "Floating Bar"), st.floating),
+            (IconId::Wifi, tr("quicksettings.wifi", "Wi-Fi"), st.wifi_on, true),
+            (IconId::Bluetooth, tr("quicksettings.bluetooth", "Bluetooth"), st.bt_on, true),
+            (IconId::Sun, tr("quicksettings.night_light", "Night Light"), st.night_light, false),
+            (IconId::Moon, tr("quicksettings.dark_theme", "Dark Theme"), !st.is_light, false),
+            (IconId::Battery, tr("quicksettings.power_saver", "Power Saver"), st.power_saver, true),
+            (IconId::UiKit, tr("quicksettings.floating_bar", "Floating Bar"), st.floating, false),
         ];
-        for (i, (ic, lbl, on)) in tiles.iter().enumerate() {
+        let now_ms = libartan::uptime_ms();
+        for (i, (ic, lbl, on, has_sub)) in tiles.iter().enumerate() {
             let tr_r = Self::tile_rect(r, i);
             let bg = if *on {
                 theme.accent.with_alpha(if self.hover_tile == Some(i) { 230 } else { 195 })
@@ -235,7 +470,18 @@ impl QuickSettingsOverlay {
             canvas.fill_rounded_rect(tr_r, 12, bg);
             draw_icon(canvas, theme, *ic, tr_r.x + 12, tr_r.y + 15, 18, 255);
             let fg = if *on { Color::rgb(8, 16, 28) } else { theme.text_primary };
-            canvas.draw_text(tr_r.x + 38, tr_r.y + 16, lbl, fg, tr_r.w - 46);
+            let sub_pad = if *has_sub { 18 } else { 0 };
+            canvas.draw_text(tr_r.x + 36, tr_r.y + 16, lbl, fg, tr_r.w - 42 - sub_pad);
+            if *has_sub {
+                canvas.draw_text(tr_r.right() - 18, tr_r.y + 16, ">", fg.with_alpha(180), 14);
+            }
+            if let Some((pi, start_ms)) = self.tile_press {
+                if pi == i {
+                    let pct = ((now_ms.saturating_sub(start_ms) * 100) / LONG_PRESS_MS).min(100) as i32;
+                    let pw = ((tr_r.w - 16) * pct) / 100;
+                    canvas.fill_rounded_rect(Rect::new(tr_r.x + 8, tr_r.bottom() - 5, pw, 3), 2, fg);
+                }
+            }
         }
 
         // Sliders: Volume & Brightness
@@ -277,7 +523,7 @@ impl QuickSettingsOverlay {
             canvas.fill_rounded_rect(Rect::new(bar.x, bar.y, fw, 6), 3, theme.accent);
         }
         canvas.fill_circle(bar.x + fw, bar.y + 3, 7, Color::rgb(255, 255, 255));
-        canvas.draw_text(track.right() + 10, track.y + 1, val_lbl, theme.text_muted, 44);
+        canvas.draw_text_px(track.right() + 10, track.y + 2, val_lbl, theme.text_muted, 13, 44);
     }
 }
 

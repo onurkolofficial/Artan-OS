@@ -26,7 +26,7 @@ crashes            # List saved crash* reports in /Data/Logs/System
 
 ## 2. Standard Modular Application Directory Layout
 
-Reference implementation: [`apps/artan_calculator/`](../../apps/artan_calculator/)
+Reference implementation: [`apps/artan_calculator/`](../../../apps/artan_calculator/)
 
 ```text
 apps/artan_<name>/

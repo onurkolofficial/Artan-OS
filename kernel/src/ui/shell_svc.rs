@@ -190,6 +190,15 @@ impl HostedShellProc {
     }
 }
 
+/// Registered Ring 3 application icon shown in the panel System Tray capsule area.
+#[derive(Debug, Clone)]
+pub struct AppTrayEntry {
+    pub pid: u64,
+    pub win_handle: u64,
+    pub icon_name: String,
+    pub tooltip: String,
+}
+
 struct ShellServiceInner {
     desktop: HostedShellProc,
     panel: HostedShellProc,
@@ -202,6 +211,7 @@ struct ShellServiceInner {
     panel_pointer_capture: bool,
     state_cache: ShellStateCache,
     pending_actions: Vec<ShellPendingAction>,
+    tray_icons: Vec<AppTrayEntry>,
 }
 
 impl ShellServiceInner {
@@ -228,8 +238,49 @@ impl ShellServiceInner {
             panel_pointer_capture: false,
             state_cache: ShellStateCache::empty(),
             pending_actions: Vec::new(),
+            tray_icons: Vec::new(),
         }
     }
+}
+
+/// Registers or updates an application System Tray icon in the Ring 3 panel bar.
+pub fn register_tray_icon(pid: u64, win_handle: u64, icon_name: &str, tooltip: &str) {
+    {
+        let mut s = SHELL_SVC.lock();
+        if let Some(existing) = s.tray_icons.iter_mut().find(|t| t.win_handle == win_handle && t.pid == pid) {
+            existing.icon_name = String::from(icon_name);
+            existing.tooltip = String::from(tooltip);
+        } else if s.tray_icons.len() < 8 {
+            s.tray_icons.push(AppTrayEntry {
+                pid,
+                win_handle,
+                icon_name: String::from(icon_name),
+                tooltip: String::from(tooltip),
+            });
+        }
+    }
+    notify_panel_state_changed();
+}
+
+/// Removes an application System Tray icon by window handle.
+pub fn unregister_tray_icon(pid: u64, win_handle: u64) {
+    {
+        let mut s = SHELL_SVC.lock();
+        s.tray_icons.retain(|t| !(t.pid == pid && (win_handle == 0 || t.win_handle == win_handle)));
+    }
+    notify_panel_state_changed();
+}
+
+/// Activates a registered System Tray icon (sends `TRAY_ACTIVATED` event to owner window).
+pub fn activate_tray_icon(win_handle: u64) {
+    ipc::push_event(
+        win_handle,
+        WinEvent {
+            kind: win_event::SHELL_CMD,
+            a: shell_cmd::TRAY_ACTIVATED,
+            ..WinEvent::default()
+        },
+    );
 }
 
 static SHELL_SVC: IrqSpinLock<ShellServiceInner> = IrqSpinLock::new(ShellServiceInner::new());
@@ -377,8 +428,29 @@ pub fn format_shell_state_snapshot() -> String {
     } else {
         "standard"
     };
+    let wifi_sig: u8 = if net_s.wifi_enabled {
+        if net_s.link_up { 88 } else { 52 }
+    } else if net_s.link_up {
+        100
+    } else {
+        0
+    };
+    let pwr_prof = match bat_s.profile {
+        battery::PowerProfile::Performance => "perf",
+        battery::PowerProfile::PowerSaver => "save",
+        battery::PowerProfile::Balanced => "bal",
+    };
+    let ip_str = format!(
+        "{}.{}.{}.{}",
+        net_s.ip[0], net_s.ip[1], net_s.ip[2], net_s.ip[3]
+    );
+    let wifi_ssid = if net_s.wifi_ssid.is_empty() {
+        String::from("Artan-5G")
+    } else {
+        clean(&net_s.wifi_ssid)
+    };
     out.push_str(&format!(
-        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
         if net_s.wifi_enabled { 1 } else { 0 },
         if net_s.link_up { 1 } else { 0 },
         if bt_s.powered { 1 } else { 0 },
@@ -398,7 +470,20 @@ pub fn format_shell_state_snapshot() -> String {
         clean(&user.username),
         clean(&user.display_name),
         role_str,
+        wifi_sig,
+        pwr_prof,
+        wifi_ssid,
+        ip_str,
     ));
+
+    for t in &SHELL_SVC.lock().tray_icons {
+        out.push_str(&format!(
+            "TR|{}|{}|{}\n",
+            t.win_handle,
+            clean(&t.icon_name),
+            clean(&t.tooltip),
+        ));
+    }
 
     for w in &cache.windows {
         out.push_str(&format!(
@@ -890,6 +975,16 @@ pub fn is_managed_shell_path(path: &str) -> bool {
 }
 
 pub fn on_pid_exit(pid: u64, crashed: bool) {
+    let tray_removed = {
+        let mut s = SHELL_SVC.lock();
+        let before = s.tray_icons.len();
+        s.tray_icons.retain(|t| t.pid != pid);
+        s.tray_icons.len() != before
+    };
+    if tray_removed {
+        notify_panel_state_changed();
+    }
+
     let now = timer::ticks();
     let result = {
         let mut s = SHELL_SVC.lock();

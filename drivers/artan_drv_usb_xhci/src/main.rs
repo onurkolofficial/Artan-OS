@@ -237,12 +237,16 @@ impl XhciHw {
 
     fn pop_event(&mut self) -> Option<Trb> {
         let trbs = self.evt_ring.virt_addr() as *const Trb;
-        let cur = unsafe { ptr::read_volatile(trbs.add(self.evt_dequeue)) };
-        fence(Ordering::Acquire);
+        let trb_ptr = unsafe { trbs.add(self.evt_dequeue) };
+        let control = unsafe { ptr::read_volatile(&(*trb_ptr).control) };
         let cyc = if self.evt_cycle { 1u32 } else { 0u32 };
-        if (cur.control & 1) != cyc {
+        if (control & 1) != cyc {
             return None;
         }
+        fence(Ordering::Acquire);
+        let param = unsafe { ptr::read_volatile(&(*trb_ptr).param) };
+        let status = unsafe { ptr::read_volatile(&(*trb_ptr).status) };
+        let cur = Trb { param, status, control };
         self.evt_dequeue += 1;
         if self.evt_dequeue >= RING_TRBS {
             self.evt_dequeue = 0;
@@ -1200,13 +1204,16 @@ impl ArtanDriver for UsbXhciDriver {
         if let Some(hw) = self.hw.as_mut() {
             let n = hw.poll_events(ctx);
             if n > 0 {
+                let prev = self.total_events;
                 self.total_events = self.total_events.saturating_add(n as u64);
-                let st = format!(
-                    "xHCI Active | {} HID | events={}",
-                    hw.hid_eps.len(),
-                    self.total_events
-                );
-                let _ = ctx.set_status(&st, self.total_events as u32);
+                if prev == 0 || (self.total_events / 64) != (prev / 64) {
+                    let st = format!(
+                        "xHCI Active | {} HID | events={}",
+                        hw.hid_eps.len(),
+                        self.total_events
+                    );
+                    let _ = ctx.set_status(&st, self.total_events as u32);
+                }
                 return PollAction::SleepMs(0);
             }
         }

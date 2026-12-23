@@ -63,6 +63,8 @@ pub enum WindowState {
     Minimized { was_maximized: bool },
     /// Expanded to fill the entire usable `WorkArea` between active panels.
     Maximized,
+    /// Edge-to-edge F11 Fullscreen (panels, titlebar, borders, and rounded corners hidden).
+    Fullscreen { was_maximized: bool },
 }
 
 impl WindowState {
@@ -76,11 +78,17 @@ impl WindowState {
         matches!(self, Self::Maximized)
     }
 
+    #[inline]
+    pub const fn is_fullscreen(&self) -> bool {
+        matches!(self, Self::Fullscreen { .. })
+    }
+
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Normal => "Normal",
             Self::Minimized { .. } => "Minimized",
             Self::Maximized => "Maximized",
+            Self::Fullscreen { .. } => "Fullscreen",
         }
     }
 }
@@ -203,7 +211,7 @@ impl Window {
     /// Computes the logical inner client rectangle where `DesktopApp` layout is anchored.
     #[inline]
     pub fn client_rect(&self) -> Rect {
-        if self.borderless {
+        if self.borderless || self.win_state.is_fullscreen() {
             self.rect
         } else if self.hide_titlebar {
             if self.win_state.is_maximized() {
@@ -252,7 +260,7 @@ impl Window {
     }
 
     fn hit_title_button(&self, mx: i32, my: i32) -> Option<TitleButton> {
-        if self.borderless || self.hide_titlebar {
+        if self.borderless || self.hide_titlebar || self.win_state.is_fullscreen() {
             return None;
         }
         if self.close_btn_rect().contains(mx, my) {
@@ -1171,6 +1179,96 @@ impl WindowManager {
         actions
     }
 
+    /// Returns `true` if the currently focused window on the active workspace is in F11 Fullscreen.
+    pub fn has_focused_fullscreen(&self) -> bool {
+        let Some(fid) = self.focused_window_id() else {
+            return false;
+        };
+        self.idx_of(fid)
+            .map(|i| {
+                self.windows[i].workspace == self.active_workspace
+                    && self.windows[i].win_state.is_fullscreen()
+            })
+            .unwrap_or(false)
+    }
+
+    /// Returns the Ring 3 IPC window handle of the currently focused window, if any.
+    pub fn focused_ipc_handle(&self) -> Option<u64> {
+        let fid = self.focused_window_id()?;
+        self.idx_of(fid).and_then(|i| self.windows[i].app.ipc_handle())
+    }
+
+    /// Toggles edge-to-edge F11 Fullscreen for window `id`, suppressing chrome and notifying Ring 3 apps.
+    pub fn toggle_fullscreen(
+        &mut self,
+        id: WindowId,
+        screen_w: i32,
+        screen_h: i32,
+        work_area: Rect,
+    ) -> Vec<DesktopAction> {
+        let mut actions = self.focus_window(id, work_area);
+        let Some(idx) = self.idx_of(id) else {
+            return actions;
+        };
+
+        let now = timer::ticks();
+        let (entered, ipc_handle, client) = {
+            let win = &mut self.windows[idx];
+            let entered = match win.win_state {
+                WindowState::Fullscreen { was_maximized } => {
+                    win.win_state = if was_maximized {
+                        WindowState::Maximized
+                    } else {
+                        WindowState::Normal
+                    };
+                    win.rect = if was_maximized {
+                        work_area
+                    } else {
+                        win.saved_rect
+                    };
+                    false
+                }
+                WindowState::Minimized { .. } => return actions,
+                other => {
+                    let was_max = other.is_maximized();
+                    if !was_max && win.snap_zone.is_none() {
+                        win.saved_rect = win.rect;
+                    }
+                    win.win_state = WindowState::Fullscreen {
+                        was_maximized: was_max,
+                    };
+                    win.rect = Rect::new(0, 0, screen_w, screen_h);
+                    true
+                }
+            };
+            win.rect_tween.retarget(win.rect, now, 12, Easing::CubicOut);
+            let client = win.client_rect();
+            let mut ctx = AppContext::new(id);
+            win.app.onResize(&mut ctx, client.w, client.h);
+            win.apply_ctx_updates(&mut ctx, &mut actions);
+            (entered, win.app.ipc_handle(), client)
+        };
+
+        if let Some(h) = ipc_handle {
+            crate::ui::ipc::push_event(
+                h,
+                artan_shared::WinEvent {
+                    kind: artan_shared::win_event::FULLSCREEN_CHANGED,
+                    a: if entered { 1 } else { 0 },
+                    b: client.w,
+                    c: client.h,
+                    ..artan_shared::WinEvent::default()
+                },
+            );
+        }
+        serial_println!(
+            "[WM] win#{} fullscreen={}",
+            id,
+            if entered { "ON" } else { "OFF" }
+        );
+        actions
+    }
+
     /// Toggles `id` between `WindowState::Normal` and `WindowState::Maximized` with `CubicOut` morphing.
     pub fn toggle_maximize_window(&mut self, id: WindowId, work_area: Rect) -> Vec<DesktopAction> {
         let mut actions = self.focus_window(id, work_area);
@@ -1189,7 +1287,7 @@ impl WindowManager {
                 win.win_state = WindowState::Maximized;
                 win.snap_zone = Some(SnapZone::Maximized);
             }
-            WindowState::Maximized => {
+            WindowState::Maximized | WindowState::Fullscreen { .. } => {
                 win.rect = win.saved_rect;
                 win.win_state = WindowState::Normal;
                 win.snap_zone = None;
@@ -1391,6 +1489,9 @@ impl WindowManager {
                         win.apply_ctx_updates(&mut ctx, &mut actions);
                     }
                 }
+                WindowState::Fullscreen { .. } => {
+                    // Keep fullscreen spanning full display dimensions; work_area changes don't shrink it.
+                }
                 WindowState::Minimized { .. } => {
                     let nh = win.saved_rect.h.min(max_float_h.max(win.min_h));
                     let mut ny = win.saved_rect.y.max(work_area.y + 6);
@@ -1493,13 +1594,15 @@ impl WindowManager {
         CursorShape::Arrow
     }
 
-    /// Executes a Ring 3 `SYS_WIN_CTL` window-control command (free-area drag, minimize, maximize, close, pin, menu).
+    /// Executes a Ring 3 `SYS_WIN_CTL` window-control command (free-area drag, minimize, maximize, fullscreen, pointer lock, close, pin, menu).
     pub fn handle_win_ctl(
         &mut self,
         handle: u64,
         op: u64,
-        _arg: u64,
+        arg: u64,
         mouse: MouseState,
+        screen_w: i32,
+        screen_h: i32,
         work_area: Rect,
     ) -> (bool, Vec<DesktopAction>) {
         let Some(wid) = self
@@ -1519,6 +1622,9 @@ impl WindowManager {
                 }
                 let mut actions = self.focus_window(wid, work_area);
                 if let Some(idx) = self.idx_of(wid) {
+                    if self.windows[idx].win_state.is_fullscreen() {
+                        return (false, actions);
+                    }
                     let win_rect = self.windows[idx].rect;
                     self.client_capture = None;
                     self.drag_op = Some(DragOperation::Move {
@@ -1552,6 +1658,18 @@ impl WindowManager {
             win_ctl::OPEN_WINDOW_MENU => {
                 self.pending_title_ctx_menu = Some((wid, mouse.x, mouse.y));
                 (true, Vec::new())
+            }
+            win_ctl::TOGGLE_FULLSCREEN => {
+                let actions = self.toggle_fullscreen(wid, screen_w, screen_h, work_area);
+                (true, actions)
+            }
+            win_ctl::SET_POINTER_LOCK => {
+                if arg == 0 || self.focused_window_id() == Some(wid) {
+                    crate::drivers::mouse::set_pointer_locked(arg != 0);
+                    (true, Vec::new())
+                } else {
+                    (false, Vec::new())
+                }
             }
             _ => (false, Vec::new()),
         }
@@ -2204,6 +2322,13 @@ impl WindowManager {
 
         let r = win.rect_tween.value(tick);
         let f_blend = win.focus_tween.value(tick).clamp(0, 256);
+
+        // Edge-to-edge F11 Fullscreen: zero shadow, zero titlebar, zero rounded corners.
+        if win.win_state.is_fullscreen() && !win.rect_tween.is_active(tick) {
+            comp.fill_rect(r.x, r.y, r.w, r.h, theme.canvas);
+            win.app.onRender(comp, theme, r, is_focused, tick);
+            return;
+        }
 
         // Borderless floating panel/toolbar window (e.g. Top Floating Artan Capture Bar).
         if win.borderless {

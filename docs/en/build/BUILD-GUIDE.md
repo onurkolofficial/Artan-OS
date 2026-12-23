@@ -82,7 +82,7 @@ scripts\build.bat -BootOnly -Display sdl
 | `-SoftwareTcg` | `--software-tcg` | `false` | Uses multi-threaded QEMU software TCG (`-accel tcg,thread=multi`) instead of WHPX/KVM/HVF |
 | `-Memory <size>` | `--memory <size>` | `"4G"` | QEMU guest RAM allocation (e.g. `2G`) |
 | `-Cpus <count>` | `--cpus <count>` | `6` | QEMU virtual CPU core count |
-| `-Display <name>` | `--display <name>` | *(default)* | Optional QEMU display backend (e.g. `sdl`, `gtk`, `none`) |
+| `-Display <name>` | `--display <name>` | `sdl` on Windows (when available) | Optional QEMU display backend (`sdl`, `gtk`, `none`, etc.). On Windows, `sdl` automatically pairs with `-device usb-mouse` (avoiding both GTK3 Win32 `DestroyCursor`/SVG warnings and QEMU 11.1.0's Windows SDL2 `usb-tablet` deadlock; click captures and `Ctrl+Alt+G` releases). Non-SDL backends such as `gtk` use seamless `-device usb-tablet` |
 | — | `--ovmf <path>` | *(auto)* | Optional explicit path to OVMF / `edk2-x86_64-code.fd` (Python / `sh`) |
 
 ---

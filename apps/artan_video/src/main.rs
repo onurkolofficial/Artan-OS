@@ -57,6 +57,7 @@ struct VideoApp {
     looping: bool,
     next_frame_ms: u64,
     scrubbing: bool,
+    fullscreen: bool,
     win_w: i32,
     win_h: i32,
     init_arg: String,
@@ -81,6 +82,7 @@ impl VideoApp {
             looping: true,
             next_frame_ms: 0,
             scrubbing: false,
+            fullscreen: false,
             win_w: 780,
             win_h: 530,
             init_arg: String::from(arg.trim()),
@@ -157,7 +159,11 @@ impl VideoApp {
     }
 
     fn viewport_rect(&self) -> Rect {
-        Rect::new(14, CSD_HEADER_H + 12, (self.win_w - 28).max(160), (self.win_h - CSD_HEADER_H - 110).max(120))
+        if self.fullscreen {
+            Rect::new(0, 0, self.win_w.max(1), self.win_h.max(1))
+        } else {
+            Rect::new(14, CSD_HEADER_H + 12, (self.win_w - 28).max(160), (self.win_h - CSD_HEADER_H - 110).max(120))
+        }
     }
 
     fn scrubber_rect(&self) -> Rect {
@@ -384,7 +390,33 @@ impl AppHandler for VideoApp {
         true
     }
 
+    fn onFullscreenChanged(&mut self, _win: &mut ArtanWindow, fullscreen: bool) -> bool {
+        self.fullscreen = fullscreen;
+        true
+    }
+
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        if self.fullscreen {
+            canvas.clear(Color::rgb(0, 0, 0));
+            let vp = self.viewport_rect();
+            if let Some(m) = &self.meta {
+                if m.playable && self.frame_w > 0 && self.frame_h > 0 {
+                    draw_image_view(
+                        canvas,
+                        theme,
+                        vp,
+                        self.frame_w,
+                        self.frame_h,
+                        &self.frame_pixels,
+                        false,
+                        100,
+                        0,
+                        0,
+                    );
+                }
+            }
+            return;
+        }
         canvas.clear(Color::TRANSPARENT);
 
         let title = self.loc.tr("video.title", "Artan Video Player");

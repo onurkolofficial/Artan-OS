@@ -526,6 +526,53 @@ impl<'a> Canvas<'a> {
         self.draw_text_scaled(x, y, text, color, 1, max_w);
     }
 
+    /// Draws UTF-8 text at an explicit TrueType pixel height (`12..=48px`, e.g. `13px` tray labels).
+    pub fn draw_text_px(
+        &mut self,
+        mut x: i32,
+        y: i32,
+        text: &str,
+        color: Color,
+        px_height: i32,
+        max_w: i32,
+    ) {
+        if max_w <= 0 {
+            return;
+        }
+        let ph = px_height.clamp(12, 48);
+        let limit_x = x + max_w;
+        for ch in text.chars() {
+            if x >= limit_x {
+                break;
+            }
+            let drawn = with_cached_glyph(ch, ph, |m, alpha| {
+                self.blit_alpha_glyph(x, y, m, alpha, color, limit_x);
+                m.advance
+            });
+            match drawn {
+                Some(adv) => x += adv,
+                None => {
+                    if ch != ' ' {
+                        self.draw_char_fallback(x, y, ch, color, 1);
+                    }
+                    x += (CHAR_ADVANCE * ph) / 16;
+                }
+            }
+        }
+    }
+
+    /// Measures UTF-8 text width at an explicit TrueType pixel height (`12..=48px`).
+    pub fn measure_text_px(text: &str, px_height: i32) -> i32 {
+        let ph = px_height.clamp(12, 48);
+        let mut total = 0i32;
+        for ch in text.chars() {
+            let adv = with_cached_glyph(ch, ph, |m, _| m.advance)
+                .unwrap_or((CHAR_ADVANCE * ph) / 16);
+            total += adv;
+        }
+        total
+    }
+
     pub fn draw_text_centered(&mut self, rect: Rect, text: &str, color: Color, scale: i32) {
         let s = scale.clamp(1, 3);
         let tw = Self::measure_text(text, s).min(rect.w);
@@ -583,7 +630,8 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Blits a scaled `0xAARRGGBB` pixel buffer into `dst`, clipped cleanly to `clip` with optional alpha blending.
+    /// Blits a scaled `0xAARRGGBB` pixel buffer into `dst`, clipped cleanly to `clip`
+    /// using premultiplied-alpha area-box downsampling or 16.8 bilinear upsampling (no pixelation!).
     #[allow(clippy::too_many_arguments)]
     pub fn blit_argb32_scaled_clipped(
         &mut self,
@@ -609,21 +657,129 @@ impl<'a> Canvas<'a> {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
-        let sw = src_w as i64;
-        let sh = src_h as i64;
-        let dw = dst.w as i64;
-        let dh = dst.h as i64;
+        let sw = src_w as usize;
+        let sh = src_h as usize;
+        let dw = dst.w as usize;
+        let dh = dst.h as usize;
+
+        if dw == sw && dh == sh {
+            for py in y0..y1 {
+                let sy = (py - dst.y) as usize;
+                let src_row = sy * sw;
+                for px in x0..x1 {
+                    let sx = (px - dst.x) as usize;
+                    let c = Color(pixels[src_row + sx]);
+                    if alpha_blend && c.a() < 255 {
+                        self.blend_pixel(px, py, c);
+                    } else {
+                        self.pixels[(py as usize) * (self.width as usize) + (px as usize)] =
+                            c.0 | 0xFF00_0000;
+                    }
+                }
+            }
+            return;
+        }
+
+        if dw < sw || dh < sh {
+            // Premultiplied-alpha area-box downsampling for razor-sharp thumbnails & icons.
+            for py in y0..y1 {
+                let dy = (py - dst.y) as usize;
+                let sy0 = (dy * sh) / dh;
+                let sy1 = (((dy + 1) * sh + dh - 1) / dh).min(sh).max(sy0 + 1);
+                for px in x0..x1 {
+                    let dx = (px - dst.x) as usize;
+                    let sx0 = (dx * sw) / dw;
+                    let sx1 = (((dx + 1) * sw + dw - 1) / dw).min(sw).max(sx0 + 1);
+                    let mut sa = 0u64;
+                    let mut sr = 0u64;
+                    let mut sg = 0u64;
+                    let mut sb = 0u64;
+                    let mut cnt = 0u64;
+                    for sy in sy0..sy1 {
+                        let row = sy * sw;
+                        for sx in sx0..sx1 {
+                            let p = pixels[row + sx];
+                            let a = ((p >> 24) & 0xFF) as u64;
+                            sa += a;
+                            sr += (((p >> 16) & 0xFF) as u64) * a;
+                            sg += (((p >> 8) & 0xFF) as u64) * a;
+                            sb += ((p & 0xFF) as u64) * a;
+                            cnt += 1;
+                        }
+                    }
+                    let oa = (sa / cnt.max(1)) as u8;
+                    if sa == 0 || oa == 0 {
+                        continue;
+                    }
+                    let r = (sr / sa).min(255) as u8;
+                    let g = (sg / sa).min(255) as u8;
+                    let b = (sb / sa).min(255) as u8;
+                    if alpha_blend && oa < 255 {
+                        self.blend_pixel(px, py, Color::rgba(r, g, b, oa));
+                    } else {
+                        self.pixels[(py as usize) * (self.width as usize) + (px as usize)] =
+                            0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                    }
+                }
+            }
+            return;
+        }
+
+        // Fixed-point 16.8 premultiplied-alpha bilinear upsampling (zero jaggedness, zero dark halos).
+        let sm1_x = sw.saturating_sub(1);
+        let sm1_y = sh.saturating_sub(1);
+        let dm1_x = dw.saturating_sub(1).max(1);
+        let dm1_y = dh.saturating_sub(1).max(1);
         for py in y0..y1 {
-            let sy = (((py - dst.y) as i64 * sh) / dh).clamp(0, sh - 1) as usize;
-            let src_row = sy * (src_w as usize);
-            let dst_row = (py as usize) * (self.width as usize);
+            let dy = (py - dst.y) as usize;
+            let fy = (dy * sm1_y * 256) / dm1_y;
+            let iy0 = (fy >> 8).min(sm1_y);
+            let iy1 = (iy0 + 1).min(sm1_y);
+            let wy = (fy & 0xFF) as u64;
+            let iwy = 256 - wy;
             for px in x0..x1 {
-                let sx = (((px - dst.x) as i64 * sw) / dw).clamp(0, sw - 1) as usize;
-                let c = Color(pixels[src_row + sx]);
-                if alpha_blend && c.a() < 255 {
-                    self.blend_pixel(px, py, c);
+                let dx = (px - dst.x) as usize;
+                let fx = (dx * sm1_x * 256) / dm1_x;
+                let ix0 = (fx >> 8).min(sm1_x);
+                let ix1 = (ix0 + 1).min(sm1_x);
+                let wx = (fx & 0xFF) as u64;
+                let iwx = 256 - wx;
+
+                let p00 = pixels[iy0 * sw + ix0];
+                let p10 = pixels[iy0 * sw + ix1];
+                let p01 = pixels[iy1 * sw + ix0];
+                let p11 = pixels[iy1 * sw + ix1];
+
+                let w00 = iwx * iwy;
+                let w10 = wx * iwy;
+                let w01 = iwx * wy;
+                let w11 = wx * wy;
+
+                let a00 = ((p00 >> 24) & 0xFF) as u64;
+                let a10 = ((p10 >> 24) & 0xFF) as u64;
+                let a01 = ((p01 >> 24) & 0xFF) as u64;
+                let a11 = ((p11 >> 24) & 0xFF) as u64;
+                let sa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                let oa = ((sa + 32768) >> 16).min(255) as u8;
+                if sa == 0 || oa == 0 {
+                    continue;
+                }
+                let pr = |shift: u32| -> u8 {
+                    let c00 = ((p00 >> shift) & 0xFF) as u64 * a00;
+                    let c10 = ((p10 >> shift) & 0xFF) as u64 * a10;
+                    let c01 = ((p01 >> shift) & 0xFF) as u64 * a01;
+                    let c11 = ((p11 >> shift) & 0xFF) as u64 * a11;
+                    let num = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
+                    ((num + sa / 2) / sa).min(255) as u8
+                };
+                let r = pr(16);
+                let g = pr(8);
+                let b = pr(0);
+                if alpha_blend && oa < 255 {
+                    self.blend_pixel(px, py, Color::rgba(r, g, b, oa));
                 } else {
-                    self.pixels[dst_row + (px as usize)] = c.0 | 0xFF00_0000;
+                    self.pixels[(py as usize) * (self.width as usize) + (px as usize)] =
+                        0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
                 }
             }
         }
@@ -718,6 +874,11 @@ impl<'a> artan_ui::UiPainter for Canvas<'a> {
     }
 
     #[inline]
+    fn draw_text_px(&mut self, x: i32, y: i32, text: &str, color: Color, px_height: i32, max_w: i32) {
+        Canvas::draw_text_px(self, x, y, text, color, px_height, max_w);
+    }
+
+    #[inline]
     fn draw_text_scaled(&mut self, x: i32, y: i32, text: &str, color: Color, scale: i32, max_w: i32) {
         Canvas::draw_text_scaled(self, x, y, text, color, scale, max_w);
     }
@@ -809,33 +970,55 @@ impl<'a> artan_ui::UiPainter for Canvas<'a> {
         let Some((iw, ih, px)) = decoded else {
             return false;
         };
-        let ox = x + (size - iw) / 2;
-        let oy = y + (size - ih) / 2;
-        let a_scale = alpha as u32;
-        for ry in 0..ih {
-            let dy = oy + ry;
-            let row = (ry as usize) * (iw as usize);
-            for rx in 0..iw {
-                let p = px[row + rx as usize];
-                let sa = (p >> 24) & 0xFF;
-                if sa == 0 {
-                    continue;
+        if iw == size && ih == size {
+            let a_scale = alpha as u32;
+            for ry in 0..ih {
+                let dy = y + ry;
+                let row = (ry as usize) * (iw as usize);
+                for rx in 0..iw {
+                    let p = px[row + rx as usize];
+                    let sa = (p >> 24) & 0xFF;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let ea = ((sa * a_scale + 127) / 255) as u8;
+                    if ea == 0 {
+                        continue;
+                    }
+                    let mut sr = (p >> 16) & 0xFF;
+                    let mut sg = (p >> 8) & 0xFF;
+                    let mut sb = p & 0xFF;
+                    if let Some(t) = tint {
+                        sr = (sr * (t.r() as u32) + 127) / 255;
+                        sg = (sg * (t.g() as u32) + 127) / 255;
+                        sb = (sb * (t.b() as u32) + 127) / 255;
+                    }
+                    self.blend_pixel(x + rx, dy, Color::rgba(sr as u8, sg as u8, sb as u8, ea));
                 }
-                let ea = ((sa * a_scale + 127) / 255) as u8;
-                if ea == 0 {
-                    continue;
-                }
-                let mut sr = (p >> 16) & 0xFF;
-                let mut sg = (p >> 8) & 0xFF;
-                let mut sb = p & 0xFF;
-                if let Some(t) = tint {
-                    sr = (sr * (t.r() as u32) + 127) / 255;
-                    sg = (sg * (t.g() as u32) + 127) / 255;
-                    sb = (sb * (t.b() as u32) + 127) / 255;
-                }
-                self.blend_pixel(ox + rx, dy, Color::rgba(sr as u8, sg as u8, sb as u8, ea));
             }
+            return true;
         }
+        // Smooth premultiplied-alpha upscaling/downscaling when icon size != cached source PNG (e.g. 48px -> 64px)
+        let tinted_buf: Option<Vec<u32>> = tint.map(|t| {
+            px.iter()
+                .map(|&p| {
+                    let a = ((p >> 24) & 0xFF) as u32;
+                    let ea = (a * (alpha as u32) + 127) / 255;
+                    let r = (((p >> 16) & 0xFF) * (t.r() as u32) + 127) / 255;
+                    let g = (((p >> 8) & 0xFF) * (t.g() as u32) + 127) / 255;
+                    let b = ((p & 0xFF) * (t.b() as u32) + 127) / 255;
+                    (ea << 24) | (r << 16) | (g << 8) | b
+                })
+                .collect()
+        });
+        let src_slice = if let Some(ref tb) = tinted_buf {
+            tb.as_slice()
+        } else {
+            px.as_slice()
+        };
+        let dst = Rect::new(x, y, size, size);
+        let clip = Rect::new(0, 0, self.width, self.height);
+        self.blit_argb32_scaled_clipped(dst, clip, iw, ih, src_slice, true);
         true
     }
 }

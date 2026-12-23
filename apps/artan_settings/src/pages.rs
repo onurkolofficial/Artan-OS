@@ -6,10 +6,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::locale_eq;
-use libartan::audio_play_tone;
+use libartan::{audio_play_tone, uptime_ms};
 use libartan_ui::{
-    draw_button, draw_card, draw_icon, draw_progress_bar, draw_section_header, draw_setting_row,
-    ButtonVariant, Canvas, Color, IconId, PointerEvent, Rect, Theme, WidgetId,
+    draw_button, draw_card, draw_icon, draw_option_row, draw_progress_bar, draw_section_header,
+    draw_segmented_control, draw_slider, ButtonVariant, Canvas, Color, GridAction, IconId,
+    PointerEvent, Rect, SegmentedControl, Slider, Theme, WidgetId,
 };
 use libartan_ui::CSD_HEADER_H;
 
@@ -20,7 +21,6 @@ const BLOCK_GAP: i32 = 8;
 const ROW_H: i32 = 66;
 const BUTTON_W: i32 = 132;
 const CHOICE_H: i32 = 92;
-const STEPPER_H: i32 = 56;
 
 #[derive(Clone)]
 pub(crate) enum PageAction {
@@ -70,24 +70,57 @@ enum Block {
         variant: ButtonVariant,
         action: PageAction,
     },
-    Stepper {
-        rect: Rect,
-        title: String,
-        desc: String,
-        icon: IconId,
-        dec_rect: Rect,
-        dec_label: String,
-        inc_rect: Rect,
-        inc_label: String,
-        dec_action: PageAction,
-        inc_action: PageAction,
-    },
     Choice {
         rect: Rect,
         title: String,
         desc: String,
         icon: IconId,
         options: Vec<ChoiceOption>,
+    },
+    Segmented {
+        rect: Rect,
+        seg_rect: Rect,
+        id_base: WidgetId,
+        title: String,
+        desc: String,
+        icon: IconId,
+        labels: Vec<String>,
+        selected: Option<usize>,
+        actions: Vec<PageAction>,
+    },
+    Slider {
+        rect: Rect,
+        slider_rect: Rect,
+        id: WidgetId,
+        title: String,
+        desc: String,
+        icon: IconId,
+        value: i32,
+        min: i32,
+        max: i32,
+        suffix: String,
+        cmd_prefix: String,
+    },
+    WallpaperGrid {
+        rect: Rect,
+    },
+    ColorPickerBox {
+        rect: Rect,
+        reset_rect: Rect,
+    },
+    ResSelect {
+        rect: Rect,
+        select_rect: Rect,
+        detect_rect: Rect,
+        title: String,
+        desc: String,
+        icon: IconId,
+    },
+    MonitorArrange {
+        rect: Rect,
+    },
+    AboutHero {
+        rect: Rect,
     },
     Meter {
         rect: Rect,
@@ -114,8 +147,14 @@ fn block_rect(block: &Block) -> Rect {
         Block::Section { rect, .. }
         | Block::Toggle { rect, .. }
         | Block::Button { rect, .. }
-        | Block::Stepper { rect, .. }
         | Block::Choice { rect, .. }
+        | Block::Segmented { rect, .. }
+        | Block::Slider { rect, .. }
+        | Block::WallpaperGrid { rect }
+        | Block::ColorPickerBox { rect, .. }
+        | Block::ResSelect { rect, .. }
+        | Block::MonitorArrange { rect }
+        | Block::AboutHero { rect }
         | Block::Meter { rect, .. }
         | Block::Info { rect, .. }
         | Block::Note { rect, .. } => *rect,
@@ -135,13 +174,28 @@ fn block_matches(block: &Block, query: &str) -> bool {
         Block::Button {
             title, desc, label, ..
         } => hit(title) || hit(desc) || hit(label),
-        Block::Stepper { title, desc, .. } => hit(title) || hit(desc),
         Block::Choice {
             title,
             desc,
             options,
             ..
         } => hit(title) || hit(desc) || options.iter().any(|o| hit(&o.label)),
+        Block::Segmented {
+            title,
+            desc,
+            labels,
+            ..
+        } => hit(title) || hit(desc) || labels.iter().any(|l| hit(l)),
+        Block::Slider { title, desc, .. } => hit(title) || hit(desc),
+        Block::WallpaperGrid { .. } => hit("wallpaper") || hit("duvar"),
+        Block::ColorPickerBox { .. } => hit("accent") || hit("color") || hit("renk") || hit("vurgu"),
+        Block::ResSelect { title, desc, .. } => {
+            hit(title) || hit(desc) || hit("resolution") || hit("cozunurluk") || hit("monitor")
+        }
+        Block::MonitorArrange { .. } => {
+            hit("monitor") || hit("ekran") || hit("mirror") || hit("extend") || hit("yansit") || hit("genislet")
+        }
+        Block::AboutHero { .. } => hit("artan") || hit("about") || hit("hakkinda") || hit("version") || hit("surum"),
         Block::Meter { title, desc, .. } => hit(title) || hit(desc),
         Block::Info { title, lines, .. } => hit(title) || lines.iter().any(|l| hit(l)),
         Block::Note { text, .. } => hit(text),
@@ -226,39 +280,69 @@ fn push_button(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_stepper(
+fn push_segmented(
     blocks: &mut Vec<Block>,
     x: i32,
     w: i32,
     y: &mut i32,
+    id_base: WidgetId,
     title: String,
     desc: String,
     icon: IconId,
-    dec_id: WidgetId,
-    dec_label: String,
-    dec_action: PageAction,
-    inc_id: WidgetId,
-    inc_label: String,
-    inc_action: PageAction,
+    labels: Vec<String>,
+    selected: Option<usize>,
+    actions: Vec<PageAction>,
 ) {
-    let rect = Rect::new(x, *y, w, STEPPER_H);
-    let right = rect.right() - 14;
-    let inc_rect = Rect::new(right - 66, rect.y + (STEPPER_H - 30) / 2, 66, 30);
-    let dec_rect = Rect::new(right - 140, rect.y + (STEPPER_H - 30) / 2, 66, 30);
-    blocks.push(Block::Stepper {
+    let rect = Rect::new(x, *y, w, 96);
+    let seg_rect = Rect::new(x + 12, *y + 52, (w - 24).max(120), 34);
+    blocks.push(Block::Segmented {
         rect,
+        seg_rect,
+        id_base,
         title,
         desc,
         icon,
-        dec_rect,
-        dec_label,
-        inc_rect,
-        inc_label,
-        dec_action,
-        inc_action,
+        labels,
+        selected,
+        actions,
     });
-    let _ = (dec_id, inc_id);
-    *y += STEPPER_H + 6;
+    *y += 96 + BLOCK_GAP;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_slider(
+    blocks: &mut Vec<Block>,
+    x: i32,
+    w: i32,
+    y: &mut i32,
+    id: WidgetId,
+    title: String,
+    desc: String,
+    icon: IconId,
+    value: i32,
+    min: i32,
+    max: i32,
+    suffix: &str,
+    cmd_prefix: &str,
+) {
+    let h = 64;
+    let rect = Rect::new(x, *y, w, h);
+    let slider_w = (w * 42 / 100).clamp(180, 320);
+    let slider_rect = Rect::new(rect.right() - 14 - slider_w, rect.y + (h - 32) / 2, slider_w, 32);
+    blocks.push(Block::Slider {
+        rect,
+        slider_rect,
+        id,
+        title,
+        desc,
+        icon,
+        value: value.clamp(min, max),
+        min,
+        max,
+        suffix: String::from(suffix),
+        cmd_prefix: String::from(cmd_prefix),
+    });
+    *y += h + 6;
 }
 
 fn push_choice(
@@ -643,7 +727,7 @@ impl SettingsWindow {
                     self.loc.tr("settings.display.section", "Display & Modesetting"),
                     Some(self.loc.tr(
                         "settings.display.subtitle",
-                        "Live display controller status and runtime settings",
+                        "Monitor-aware resolution, multi-monitor layout and visual comfort",
                     )),
                 );
                 let lines = self.display_info_lines();
@@ -656,47 +740,94 @@ impl SettingsWindow {
                 });
                 y += h + BLOCK_GAP;
 
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let labels = vec![
-                    String::from("1024x768"),
-                    String::from("1280x720"),
-                    String::from("1600x900"),
-                    String::from("1920x1080"),
-                ];
-                let modes = ["1024x768", "1280x720", "1600x900", "1920x1080"];
-                let selected = vec![
-                    self.display_contains(modes[0]),
-                    self.display_contains(modes[1]),
-                    self.display_contains(modes[2]),
-                    self.display_contains(modes[3]),
-                ];
-                let variants = vec![ButtonVariant::Standard; 4];
-                let ids = [ID_RES_1024, ID_RES_1280, ID_RES_1600, ID_RES_1920];
-                let actions = modes
-                    .iter()
-                    .map(|m| PageAction::Command(format!("display mode {}", m)))
-                    .collect();
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
+                // 1.1 & 1.2: Monitor-aware Resolution SelectBox + Auto-Detect button
+                let res_h = 72;
+                let res_rect = Rect::new(x, y, w, res_h);
+                let detect_w = 132;
+                let sel_w = 196;
+                let detect_rect = Rect::new(
+                    res_rect.right() - 14 - detect_w,
+                    res_rect.y + (res_h - 36) / 2,
+                    detect_w,
+                    36,
                 );
-                push_choice(
+                let select_rect = Rect::new(
+                    detect_rect.x - 10 - sel_w,
+                    res_rect.y + (res_h - 38) / 2,
+                    sel_w,
+                    38,
+                );
+                blocks.push(Block::ResSelect {
+                    rect: res_rect,
+                    select_rect,
+                    detect_rect,
+                    title: self.loc.tr("settings.display.resolution", "Display Resolution"),
+                    desc: format!(
+                        "{}: {}",
+                        self.loc.tr("settings.display.native_lbl", "Monitor native"),
+                        self.disp_native
+                    ),
+                    icon: IconId::Display,
+                });
+                y += res_h + BLOCK_GAP;
+
+                // 1.3: Multi-Monitor Arrangement, Extend & Mirror
+                push_section(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.display.resolution", "Display Resolution"),
+                    self.loc.tr("settings.display.multi_section", "Multiple Displays & Arrangement"),
+                    Some(self.loc.tr(
+                        "settings.display.multi_subtitle",
+                        "Drag monitors left or right to arrange, or switch between Extend and Mirror",
+                    )),
+                );
+
+                blocks.push(Block::MonitorArrange {
+                    rect: Rect::new(x, y, w, 152),
+                });
+                y += 152 + BLOCK_GAP;
+
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_DISP_SECOND_TOG,
+                    self.loc.tr("settings.display.second_mon", "Second Display (External / Virtual)"),
                     self.loc.tr(
-                        "settings.display.resolution_desc",
-                        "Switch the active runtime modesetting resolution",
+                        "settings.display.second_mon_desc",
+                        "Enable a secondary display output for Extend or Mirror mode",
                     ),
                     IconId::Display,
-                    opts,
+                    self.disp_second,
+                    PageAction::Command(String::from("display second toggle")),
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_DISP_LAYOUT,
+                    self.loc.tr("settings.display.layout_mode", "Display Projection Mode"),
+                    self.loc.tr(
+                        "settings.display.layout_mode_desc",
+                        "Choose Single Display, Extend across monitors, or Mirror (Duplicate)",
+                    ),
+                    IconId::Display,
+                    vec![
+                        self.loc.tr("settings.display.mode_single", "Single"),
+                        self.loc.tr("settings.display.mode_extend", "Extend"),
+                        self.loc.tr("settings.display.mode_mirror", "Mirror"),
+                    ],
+                    Some(self.disp_layout as usize),
+                    vec![
+                        PageAction::Command(String::from("display layout single")),
+                        PageAction::Command(String::from("display layout extend")),
+                        PageAction::Command(String::from("display layout mirror")),
+                    ],
                 );
 
                 let night = self.night_light_on();
@@ -719,45 +850,39 @@ impl SettingsWindow {
                     PageAction::Command(String::from("display night toggle")),
                 );
 
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let labels = vec![
-                    self.loc.tr("settings.display.bright_70", "70%"),
-                    self.loc.tr("settings.display.bright_85", "85%"),
-                    self.loc.tr("settings.display.bright_100", "100%"),
-                ];
-                let selected = vec![
-                    self.display_contains("Brightness: 70%"),
-                    self.display_contains("Brightness: 85%"),
-                    self.display_contains("Brightness: 100%") || !self.display_contains("Brightness:"),
-                ];
-                let variants = vec![ButtonVariant::Standard; 3];
-                let ids = [ID_BRIGHT_70, ID_BRIGHT_85, ID_BRIGHT_100];
-                let actions = vec![
-                    PageAction::Command(String::from("display bright 70")),
-                    PageAction::Command(String::from("display bright 85")),
-                    PageAction::Command(String::from("display bright 100")),
-                ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                let bright_cur = self
+                    .hw_tabs
+                    .get(2)
+                    .and_then(|lines| {
+                        lines.iter().find_map(|l| {
+                            let p = l.find("Brightness:")?;
+                            l[p + 11..]
+                                .trim()
+                                .trim_end_matches('%')
+                                .split_whitespace()
+                                .next()
+                                .and_then(|n| n.parse::<i32>().ok())
+                        })
+                    })
+                    .unwrap_or(self.get_i32("brightness", 100))
+                    .clamp(40, 100);
+                push_slider(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SLIDER_BRIGHT,
                     self.loc.tr("settings.display.brightness", "Brightness"),
                     self.loc.tr(
                         "settings.display.brightness_desc",
-                        "Quick brightness presets for the display backlight",
+                        "Drag to adjust display backlight brightness",
                     ),
                     IconId::Sun,
-                    opts,
+                    bright_cur,
+                    40,
+                    100,
+                    "%",
+                    "display bright",
                 );
             }
             PAGE_SOUND => {
@@ -785,6 +910,22 @@ impl SettingsWindow {
                     danger: self.audio_muted,
                 });
                 y += 78 + BLOCK_GAP;
+
+                push_slider(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SLIDER_VOLUME,
+                    self.loc.tr("settings.audio.volume_slider", "Master Volume"),
+                    self.loc.tr("settings.audio.controls_desc", "Drag to set output volume level"),
+                    IconId::Audio,
+                    if self.audio_muted { 0 } else { self.audio_vol as i32 },
+                    0,
+                    100,
+                    "%",
+                    "audio volume",
+                );
 
                 let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
@@ -1048,45 +1189,69 @@ impl SettingsWindow {
                     )),
                 );
                 let is_light = self.get("theme") == "light";
-                let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
                     self.loc.tr("settings.theme.dark", "Artan Dark"),
                     self.loc.tr("settings.theme.light", "Artan Light"),
                 ];
-                let selected = vec![!is_light, is_light];
-                let mut variants = vec![ButtonVariant::Standard; 2];
-                if is_light {
-                    variants[1] = ButtonVariant::Primary;
-                } else {
-                    variants[0] = ButtonVariant::Primary;
-                }
-                let ids = [ID_THEME_DARK, ID_THEME_LIGHT];
                 let actions = vec![
                     PageAction::Command(String::from("theme dark")),
                     PageAction::Command(String::from("theme light")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                push_segmented(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SEG_THEME,
                     self.loc.tr("settings.appearance.theme_choice", "Color Theme"),
                     self.loc.tr(
                         "settings.appearance.theme_choice_desc",
                         "Artan Dark and Artan Light palettes",
                     ),
                     IconId::Palette,
-                    opts,
+                    labels,
+                    Some(if is_light { 1 } else { 0 }),
+                    actions,
                 );
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.appearance.wallpapers", "Wallpapers"),
+                    Some(self.loc.tr(
+                        "settings.appearance.wallpapers_desc",
+                        "Select a desktop background from Artan OS wallpaper gallery",
+                    )),
+                );
+                let inner_wp = (w - 30).max(132);
+                let wp_cols = ((inner_wp + 10) / 142).max(1) as usize;
+                let wp_rows = ((self.wallpaper_grid.items.len() + wp_cols - 1) / wp_cols).clamp(1, 3) as i32;
+                let wp_h = (wp_rows * 102 + 16).max(118);
+                blocks.push(Block::WallpaperGrid {
+                    rect: Rect::new(x, y, w, wp_h),
+                });
+                y += wp_h + BLOCK_GAP;
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.appearance.accent", "Accent Color"),
+                    Some(self.loc.tr(
+                        "settings.appearance.accent_desc",
+                        "Pick a custom highlight color or click any Artan swatch",
+                    )),
+                );
+                let cp_h = 266;
+                let reset_rect = Rect::new(x + w - 124, y + 12, 110, 32);
+                blocks.push(Block::ColorPickerBox {
+                    rect: Rect::new(x, y, w, cp_h),
+                    reset_rect,
+                });
+                y += cp_h + BLOCK_GAP;
 
                 push_section(
                     &mut blocks,
@@ -1187,76 +1352,44 @@ impl SettingsWindow {
                         ID_LNCH_ALPHA_INC,
                     ),
                 ];
-                for (surf, title_key, title_def, bkey, akey, bdef, adef, b_dec, b_inc, a_dec, a_inc) in
+                for (surf, title_key, title_def, bkey, akey, bdef, adef, b_id, _, a_id, _) in
                     surf_groups
                 {
                     let group_title = self.loc.tr(title_key, title_def);
                     push_section(&mut blocks, x, w, &mut y, group_title, None);
-                    let bv = self.get_i32(bkey, bdef);
-                    let av = self.get_i32(akey, adef);
-                    let pct = ((av * 100) / 255).clamp(0, 100);
-                    let b_s = format!("{}", bv);
-                    let a_s = format!("{}", av);
-                    let p_s = format!("{}", pct);
-                    let lbl_b = self.loc.tr_fmt(
-                        "settings.fx.blur_row",
-                        "Blur Radius : {val} px",
-                        &[("val", &b_s)],
-                    );
-                    let lbl_a = self.loc.tr_fmt(
-                        "settings.fx.alpha_row",
-                        "Opacity : {pct}% ({val})",
-                        &[("pct", &p_s), ("val", &a_s)],
-                    );
-                    let b_dec_cmd = PageAction::Command(format!(
-                        "fx {} blur {}",
-                        surf,
-                        (bv - 2).max(0)
-                    ));
-                    let b_inc_cmd = PageAction::Command(format!(
-                        "fx {} blur {}",
-                        surf,
-                        (bv + 2).min(16)
-                    ));
-                    push_stepper(
+                    let bv = self.get_i32(bkey, bdef).clamp(0, 16);
+                    let av = self.get_i32(akey, adef).clamp(96, 255);
+                    let cmd_b = format!("fx {} blur", surf);
+                    let cmd_a = format!("fx {} alpha", surf);
+                    push_slider(
                         &mut blocks,
                         x,
                         w,
                         &mut y,
-                        lbl_b,
-                        String::new(),
+                        b_id,
+                        self.loc.tr("settings.fx.blur_label", "Blur Radius"),
+                        self.loc.tr("settings.fx.blur_desc", "Gaussian frosted glass radius (0 - 16 px)"),
                         IconId::Sliders,
-                        b_dec,
-                        String::from("-2"),
-                        b_dec_cmd,
-                        b_inc,
-                        String::from("+2"),
-                        b_inc_cmd,
+                        bv,
+                        0,
+                        16,
+                        "px",
+                        &cmd_b,
                     );
-                    let a_dec_cmd = PageAction::Command(format!(
-                        "fx {} alpha {}",
-                        surf,
-                        (av - 12).max(96)
-                    ));
-                    let a_inc_cmd = PageAction::Command(format!(
-                        "fx {} alpha {}",
-                        surf,
-                        (av + 12).min(255)
-                    ));
-                    push_stepper(
+                    push_slider(
                         &mut blocks,
                         x,
                         w,
                         &mut y,
-                        lbl_a,
-                        String::new(),
+                        a_id,
+                        self.loc.tr("settings.fx.alpha_label", "Surface Opacity"),
+                        self.loc.tr("settings.fx.alpha_desc", "Glass translucency alpha (96 - 255)"),
                         IconId::Sliders,
-                        a_dec,
-                        String::from("-12"),
-                        a_dec_cmd,
-                        a_inc,
-                        String::from("+12"),
-                        a_inc_cmd,
+                        av,
+                        96,
+                        255,
+                        "",
+                        &cmd_a,
                     );
                 }
                 push_button(
@@ -1289,41 +1422,38 @@ impl SettingsWindow {
                     )),
                 );
                 let pmode = self.get("panel");
-                let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
                     self.loc.tr("settings.panel.top", "Top Only"),
                     self.loc.tr("settings.panel.bottom", "Bottom Only"),
                     self.loc.tr("settings.panel.both", "Top + Bottom"),
                 ];
-                let selected = vec![pmode == "top", pmode == "bottom", pmode == "both"];
-                let variants = vec![ButtonVariant::Standard; 3];
-                let ids = [ID_PANEL_TOP, ID_PANEL_BOT, ID_PANEL_BOTH];
+                let sel = if pmode == "top" {
+                    0
+                } else if pmode == "bottom" {
+                    1
+                } else {
+                    2
+                };
                 let actions = vec![
                     PageAction::Command(String::from("panel top")),
                     PageAction::Command(String::from("panel bottom")),
                     PageAction::Command(String::from("panel both")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                push_segmented(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SEG_PANEL,
                     self.loc.tr("settings.desktop.layout", "Panel Placement"),
                     self.loc.tr(
                         "settings.desktop.layout_desc",
                         "Place panels on the top edge, bottom edge or both",
                     ),
                     IconId::Sliders,
-                    opts,
+                    labels,
+                    Some(sel),
+                    actions,
                 );
 
                 let floating = self.get("floating") == "true";
@@ -1380,39 +1510,29 @@ impl SettingsWindow {
                     )),
                 );
                 let is_content = self.get("dock_width") == "content";
-                let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
                     self.loc.tr("settings.dock.full", "Full Width"),
                     self.loc.tr("settings.dock.content", "Fit Content"),
                 ];
-                let selected = vec![!is_content, is_content];
-                let variants = vec![ButtonVariant::Standard; 2];
-                let ids = [ID_DOCK_W_FULL, ID_DOCK_W_CONTENT];
                 let actions = vec![
                     PageAction::Command(String::from("panel dockwidth full")),
                     PageAction::Command(String::from("panel dockwidth content")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                push_segmented(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SEG_DOCK_W,
                     self.loc.tr("settings.dock.width", "Dockbar Width:"),
                     self.loc.tr(
                         "settings.dock.width_desc",
                         "Stretch across the whole edge or fit dock icon content",
                     ),
                     IconId::Sliders,
-                    opts,
+                    labels,
+                    Some(if is_content { 1 } else { 0 }),
+                    actions,
                 );
 
                 let align_title = if is_content {
@@ -1423,45 +1543,38 @@ impl SettingsWindow {
                         .tr("settings.dock.alignment", "Dockbar Icon Alignment:")
                 };
                 let dalign = self.get("dock_align");
-                let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
                     self.loc.tr("settings.align.left", "Left"),
                     self.loc.tr("settings.align.center", "Center"),
                     self.loc.tr("settings.align.right", "Right"),
                 ];
-                let selected = vec![
-                    dalign == "left",
-                    dalign == "center" || dalign.is_empty(),
-                    dalign == "right",
-                ];
-                let variants = vec![ButtonVariant::Standard; 3];
-                let ids = [ID_DOCK_A_LEFT, ID_DOCK_A_CENTER, ID_DOCK_A_RIGHT];
+                let sel = if dalign == "left" {
+                    0
+                } else if dalign == "right" {
+                    2
+                } else {
+                    1
+                };
                 let actions = vec![
                     PageAction::Command(String::from("panel dockalign left")),
                     PageAction::Command(String::from("panel dockalign center")),
                     PageAction::Command(String::from("panel dockalign right")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                push_segmented(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SEG_DOCK_A,
                     align_title,
                     self.loc.tr(
                         "settings.dock.align_desc",
                         "Position the dockbar along its edge",
                     ),
                     IconId::Sliders,
-                    opts,
+                    labels,
+                    Some(sel),
+                    actions,
                 );
             }
             PAGE_QUICK => {
@@ -1643,52 +1756,39 @@ impl SettingsWindow {
                     self.loc.tr("settings.keyboard.section", "Keyboard Layout"),
                     Some(subtitle),
                 );
-                let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
                     self.loc.tr("settings.system.kbd_trq", "Turkish Q"),
                     self.loc.tr("settings.system.kbd_trf", "Turkish F"),
                     self.loc.tr("settings.system.kbd_us", "US QWERTY"),
                 ];
                 let cur_kbd_l = cur_kbd.to_ascii_lowercase();
-                let is_trq = cur_kbd_l == "trq" || cur_kbd_l.contains("turkish q");
-                let is_trf = cur_kbd_l == "trf" || cur_kbd_l.contains("turkish f");
-                let is_us = cur_kbd_l == "us" || cur_kbd_l.contains("us qwerty");
-                let selected = vec![is_trq, is_trf, is_us];
-                let mut variants = vec![ButtonVariant::Standard; 3];
-                if is_trq {
-                    variants[0] = ButtonVariant::Operator;
-                } else if is_trf {
-                    variants[1] = ButtonVariant::Operator;
-                } else if is_us {
-                    variants[2] = ButtonVariant::Operator;
-                }
-                let ids = [ID_KBD_TRQ, ID_KBD_TRF, ID_KBD_US];
+                let sel = if cur_kbd_l == "trf" || cur_kbd_l.contains("turkish f") {
+                    1
+                } else if cur_kbd_l == "us" || cur_kbd_l.contains("us qwerty") {
+                    2
+                } else {
+                    0
+                };
                 let actions = vec![
                     PageAction::Command(String::from("kbd trq")),
                     PageAction::Command(String::from("kbd trf")),
                     PageAction::Command(String::from("kbd us")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                push_segmented(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SEG_KBD,
                     self.loc.tr("settings.keyboard.select", "Active Layout"),
                     self.loc.tr(
                         "settings.system.keyboard_desc",
                         "Choose the keyboard layout for the active session",
                     ),
                     IconId::Keyboard,
-                    opts,
+                    labels,
+                    Some(sel),
+                    actions,
                 );
                 blocks.push(Block::Note {
                     rect: Rect::new(x, y, w, 24),
@@ -1749,57 +1849,42 @@ impl SettingsWindow {
                 );
 
                 let cur_fsize = self.get("font_size");
-                let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
                     self.loc.tr("settings.system.font_size.small", "Small"),
                     self.loc.tr("settings.system.font_size.medium", "Medium"),
                     self.loc.tr("settings.system.font_size.large", "Large"),
                     self.loc.tr("settings.system.font_size.xlarge", "Extra Large"),
                 ];
-                let selected = vec![
-                    cur_fsize == "small",
-                    cur_fsize == "medium" || cur_fsize.is_empty(),
-                    cur_fsize == "large",
-                    cur_fsize == "xlarge",
-                ];
-                let mut variants = vec![ButtonVariant::Standard; 4];
-                if cur_fsize == "small" {
-                    variants[0] = ButtonVariant::Primary;
-                } else if cur_fsize == "medium" || cur_fsize.is_empty() {
-                    variants[1] = ButtonVariant::Primary;
+                let sel = if cur_fsize == "small" {
+                    0
                 } else if cur_fsize == "large" {
-                    variants[2] = ButtonVariant::Primary;
+                    2
                 } else if cur_fsize == "xlarge" {
-                    variants[3] = ButtonVariant::Primary;
-                }
-                let ids = [ID_FSIZE_SM, ID_FSIZE_MD, ID_FSIZE_LG, ID_FSIZE_XL];
+                    3
+                } else {
+                    1
+                };
                 let actions = vec![
                     PageAction::Command(String::from("font size small")),
                     PageAction::Command(String::from("font size medium")),
                     PageAction::Command(String::from("font size large")),
                     PageAction::Command(String::from("font size xlarge")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
+                push_segmented(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
+                    ID_SEG_FSIZE,
                     self.loc.tr("settings.system.font_size", "Font Size:"),
                     self.loc.tr(
                         "settings.system.font_size_desc",
                         "Scale interface text from small to extra large",
                     ),
                     IconId::Font,
-                    opts,
+                    labels,
+                    Some(sel),
+                    actions,
                 );
             }
             PAGE_USERS => {
@@ -1923,6 +2008,115 @@ impl SettingsWindow {
                     ),
                 });
             }
+            PAGE_ABOUT => {
+                blocks.push(Block::AboutHero {
+                    rect: Rect::new(x, y, w, 92),
+                });
+                y += 92 + BLOCK_GAP;
+
+                let mut os_lines = Vec::new();
+                os_lines.push(format!(
+                    "{}: Artan OS {}",
+                    self.loc.tr("settings.about.os_name", "Operating System"),
+                    libartan::ARTAN_OS_VERSION
+                ));
+                os_lines.push(format!(
+                    "{}: Artan Kernel {} (x86_64 UEFI #![no_std])",
+                    self.loc.tr("settings.about.kernel", "Kernel"),
+                    libartan::ARTAN_KERNEL_VERSION
+                ));
+                let user = {
+                    let u = self.get("user");
+                    if u.is_empty() { "artan" } else { u }
+                };
+                let loc_code = {
+                    let l = self.get("locale");
+                    if l.is_empty() { "en-US" } else { l }
+                };
+                let up_sec = uptime_ms() / 1000;
+                os_lines.push(format!(
+                    "{}: {}   |   {}: {}   |   {}: {}m {}s",
+                    self.loc.tr("settings.about.user", "User"),
+                    user,
+                    self.loc.tr("settings.about.locale", "Locale"),
+                    loc_code,
+                    self.loc.tr("settings.about.uptime", "Uptime"),
+                    up_sec / 60,
+                    up_sec % 60
+                ));
+                let os_h = 38 + os_lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, os_h),
+                    title: self.loc.tr("settings.about.os_section", "Operating System"),
+                    icon: IconId::ArtanLogo,
+                    lines: os_lines,
+                });
+                y += os_h + BLOCK_GAP;
+
+                let mut hw_lines = Vec::new();
+                if let Some(cpu_line) = self.hw_tabs.first().and_then(|t| t.first()) {
+                    hw_lines.push(cpu_line.clone());
+                }
+                if let Some(ref snap) = self.sys_snap {
+                    let total_mib = snap.total_ram_kib / 1024;
+                    let used_mib = snap.used_ram_kib / 1024;
+                    let free_mib = snap.total_ram_kib.saturating_sub(snap.used_ram_kib) / 1024;
+                    hw_lines.push(format!(
+                        "{}: {} MiB / {} MiB ({} MiB free)  |  Heap: {} KiB",
+                        self.loc.tr("settings.about.memory", "Memory (RAM)"),
+                        used_mib,
+                        total_mib,
+                        free_mib,
+                        snap.heap_used_kib
+                    ));
+                    hw_lines.push(format!(
+                        "{}: {} CPU cores  |  {} tasks  |  {} syscalls",
+                        self.loc.tr("settings.about.runtime", "Runtime"),
+                        snap.cpu_cores,
+                        snap.active_tasks,
+                        snap.syscall_count
+                    ));
+                }
+                hw_lines.push(format!(
+                    "{}: {} ({} native)",
+                    self.loc.tr("settings.about.display", "Display"),
+                    self.disp_mon1_res,
+                    self.disp_native
+                ));
+                if let Some(stor) = self.hw_tabs.get(1).and_then(|t| t.first()) {
+                    hw_lines.push(stor.clone());
+                }
+                let hw_h = 38 + hw_lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, hw_h),
+                    title: self.loc.tr("settings.about.hw_section", "Hardware Specifications"),
+                    icon: IconId::Cpu,
+                    lines: hw_lines,
+                });
+                y += hw_h + BLOCK_GAP;
+
+                let lic_lines = vec![
+                    self.loc.tr(
+                        "settings.about.lic_line1",
+                        "Architecture: Pure Rust #![no_std] + x86_64 Assembly (Zero External Crates)",
+                    ),
+                    self.loc.tr(
+                        "settings.about.lic_line2",
+                        "UI Framework: Unified Artan UI Toolkit + Hybrid Ring 3 Desktop Shell",
+                    ),
+                    self.loc.tr(
+                        "settings.about.lic_line3",
+                        "License: MIT License — Copyright (c) 2026 Onur (Artan OS Project)",
+                    ),
+                ];
+                let lic_h = 38 + lic_lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, lic_h),
+                    title: self.loc.tr("settings.about.legal_section", "Build & License"),
+                    icon: IconId::Info,
+                    lines: lic_lines,
+                });
+            }
             _ => {}
         }
 
@@ -1959,8 +2153,110 @@ impl SettingsWindow {
         let (blocks, _) = self.build_page_blocks(page, vp, self.page_scroll.offset);
 
         let mut clicked: Option<PageAction> = None;
+
+        // Handle open Resolution SelectBox popup FIRST so it captures pointer input above all blocks.
+        if self.res_select.open {
+            for block in &blocks {
+                if let Block::ResSelect { select_rect, .. } = block {
+                    let bounds = Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
+                    let (consumed, picked) =
+                        self.res_select
+                            .interact(*select_rect, self.disp_modes.len(), bounds, ev);
+                    if let Some(idx) = picked {
+                        if let Some(mode) = self.disp_modes.get(idx).cloned() {
+                            self.execute_action(PageAction::Command(format!("display mode {}", mode)));
+                            return true;
+                        }
+                    }
+                    if consumed {
+                        return true;
+                    }
+                }
+            }
+        }
+
         for block in &blocks {
             match block {
+                Block::ResSelect {
+                    select_rect,
+                    detect_rect,
+                    ..
+                } => {
+                    let d_vis = intersect_rect(*detect_rect, vp);
+                    if d_vis.w > 0 && d_vis.h > 12 && self.ui.interact(ID_RES_DETECT, d_vis, ev) {
+                        clicked = Some(PageAction::Command(String::from("display auto")));
+                    }
+                    let s_vis = intersect_rect(*select_rect, vp);
+                    if s_vis.w > 0 && s_vis.h > 12 {
+                        let bounds =
+                            Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
+                        let (dirty, picked) =
+                            self.res_select
+                                .interact(*select_rect, self.disp_modes.len(), bounds, ev);
+                        if let Some(idx) = picked {
+                            if let Some(mode) = self.disp_modes.get(idx).cloned() {
+                                clicked = Some(PageAction::Command(format!("display mode {}", mode)));
+                            }
+                        } else if dirty {
+                            return true;
+                        }
+                    }
+                }
+                Block::MonitorArrange { rect } => {
+                    let (mx, my) = ev.coords();
+                    let (r1, r2) = self.monitor_tile_rects(*rect);
+                    match ev {
+                        PointerEvent::Down { button: 1, .. } => {
+                            if self.disp_second && self.disp_layout == 1 {
+                                if r2.contains(mx, my) {
+                                    self.mon_drag_idx = Some(2);
+                                    self.mon_drag_start_x = mx;
+                                    self.mon_drag_dx = 0;
+                                    return true;
+                                } else if r1.contains(mx, my) {
+                                    self.mon_drag_idx = Some(1);
+                                    self.mon_drag_start_x = mx;
+                                    self.mon_drag_dx = 0;
+                                    return true;
+                                }
+                            }
+                        }
+                        PointerEvent::Move { .. } => {
+                            if self.mon_drag_idx.is_some() {
+                                self.mon_drag_dx = (mx - self.mon_drag_start_x).clamp(-180, 180);
+                                return true;
+                            }
+                        }
+                        PointerEvent::Up { .. } => {
+                            if let Some(dragged) = self.mon_drag_idx.take() {
+                                let dx = self.mon_drag_dx;
+                                self.mon_drag_dx = 0;
+                                let swapped = if dragged == 2 {
+                                    if self.disp_second_left {
+                                        dx > 40
+                                    } else {
+                                        dx < -40
+                                    }
+                                } else if self.disp_second_left {
+                                    dx < -40
+                                } else {
+                                    dx > 40
+                                };
+                                if swapped {
+                                    let next_left = !self.disp_second_left;
+                                    self.disp_second_left = next_left;
+                                    clicked = Some(PageAction::Command(format!(
+                                        "display arrange {}",
+                                        if next_left { "left" } else { "right" }
+                                    )));
+                                } else {
+                                    return true;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Block::Toggle {
                     rect, id, action, ..
                 } => {
@@ -1980,27 +2276,100 @@ impl SettingsWindow {
                         clicked = Some(action.clone());
                     }
                 }
-                Block::Stepper {
-                    dec_rect,
-                    dec_action,
-                    inc_rect,
-                    inc_action,
-                    ..
-                } => {
-                    let dv = intersect_rect(*dec_rect, vp);
-                    if dv.w > 0 && dv.h > 12 && self.ui.interact(4100, dv, ev) {
-                        clicked = Some(dec_action.clone());
-                    }
-                    let iv = intersect_rect(*inc_rect, vp);
-                    if iv.w > 0 && iv.h > 12 && self.ui.interact(4101, iv, ev) {
-                        clicked = Some(inc_action.clone());
-                    }
-                }
                 Block::Choice { options, .. } => {
                     for opt in options {
                         let vis = intersect_rect(opt.rect, vp);
                         if vis.w > 0 && vis.h > 12 && self.ui.interact(opt.id, vis, ev) {
                             clicked = Some(opt.action.clone());
+                        }
+                    }
+                }
+                Block::Segmented {
+                    seg_rect,
+                    id_base,
+                    labels,
+                    actions,
+                    ..
+                } => {
+                    let vis = intersect_rect(*seg_rect, vp);
+                    if vis.w > 0 && vis.h > 12 {
+                        let seg = SegmentedControl::new(*id_base, labels.len());
+                        if let Some(i) = seg.interact(&mut self.ui, *seg_rect, ev) {
+                            if let Some(act) = actions.get(i) {
+                                clicked = Some(act.clone());
+                            }
+                        }
+                    }
+                }
+                Block::Slider {
+                    slider_rect,
+                    id,
+                    value,
+                    min,
+                    max,
+                    suffix,
+                    cmd_prefix,
+                    ..
+                } => {
+                    let vis = intersect_rect(*slider_rect, vp);
+                    let cur_v = if self.active_slider_id == Some(*id) {
+                        self.active_slider_val
+                    } else {
+                        *value
+                    };
+                    if vis.w > 0 && vis.h > 12 {
+                        let sl = Slider::new(*id, *slider_rect, cur_v, *min, *max).suffix(suffix);
+                        if let Some(next) = sl.interact(&mut self.ui, ev) {
+                            let is_up = matches!(ev, PointerEvent::Up { .. });
+                            let now = uptime_ms();
+                            self.active_slider_id = if is_up { None } else { Some(*id) };
+                            self.active_slider_val = next;
+                            if is_up || now.saturating_sub(self.slider_last_apply_ms) >= 75 {
+                                self.slider_last_apply_ms = now;
+                                clicked = Some(PageAction::Command(format!("{} {}", cmd_prefix, next)));
+                            }
+                            if clicked.is_none() {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                Block::WallpaperGrid { rect } => {
+                    let inner = rect.inset(8, 8);
+                    let (dirty, action) = self.wallpaper_grid.interact(inner, ev);
+                    match action {
+                        GridAction::Selected(idx) | GridAction::Activated(idx) => {
+                            if let Some(p) = self.wallpaper_paths.get(idx).cloned() {
+                                let cmd = if p.is_empty() {
+                                    String::from("wallpaper default")
+                                } else {
+                                    format!("wallpaper {}", p)
+                                };
+                                self.wallpaper_grid.selected = Some(idx);
+                                clicked = Some(PageAction::Command(cmd));
+                            }
+                        }
+                        _ => {
+                            if dirty {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                Block::ColorPickerBox { rect, reset_rect } => {
+                    let r_vis = intersect_rect(*reset_rect, vp);
+                    if r_vis.w > 0 && r_vis.h > 12 && self.ui.interact(ID_ACCENT_RESET, r_vis, ev) {
+                        clicked = Some(PageAction::Command(String::from("theme accent default")));
+                    } else if vp.contains(ev.coords().0, ev.coords().1) || matches!(ev, PointerEvent::Up { .. }) {
+                        if let Some(rgb) = self.accent_picker.interact(*rect, ID_ACCENT_PICKER, ev) {
+                            let is_up = matches!(ev, PointerEvent::Up { .. });
+                            let now = uptime_ms();
+                            if is_up || now.saturating_sub(self.accent_last_apply_ms) >= 85 {
+                                self.accent_last_apply_ms = now;
+                                clicked = Some(PageAction::Command(format!("theme accent #{:06X}", rgb)));
+                            } else {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -2084,6 +2453,9 @@ impl SettingsWindow {
     }
 
     pub(crate) fn draw_page(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        if self.page == PAGE_APPEARANCE && !self.wallpapers_loaded {
+            self.ensure_wallpapers_loaded();
+        }
         let content = self.page_content_rect();
         draw_card(canvas, theme, content, 14);
         cursor_stroke(canvas, theme, content, 14);
@@ -2111,20 +2483,33 @@ impl SettingsWindow {
         let (blocks, _) = self.build_page_blocks(self.page, vp, self.page_scroll.offset);
 
         canvas.set_clip(Some(vp));
+        let mut open_res_anchor: Option<Rect> = None;
         for block in &blocks {
+            if let Block::ResSelect { select_rect, .. } = block {
+                if self.res_select.open {
+                    open_res_anchor = Some(*select_rect);
+                }
+            }
             let r = block_rect(block);
             if r.bottom() <= vp.y || r.y >= vp.bottom() {
                 continue;
             }
-            self.draw_block(canvas, theme, block);
+            self.draw_block(canvas, theme, block, vp);
         }
         canvas.set_clip(None);
+
+        // Render open SelectBox dropdown popup ABOVE all clipped page cards.
+        if let Some(anchor) = open_res_anchor {
+            let bounds = Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
+            let labels = self.display_mode_labels();
+            self.res_select.draw_popup(canvas, theme, anchor, &labels, bounds);
+        }
 
         let track = Rect::new(vp.right() - 6, vp.y, 6, vp.h);
         self.page_scroll.draw_scrollbar(canvas, theme, track);
     }
 
-    fn draw_block(&self, canvas: &mut Canvas<'_>, theme: &Theme, block: &Block) {
+    fn draw_block(&mut self, canvas: &mut Canvas<'_>, theme: &Theme, block: &Block, vp: Rect) {
         match block {
             Block::Section {
                 rect,
@@ -2144,7 +2529,7 @@ impl SettingsWindow {
                 checked,
                 ..
             } => {
-                draw_setting_row(
+                draw_option_row(
                     canvas,
                     theme,
                     &self.ui,
@@ -2182,7 +2567,7 @@ impl SettingsWindow {
                 variant,
                 ..
             } => {
-                draw_setting_row(
+                draw_option_row(
                     canvas,
                     theme,
                     &self.ui,
@@ -2195,50 +2580,6 @@ impl SettingsWindow {
                     false,
                 );
                 draw_button(canvas, theme, &self.ui, *id, *action_rect, label, *variant, 1);
-            }
-            Block::Stepper {
-                rect,
-                title,
-                desc,
-                icon,
-                dec_rect,
-                dec_label,
-                inc_rect,
-                inc_label,
-                ..
-            } => {
-                draw_setting_row(
-                    canvas,
-                    theme,
-                    &self.ui,
-                    0,
-                    *rect,
-                    title,
-                    desc,
-                    Some(*icon),
-                    140,
-                    false,
-                );
-                draw_button(
-                    canvas,
-                    theme,
-                    &self.ui,
-                    4100,
-                    *dec_rect,
-                    dec_label,
-                    ButtonVariant::Standard,
-                    1,
-                );
-                draw_button(
-                    canvas,
-                    theme,
-                    &self.ui,
-                    4101,
-                    *inc_rect,
-                    inc_label,
-                    ButtonVariant::Standard,
-                    1,
-                );
             }
             Block::Choice {
                 rect,
@@ -2295,6 +2636,186 @@ impl SettingsWindow {
                         1,
                     );
                 }
+            }
+            Block::Segmented {
+                rect,
+                seg_rect,
+                id_base,
+                title,
+                desc,
+                icon,
+                labels,
+                selected,
+                ..
+            } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 38).with_alpha(142)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 108).with_alpha(76)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    12,
+                    if theme.is_light {
+                        theme.border.with_alpha(64)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+                let tile = Rect::new(rect.x + 12, rect.y + 9, 30, 30);
+                canvas.fill_rounded_rect(tile, 9, theme.accent.with_alpha(34));
+                draw_icon(canvas, theme, *icon, tile.x + 6, tile.y + 6, 18, 255);
+                let tx = tile.right() + 10;
+                let max_w = (rect.right() - 14 - tx).max(40);
+                canvas.draw_text(tx, rect.y + 10, title, theme.text_primary, max_w);
+                canvas.draw_text_px(tx, rect.y + 28, desc, theme.text_muted, 13, max_w);
+                let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+                draw_segmented_control(canvas, theme, &self.ui, *id_base, *seg_rect, &refs, *selected);
+            }
+            Block::Slider {
+                rect,
+                slider_rect,
+                id,
+                title,
+                desc,
+                icon,
+                value,
+                min,
+                max,
+                suffix,
+                ..
+            } => {
+                draw_option_row(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    0,
+                    *rect,
+                    title,
+                    desc,
+                    Some(*icon),
+                    slider_rect.w,
+                    false,
+                );
+                let cur_v = if self.active_slider_id == Some(*id) {
+                    self.active_slider_val
+                } else {
+                    *value
+                };
+                draw_slider(canvas, theme, &self.ui, *id, *slider_rect, cur_v, *min, *max, suffix);
+            }
+            Block::WallpaperGrid { rect } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 38).with_alpha(128)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 108).with_alpha(58)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    12,
+                    if theme.is_light {
+                        theme.border.with_alpha(64)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+                self.wallpaper_grid.draw_clipped(canvas, theme, rect.inset(8, 8), vp);
+                canvas.set_clip(Some(vp));
+            }
+            Block::ColorPickerBox { rect, reset_rect } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 38).with_alpha(142)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 108).with_alpha(72)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    12,
+                    if theme.is_light {
+                        theme.border.with_alpha(64)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+                self.accent_picker.draw(canvas, theme, *rect);
+                let reset_lbl = self.loc.tr("settings.appearance.reset_accent", "Reset");
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_ACCENT_RESET,
+                    *reset_rect,
+                    &reset_lbl,
+                    ButtonVariant::Standard,
+                    1,
+                );
+            }
+            Block::ResSelect {
+                rect,
+                select_rect,
+                detect_rect,
+                title,
+                desc,
+                icon,
+            } => {
+                draw_option_row(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    0,
+                    *rect,
+                    title,
+                    desc,
+                    Some(*icon),
+                    select_rect.w + detect_rect.w + 18,
+                    false,
+                );
+                let labels = self.display_mode_labels();
+                let cur_lbl = labels
+                    .get(self.res_select.selected)
+                    .map(|s| s.as_str())
+                    .unwrap_or(self.disp_mon1_res.as_str());
+                let sel_hov = select_rect.contains(self.ui.mouse_x, self.ui.mouse_y);
+                self.res_select
+                    .draw_header(canvas, theme, *select_rect, cur_lbl, sel_hov);
+                let det_lbl = self.loc.tr("settings.display.detect_btn", "Auto Detect");
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_RES_DETECT,
+                    *detect_rect,
+                    &det_lbl,
+                    ButtonVariant::Subtle,
+                    1,
+                );
+            }
+            Block::MonitorArrange { rect } => {
+                self.draw_monitor_arrange(canvas, theme, *rect);
+            }
+            Block::AboutHero { rect } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.accent, 14).with_alpha(170)
+                } else {
+                    theme.surface_alt.mix(theme.accent, 22).with_alpha(112)
+                };
+                canvas.fill_rounded_rect(*rect, 14, bg);
+                canvas.stroke_rounded_rect(*rect, 14, theme.accent.with_alpha(90));
+                let badge = Rect::new(rect.x + 18, rect.y + 18, 56, 56);
+                canvas.fill_rounded_rect(badge, 14, theme.accent.with_alpha(40));
+                draw_icon(canvas, theme, IconId::ArtanLogo, badge.x + 12, badge.y + 12, 32, 255);
+                let tx = badge.right() + 16;
+                let max_w = (rect.right() - 18 - tx).max(80);
+                let heading = format!("Artan OS {}", libartan::ARTAN_OS_VERSION);
+                canvas.draw_text_scaled(tx, rect.y + 18, &heading, theme.text_primary, 2, max_w);
+                let sub = self.loc.tr(
+                    "settings.about.tagline",
+                    "64-bit Bare-Metal Rust Operating System · UEFI x86_64 · Zero External Crates",
+                );
+                canvas.draw_text_px(tx, rect.y + 56, &sub, theme.text_muted, 13, max_w);
             }
             Block::Meter {
                 rect,
@@ -2400,6 +2921,153 @@ impl SettingsWindow {
                 );
             }
         }
+    }
+
+    fn display_mode_labels(&self) -> Vec<String> {
+        let nat_tag = self.loc.tr("settings.display.native_tag", "Recommended");
+        self.disp_modes
+            .iter()
+            .map(|m| {
+                if *m == self.disp_native {
+                    format!("{} ({})", m, nat_tag)
+                } else {
+                    m.clone()
+                }
+            })
+            .collect()
+    }
+
+    fn monitor_tile_rects(&self, area: Rect) -> (Rect, Rect) {
+        let cx = area.x + area.w / 2;
+        let cy = area.y + (area.h - 24) / 2;
+        let w1 = 152;
+        let h1 = 84;
+        let w2 = 136;
+        let h2 = 76;
+        if !self.disp_second || self.disp_layout == 0 {
+            let r1 = Rect::new(cx - w1 / 2, cy - h1 / 2, w1, h1);
+            return (r1, Rect::new(0, 0, 0, 0));
+        }
+        if self.disp_layout == 2 {
+            // Mirror mode: overlapping centered dual screen badge
+            let r1 = Rect::new(cx - w1 / 2, cy - h1 / 2, w1, h1);
+            return (r1, r1);
+        }
+        let gap = 10;
+        let total = w1 + gap + w2;
+        let left_x = cx - total / 2;
+        if self.disp_second_left {
+            let r2 = Rect::new(left_x, cy - h2 / 2, w2, h2);
+            let r1 = Rect::new(left_x + w2 + gap, cy - h1 / 2, w1, h1);
+            (r1, r2)
+        } else {
+            let r1 = Rect::new(left_x, cy - h1 / 2, w1, h1);
+            let r2 = Rect::new(left_x + w1 + gap, cy - h2 / 2, w2, h2);
+            (r1, r2)
+        }
+    }
+
+    fn draw_monitor_arrange(&self, canvas: &mut Canvas<'_>, theme: &Theme, rect: Rect) {
+        let bg = if theme.is_light {
+            Color::rgb(255, 255, 255).mix(theme.surface, 36).with_alpha(132)
+        } else {
+            theme.surface_alt.mix(theme.bg, 90).with_alpha(72)
+        };
+        canvas.fill_rounded_rect(rect, 12, bg);
+        canvas.stroke_rounded_rect(
+            rect,
+            12,
+            if theme.is_light {
+                theme.border.with_alpha(64)
+            } else {
+                Color::rgba(255, 255, 255, 22)
+            },
+        );
+
+        let (mut r1, mut r2) = self.monitor_tile_rects(rect);
+        if self.mon_drag_idx == Some(1) {
+            r1.x += self.mon_drag_dx;
+        } else if self.mon_drag_idx == Some(2) {
+            r2.x += self.mon_drag_dx;
+        }
+
+        let draw_mon = |canvas: &mut Canvas<'_>, r: Rect, num: &str, res: &str, primary: bool, dragged: bool| {
+            let fill = if dragged {
+                theme.accent.with_alpha(if theme.is_light { 92 } else { 112 })
+            } else if primary {
+                theme.accent.with_alpha(if theme.is_light { 58 } else { 76 })
+            } else {
+                theme.surface_alt.with_alpha(if theme.is_light { 210 } else { 165 })
+            };
+            let rim = if primary || dragged {
+                theme.accent.with_alpha(220)
+            } else {
+                theme.border.with_alpha(150)
+            };
+            canvas.fill_rounded_rect(r, 10, fill);
+            canvas.stroke_rounded_rect(r, 10, rim);
+            // Stand base
+            let stand_w = 34;
+            canvas.fill_rounded_rect(
+                Rect::new(r.x + (r.w - stand_w) / 2, r.bottom() + 2, stand_w, 4),
+                2,
+                rim.with_alpha(140),
+            );
+            let nw = Canvas::measure_text(num, 2);
+            canvas.draw_text_scaled(
+                r.x + (r.w - nw) / 2,
+                r.y + 12,
+                num,
+                theme.text_primary,
+                2,
+                r.w - 12,
+            );
+            let rw = Canvas::measure_text(res, 1);
+            canvas.draw_text_px(
+                r.x + (r.w - rw) / 2,
+                r.bottom() - 24,
+                res,
+                theme.text_muted,
+                13,
+                r.w - 12,
+            );
+        };
+
+        if !self.disp_second || self.disp_layout == 0 {
+            draw_mon(canvas, r1, "1", &self.disp_mon1_res, true, false);
+        } else if self.disp_layout == 2 {
+            let tag = "1 | 2";
+            draw_mon(canvas, r1, tag, &self.disp_mon1_res, true, false);
+        } else {
+            // Draw non-dragged first, dragged on top
+            if self.mon_drag_idx == Some(1) {
+                draw_mon(canvas, r2, "2", &self.disp_mon2_res, self.disp_primary == 2, false);
+                draw_mon(canvas, r1, "1", &self.disp_mon1_res, self.disp_primary == 1, true);
+            } else {
+                draw_mon(canvas, r1, "1", &self.disp_mon1_res, self.disp_primary == 1, false);
+                draw_mon(canvas, r2, "2", &self.disp_mon2_res, self.disp_primary == 2, self.mon_drag_idx == Some(2));
+            }
+        }
+
+        let hint = if !self.disp_second || self.disp_layout == 0 {
+            self.loc.tr(
+                "settings.display.hint_single",
+                "Single display active — enable Second Display below to arrange or mirror",
+            )
+        } else if self.disp_layout == 2 {
+            self.loc.tr(
+                "settings.display.hint_mirror",
+                "Mirror mode: Display 1 and Display 2 show the same desktop",
+            )
+        } else {
+            self.loc.tr(
+                "settings.display.hint_drag",
+                "Extend mode: drag Display 1 or Display 2 left/right to reorder screens",
+            )
+        };
+        let hw = Canvas::measure_text(&hint, 1);
+        let hx = rect.x + ((rect.w - hw) / 2).max(12);
+        canvas.draw_text_px(hx, rect.bottom() - 20, &hint, theme.text_muted, 13, rect.w - 24);
     }
 }
 

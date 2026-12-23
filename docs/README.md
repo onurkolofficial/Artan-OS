@@ -1,8 +1,53 @@
-# Artan OS Documentation
+# Artan OS Documentation Index
 
-Documentation is maintained in two languages as the system evolves phase by phase:
+**Project Home:** [`README.md`](../README.md) (English) · [`README.tr.md`](../README.tr.md) (Türkçe)
 
-- **Türkçe:** [`docs/tr/00-build-guide.md`](tr/00-build-guide.md) | [`docs/tr/00-roadmap.md`](tr/00-roadmap.md) | [`docs/tr/01-architecture.md`](tr/01-architecture.md) | [`docs/tr/02-interrupts-and-input.md`](tr/02-interrupts-and-input.md) | [`docs/tr/03-memory-management.md`](tr/03-memory-management.md) | [`docs/tr/04-multitasking-and-userspace.md`](tr/04-multitasking-and-userspace.md) | [`docs/tr/05a-storage-and-vfs.md`](tr/05a-storage-and-vfs.md) | [`docs/tr/05b-userspace-elf-and-hierarchy.md`](tr/05b-userspace-elf-and-hierarchy.md) | [`docs/tr/05c-artan-ui-desktop-and-mouse.md`](tr/05c-artan-ui-desktop-and-mouse.md) | [`docs/tr/06-persistent-storage.md`](tr/06-persistent-storage.md) | [`docs/tr/07a-image-codec-and-effects.md`](tr/07a-image-codec-and-effects.md) | [`docs/tr/07b-realtime-clock.md`](tr/07b-realtime-clock.md) | [`docs/tr/07-desktop-architecture.md`](tr/07-desktop-architecture.md) | [`docs/tr/07c-start-menu-and-themes.md`](tr/07c-start-menu-and-themes.md) | [`docs/tr/07d-animation-engine.md`](tr/07d-animation-engine.md) | [`docs/tr/07e-artan-ui-toolkit.md`](tr/07e-artan-ui-toolkit.md) | [`docs/tr/08-icons-desktop-dialogs-and-security.md`](tr/08-icons-desktop-dialogs-and-security.md) | [`docs/tr/11-fonts-localization-and-drivers.md`](tr/11-fonts-localization-and-drivers.md) | [`docs/tr/14-artapp-sdk-and-recovery.md`](tr/14-artapp-sdk-and-recovery.md) | [`docs/tr/16-smp-hardware-and-drivers.md`](tr/16-smp-hardware-and-drivers.md) | [`docs/tr/17-desktop-productivity-and-capture.md`](tr/17-desktop-productivity-and-capture.md) | [`docs/tr/19-artan-ui-and-apps.md`](tr/19-artan-ui-and-apps.md) | [`docs/tr/20-afs-multifs-and-security.md`](tr/20-afs-multifs-and-security.md) | [`docs/tr/21-driver-architecture-artdrv.md`](tr/21-driver-architecture-artdrv.md)
-- **English:** [`docs/en/00-build-guide.md`](en/00-build-guide.md) | [`docs/en/00-roadmap.md`](en/00-roadmap.md) | [`docs/en/01-architecture.md`](en/01-architecture.md) | [`docs/en/02-interrupts-and-input.md`](en/02-interrupts-and-input.md) | [`docs/en/03-memory-management.md`](en/03-memory-management.md) | [`docs/en/04-multitasking-and-userspace.md`](en/04-multitasking-and-userspace.md) | [`docs/en/05a-storage-and-vfs.md`](en/05a-storage-and-vfs.md) | [`docs/en/05b-userspace-elf-and-hierarchy.md`](en/05b-userspace-elf-and-hierarchy.md) | [`docs/en/05c-artan-ui-desktop-and-mouse.md`](en/05c-artan-ui-desktop-and-mouse.md) | [`docs/en/06-persistent-storage.md`](en/06-persistent-storage.md) | [`docs/en/07a-image-codec-and-effects.md`](en/07a-image-codec-and-effects.md) | [`docs/en/07b-realtime-clock.md`](en/07b-realtime-clock.md) | [`docs/en/07-desktop-architecture.md`](en/07-desktop-architecture.md) | [`docs/en/07c-start-menu-and-themes.md`](en/07c-start-menu-and-themes.md) | [`docs/en/07d-animation-engine.md`](en/07d-animation-engine.md) | [`docs/en/07e-artan-ui-toolkit.md`](en/07e-artan-ui-toolkit.md) | [`docs/en/08-icons-desktop-dialogs-and-security.md`](en/08-icons-desktop-dialogs-and-security.md) | [`docs/en/11-fonts-localization-and-drivers.md`](en/11-fonts-localization-and-drivers.md) | [`docs/en/14-artapp-sdk-and-recovery.md`](en/14-artapp-sdk-and-recovery.md) | [`docs/en/16-smp-hardware-and-drivers.md`](en/16-smp-hardware-and-drivers.md) | [`docs/en/17-desktop-productivity-and-capture.md`](en/17-desktop-productivity-and-capture.md) | [`docs/en/19-artan-ui-and-apps.md`](en/19-artan-ui-and-apps.md) | [`docs/en/20-afs-multifs-and-security.md`](en/20-afs-multifs-and-security.md) | [`docs/en/21-driver-architecture-artdrv.md`](en/21-driver-architecture-artdrv.md)
-- **App & Driver Developer Guides / Geliştirici Belgeleri:** [`docs/dev/APP_ARCHITECTURE.md`](dev/APP_ARCHITECTURE.md) | [`docs/dev/ARTAPP_FORMAT.md`](dev/ARTAPP_FORMAT.md) | [`docs/dev/SDK_GUIDE.md`](dev/SDK_GUIDE.md) | [`docs/dev/DRIVER_SDK_GUIDE.md`](dev/DRIVER_SDK_GUIDE.md)
-- **Licenses / Lisanslar:** [`docs/LICENSES.md`](LICENSES.md)
+Documentation is organized into clean bilingual categories using identical English `UPPERCASE-HYPHENATED.md` filenames in both `docs/en/` and `docs/tr/`.
+
+## Requirements, Roadmaps & Build Guides
+| Category | English | Türkçe |
+| :--- | :--- | :--- |
+| **System Requirements** | [`REQUIREMENTS.md`](../REQUIREMENTS.md) | [`tr/REQUIREMENTS.md`](tr/REQUIREMENTS.md) |
+| **Roadmap** | [`ROADMAP.md`](en/ROADMAP.md) | [`ROADMAP.md`](tr/ROADMAP.md) |
+| **Build & VM Guide** | [`build/BUILD-GUIDE.md`](en/build/BUILD-GUIDE.md) | [`build/BUILD-GUIDE.md`](tr/build/BUILD-GUIDE.md) |
+| **Licenses** | [`LICENSES.md`](LICENSES.md) | [`LICENSES.md`](LICENSES.md) |
+
+## Artan UI & Desktop (`artan-ui/`)
+| Topic | English | Türkçe |
+| :--- | :--- | :--- |
+| Desktop & Mouse | [`ARTAN-UI-DESKTOP-AND-MOUSE.md`](en/artan-ui/ARTAN-UI-DESKTOP-AND-MOUSE.md) | [`ARTAN-UI-DESKTOP-AND-MOUSE.md`](tr/artan-ui/ARTAN-UI-DESKTOP-AND-MOUSE.md) |
+| Desktop Architecture | [`DESKTOP-ARCHITECTURE.md`](en/artan-ui/DESKTOP-ARCHITECTURE.md) | [`DESKTOP-ARCHITECTURE.md`](tr/artan-ui/DESKTOP-ARCHITECTURE.md) |
+| Image Codecs & Effects | [`IMAGE-CODEC-AND-EFFECTS.md`](en/artan-ui/IMAGE-CODEC-AND-EFFECTS.md) | [`IMAGE-CODEC-AND-EFFECTS.md`](tr/artan-ui/IMAGE-CODEC-AND-EFFECTS.md) |
+| Start Menu & Themes | [`START-MENU-AND-THEMES.md`](en/artan-ui/START-MENU-AND-THEMES.md) | [`START-MENU-AND-THEMES.md`](tr/artan-ui/START-MENU-AND-THEMES.md) |
+| Animation Engine | [`ANIMATION-ENGINE.md`](en/artan-ui/ANIMATION-ENGINE.md) | [`ANIMATION-ENGINE.md`](tr/artan-ui/ANIMATION-ENGINE.md) |
+| Artan UI Toolkit | [`ARTAN-UI-TOOLKIT.md`](en/artan-ui/ARTAN-UI-TOOLKIT.md) | [`ARTAN-UI-TOOLKIT.md`](tr/artan-ui/ARTAN-UI-TOOLKIT.md) |
+| Icons, Dialogs & Security | [`ICONS-DIALOGS-AND-SECURITY.md`](en/artan-ui/ICONS-DIALOGS-AND-SECURITY.md) | [`ICONS-DIALOGS-AND-SECURITY.md`](tr/artan-ui/ICONS-DIALOGS-AND-SECURITY.md) |
+| Productivity & Capture | [`DESKTOP-PRODUCTIVITY-AND-CAPTURE.md`](en/artan-ui/DESKTOP-PRODUCTIVITY-AND-CAPTURE.md) | [`DESKTOP-PRODUCTIVITY-AND-CAPTURE.md`](tr/artan-ui/DESKTOP-PRODUCTIVITY-AND-CAPTURE.md) |
+| Artan UI & Native Apps | [`ARTAN-UI-AND-APPS.md`](en/artan-ui/ARTAN-UI-AND-APPS.md) | [`ARTAN-UI-AND-APPS.md`](tr/artan-ui/ARTAN-UI-AND-APPS.md) |
+| Hybrid Desktop Shell | [`HYBRID-DESKTOP-SHELL.md`](en/artan-ui/HYBRID-DESKTOP-SHELL.md) | [`HYBRID-DESKTOP-SHELL.md`](tr/artan-ui/HYBRID-DESKTOP-SHELL.md) |
+
+## Kernel & Drivers (`kernel/`)
+| Topic | English | Türkçe |
+| :--- | :--- | :--- |
+| Architecture | [`ARCHITECTURE.md`](en/kernel/ARCHITECTURE.md) | [`ARCHITECTURE.md`](tr/kernel/ARCHITECTURE.md) |
+| Interrupts & Input | [`INTERRUPTS-AND-INPUT.md`](en/kernel/INTERRUPTS-AND-INPUT.md) | [`INTERRUPTS-AND-INPUT.md`](tr/kernel/INTERRUPTS-AND-INPUT.md) |
+| Memory Management | [`MEMORY-MANAGEMENT.md`](en/kernel/MEMORY-MANAGEMENT.md) | [`MEMORY-MANAGEMENT.md`](tr/kernel/MEMORY-MANAGEMENT.md) |
+| Multitasking & Userspace | [`MULTITASKING-AND-USERSPACE.md`](en/kernel/MULTITASKING-AND-USERSPACE.md) | [`MULTITASKING-AND-USERSPACE.md`](tr/kernel/MULTITASKING-AND-USERSPACE.md) |
+| Storage & VFS | [`STORAGE-AND-VFS.md`](en/kernel/STORAGE-AND-VFS.md) | [`STORAGE-AND-VFS.md`](tr/kernel/STORAGE-AND-VFS.md) |
+| Persistent Storage | [`PERSISTENT-STORAGE.md`](en/kernel/PERSISTENT-STORAGE.md) | [`PERSISTENT-STORAGE.md`](tr/kernel/PERSISTENT-STORAGE.md) |
+| Real-Time Clock | [`REALTIME-CLOCK.md`](en/kernel/REALTIME-CLOCK.md) | [`REALTIME-CLOCK.md`](tr/kernel/REALTIME-CLOCK.md) |
+| Fonts, i18n & Drivers | [`FONTS-LOCALIZATION-AND-DRIVERS.md`](en/kernel/FONTS-LOCALIZATION-AND-DRIVERS.md) | [`FONTS-LOCALIZATION-AND-DRIVERS.md`](tr/kernel/FONTS-LOCALIZATION-AND-DRIVERS.md) |
+| SMP, Hardware & Drivers | [`SMP-HARDWARE-AND-DRIVERS.md`](en/kernel/SMP-HARDWARE-AND-DRIVERS.md) | [`SMP-HARDWARE-AND-DRIVERS.md`](tr/kernel/SMP-HARDWARE-AND-DRIVERS.md) |
+| Network, Crypto & TLS 1.3 | [`NETWORK-CRYPTO-TLS.md`](en/kernel/NETWORK-CRYPTO-TLS.md) | [`NETWORK-CRYPTO-TLS.md`](tr/kernel/NETWORK-CRYPTO-TLS.md) |
+| AFS, Multi-FS & Security | [`AFS-MULTIFS-AND-SECURITY.md`](en/kernel/AFS-MULTIFS-AND-SECURITY.md) | [`AFS-MULTIFS-AND-SECURITY.md`](tr/kernel/AFS-MULTIFS-AND-SECURITY.md) |
+| `.artdrv` Driver Architecture | [`DRIVER-ARCHITECTURE-ARTDRV.md`](en/kernel/DRIVER-ARCHITECTURE-ARTDRV.md) | [`DRIVER-ARCHITECTURE-ARTDRV.md`](tr/kernel/DRIVER-ARCHITECTURE-ARTDRV.md) |
+
+## Development (`development/`) & SDK (`sdk/`)
+| Topic | English | Türkçe |
+| :--- | :--- | :--- |
+| Userspace ELF & Hierarchy | [`USERSPACE-ELF-AND-HIERARCHY.md`](en/development/USERSPACE-ELF-AND-HIERARCHY.md) | [`USERSPACE-ELF-AND-HIERARCHY.md`](tr/development/USERSPACE-ELF-AND-HIERARCHY.md) |
+| `.artapp` SDK & Recovery | [`ARTAPP-SDK-AND-RECOVERY.md`](en/development/ARTAPP-SDK-AND-RECOVERY.md) | [`ARTAPP-SDK-AND-RECOVERY.md`](tr/development/ARTAPP-SDK-AND-RECOVERY.md) |
+| App Architecture | [`APP-ARCHITECTURE.md`](en/development/APP-ARCHITECTURE.md) | [`APP-ARCHITECTURE.md`](tr/development/APP-ARCHITECTURE.md) |
+| `.artapp` Format | [`ARTAPP-FORMAT.md`](en/development/ARTAPP-FORMAT.md) | [`ARTAPP-FORMAT.md`](tr/development/ARTAPP-FORMAT.md) |
+| App SDK Guide | [`APP-SDK-GUIDE.md`](en/sdk/APP-SDK-GUIDE.md) | [`APP-SDK-GUIDE.md`](tr/sdk/APP-SDK-GUIDE.md) |
+| Driver SDK Guide | [`DRIVER-SDK-GUIDE.md`](en/sdk/DRIVER-SDK-GUIDE.md) | [`DRIVER-SDK-GUIDE.md`](tr/sdk/DRIVER-SDK-GUIDE.md) |

@@ -282,6 +282,10 @@ pub mod syscall {
     pub const SYS_DRV_OP: u64 = 51;
     /// Artan OS Hybrid Desktop Shell IPC (`rdi=op`, `rsi=*mut ShellOpDesc`) for Layer-Shell Ring 3 services.
     pub const SYS_SHELL_OP: u64 = 52;
+    /// Open or poll an asynchronous native Ring 0 System Dialog (`rdi=op`, `rsi=*mut SysDialogDesc`).
+    pub const SYS_DIALOG: u64 = 53;
+    /// Poll low-latency raw keyboard scancode bitmask & relative mouse deltas for games (`rdi=*mut RawInputState`).
+    pub const SYS_INPUT_POLL: u64 = 54;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -523,6 +527,10 @@ pub mod win_event {
     pub const WORK_AREA_CHANGED: u32 = 15;
     /// Kernel shell command forwarded to a Layer-Shell surface (`a=shell_cmd::*`, `b/c/d=args`).
     pub const SHELL_CMD: u32 = 16;
+    /// Asynchronous System Dialog closed (`a=dialog_accepted (1/0)`, `b=color_rgb24_or_tag`, `c=payload_len`).
+    pub const DIALOG_RESULT: u32 = 17;
+    /// Window entered (`a=1`) or exited (`a=0`) edge-to-edge F11 Fullscreen mode.
+    pub const FULLSCREEN_CHANGED: u32 = 18;
 }
 
 /// Window control operation IDs passed to `SYS_WIN_CTL` (`Phase 19A`).
@@ -541,6 +549,10 @@ pub mod win_ctl {
     pub const TOGGLE_ALWAYS_ON_TOP: u64 = 5;
     /// Open the native Window Actions context menu at the current pointer position.
     pub const OPEN_WINDOW_MENU: u64 = 6;
+    /// Toggle edge-to-edge F11 Fullscreen mode for this window.
+    pub const TOGGLE_FULLSCREEN: u64 = 7;
+    /// Enable (`arg=1`) or disable (`arg=0`) focus-scoped relative Pointer Lock for games.
+    pub const SET_POINTER_LOCK: u64 = 8;
 }
 
 /// Dynamic pointer cursor shapes selectable by Ring 3 apps (`SYS_WIN_CTL (SET_CURSOR)`).
@@ -930,6 +942,10 @@ pub mod shell_op {
     pub const SEARCH_FILES: u64 = 13;
     /// Register calling Ring 3 process as the protected Panel/Dock/Launcher Shell service (`artan.shell`).
     pub const REGISTER_SHELL: u64 = 14;
+    /// Register or update an application System Tray icon beside Quick Settings (`aux0=win_handle`, `in_ptr="icon|tooltip"`).
+    pub const TRAY_REGISTER: u64 = 15;
+    /// Remove an application System Tray icon (`aux0=win_handle`).
+    pub const TRAY_UNREGISTER: u64 = 16;
 }
 
 /// Command IDs delivered inside [`win_event::SHELL_CMD`] (`ev.a`).
@@ -944,6 +960,8 @@ pub mod shell_cmd {
     pub const TOGGLE_NOTIFICATIONS: i32 = 13;
     pub const DISMISS_OVERLAYS: i32 = 14;
     pub const STATE_CHANGED: i32 = 15;
+    /// Delivered to an app window when the user clicks its registered System Tray icon.
+    pub const TRAY_ACTIVATED: i32 = 20;
     /// Diagnostic command (`shell crash-test` / `shell panel crash-test`) instructing the Ring 3 shell
     /// to trigger a deliberate fault so the kernel Shell Watchdog auto-recovery can be verified live.
     pub const SIMULATE_CRASH: i32 = 99;
@@ -1010,4 +1028,64 @@ pub struct ShellOpDesc {
     pub out_ptr: u64,
     pub out_cap: u64,
     pub out_len: u64,
+}
+
+/// Operation IDs for `SYS_DIALOG (53)`.
+pub mod dialog_op {
+    pub const OPEN: u64 = 0;
+    pub const TAKE_RESULT: u64 = 1;
+}
+
+/// Native System Dialog kinds supported by `SYS_DIALOG (53)`.
+pub mod dialog_kind {
+    pub const MESSAGE: u32 = 0;
+    pub const CONFIRM: u32 = 1;
+    pub const INPUT: u32 = 2;
+    pub const FILE_OPEN: u32 = 3;
+    pub const FILE_SAVE: u32 = 4;
+    pub const ADMIN_AUTH: u32 = 5;
+    pub const COLOR_PICKER: u32 = 6;
+}
+
+/// Descriptor passed to `SYS_DIALOG (53)` (`OPEN` and `TAKE_RESULT`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SysDialogDesc {
+    pub win_handle: u64,
+    pub kind: u32,
+    /// `0=Info`, `1=Warning`, `2=Error`, `3=Question`, `4=Security`.
+    pub tone: u32,
+    /// Correlation tag echoed back on `DIALOG_RESULT`.
+    pub tag: u32,
+    /// Initial color (`0x00RRGGBB`) for `COLOR_PICKER` or result color/flag on `TAKE_RESULT`.
+    pub color_rgb: u32,
+    pub title_ptr: u64,
+    pub title_len: u64,
+    pub body_ptr: u64,
+    pub body_len: u64,
+    pub init_ptr: u64,
+    pub init_len: u64,
+    pub out_ptr: u64,
+    pub out_cap: u64,
+    pub out_len: u64,
+    pub accepted: u32,
+    pub _pad: u32,
+}
+
+/// Low-latency raw game input snapshot filled by `SYS_INPUT_POLL (54)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RawInputState {
+    /// Pressed IBM PC Set 1 scancodes `0x00..=0x3F`.
+    pub keys_lo: u64,
+    /// Pressed IBM PC Set 1 scancodes `0x40..=0x7F`.
+    pub keys_hi: u64,
+    /// Accumulated relative mouse X delta since last poll.
+    pub mouse_dx: i32,
+    /// Accumulated relative mouse Y delta since last poll.
+    pub mouse_dy: i32,
+    /// Live mouse button mask (`bit0=left`, `bit1=right`, `bit2=middle`).
+    pub mouse_buttons: u32,
+    /// `1` if focus-scoped Pointer Lock is currently active.
+    pub pointer_locked: u32,
 }

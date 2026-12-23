@@ -5,11 +5,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::{available_locales, LocaleCatalog, LocaleInfo};
-use libartan::{cursor_kind, exec_shell, query_hw, sys_config};
+use libartan::{
+    cursor_kind, exec_shell, get_sysinfo, image_decode, is_image_extension, list_dir_entries,
+    query_hw, sys_config, SystemInfoSnapshot,
+};
 use libartan_ui::{
-    draw_icon, AppHandler, ArtanWindow, Canvas, Color, CsdState, DragRegionState, IconId,
-    PointerEvent, Rect, ScrollState, TextInput, Theme, UiState, WidgetEvent, WindowConfig,
-    CSD_HEADER_H,
+    draw_icon, AppHandler, ArtanWindow, Canvas, Color, ColorPicker, CsdState, DragRegionState,
+    GridItem, GridView, IconId, PointerEvent, Rect, ScrollState, SelectBox, TextInput, Theme,
+    UiState, WidgetEvent, WindowConfig, CSD_HEADER_H,
 };
 
 use crate::model::*;
@@ -38,10 +41,30 @@ pub(crate) struct SettingsWindow {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) search: TextInput,
-    pub(crate) search_in_sidebar: bool,
     pub(crate) home_scroll: ScrollState,
     pub(crate) page_scroll: ScrollState,
     pub(crate) sidebar_scroll: ScrollState,
+    pub(crate) wallpaper_grid: GridView,
+    pub(crate) wallpaper_paths: Vec<String>,
+    pub(crate) wallpapers_loaded: bool,
+    pub(crate) accent_picker: ColorPicker,
+    pub(crate) accent_last_apply_ms: u64,
+    pub(crate) slider_last_apply_ms: u64,
+    pub(crate) active_slider_id: Option<u32>,
+    pub(crate) active_slider_val: i32,
+    pub(crate) res_select: SelectBox,
+    pub(crate) disp_modes: Vec<String>,
+    pub(crate) disp_native: String,
+    pub(crate) disp_layout: u8, // 0 = Single, 1 = Extend, 2 = Mirror
+    pub(crate) disp_second: bool,
+    pub(crate) disp_second_left: bool,
+    pub(crate) disp_primary: u8,
+    pub(crate) disp_mon1_res: String,
+    pub(crate) disp_mon2_res: String,
+    pub(crate) mon_drag_idx: Option<u8>,
+    pub(crate) mon_drag_start_x: i32,
+    pub(crate) mon_drag_dx: i32,
+    pub(crate) sys_snap: Option<SystemInfoSnapshot>,
 }
 
 impl SettingsWindow {
@@ -80,14 +103,110 @@ impl SettingsWindow {
             width: 1060,
             height: 650,
             search,
-            search_in_sidebar: false,
             home_scroll: ScrollState::new(),
             page_scroll: ScrollState::new(),
             sidebar_scroll: ScrollState::new(),
+            wallpaper_grid: GridView::new().with_cell_size(132, 92, 10),
+            wallpaper_paths: Vec::new(),
+            wallpapers_loaded: false,
+            accent_picker: ColorPicker::from_rgb24(0x38BDF8),
+            accent_last_apply_ms: 0,
+            slider_last_apply_ms: 0,
+            active_slider_id: None,
+            active_slider_val: 0,
+            res_select: SelectBox::new(1),
+            disp_modes: vec![
+                String::from("1024x768"),
+                String::from("1280x720"),
+                String::from("1366x768"),
+                String::from("1440x900"),
+                String::from("1600x900"),
+                String::from("1920x1080"),
+            ],
+            disp_native: String::from("1280x720"),
+            disp_layout: 0,
+            disp_second: false,
+            disp_second_left: false,
+            disp_primary: 1,
+            disp_mon1_res: String::from("1280x720"),
+            disp_mon2_res: String::from("1280x720"),
+            mon_drag_idx: None,
+            mon_drag_start_x: 0,
+            mon_drag_dx: 0,
+            sys_snap: get_sysinfo(),
         };
         s.reload();
+        s.sync_accent_from_cfg();
         s.refresh_hw_status();
         s
+    }
+
+    pub(crate) fn sync_accent_from_cfg(&mut self) {
+        let raw = self.get("accent").trim().trim_start_matches('#');
+        if raw.len() == 6 {
+            if let Ok(rgb) = u32::from_str_radix(raw, 16) {
+                self.accent_picker.set_rgb24(rgb & 0x00FF_FFFF);
+            }
+        }
+    }
+
+    pub(crate) fn ensure_wallpapers_loaded(&mut self) {
+        if self.wallpapers_loaded {
+            return;
+        }
+        self.wallpapers_loaded = true;
+        let mut items = Vec::new();
+        let mut paths = Vec::new();
+
+        // Card 0: Artan Procedural signature gradient
+        items.push(
+            GridItem::swatch(0, self.loc.tr("settings.appearance.procedural", "Artan Default"), Color::rgb(26, 78, 168))
+                .with_accent(self.accent_picker.color()),
+        );
+        paths.push(String::new());
+
+        let entries = list_dir_entries("/System/ui/Wallpapers");
+        let mut buf = vec![0u32; 128 * 72];
+        let mut idx = 1u32;
+        for ent in entries {
+            if ent.is_dir || !is_image_extension(&ent.name) {
+                continue;
+            }
+            let full = alloc::format!("/System/ui/Wallpapers/{}", ent.name);
+            let short = ent.name.split('.').next().unwrap_or(&ent.name);
+            if let Some(meta) = image_decode(&full, 128, 72, &mut buf) {
+                let n = (meta.width as usize) * (meta.height as usize);
+                if n > 0 && n <= buf.len() {
+                    items.push(GridItem::thumb(
+                        idx,
+                        short,
+                        meta.width,
+                        meta.height,
+                        buf[..n].to_vec(),
+                    ));
+                    paths.push(full);
+                    idx += 1;
+                }
+            }
+            if idx >= 12 {
+                break;
+            }
+        }
+        self.wallpaper_paths = paths;
+        self.wallpaper_grid.set_items(items);
+        self.sync_wallpaper_selection();
+    }
+
+    pub(crate) fn sync_wallpaper_selection(&mut self) {
+        let cur = self.get("wallpaper").trim();
+        let sel = if cur.is_empty() || cur.eq_ignore_ascii_case("procedural") {
+            Some(0)
+        } else {
+            self.wallpaper_paths
+                .iter()
+                .position(|p| p.eq_ignore_ascii_case(cur))
+        };
+        self.wallpaper_grid.selected = sel;
     }
 
     pub(crate) fn reload(&mut self) -> bool {
@@ -110,13 +229,94 @@ impl SettingsWindow {
     pub(crate) fn refresh_hw_status(&mut self) -> bool {
         let mut changed = false;
         let disp = exec_shell("display");
-        if let Some(first) = disp.lines().next() {
-            let t = first.trim();
-            if !t.is_empty() && t != self.display_info {
+        for (idx, line) in disp.lines().enumerate() {
+            let t = line.trim();
+            if idx == 0 && !t.is_empty() && t != self.display_info {
                 self.display_info = String::from(t);
                 changed = true;
             }
+            if let Some(p) = t.find("Native:") {
+                let nat = t[p + 7..].split('|').next().unwrap_or("").trim();
+                if !nat.is_empty() && nat != self.disp_native {
+                    self.disp_native = String::from(nat);
+                    changed = true;
+                }
+            }
+            if let Some(p) = t.find("Modes:") {
+                let parsed: Vec<String> = t[p + 6..]
+                    .split(',')
+                    .map(|m| String::from(m.trim()))
+                    .filter(|m| !m.is_empty())
+                    .collect();
+                if !parsed.is_empty() && parsed != self.disp_modes {
+                    self.disp_modes = parsed;
+                    changed = true;
+                }
+            }
+            if t.starts_with("Topology:") {
+                for tok in t.split_whitespace().skip(1) {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        match k {
+                            "layout" => {
+                                let l = match v {
+                                    "extend" => 1,
+                                    "mirror" => 2,
+                                    _ => 0,
+                                };
+                                if l != self.disp_layout {
+                                    self.disp_layout = l;
+                                    changed = true;
+                                }
+                            }
+                            "primary" => {
+                                let pm = if v == "2" { 2 } else { 1 };
+                                if pm != self.disp_primary {
+                                    self.disp_primary = pm;
+                                    changed = true;
+                                }
+                            }
+                            "second" => {
+                                let sec = v == "on";
+                                if sec != self.disp_second {
+                                    self.disp_second = sec;
+                                    changed = true;
+                                }
+                            }
+                            "side" => {
+                                let left = v == "left";
+                                if left != self.disp_second_left {
+                                    self.disp_second_left = left;
+                                    changed = true;
+                                }
+                            }
+                            "mon1" => {
+                                let res = v.split('@').next().unwrap_or("1280x720");
+                                if res != self.disp_mon1_res {
+                                    self.disp_mon1_res = String::from(res);
+                                    changed = true;
+                                }
+                            }
+                            "mon2" => {
+                                let res = v.split('@').next().unwrap_or("1280x720");
+                                if res != self.disp_mon2_res {
+                                    self.disp_mon2_res = String::from(res);
+                                    changed = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
         }
+        if let Some(sel) = self
+            .disp_modes
+            .iter()
+            .position(|m| self.display_info.contains(m.as_str()) || self.disp_mon1_res == *m)
+        {
+            self.res_select.selected = sel;
+        }
+        self.sys_snap = get_sysinfo();
         let aud = exec_shell("audio");
         if let Some(first) = aud.lines().next() {
             let t = first.trim();
@@ -225,6 +425,12 @@ impl SettingsWindow {
             self.loc.reload();
             self.update_search_placeholder();
         }
+        if cmd.starts_with("wallpaper") {
+            self.sync_wallpaper_selection();
+        }
+        if cmd.starts_with("theme accent") {
+            self.sync_accent_from_cfg();
+        }
     }
 
     pub(crate) fn update_search_placeholder(&mut self) {
@@ -279,8 +485,14 @@ impl SettingsWindow {
         self.home_scroll.offset = 0;
         self.search.clear();
         self.search.focused = false;
-        self.search_in_sidebar = false;
+        self.res_select.open = false;
+        self.mon_drag_idx = None;
         self.reload();
+        if page == PAGE_APPEARANCE {
+            self.ensure_wallpapers_loaded();
+            self.sync_wallpaper_selection();
+            self.sync_accent_from_cfg();
+        }
         if is_live_page(page) {
             self.refresh_hw_status();
         }
@@ -350,33 +562,11 @@ impl SettingsWindow {
     }
 
     pub(crate) fn active_search_rect(&self) -> Rect {
-        if self.page != PAGE_HOME && self.search_in_sidebar {
-            self.sidebar_search_rect()
-        } else {
-            self.top_search_rect()
-        }
+        self.top_search_rect()
     }
 
     pub(crate) fn handle_search(&mut self, ev: PointerEvent) -> bool {
-        let top = self.top_search_rect();
-        let side = if self.page != PAGE_HOME {
-            Some(self.sidebar_search_rect())
-        } else {
-            None
-        };
-        let (x, y) = ev.coords();
-        if matches!(ev, PointerEvent::Down { button: 1, .. }) {
-            if let Some(sr) = side {
-                if sr.contains(x, y) {
-                    self.search_in_sidebar = true;
-                } else if top.contains(x, y) {
-                    self.search_in_sidebar = false;
-                }
-            } else {
-                self.search_in_sidebar = false;
-            }
-        }
-        let rect = self.active_search_rect();
+        let rect = self.top_search_rect();
         let (dirty, _inside) = self.search.interact(rect, ev);
         if dirty {
             self.reset_search_scrolls();
@@ -407,8 +597,7 @@ impl SettingsWindow {
     pub(crate) fn update_cursor(&mut self, win: &mut ArtanWindow) {
         let (x, y) = (self.ui.mouse_x, self.ui.mouse_y);
         let top = self.top_search_rect();
-        let side = self.page != PAGE_HOME && self.sidebar_search_rect().contains(x, y);
-        if top.contains(x, y) || side {
+        if top.contains(x, y) {
             win.setCursor(cursor_kind::IBEAM);
         } else if self.ui.hovered.is_some() {
             win.setCursor(cursor_kind::HAND);
@@ -472,9 +661,9 @@ impl SettingsWindow {
         let w = canvas.width();
         let bar = Rect::new(0, 0, w, CSD_HEADER_H);
         let bar_bg = if theme.is_light {
-            Color::rgb(255, 255, 255).with_alpha(150)
+            Color::rgb(255, 255, 255).with_alpha(96)
         } else {
-            theme.bg.mix(theme.surface_alt, 42).with_alpha(188)
+            theme.bg.mix(theme.surface_alt, 38).with_alpha(64)
         };
         canvas.fill_rect(bar, bar_bg);
         canvas.fill_rect(
@@ -498,7 +687,7 @@ impl SettingsWindow {
         let title_max = (search.x - 12 - 128).max(48);
         canvas.draw_text(128, 14, &title, theme.text_primary, title_max);
 
-        let top_focus = self.search.focused && !self.search_in_sidebar;
+        let top_focus = self.search.focused;
         let top_hover = search.contains(self.ui.mouse_x, self.ui.mouse_y);
         self.search
             .draw_styled(canvas, theme, search, top_focus, top_hover, true);
@@ -580,9 +769,9 @@ impl SettingsWindow {
         canvas.fill_rect(
             Rect::new(0, footer_y, w, 26),
             if theme.is_light {
-                Color::rgb(255, 255, 255).with_alpha(110)
+                Color::rgb(255, 255, 255).with_alpha(86)
             } else {
-                theme.bg.with_alpha(146)
+                theme.bg.with_alpha(68)
             },
         );
         canvas.fill_rect(
@@ -711,16 +900,8 @@ impl AppHandler for SettingsWindow {
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
-        let w = canvas.width();
-        let h = canvas.height();
-        canvas.clear(theme.bg);
-        canvas.fill_rect(Rect::new(0, 0, w, h), theme.bg);
-
-        // Subtle ambient accent glow layers for the frosted control-center backdrop.
-        let glow = theme.accent.with_alpha(if theme.is_light { 14 } else { 22 });
-        canvas.fill_rounded_rect(Rect::new(w - 380, -190, 520, 360), 180, glow);
-        let glow2 = Color::rgb(116, 92, 255).with_alpha(if theme.is_light { 10 } else { 18 });
-        canvas.fill_rounded_rect(Rect::new(-150, h - 220, 430, 320), 150, glow2);
+        // Keep background 100% transparent so Ring 0 frosted-glass blur & window opacity shine cleanly!
+        canvas.clear(Color::TRANSPARENT);
 
         self.draw_topbar(canvas, theme);
 

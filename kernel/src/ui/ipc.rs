@@ -16,7 +16,7 @@
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use artan_shared::{clipboard_mime, win_event, SharedThemeInfo, WinEvent};
 
@@ -257,6 +257,67 @@ pub fn dnd_deliver_drop(target_handle: u64, local_x: i32, local_y: i32) -> bool 
     true
 }
 
+/// Returns `true` if `handle` is currently open and owned by `owner_pid`.
+pub fn window_belongs_to(owner_pid: u64, handle: u64) -> bool {
+    let tbl = IPC_WINDOWS.lock();
+    tbl.slots
+        .iter()
+        .any(|s| s.handle == handle && s.owner_pid == owner_pid && !s.closed_by_wm)
+}
+
+static FOCUSED_IPC_HANDLE: AtomicU64 = AtomicU64::new(0);
+
+/// Updates the lock-free snapshot of the focused Ring 3 window handle (`None` = kernel/desktop).
+#[inline]
+pub fn set_focused_ipc_handle(handle: Option<u64>) {
+    FOCUSED_IPC_HANDLE.store(handle.unwrap_or(0), Ordering::Release);
+}
+
+/// Returns the currently focused Ring 3 window handle (for focus-scoped `SYS_INPUT_POLL`).
+#[inline]
+pub fn focused_ipc_handle() -> Option<u64> {
+    let h = FOCUSED_IPC_HANDLE.load(Ordering::Acquire);
+    if h == 0 { None } else { Some(h) }
+}
+
+/// Delivers an asynchronous native System Dialog result back to the requesting Ring 3 window.
+pub fn push_dialog_result(
+    handle: u64,
+    tag: u32,
+    accepted: bool,
+    color_rgb: u32,
+    text: String,
+) {
+    let mut tbl = IPC_WINDOWS.lock();
+    let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == handle) else {
+        return;
+    };
+    if slot.closed_by_client || slot.closed_by_wm {
+        return;
+    }
+    let plen = text.len() as i32;
+    slot.pending_dialog_result = Some((tag, accepted, color_rgb, text));
+    slot.events.push_back(WinEvent {
+        kind: win_event::DIALOG_RESULT,
+        a: if accepted { 1 } else { 0 },
+        b: tag as i32,
+        c: color_rgb as i32,
+        d: plen,
+        _pad: 0,
+    });
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+}
+
+/// Consumes the pending System Dialog result owned by `owner_pid`'s `handle` (`SYS_DIALOG::TAKE_RESULT`).
+pub fn take_dialog_result(owner_pid: u64, handle: u64) -> Option<(u32, bool, u32, String)> {
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl
+        .slots
+        .iter_mut()
+        .find(|s| s.handle == handle && s.owner_pid == owner_pid)?;
+    slot.pending_dialog_result.take()
+}
+
 /// Consumes the pending dropped payload owned by `owner_pid`'s `handle` (`SYS_DND_TAKE_DROP`).
 pub fn dnd_take_drop(owner_pid: u64, handle: u64) -> Option<(String, u32)> {
     let mut tbl = IPC_WINDOWS.lock();
@@ -301,6 +362,7 @@ struct RemoteWindowSlot {
     closed_by_wm: bool,
     events: VecDeque<WinEvent>,
     pending_drop: Option<(String, u32)>,
+    pending_dialog_result: Option<(u32, bool, u32, String)>,
     cursor_kind: u32,
     custom_icon: Option<ImageBuffer>,
 }
@@ -610,6 +672,7 @@ pub fn create_window(
         closed_by_wm: false,
         events: VecDeque::new(),
         pending_drop: None,
+        pending_dialog_result: None,
         cursor_kind: artan_shared::cursor_kind::ARROW,
         custom_icon,
     });

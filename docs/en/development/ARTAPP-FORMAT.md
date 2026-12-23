@@ -6,7 +6,7 @@ Artan OS packages every standalone Ring 3 application as a **single-file, CRC32-
 
 ## 1. Binary Container Layout (Little-Endian)
 
-Defined identically in [`shared/src/artapp.rs`](../../shared/src/artapp.rs), [`tools/artapp-pack`](../../tools/artapp-pack/src/main.rs), and [`scripts/ArtAppPacker.cs`](../../scripts/ArtAppPacker.cs):
+Defined identically in [`shared/src/artapp.rs`](../../../shared/src/artapp.rs), [`tools/artapp-pack`](../../../tools/artapp-pack/src/main.rs), and [`scripts/dotnet/ArtAppPacker.cs`](../../../scripts/dotnet/ArtAppPacker.cs):
 
 ```text
 Offset 0x00   ArtAppHeader (32 bytes)

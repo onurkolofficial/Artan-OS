@@ -18,7 +18,7 @@ use crate::memory::{
     vmm::{self, PAGE_NO_EXECUTE, PAGE_PRESENT, PAGE_SIZE, PAGE_USER, PAGE_WRITABLE},
 };
 use crate::security::AppCapabilities;
-use crate::task::register_user_process_hardened;
+use crate::task::{register_user_process_hardened, register_user_process_paused};
 
 /// Expected ELF64 magic header (`\x7fELF`).
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
@@ -139,6 +139,47 @@ pub fn spawn_elf_from_bytes_sandboxed(
     elf_bytes: &[u8],
     cmdline_args: &str,
     caps: AppCapabilities,
+) -> Result<(u64, u64), &'static str> {
+    spawn_elf_from_bytes_sandboxed_inner(
+        short_name,
+        app_id,
+        exec_path,
+        elf_bytes,
+        cmdline_args,
+        caps,
+        false,
+    )
+}
+
+/// Parses an ELF64 image buffer and registers the Ring 3 process paused until the caller
+/// finishes installing hardware grants/metadata and calls [`crate::task::mark_task_ready`].
+pub fn spawn_elf_from_bytes_sandboxed_paused(
+    short_name: &str,
+    app_id: &str,
+    exec_path: &str,
+    elf_bytes: &[u8],
+    cmdline_args: &str,
+    caps: AppCapabilities,
+) -> Result<(u64, u64), &'static str> {
+    spawn_elf_from_bytes_sandboxed_inner(
+        short_name,
+        app_id,
+        exec_path,
+        elf_bytes,
+        cmdline_args,
+        caps,
+        true,
+    )
+}
+
+fn spawn_elf_from_bytes_sandboxed_inner(
+    short_name: &str,
+    app_id: &str,
+    exec_path: &str,
+    elf_bytes: &[u8],
+    cmdline_args: &str,
+    caps: AppCapabilities,
+    start_paused: bool,
 ) -> Result<(u64, u64), &'static str> {
     if elf_bytes.len() < core::mem::size_of::<Elf64Ehdr>() {
         return Err("ELF64 file is smaller than header");
@@ -322,21 +363,39 @@ pub fn spawn_elf_from_bytes_sandboxed(
     // Align initial user RSP below the argument area (`rsp % 16 == 8` per SysV64 entry).
     let initial_user_rsp = ((arg_virt - 16) & !0xFu64) - 8;
 
-    let pid = register_user_process_hardened(
-        short_name,
-        app_id,
-        exec_path,
-        cmdline_args,
-        ehdr.e_entry,
-        initial_user_rsp,
-        stack_top,
-        user_stack_guard,
-        arg_virt,
-        arg_len as u64,
-        user_cr3,
-        owned_frames,
-        caps,
-    );
+    let pid = if start_paused {
+        register_user_process_paused(
+            short_name,
+            app_id,
+            exec_path,
+            cmdline_args,
+            ehdr.e_entry,
+            initial_user_rsp,
+            stack_top,
+            user_stack_guard,
+            arg_virt,
+            arg_len as u64,
+            user_cr3,
+            owned_frames,
+            caps,
+        )
+    } else {
+        register_user_process_hardened(
+            short_name,
+            app_id,
+            exec_path,
+            cmdline_args,
+            ehdr.e_entry,
+            initial_user_rsp,
+            stack_top,
+            user_stack_guard,
+            arg_virt,
+            arg_len as u64,
+            user_cr3,
+            owned_frames,
+            caps,
+        )
+    };
 
     Ok((pid, ehdr.e_entry))
 }

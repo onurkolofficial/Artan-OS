@@ -591,6 +591,26 @@ def _select_accel(software_tcg: bool) -> List[str]:
     return ["-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "max"]
 
 
+def _select_display(qemu_exe: str, explicit_display: str) -> str:
+    if explicit_display:
+        return explicit_display
+    if platform.system() == "Windows":
+        try:
+            probe = subprocess.run(
+                [qemu_exe, "-display", "help"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if probe.returncode == 0 and any(
+                line.strip() == "sdl" for line in probe.stdout.splitlines()
+            ):
+                return "sdl"
+        except Exception:
+            pass
+    return ""
+
+
 def _launch_qemu(args: argparse.Namespace, disk_img: Path, iso_img: Path) -> None:
     boot_target = iso_img if args.iso else disk_img
     if not boot_target.is_file():
@@ -605,11 +625,16 @@ def _launch_qemu(args: argparse.Namespace, disk_img: Path, iso_img: Path) -> Non
     ovmf_path = _find_ovmf(args.ovmf)
     accel_args = _select_accel(args.software_tcg)
     media_args = ["-cdrom", str(iso_img)] if args.iso else ["-drive", f"format=raw,file={disk_img}"]
-    display_args = ["-display", args.display] if args.display else []
+    effective_display = _select_display(qemu_exe, args.display)
+    display_args = ["-display", effective_display] if effective_display else []
+    usb_pointer_dev = (
+        "usb-mouse" if effective_display.lower().startswith("sdl") else "usb-tablet"
+    )
 
     _log(
         f"[Artan OS] Launching QEMU ({args.cpus} vCPUs, {args.memory} RAM, "
-        f"Accel={accel_args[1]}, Media={boot_target.name})...",
+        f"Accel={accel_args[1]}, Display={effective_display or 'default'}, "
+        f"Pointer={usb_pointer_dev}, Media={boot_target.name})...",
         "cyan",
     )
     cmd = [
@@ -635,7 +660,7 @@ def _launch_qemu(args: argparse.Namespace, disk_img: Path, iso_img: Path) -> Non
         "-device",
         "qemu-xhci",
         "-device",
-        "usb-tablet",
+        usb_pointer_dev,
         "-device",
         "usb-kbd",
         "-drive",
@@ -663,7 +688,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--software-tcg", action="store_true", help="Use multi-threaded QEMU software TCG instead of WHPX/KVM/HVF.")
     parser.add_argument("--memory", default="4G", help="QEMU guest RAM size (default: 4G).")
     parser.add_argument("--cpus", type=int, default=6, help="QEMU virtual CPU count (default: 6).")
-    parser.add_argument("--display", default="", help="Optional QEMU display backend (e.g. sdl, gtk, none).")
+    parser.add_argument("--display", default="", help="Optional QEMU display backend (e.g. sdl, gtk, none; Windows defaults to sdl when available).")
     parser.add_argument("--ovmf", default="", help="Optional explicit path to OVMF / edk2-x86_64-code.fd.")
     return parser.parse_args(_normalize_argv(sys.argv[1:] if argv is None else argv))
 

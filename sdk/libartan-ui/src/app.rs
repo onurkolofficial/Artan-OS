@@ -12,11 +12,13 @@
 use alloc::string::String;
 use artan_ui::{register_runtime, UiCursorHost, UiRuntime};
 use libartan::{
-    clipboard_get, clipboard_set, cursor_kind, dnd_begin, dnd_take_drop, get_theme,
-    logger::AppLogger, shm_create, shm_map, shm_unmap, sleep_ms, uptime_ms, win_begin_drag,
-    win_close, win_create_with_flags, win_event, win_flags, win_minimize, win_open_window_menu,
-    win_poll_event, win_present, win_request_close_wm, win_set_cursor, win_set_title,
-    win_toggle_always_on_top, win_toggle_maximize,
+    clipboard_get, clipboard_set, cursor_kind, dialog_kind, dialog_open, dialog_take_result,
+    dnd_begin, dnd_take_drop, get_theme, input_poll, logger::AppLogger, shm_create, shm_map,
+    shm_unmap, sleep_ms, tray_register, tray_unregister, uptime_ms, win_begin_drag, win_close,
+    win_create_with_flags, win_event, win_flags, win_minimize, win_open_window_menu,
+    win_poll_event, win_present, win_request_close_wm, win_set_cursor, win_set_pointer_lock,
+    win_set_title, win_toggle_always_on_top, win_toggle_fullscreen, win_toggle_maximize,
+    RawInputState,
 };
 
 use crate::canvas::{clear_font_cache, Canvas};
@@ -157,6 +159,93 @@ impl ArtanWindow {
         win_open_window_menu(self.handle)
     }
 
+    #[inline]
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+
+    /// Toggles edge-to-edge F11 Fullscreen mode.
+    pub fn toggleFullscreen(&self) -> bool {
+        win_toggle_fullscreen(self.handle)
+    }
+
+    /// Enables or disables focus-scoped relative Pointer Lock for games.
+    pub fn setPointerLock(&self, locked: bool) -> bool {
+        win_set_pointer_lock(self.handle, locked)
+    }
+
+    /// Registers or updates an application System Tray icon beside Quick Settings.
+    pub fn registerTrayIcon(&self, icon: &str, tooltip: &str) -> bool {
+        tray_register(self.handle, icon, tooltip)
+    }
+
+    /// Removes this window's System Tray icon.
+    pub fn unregisterTrayIcon(&self) -> bool {
+        tray_unregister(self.handle)
+    }
+
+    /// Opens a native `Layer 5` File Open dialog.
+    pub fn openFileDialog(&self, tag: u32, title: &str, initial_dir: &str) -> bool {
+        dialog_open(self.handle, dialog_kind::FILE_OPEN, 0, tag, 0, title, initial_dir, "")
+    }
+
+    /// Opens a native `Layer 5` File Save As dialog.
+    pub fn saveFileDialog(&self, tag: u32, title: &str, initial_dir: &str, initial_name: &str) -> bool {
+        dialog_open(
+            self.handle,
+            dialog_kind::FILE_SAVE,
+            0,
+            tag,
+            0,
+            title,
+            initial_dir,
+            initial_name,
+        )
+    }
+
+    /// Opens a native `Layer 5` Confirmation dialog (`tone`: `0=Info, 1=Warn, 2=Err, 3=Question, 4=Security`).
+    pub fn confirmDialog(&self, tag: u32, tone: u32, title: &str, body: &str, ok_label: &str) -> bool {
+        dialog_open(self.handle, dialog_kind::CONFIRM, tone, tag, 0, title, body, ok_label)
+    }
+
+    /// Opens a native `Layer 5` Message / Error dialog.
+    pub fn messageDialog(&self, tag: u32, tone: u32, title: &str, body: &str) -> bool {
+        dialog_open(self.handle, dialog_kind::MESSAGE, tone, tag, 0, title, body, "")
+    }
+
+    /// Opens a native `Layer 5` Administrator Authentication (UAC) dialog.
+    pub fn adminAuthDialog(&self, tag: u32, title: &str, prompt: &str, app_name: &str) -> bool {
+        dialog_open(
+            self.handle,
+            dialog_kind::ADMIN_AUTH,
+            4,
+            tag,
+            0,
+            title,
+            prompt,
+            app_name,
+        )
+    }
+
+    /// Opens a native `Layer 5` Color Picker dialog.
+    pub fn colorPickerDialog(&self, tag: u32, title: &str, initial_rgb: u32) -> bool {
+        dialog_open(
+            self.handle,
+            dialog_kind::COLOR_PICKER,
+            0,
+            tag,
+            initial_rgb,
+            title,
+            "",
+            "",
+        )
+    }
+
+    /// Polls low-latency raw keyboard & relative mouse state (focused window only).
+    pub fn pollRawInput(&self) -> Option<RawInputState> {
+        input_poll(self.handle)
+    }
+
     /// Updates the dynamic pointer cursor shape (`cursor_kind::ARROW`, `IBEAM`, `HAND`, etc.) with deduplication.
     pub fn setCursor(&mut self, kind: u32) {
         if self.cur_cursor != kind {
@@ -265,6 +354,19 @@ pub trait AppHandler {
     ) {
     }
     fn onShellCommand(&mut self, _win: &mut ArtanWindow, _cmd: i32) -> bool {
+        false
+    }
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        _tag: u32,
+        _accepted: bool,
+        _color_rgb: u32,
+        _value: &str,
+    ) -> bool {
+        false
+    }
+    fn onFullscreenChanged(&mut self, _win: &mut ArtanWindow, _fullscreen: bool) -> bool {
         false
     }
     fn onTick(&mut self, _win: &mut ArtanWindow, _uptime_ms: u64) -> bool {
@@ -417,6 +519,21 @@ impl ArtanApp {
                         }
                         win_event::SHELL_CMD => {
                             if handler.onShellCommand(&mut win, ev.a) {
+                                dirty = true;
+                            }
+                        }
+                        win_event::DIALOG_RESULT => {
+                            if let Some((tag, accepted, color_rgb, val)) =
+                                dialog_take_result(win.handle)
+                            {
+                                if handler.onDialogResult(&mut win, tag, accepted, color_rgb, &val)
+                                {
+                                    dirty = true;
+                                }
+                            }
+                        }
+                        win_event::FULLSCREEN_CHANGED => {
+                            if handler.onFullscreenChanged(&mut win, ev.a != 0) {
                                 dirty = true;
                             }
                         }

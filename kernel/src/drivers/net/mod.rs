@@ -340,6 +340,14 @@ pub fn set_wifi_enabled(enabled: bool) {
     save_config_locked(&st);
 }
 
+/// Connects to a Wi-Fi profile SSID, enables Wi-Fi, and persists `/Data/System/network.cfg`.
+pub fn connect_wifi_profile(ssid: &str) {
+    let mut st = NET.lock();
+    st.wifi_ssid = String::from(ssid.trim());
+    st.wifi_enabled = true;
+    save_config_locked(&st);
+}
+
 #[inline]
 pub fn now_ms() -> u64 {
     crate::drivers::apic::hpet_ns() / 1_000_000

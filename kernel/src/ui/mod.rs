@@ -79,6 +79,9 @@ static PENDING_DOCK_ALIGN: IrqSpinLock<Option<DockAlignment>> = IrqSpinLock::new
 /// Pending Light/Dark theme switch requested from shell (`theme light|dark|toggle`).
 static PENDING_THEME_MODE: IrqSpinLock<Option<ThemeMode>> = IrqSpinLock::new(None);
 
+/// Pending custom accent color update (`Some(Some(rgb24))` = custom, `Some(None)` = theme default).
+static PENDING_ACCENT_COLOR: IrqSpinLock<Option<Option<u32>>> = IrqSpinLock::new(None);
+
 /// Pending Start Menu toggle requested from shell (`start`).
 static PENDING_START_TOGGLE: AtomicBool = AtomicBool::new(false);
 
@@ -118,8 +121,9 @@ static PENDING_APP_SPAWNS: IrqSpinLock<Vec<BuiltinAppKind>> = IrqSpinLock::new(V
 /// Flag set by shell `sync` to run `onSaveState` on all open desktop windows.
 static PENDING_SAVE_STATES: AtomicBool = AtomicBool::new(false);
 
-/// Pending Phase 9 modal dialog requested from shell (`dialog ...`).
-static PENDING_DIALOG: IrqSpinLock<Option<dialog::DialogRequest>> = IrqSpinLock::new(None);
+/// Pending Phase 9 modal dialog requested from shell or Ring 3 apps (`SYS_DIALOG::OPEN`).
+static PENDING_DIALOG: IrqSpinLock<Option<(dialog::DialogRequest, Option<(u64, u32)>)>> =
+    IrqSpinLock::new(None);
 
 /// Pending Phase 10 Lock Screen request from shell (`lock`).
 static PENDING_LOCK_SESSION: AtomicBool = AtomicBool::new(false);
@@ -271,6 +275,122 @@ pub fn is_cursor_busy(now_ticks: u64) -> bool {
         LAUNCHING_PID.store(0, Ordering::Release);
     }
     false
+}
+
+struct AsyncPngJob {
+    pixels: Vec<u32>,
+    rw: usize,
+    rh: usize,
+    fmt: artan_shared::PixelFormat,
+}
+
+static PENDING_PNG_JOBS: IrqSpinLock<Vec<AsyncPngJob>> = IrqSpinLock::new(Vec::new());
+static PNG_WORKER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn enqueue_async_screenshot(
+    pixels: Vec<u32>,
+    rw: usize,
+    rh: usize,
+    fmt: artan_shared::PixelFormat,
+) {
+    {
+        let mut q = PENDING_PNG_JOBS.lock();
+        if q.len() < 4 {
+            q.push(AsyncPngJob { pixels, rw, rh, fmt });
+        } else {
+            return;
+        }
+    }
+    notify_background_busy(400);
+    if PNG_WORKER_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let _ = task::spawn_kernel_thread("png_save", screenshot_worker_entry);
+    }
+}
+
+fn screenshot_worker_entry() {
+    let _busy = BusyGuard::enter();
+    loop {
+        let job_opt = {
+            let mut q = PENDING_PNG_JOBS.lock();
+            if q.is_empty() {
+                PNG_WORKER_RUNNING.store(false, Ordering::Release);
+                None
+            } else {
+                Some(q.remove(0))
+            }
+        };
+        let Some(job) = job_opt else {
+            break;
+        };
+        let Some(png_bytes) = crate::image::png_encode::encode_framebuffer_png(
+            &job.pixels,
+            job.rw,
+            job.fmt,
+            0,
+            0,
+            job.rw,
+            job.rh,
+        ) else {
+            notifications::push(
+                "Screenshot",
+                &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
+                "Could not encode compressed PNG",
+                notifications::NotifyTone::Error,
+            );
+            continue;
+        };
+
+        let home = crate::security::active_user().home_dir;
+        let pic_dir = format!("{}/Pictures", home);
+        let _ = crate::fs::create_dir(&pic_dir);
+        let dt = crate::drivers::rtc::now_local();
+        let mut out_path = format!(
+            "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
+            pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+        );
+        if crate::fs::read_file(&out_path).is_ok() {
+            for n in 1..=99u32 {
+                let cand = format!(
+                    "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.png",
+                    pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n
+                );
+                if crate::fs::read_file(&cand).is_err() {
+                    out_path = cand;
+                    break;
+                }
+            }
+        }
+        match crate::fs::write_file(&out_path, &png_bytes) {
+            Ok(()) => {
+                serial_println!(
+                    "[SCREENSHOT] Saved compressed '{}' ({} B, async).",
+                    out_path,
+                    png_bytes.len()
+                );
+                video::record_saved_file(&out_path, false);
+                let short_label = out_path.rsplit('/').next().unwrap_or(&out_path);
+                notifications::push(
+                    "Pictures",
+                    &crate::i18n::tr("screenshot.saved_title", "Screenshot Saved"),
+                    &format!("{} ({} KiB)", short_label, (png_bytes.len() + 512) / 1024),
+                    notifications::NotifyTone::Success,
+                );
+            }
+            Err(err) => {
+                serial_println!("[SCREENSHOT] Save failed '{}': {}", out_path, err);
+                notifications::push(
+                    "Screenshot",
+                    &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
+                    err,
+                    notifications::NotifyTone::Error,
+                );
+            }
+        }
+        request_redraw();
+    }
 }
 
 /// Pending `.artapp` desktop shortcuts created by the Artan App Installer (`SYS_INSTALL_APP`).
@@ -426,7 +546,17 @@ pub fn request_save_all_states() {
 
 /// Schedules opening an Artan UI modal dialog on `Layer 5` (Phase 9).
 pub fn request_dialog(req: dialog::DialogRequest) {
-    *PENDING_DIALOG.lock() = Some(req);
+    *PENDING_DIALOG.lock() = Some((req, None));
+}
+
+/// Schedules opening a native System Dialog on behalf of Ring 3 window `win_handle`.
+pub fn request_remote_dialog(req: dialog::DialogRequest, win_handle: u64, user_tag: u32) {
+    *PENDING_DIALOG.lock() = Some((req, Some((win_handle, user_tag))));
+}
+
+/// Schedules a live custom accent color update (`None` resets to theme default).
+pub fn request_accent_color(rgb: Option<u32>) {
+    *PENDING_ACCENT_COLOR.lock() = Some(rgb);
 }
 
 /// Schedules adding a desktop shortcut for a newly installed `.artapp` package.
@@ -646,8 +776,17 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         desktop.save_all_states();
     }
 
-    if let Some(req) = PENDING_DIALOG.lock().take() {
-        desktop.show_dialog(req);
+    if let Some((req, remote)) = PENDING_DIALOG.lock().take() {
+        if let Some((handle, user_tag)) = remote {
+            desktop.show_remote_dialog(req, handle, user_tag);
+        } else {
+            desktop.show_dialog(req);
+        }
+        dirty = true;
+    }
+
+    if let Some(accent) = PENDING_ACCENT_COLOR.lock().take() {
+        desktop.set_accent_color(accent);
         dirty = true;
     }
 
@@ -1062,62 +1201,16 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             if hide_capture_win {
                 desktop.set_capture_hide_self(false);
             }
-            if let Some(png_bytes) = comp.capture_png(region_opt) {
-                let home = crate::security::active_user().home_dir;
-                let pic_dir = format!("{}/Pictures", home);
-                let _ = crate::fs::create_dir(&pic_dir);
-                let dt = crate::drivers::rtc::now_local();
-                let mut out_path = format!(
-                    "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
-                    pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
-                );
-                if crate::fs::read_file(&out_path).is_ok() {
-                    for n in 1..=99u32 {
-                        let cand = format!(
-                            "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.png",
-                            pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n
-                        );
-                        if crate::fs::read_file(&cand).is_err() {
-                            out_path = cand;
-                            break;
-                        }
-                    }
-                }
-                match crate::fs::write_file(&out_path, &png_bytes) {
-                    Ok(()) => {
-                        serial_println!(
-                            "[SCREENSHOT] Saved '{}' ({} bytes).",
-                            out_path,
-                            png_bytes.len()
-                        );
-                        video::record_saved_file(&out_path, false);
-                        desktop.trigger_shutter_flash(now_ticks);
-                        let short_label = out_path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&out_path);
-                        notifications::push(
-                            "Pictures",
-                            &crate::i18n::tr("screenshot.saved_title", "Screenshot Saved"),
-                            short_label,
-                            notifications::NotifyTone::Success,
-                        );
-                    }
-                    Err(err) => {
-                        serial_println!("[SCREENSHOT] Save failed '{}': {}", out_path, err);
-                        notifications::push(
-                            "Screenshot",
-                            &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
-                            err,
-                            notifications::NotifyTone::Error,
-                        );
-                    }
-                }
+            // Snapshot raw pixels (~2 ms) and encode/save compressed PNG asynchronously on a worker thread
+            // so the desktop UI NEVER freezes while taking a screenshot!
+            if let Some((snap_px, rw, rh, fmt)) = comp.snapshot_region_pixels(region_opt) {
+                desktop.trigger_shutter_flash(now_ticks);
+                enqueue_async_screenshot(snap_px, rw, rh, fmt);
             } else {
                 notifications::push(
                     "Screenshot",
                     &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
-                    "Could not encode framebuffer PNG",
+                    "Could not capture framebuffer region",
                     notifications::NotifyTone::Error,
                 );
             }

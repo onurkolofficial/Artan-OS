@@ -58,6 +58,21 @@ pub const KEY_SNAP_UP: char = '\u{E01B}';
 pub const KEY_SNAP_DOWN: char = '\u{E01C}';
 /// Phase 17D: PrintScreen (`Full`) & `Shift+PrintScreen` (`Region`) screenshot triggers.
 pub const KEY_PRINTSCREEN: char = '\u{E01D}';
+/// Edge-to-edge F11 Fullscreen toggle key (`Set 1 = 0x57`, `USB HID = 0x44`).
+pub const KEY_F11: char = '\u{E01F}';
+
+/// Lock-free 128-bit raw Set 1 scancode pressed bitmask for games (`SYS_INPUT_POLL`).
+static KEY_STATE_LO: AtomicU64 = AtomicU64::new(0);
+static KEY_STATE_HI: AtomicU64 = AtomicU64::new(0);
+
+/// Returns `(keys_lo, keys_hi)` 128-bit bitmask of currently held Set 1 scancodes (`0x00..=0x7F`).
+#[inline]
+pub fn raw_key_state() -> (u64, u64) {
+    (
+        KEY_STATE_LO.load(Ordering::Relaxed),
+        KEY_STATE_HI.load(Ordering::Relaxed),
+    )
+}
 pub const KEY_SHIFT_PRINTSCREEN: char = '\u{E01E}';
 /// Phase 19A: Standard editor/app Ctrl+Key shortcuts (Unicode PUA — zero collision with ASCII/Nav).
 pub const KEY_CTRL_S: char = '\u{E020}';
@@ -289,7 +304,26 @@ pub fn process_scancode_byte(scancode: u8) {
         return;
     }
     if EXTENDED_PREFIX.swap(false, Ordering::Relaxed) {
-        match scancode {
+        // Update 128-bit live held-key bitmask for low-latency games (`SYS_INPUT_POLL`).
+    let is_break = (scancode & 0x80) != 0;
+    let base_code = scancode & 0x7F;
+    if base_code < 64 {
+        let bit = 1u64 << base_code;
+        if is_break {
+            KEY_STATE_LO.fetch_and(!bit, Ordering::Relaxed);
+        } else {
+            KEY_STATE_LO.fetch_or(bit, Ordering::Relaxed);
+        }
+    } else {
+        let bit = 1u64 << (base_code - 64);
+        if is_break {
+            KEY_STATE_HI.fetch_and(!bit, Ordering::Relaxed);
+        } else {
+            KEY_STATE_HI.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    match scancode {
             // Right Ctrl pressed (`0xE0 0x1D`) / released (`0xE0 0x9D`)
             0x1D => {
                 CTRL_HELD.store(true, Ordering::Relaxed);
@@ -340,6 +374,25 @@ pub fn process_scancode_byte(scancode: u8) {
         return;
     }
 
+    // Update 128-bit live held-key bitmask for low-latency games (`SYS_INPUT_POLL`).
+    let is_break = (scancode & 0x80) != 0;
+    let base_code = scancode & 0x7F;
+    if base_code < 64 {
+        let bit = 1u64 << base_code;
+        if is_break {
+            KEY_STATE_LO.fetch_and(!bit, Ordering::Relaxed);
+        } else {
+            KEY_STATE_LO.fetch_or(bit, Ordering::Relaxed);
+        }
+    } else {
+        let bit = 1u64 << (base_code - 64);
+        if is_break {
+            KEY_STATE_HI.fetch_and(!bit, Ordering::Relaxed);
+        } else {
+            KEY_STATE_HI.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
     match scancode {
         // Left Ctrl (0x1D) pressed / (0x9D) released
         0x1D => {
@@ -375,6 +428,10 @@ pub fn process_scancode_byte(scancode: u8) {
         }
         0x43 => {
             push_char(KEY_F9);
+        }
+        // F11 (0x57) -> toggle edge-to-edge Fullscreen mode on focused window
+        0x57 => {
+            push_char(KEY_F11);
         }
         // Caps Lock (0x3A) pressed -> toggle state
         0x3A => {
@@ -573,6 +630,7 @@ fn usb_hid_usage_to_set1(u: u8) -> Option<(bool, u8)> {
         0x39 => (false, 0x3A), // CapsLock
         0x41 => (false, 0x42), // F8
         0x42 => (false, 0x43), // F9
+        0x44 => (false, 0x57), // F11
         0x46 => (true, 0x37),  // PrintScreen
         0x4A => (true, 0x47),  // Home
         0x4C => (true, 0x53),  // Delete

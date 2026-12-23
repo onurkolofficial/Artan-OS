@@ -21,9 +21,9 @@ use libartan::locale::LocaleCatalog;
 use libartan::{cursor_kind, notify, notify_tone, read_file_vec, sync, write_file};
 use libartan_ui::{
     draw_button, draw_divider, keys, AppHandler, ArtanApp, ArtanWindow, ButtonVariant, Canvas,
-    Color, CsdAction, CsdState, DragRegionState, ModalDialog, ModalResult, PointerEvent, Rect,
-    TextBox, TextInput, Theme, UiState, WidgetId, WindowConfig, BUTTON_HEIGHT_COMPACT,
-    CSD_HEADER_H,
+    Color, ContextMenuState, CsdAction, CsdState, DragRegionState, IconId, MenuEntry, ModalDialog,
+    ModalResult, PointerEvent, Rect, TextBox, TextInput, Theme, UiState, WidgetId, WindowConfig,
+    BUTTON_HEIGHT_COMPACT, CSD_HEADER_H,
 };
 
 libartan::entry_point!(main);
@@ -42,6 +42,12 @@ const ID_FIND_CLOSE: WidgetId = 22;
 
 const TAG_OPEN: u32 = 1;
 const TAG_SAVE_AS: u32 = 2;
+
+const CTX_CUT: u32 = 1;
+const CTX_COPY: u32 = 2;
+const CTX_PASTE: u32 = 3;
+const CTX_SELECT_ALL: u32 = 4;
+const CTX_SAVE: u32 = 5;
 
 struct DocTab {
     title: String,
@@ -73,6 +79,7 @@ struct NotepadApp {
     ui: UiState,
     csd: CsdState,
     drag: DragRegionState,
+    ctx_menu: ContextMenuState,
     modal: ModalDialog,
     tabs: Vec<DocTab>,
     active_tab: usize,
@@ -98,6 +105,7 @@ impl NotepadApp {
             ui: UiState::new(),
             csd: CsdState::new(),
             drag: DragRegionState::new(),
+            ctx_menu: ContextMenuState::new(),
             modal: ModalDialog::new(),
             tabs: alloc::vec![first],
             active_tab: 0,
@@ -187,12 +195,12 @@ impl NotepadApp {
         true
     }
 
-    fn save_current(&mut self) -> bool {
+    fn save_current(&mut self, win: &ArtanWindow) -> bool {
         let path_opt = self.cur().path.clone();
         if let Some(p) = path_opt {
             self.save_to_path(&p)
         } else {
-            self.prompt_save_as();
+            self.prompt_save_as(win);
             true
         }
     }
@@ -219,29 +227,47 @@ impl NotepadApp {
         }
     }
 
-    fn prompt_open(&mut self) {
-        let def = self
+    fn prompt_open(&mut self, win: &ArtanWindow) {
+        let dir = self
             .cur()
             .path
-            .clone()
-            .unwrap_or_else(|| String::from("/Artan/Users/ReadMe.txt"));
-        let title = self.loc.tr("notepad.open", "Open");
-        let body = self.loc.tr("notepad.open_prompt", "Enter VFS file path to open:");
-        self.modal
-            .open_prompt(TAG_OPEN, &title, &body, &def, "/Artan/Users/...", &title);
+            .as_deref()
+            .and_then(|p| p.rfind('/').map(|i| if i == 0 { "/" } else { &p[..i] }))
+            .unwrap_or("/Artan/Users");
+        let title = self.loc.tr("notepad.open", "Open File");
+        if !win.openFileDialog(TAG_OPEN, &title, dir) {
+            let def = self
+                .cur()
+                .path
+                .clone()
+                .unwrap_or_else(|| String::from("/Artan/Users/ReadMe.txt"));
+            let body = self.loc.tr("notepad.open_prompt", "Enter VFS file path to open:");
+            self.modal
+                .open_prompt(TAG_OPEN, &title, &body, &def, "/Artan/Users/...", &title);
+        }
     }
 
-    fn prompt_save_as(&mut self) {
-        let def = self
-            .cur()
-            .path
-            .clone()
-            .unwrap_or_else(|| String::from("/Artan/Users/artan/Documents/note.txt"));
+    fn prompt_save_as(&mut self, win: &ArtanWindow) {
+        let (dir, name) = match self.cur().path.as_deref() {
+            Some(p) => match p.rfind('/') {
+                Some(0) => ("/", &p[1..]),
+                Some(i) => (&p[..i], &p[i + 1..]),
+                None => ("/Artan/Users", p),
+            },
+            None => ("/Artan/Users", "note.txt"),
+        };
         let title = self.loc.tr("notepad.save_as", "Save As");
-        let body = self.loc.tr("notepad.save_prompt", "Enter VFS file path to save:");
-        let ok = self.loc.tr("notepad.save", "Save");
-        self.modal
-            .open_prompt(TAG_SAVE_AS, &title, &body, &def, "/Artan/Users/...", &ok);
+        if !win.saveFileDialog(TAG_SAVE_AS, &title, dir, name) {
+            let def = self
+                .cur()
+                .path
+                .clone()
+                .unwrap_or_else(|| String::from("/Artan/Users/note.txt"));
+            let body = self.loc.tr("notepad.save_prompt", "Enter VFS file path to save:");
+            let ok = self.loc.tr("notepad.save", "Save");
+            self.modal
+                .open_prompt(TAG_SAVE_AS, &title, &body, &def, "/Artan/Users/...", &ok);
+        }
     }
 
     fn toolbar_rects(&self) -> (Rect, [Rect; 8]) {
@@ -275,6 +301,34 @@ impl NotepadApp {
     }
 
     fn handle_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
+        if self.ctx_menu.open {
+            let (consumed, picked) = self.ctx_menu.interact(ev);
+            if let Some(id) = picked {
+                match id {
+                    CTX_CUT => {
+                        let _ = self.cur_mut().editor.handle_key(keys::CTRL_X);
+                    }
+                    CTX_COPY => {
+                        let _ = self.cur_mut().editor.handle_key(keys::CTRL_C);
+                    }
+                    CTX_PASTE => {
+                        let _ = self.cur_mut().editor.handle_key(keys::CTRL_V);
+                    }
+                    CTX_SELECT_ALL => {
+                        let _ = self.cur_mut().editor.handle_key(keys::CTRL_A);
+                    }
+                    CTX_SAVE => {
+                        self.save_current(win);
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            if consumed {
+                return true;
+            }
+        }
+
         self.ui.begin(ev);
 
         if self.modal.open {
@@ -322,15 +376,15 @@ impl NotepadApp {
             dirty = true;
         }
         if self.ui.interact(ID_OPEN, btns[1], ev) {
-            self.prompt_open();
+            self.prompt_open(win);
             dirty = true;
         }
         if self.ui.interact(ID_SAVE, btns[2], ev) {
-            self.save_current();
+            self.save_current(win);
             dirty = true;
         }
         if self.ui.interact(ID_SAVE_AS, btns[3], ev) {
-            self.prompt_save_as();
+            self.prompt_save_as(win);
             dirty = true;
         }
         if self.ui.interact(ID_UNDO, btns[4], ev) {
@@ -386,8 +440,27 @@ impl NotepadApp {
             }
         }
 
-        // 4. Editor TextBox
+        // 4. Editor TextBox + 44px Right-Click Context Menu
         let er = self.editor_rect();
+        if let PointerEvent::Down { x, y, button: 2 } = ev {
+            if er.contains(x, y) {
+                self.ctx_menu.show(
+                    x,
+                    y,
+                    self.win_w,
+                    self.win_h,
+                    alloc::vec![
+                        MenuEntry::item(CTX_CUT, "Cut").with_icon(IconId::FileText).with_shortcut("Ctrl+X"),
+                        MenuEntry::item(CTX_COPY, "Copy").with_icon(IconId::FileText).with_shortcut("Ctrl+C"),
+                        MenuEntry::item(CTX_PASTE, "Paste").with_icon(IconId::Notes).with_shortcut("Ctrl+V"),
+                        MenuEntry::item(CTX_SELECT_ALL, "Select All").with_icon(IconId::CheckCircle).with_shortcut("Ctrl+A").with_divider(),
+                        MenuEntry::item(CTX_SAVE, "Save").with_icon(IconId::Download).with_shortcut("Ctrl+S"),
+                    ],
+                );
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+        }
         if self.cur_mut().editor.interact(win, er, ev) {
             self.find_input.focused = false;
             self.replace_input.focused = false;
@@ -450,7 +523,25 @@ impl AppHandler for NotepadApp {
         false
     }
 
-    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        value: &str,
+    ) -> bool {
+        if !accepted || value.is_empty() {
+            return false;
+        }
+        match tag {
+            TAG_OPEN => self.open_path(value),
+            TAG_SAVE_AS => self.save_to_path(value),
+            _ => false,
+        }
+    }
+
+    fn onKey(&mut self, win: &mut ArtanWindow, ch: char) -> bool {
         if self.modal.open {
             let (dirty, res) = self.modal.handle_key(ch);
             match res {
@@ -468,9 +559,9 @@ impl AppHandler for NotepadApp {
         }
 
         match ch {
-            keys::CTRL_S => return self.save_current(),
+            keys::CTRL_S => return self.save_current(win),
             keys::CTRL_O => {
-                self.prompt_open();
+                self.prompt_open(win);
                 return true;
             }
             keys::CTRL_N => {
@@ -615,7 +706,8 @@ impl AppHandler for NotepadApp {
             14,
         );
 
-        // 6. Modal overlay (Open / Save As)
+        // 6. Modal overlay (Open / Save As) + Context Menu
+        self.ctx_menu.draw(canvas, theme);
         self.modal.draw(canvas, theme, &self.ui);
     }
 }

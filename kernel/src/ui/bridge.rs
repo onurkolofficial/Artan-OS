@@ -202,6 +202,23 @@ impl<'a> UiPainter for KernelPainter<'a> {
             .draw_text_clipped(x, y, text, color_to_rgb(color), max_w);
     }
 
+    #[inline]
+    fn draw_text_px(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: Color,
+        px_height: i32,
+        max_w: i32,
+    ) {
+        if color.a() == 0 || max_w <= 0 {
+            return;
+        }
+        self.0
+            .draw_text_at_px(x, y, text, color_to_rgb(color), px_height, max_w);
+    }
+
     fn draw_text_centered(&mut self, rect: artan_ui::Rect, text: &str, color: Color, _scale: i32) {
         if color.a() == 0 || rect.w <= 0 || rect.h <= 0 {
             return;

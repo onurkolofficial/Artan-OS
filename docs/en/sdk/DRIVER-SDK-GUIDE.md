@@ -14,7 +14,7 @@ Every `.artdrv` driver runs in its own Ring 3 address space hardened with **ASLR
 
 ## 1. Binary Container Format (`.artdrv` v1)
 
-Defined in [`shared/src/artdrv.rs`](../../shared/src/artdrv.rs):
+Defined in [`shared/src/artdrv.rs`](../../../shared/src/artdrv.rs):
 
 - **Header (32 bytes):**
   - `magic`: `b"ARTDRV\0\x01"` (8 bytes)
@@ -71,7 +71,7 @@ The kernel enforces every hardware syscall (`SYS_DRV_OP = 51`) strictly against 
 
 ## 3. Writing a Driver with `sdk/libartan-drv`
 
-Create a standalone `#![no_std]` crate (see [`drivers/artan_drv_telemetry`](../../drivers/artan_drv_telemetry) and [`drivers/artan_drv_vgpu_probe`](../../drivers/artan_drv_vgpu_probe)):
+Create a standalone `#![no_std]` crate (see [`drivers/artan_drv_telemetry`](../../../drivers/artan_drv_telemetry) and [`drivers/artan_drv_vgpu_probe`](../../../drivers/artan_drv_vgpu_probe)):
 
 ```rust
 #![no_std]
