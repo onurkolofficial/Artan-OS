@@ -134,6 +134,8 @@ pub struct ShellState {
     pub launcher_view: LauncherView,
     pub launcher_sort: LauncherSort,
     pub launcher_size: LauncherIconSize,
+    pub qs_fullscreen: bool,
+    pub qs_columns: u8,
     pub active_ws: u8,
     pub ws_counts: [usize; 4],
     pub is_light: bool,
@@ -145,6 +147,9 @@ pub struct ShellState {
     pub ip_str: String,
     pub eth_up: bool,
     pub bt_on: bool,
+    pub airplane_on: bool,
+    pub hotspot_on: bool,
+    pub mirror_on: bool,
     pub audio_vol: u8,
     pub audio_muted: bool,
     pub bat_pct: u8,
@@ -187,6 +192,8 @@ impl ShellState {
             launcher_view: LauncherView::List,
             launcher_sort: LauncherSort::Alphabet,
             launcher_size: LauncherIconSize::Medium,
+            qs_fullscreen: false,
+            qs_columns: 2,
             active_ws: 0,
             ws_counts: [0; 4],
             is_light: false,
@@ -197,6 +204,9 @@ impl ShellState {
             ip_str: String::from("10.0.2.15"),
             eth_up: true,
             bt_on: true,
+            airplane_on: false,
+            hotspot_on: false,
+            mirror_on: false,
             audio_vol: 75,
             audio_muted: false,
             bat_pct: 100,
@@ -300,6 +310,10 @@ impl ShellState {
                     }
                     self.is_light = p[10] == "1";
                     self.focused_title = String::from(p[11]);
+                    if p.len() >= 14 {
+                        self.qs_fullscreen = p[12] == "1";
+                        self.qs_columns = p[13].parse::<u8>().unwrap_or(2).clamp(1, 3);
+                    }
                 }
                 "SYS" if p.len() >= 20 => {
                     self.wifi_on = p[1] == "1";
@@ -326,6 +340,11 @@ impl ShellState {
                         self.power_profile = String::from(p[21]);
                         self.wifi_ssid = String::from(p[22]);
                         self.ip_str = String::from(p[23]);
+                    }
+                    if p.len() >= 27 {
+                        self.airplane_on = p[24] == "1";
+                        self.hotspot_on = p[25] == "1";
+                        self.mirror_on = p[26] == "1";
                     }
                 }
                 "TR" if p.len() >= 4 => {

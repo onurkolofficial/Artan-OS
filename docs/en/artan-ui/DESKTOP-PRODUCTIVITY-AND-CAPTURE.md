@@ -1,6 +1,6 @@
 # Phase 17: Desktop Productivity Services, Video Engine & Artan Capture
 
-This document details the Artan UI 1.5 desktop productivity services delivered in **Phases 17A–17E**: system clipboard & cross-app drag-and-drop, Notification Center & Toasts, Virtual Workspaces & Snap Layouts, Spotlight + multi-format video engine + floating **Artan Capture (`capture.artapp`)**, and `.artcut` bidirectional Desktop folder sync.
+This document details the Artan UI desktop productivity services delivered in **Phases 17A–17E**: system clipboard & cross-app drag-and-drop, Notification Center & Toasts, Virtual Workspaces & Snap Layouts, Spotlight + multi-format video engine + floating **Artan Capture (`capture.artapp`)**, and `.artcut` bidirectional Desktop folder sync.
 
 ## 1. Phase 17A — System Clipboard & Cross-App Drag-and-Drop (DnD)
 - **Kernel Clipboard (`kernel/src/ui/ipc.rs`, `SYS_CLIPBOARD_SET`/`GET`):** Unified 64 KiB UTF-8/file-path clipboard shared seamlessly between Ring 0 `TextBox` and Ring 3 `.artapp` apps (`Terminal`, `File Manager`, `Calculator`, `libartan::clipboard`) via `Ctrl+C`/`V`/`X` and the `clip` CLI command.

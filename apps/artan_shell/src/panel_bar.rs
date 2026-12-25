@@ -1,4 +1,4 @@
-//! # Artan 1.0 Ring 3 Top Panel & Floating Dockbar (`apps/artan_shell/src/panel_bar.rs`)
+//! # Artan Ring 3 Top Panel & Floating Dockbar (`apps/artan_shell/src/panel_bar.rs`)
 
 use alloc::format;
 use alloc::string::String;

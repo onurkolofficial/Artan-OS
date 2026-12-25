@@ -286,6 +286,8 @@ pub mod syscall {
     pub const SYS_DIALOG: u64 = 53;
     /// Poll low-latency raw keyboard scancode bitmask & relative mouse deltas for games (`rdi=*mut RawInputState`).
     pub const SYS_INPUT_POLL: u64 = 54;
+    /// Extended VFS operations: `STAT`, `RENAME`, `READ_RANGE`, `WRITE_CHUNK` (`rdi=op`, `rsi=*mut FsOpDesc`).
+    pub const SYS_FS_OP: u64 = 55;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -504,6 +506,8 @@ pub mod clipboard_mime {
     pub const FILE_PATHS: u32 = 1;
     /// Application shortcut drag payload (`"vfs_path|display_name|icon_name"` -> drops `.artcut` onto Desktop).
     pub const APP_SHORTCUT: u32 = 2;
+    /// Newline-separated VFS paths marked for Cut+Paste move semantics (`Ctrl+X` -> `Ctrl+V`).
+    pub const FILE_CUT: u32 = 3;
 }
 
 /// Window event type constants delivered through `SYS_WIN_POLL_EVENT`.
@@ -946,6 +950,8 @@ pub mod shell_op {
     pub const TRAY_REGISTER: u64 = 15;
     /// Remove an application System Tray icon (`aux0=win_handle`).
     pub const TRAY_UNREGISTER: u64 = 16;
+    /// Hit-test whether screen point `(a=screen_x, b=screen_y)` lies over a visible Ring 3 app window (`a=1/0`).
+    pub const HIT_TEST_WINDOW: u64 = 17;
 }
 
 /// Command IDs delivered inside [`win_event::SHELL_CMD`] (`ev.a`).
@@ -953,6 +959,13 @@ pub mod shell_cmd {
     pub const OPEN_SELECTED: i32 = 1;
     pub const RESET_SHORTCUTS: i32 = 2;
     pub const RELOAD_DESKTOP: i32 = 3;
+    pub const COPY_SELECTED: i32 = 4;
+    pub const CUT_SELECTED: i32 = 5;
+    pub const PASTE_AT_DESKTOP: i32 = 6;
+    pub const RENAME_SELECTED: i32 = 7;
+    pub const DELETE_SELECTED: i32 = 8;
+    pub const NEW_FOLDER_INLINE: i32 = 9;
+    pub const NEW_TEXT_INLINE: i32 = 10;
     /// Stage B Panel/Launcher overlay controls forwarded to `artan.shell`.
     pub const TOGGLE_START_MENU: i32 = 10;
     pub const TOGGLE_CALENDAR: i32 = 11;
@@ -962,6 +975,8 @@ pub mod shell_cmd {
     pub const STATE_CHANGED: i32 = 15;
     /// Delivered to an app window when the user clicks its registered System Tray icon.
     pub const TRAY_ACTIVATED: i32 = 20;
+    /// Delivered to the source window after a cross-app file drag-and-drop finishes on another window.
+    pub const DND_SOURCE_REFRESH: i32 = 21;
     /// Diagnostic command (`shell crash-test` / `shell panel crash-test`) instructing the Ring 3 shell
     /// to trigger a deliberate fault so the kernel Shell Watchdog auto-recovery can be verified live.
     pub const SIMULATE_CRASH: i32 = 99;
@@ -1088,4 +1103,33 @@ pub struct RawInputState {
     pub mouse_buttons: u32,
     /// `1` if focus-scoped Pointer Lock is currently active.
     pub pointer_locked: u32,
+}
+
+/// Operation IDs for `SYS_FS_OP (55)` (fast O(1) stat/rename and zero-freeze chunked file I/O).
+pub mod fs_op {
+    pub const STAT: u64 = 0;
+    pub const RENAME: u64 = 1;
+    pub const READ_RANGE: u64 = 2;
+    pub const WRITE_CHUNK: u64 = 3;
+}
+
+/// Unified descriptor passed to `SYS_FS_OP (55)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FsOpDesc {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub path2_ptr: u64,
+    pub path2_len: u64,
+    pub buf_ptr: u64,
+    pub buf_len: u64,
+    pub offset: u64,
+    pub total_size: u64,
+    /// Bit 0 on `WRITE_CHUNK`: `truncate_first` (pre-allocates `total_size` extents on chunk 0).
+    pub flags: u32,
+    /// Output on `STAT`: `1=File`, `2=Directory`, `3=Symlink`.
+    pub node_kind: u32,
+    /// Output on `STAT`: POSIX permission bits.
+    pub mode: u32,
+    pub _pad: u32,
 }

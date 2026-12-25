@@ -1356,7 +1356,7 @@ pub fn run_environment(fb_info: FramebufferInfo) -> RecoveryOutcome {
     let mut shell_log: Vec<(u8, String)> = vec![
         (
             TONE_ACCENT,
-            String::from("Artan OS Kernel Recovery Shell v1.0 (Ring 0) — Type 'help' for commands."),
+            String::from("Artan OS Kernel Recovery Shell (Ring 0) — Type 'help' for commands."),
         ),
     ];
     let mut shell_input = String::new();

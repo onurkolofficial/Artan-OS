@@ -24,7 +24,9 @@ pub(crate) struct SettingsWindow {
     pub(crate) loc: LocaleCatalog,
     pub(crate) locales: Vec<LocaleInfo>,
     pub(crate) page: usize,
-    pub(crate) history: Vec<usize>,
+    pub(crate) sub_screen: SubScreen,
+    pub(crate) sub_hide_sidebar: bool,
+    pub(crate) history: Vec<(usize, SubScreen)>,
     pub(crate) history_pos: usize,
     pub(crate) cfg: Vec<(String, String)>,
     pub(crate) raw_cfg: String,
@@ -36,7 +38,6 @@ pub(crate) struct SettingsWindow {
     pub(crate) net_lines: Vec<String>,
     pub(crate) bt_lines: Vec<String>,
     pub(crate) last_sync_ms: u64,
-    pub(crate) last_hw_ms: u64,
     pub(crate) status: String,
     pub(crate) width: i32,
     pub(crate) height: i32,
@@ -53,6 +54,8 @@ pub(crate) struct SettingsWindow {
     pub(crate) active_slider_id: Option<u32>,
     pub(crate) active_slider_val: i32,
     pub(crate) res_select: SelectBox,
+    pub(crate) font_select: SelectBox,
+    pub(crate) tz_select: SelectBox,
     pub(crate) disp_modes: Vec<String>,
     pub(crate) disp_native: String,
     pub(crate) disp_layout: u8, // 0 = Single, 1 = Extend, 2 = Mirror
@@ -64,6 +67,10 @@ pub(crate) struct SettingsWindow {
     pub(crate) mon_drag_idx: Option<u8>,
     pub(crate) mon_drag_start_x: i32,
     pub(crate) mon_drag_dx: i32,
+    pub(crate) mount_lines: Vec<String>,
+    pub(crate) sec_lines: Vec<String>,
+    pub(crate) trash_items: usize,
+    pub(crate) trash_bytes: u64,
     pub(crate) sys_snap: Option<SystemInfoSnapshot>,
 }
 
@@ -86,7 +93,9 @@ impl SettingsWindow {
             loc,
             locales: available_locales(),
             page: PAGE_HOME,
-            history: vec![PAGE_HOME],
+            sub_screen: SubScreen::None,
+            sub_hide_sidebar: false,
+            history: vec![(PAGE_HOME, SubScreen::None)],
             history_pos: 0,
             cfg: Vec::new(),
             raw_cfg: String::new(),
@@ -98,7 +107,6 @@ impl SettingsWindow {
             net_lines: Vec::new(),
             bt_lines: Vec::new(),
             last_sync_ms: 0,
-            last_hw_ms: 0,
             status,
             width: 1060,
             height: 650,
@@ -115,6 +123,8 @@ impl SettingsWindow {
             active_slider_id: None,
             active_slider_val: 0,
             res_select: SelectBox::new(1),
+            font_select: SelectBox::new(0),
+            tz_select: SelectBox::new(4),
             disp_modes: vec![
                 String::from("1024x768"),
                 String::from("1280x720"),
@@ -133,6 +143,10 @@ impl SettingsWindow {
             mon_drag_idx: None,
             mon_drag_start_x: 0,
             mon_drag_dx: 0,
+            mount_lines: Vec::new(),
+            sec_lines: Vec::new(),
+            trash_items: 0,
+            trash_bytes: 0,
             sys_snap: get_sysinfo(),
         };
         s.reload();
@@ -197,16 +211,60 @@ impl SettingsWindow {
         self.sync_wallpaper_selection();
     }
 
+    pub(crate) fn active_user_home_dir(&self) -> String {
+        let u = self.get("user").trim();
+        let uname = if u.is_empty() { "artan" } else { u };
+        alloc::format!("/Artan/Users/{}", uname)
+    }
+
+    pub(crate) fn add_or_select_custom_wallpaper(&mut self, path: &str) {
+        self.ensure_wallpapers_loaded();
+        if let Some(pos) = self
+            .wallpaper_paths
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(path))
+        {
+            self.wallpaper_grid.selected = Some(pos);
+            return;
+        }
+        let mut buf = vec![0u32; 128 * 72];
+        let short = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .split('.')
+            .next()
+            .unwrap_or("Custom");
+        let idx = self.wallpaper_paths.len() as u32;
+        if let Some(meta) = image_decode(path, 128, 72, &mut buf) {
+            let n = (meta.width as usize) * (meta.height as usize);
+            if n > 0 && n <= buf.len() {
+                self.wallpaper_grid.items.push(GridItem::thumb(
+                    idx,
+                    short,
+                    meta.width,
+                    meta.height,
+                    buf[..n].to_vec(),
+                ));
+                self.wallpaper_paths.push(String::from(path));
+                self.wallpaper_grid.selected = Some(self.wallpaper_paths.len() - 1);
+            }
+        }
+    }
+
     pub(crate) fn sync_wallpaper_selection(&mut self) {
-        let cur = self.get("wallpaper").trim();
-        let sel = if cur.is_empty() || cur.eq_ignore_ascii_case("procedural") {
-            Some(0)
+        let cur = String::from(self.get("wallpaper").trim());
+        if cur.is_empty() || cur.eq_ignore_ascii_case("procedural") {
+            self.wallpaper_grid.selected = Some(0);
+        } else if let Some(pos) = self
+            .wallpaper_paths
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(&cur))
+        {
+            self.wallpaper_grid.selected = Some(pos);
         } else {
-            self.wallpaper_paths
-                .iter()
-                .position(|p| p.eq_ignore_ascii_case(cur))
-        };
-        self.wallpaper_grid.selected = sel;
+            self.add_or_select_custom_wallpaper(&cur);
+        }
     }
 
     pub(crate) fn reload(&mut self) -> bool {
@@ -223,6 +281,32 @@ impl SettingsWindow {
             }
         }
         self.locales = available_locales();
+        if let Ok(v) = self.get("volume").parse::<u8>() {
+            self.audio_vol = v.min(100);
+        }
+        let am = self.get("audio_muted");
+        if am == "true" || am == "false" {
+            self.audio_muted = am == "true";
+        }
+        let fid = self.get("font_id").trim();
+        self.font_select.selected = match fid {
+            "artan-light" => 1,
+            "artan-medium" => 2,
+            "artan-semibold" => 3,
+            "artan-bold" => 4,
+            _ => 0,
+        };
+        let tz = self.get_i32("tz_mins", 180);
+        self.tz_select.selected = match tz {
+            -480 => 0,
+            -300 => 1,
+            0 => 2,
+            60 => 3,
+            180 => 4,
+            330 => 5,
+            540 => 6,
+            _ => 4,
+        };
         true
     }
 
@@ -393,6 +477,54 @@ impl SettingsWindow {
             self.bt_lines = bt_lines;
             changed = true;
         }
+
+        let mnt_raw = exec_shell("mount");
+        let mount_lines: Vec<String> = mnt_raw
+            .lines()
+            .map(|l| String::from(l.trim()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if mount_lines != self.mount_lines {
+            self.mount_lines = mount_lines;
+            changed = true;
+        }
+
+        let sec_raw = exec_shell("secinfo");
+        let sec_lines: Vec<String> = sec_raw
+            .lines()
+            .map(|l| String::from(l.trim()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if sec_lines != self.sec_lines {
+            self.sec_lines = sec_lines;
+            changed = true;
+        }
+
+        let trash_dir = alloc::format!("{}/.Trash", self.active_user_home_dir());
+        let mut t_cnt = 0usize;
+        let mut t_bytes = 0u64;
+        for ent in list_dir_entries(&trash_dir) {
+            if !ent.name.ends_with(".trashinfo") {
+                t_cnt += 1;
+                let s = ent.size_label.trim();
+                let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(n) = digits.parse::<u64>() {
+                    let mult = if s.ends_with("MB") || s.ends_with("MiB") {
+                        1024 * 1024
+                    } else if s.ends_with("KB") || s.ends_with("KiB") {
+                        1024
+                    } else {
+                        1
+                    };
+                    t_bytes = t_bytes.saturating_add(n.saturating_mul(mult));
+                }
+            }
+        }
+        if t_cnt != self.trash_items || t_bytes != self.trash_bytes {
+            self.trash_items = t_cnt;
+            self.trash_bytes = t_bytes;
+            changed = true;
+        }
         changed
     }
 
@@ -417,7 +549,15 @@ impl SettingsWindow {
             || cmd.starts_with("audio")
             || cmd.starts_with("power")
             || cmd.starts_with("bt")
+            || cmd.starts_with("wifi")
+            || cmd.starts_with("dhcp")
+            || cmd.starts_with("ping")
+            || cmd.starts_with("ntp")
+            || cmd.starts_with("mouse")
             || cmd.starts_with("notify")
+            || cmd.starts_with("sync")
+            || cmd.starts_with("fsck")
+            || cmd.starts_with("recovery")
         {
             self.refresh_hw_status();
         }
@@ -425,7 +565,7 @@ impl SettingsWindow {
             self.loc.reload();
             self.update_search_placeholder();
         }
-        if cmd.starts_with("wallpaper") {
+        if cmd.starts_with("wallpaper") || cmd.starts_with("fx wp") {
             self.sync_wallpaper_selection();
         }
         if cmd.starts_with("theme accent") {
@@ -444,7 +584,15 @@ impl SettingsWindow {
         if self.page == PAGE_HOME {
             self.loc.tr("settings.home.page", "Home Page")
         } else {
-            category_title(&self.loc, self.page)
+            let base = category_title(&self.loc, self.page);
+            match self.sub_screen {
+                SubScreen::None => base,
+                SubScreen::HardwareSpecs => alloc::format!(
+                    "{} / {}",
+                    base,
+                    self.loc.tr("settings.about.hw_section", "Hardware Specifications")
+                ),
+            }
         }
     }
 
@@ -478,14 +626,17 @@ impl SettingsWindow {
         self.page_scroll.offset = 0;
     }
 
-    pub(crate) fn set_page(&mut self, page: usize) {
+    pub(crate) fn set_page_and_sub(&mut self, page: usize, sub: SubScreen) {
         self.page = page;
+        self.sub_screen = sub;
         self.page_scroll.offset = 0;
         self.sidebar_scroll.offset = 0;
         self.home_scroll.offset = 0;
         self.search.clear();
         self.search.focused = false;
         self.res_select.open = false;
+        self.font_select.open = false;
+        self.tz_select.open = false;
         self.mon_drag_idx = None;
         self.reload();
         if page == PAGE_APPEARANCE {
@@ -493,40 +644,67 @@ impl SettingsWindow {
             self.sync_wallpaper_selection();
             self.sync_accent_from_cfg();
         }
-        if is_live_page(page) {
+        if is_live_page(page) || sub == SubScreen::HardwareSpecs {
             self.refresh_hw_status();
         }
     }
 
     pub(crate) fn navigate(&mut self, page: usize) {
-        if page == self.page {
+        if page == self.page && self.sub_screen == SubScreen::None {
             return;
         }
         if self.history_pos + 1 < self.history.len() {
             self.history.truncate(self.history_pos + 1);
         }
-        self.history.push(page);
+        self.history.push((page, SubScreen::None));
         self.history_pos = self.history.len() - 1;
         if self.history.len() > 48 {
             self.history.remove(0);
             self.history_pos = self.history_pos.saturating_sub(1);
         }
-        self.set_page(page);
+        self.set_page_and_sub(page, SubScreen::None);
+    }
+
+    pub(crate) fn open_sub_screen(&mut self, sub: SubScreen) {
+        if self.sub_screen == sub {
+            return;
+        }
+        if self.history_pos + 1 < self.history.len() {
+            self.history.truncate(self.history_pos + 1);
+        }
+        self.history.push((self.page, sub));
+        self.history_pos = self.history.len() - 1;
+        if self.history.len() > 48 {
+            self.history.remove(0);
+            self.history_pos = self.history_pos.saturating_sub(1);
+        }
+        self.set_page_and_sub(self.page, sub);
+    }
+
+    #[inline]
+    pub(crate) fn is_sidebar_hidden(&self) -> bool {
+        self.sub_screen != SubScreen::None && self.sub_hide_sidebar
+    }
+
+    pub(crate) fn leave_sub_screen(&mut self) {
+        if self.sub_screen != SubScreen::None {
+            self.navigate(self.page);
+        }
     }
 
     pub(crate) fn go_back(&mut self) {
         if self.history_pos > 0 {
             self.history_pos -= 1;
-            let page = self.history[self.history_pos];
-            self.set_page(page);
+            let (page, sub) = self.history[self.history_pos];
+            self.set_page_and_sub(page, sub);
         }
     }
 
     pub(crate) fn go_forward(&mut self) {
         if self.history_pos + 1 < self.history.len() {
             self.history_pos += 1;
-            let page = self.history[self.history_pos];
-            self.set_page(page);
+            let (page, sub) = self.history[self.history_pos];
+            self.set_page_and_sub(page, sub);
         }
     }
 
@@ -630,12 +808,12 @@ impl SettingsWindow {
                 acted = true;
             }
         } else {
-            if self.interact_sidebar(ev) {
+            if !self.is_sidebar_hidden() && self.interact_sidebar(ev) {
                 let visual_dirty = self.ui.finish(ev);
                 self.update_cursor(win);
                 return acted || visual_dirty;
             }
-            if self.interact_page(ev) {
+            if self.interact_page(win, ev) {
                 acted = true;
             }
         }
@@ -795,7 +973,7 @@ impl AppHandler for SettingsWindow {
     fn onCreate(&mut self, win: &mut ArtanWindow) {
         self.width = win.width();
         self.height = win.height();
-        win.setTitle(&self.loc.tr("settings.title", "Appearance & Settings"));
+        win.setTitle(&self.loc.tr("settings.title", "System Settings"));
     }
 
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
@@ -818,10 +996,35 @@ impl AppHandler for SettingsWindow {
         self.loc.reload();
         self.reload();
         self.update_search_placeholder();
-        win.setTitle(&self.loc.tr("settings.title", "Appearance & Settings"));
+        win.setTitle(&self.loc.tr("settings.title", "System Settings"));
         self.status = self
             .loc
             .tr("settings.status.synced", "Settings synced with Artan OS");
+    }
+
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        value: &str,
+    ) -> bool {
+        if tag == TAG_WP_OPEN && accepted {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && is_image_extension(trimmed) {
+                self.add_or_select_custom_wallpaper(trimmed);
+                self.apply(&alloc::format!("wallpaper {}", trimmed));
+                return true;
+            } else if !trimmed.is_empty() {
+                self.status = self.loc.tr(
+                    "settings.appearance.wp_invalid",
+                    "Selected file is not a supported image format",
+                );
+                return true;
+            }
+        }
+        false
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
@@ -853,9 +1056,11 @@ impl AppHandler for SettingsWindow {
             }
             return false;
         }
-        let sidebar_nav = self.sidebar_nav_rect();
-        if sidebar_nav.contains(x, y) {
-            return self.sidebar_scroll.scroll_wheel(delta_y, 40);
+        if !self.is_sidebar_hidden() {
+            let sidebar_nav = self.sidebar_nav_rect();
+            if sidebar_nav.contains(x, y) {
+                return self.sidebar_scroll.scroll_wheel(delta_y, 40);
+            }
         }
         let page_vp = self.page_viewport_rect();
         if page_vp.contains(x, y) {
@@ -883,20 +1088,16 @@ impl AppHandler for SettingsWindow {
     }
 
     fn onTick(&mut self, _win: &mut ArtanWindow, uptime: u64) -> bool {
-        let mut dirty = false;
-        if uptime.saturating_sub(self.last_sync_ms) >= 500 {
+        let interactive_busy = self.active_slider_id.is_some()
+            || self.mon_drag_idx.is_some()
+            || self.res_select.open
+            || self.font_select.open
+            || self.tz_select.open;
+        if !interactive_busy && uptime.saturating_sub(self.last_sync_ms) >= 3000 {
             self.last_sync_ms = uptime;
-            if self.reload() {
-                dirty = true;
-            }
+            return self.reload();
         }
-        if is_live_page(self.page) && uptime.saturating_sub(self.last_hw_ms) >= 2500 {
-            self.last_hw_ms = uptime;
-            if self.refresh_hw_status() {
-                dirty = true;
-            }
-        }
-        dirty
+        false
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
@@ -908,7 +1109,9 @@ impl AppHandler for SettingsWindow {
         if self.page == PAGE_HOME {
             self.draw_home(canvas, theme);
         } else {
-            self.draw_sidebar(canvas, theme);
+            if !self.is_sidebar_hidden() {
+                self.draw_sidebar(canvas, theme);
+            }
             self.draw_page(canvas, theme);
         }
 
@@ -921,7 +1124,7 @@ pub(crate) fn run_settings() -> i32 {
     libartan_ui::ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.settings",
-            title: "Appearance & Settings",
+            title: "System Settings",
             width: 1060,
             height: 650,
             min_width: 760,

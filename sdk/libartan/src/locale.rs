@@ -1,6 +1,6 @@
 //! # Artan OS Ring 3 Localization SDK (`sdk/libartan/src/locale.rs`)
 //!
-//! First-class developer API for `.artloc` v1 localization in standalone
+//! First-class developer API for `.artloc` localization in standalone
 //! Ring 3 Artan OS applications (`*.artapp`).
 //!
 //! ## Capabilities for App Developers

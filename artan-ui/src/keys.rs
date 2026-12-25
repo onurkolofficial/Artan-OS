@@ -26,3 +26,6 @@ pub const CTRL_O: char = '\u{E024}';
 pub const CTRL_N: char = '\u{E025}';
 pub const CTRL_W: char = '\u{E026}';
 pub const CTRL_H: char = '\u{E027}';
+pub const F2: char = '\u{E028}';
+pub const F5: char = '\u{E029}';
+pub const CTRL_T: char = '\u{E02A}';

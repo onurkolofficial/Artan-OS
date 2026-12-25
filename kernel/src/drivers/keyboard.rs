@@ -83,6 +83,16 @@ pub const KEY_CTRL_O: char = '\u{E024}';
 pub const KEY_CTRL_N: char = '\u{E025}';
 pub const KEY_CTRL_W: char = '\u{E026}';
 pub const KEY_CTRL_H: char = '\u{E027}';
+/// Standard file/desktop action function keys (`F2` Inline Rename, `F5` Refresh).
+pub const KEY_F2: char = '\u{E028}';
+pub const KEY_F5: char = '\u{E029}';
+pub const KEY_CTRL_T: char = '\u{E02A}';
+/// Hardware `Fn+` / Multimedia Volume & Brightness hotkey codes (Unicode PUA).
+pub const KEY_VOL_MUTE: char = '\u{E030}';
+pub const KEY_VOL_DOWN: char = '\u{E031}';
+pub const KEY_VOL_UP: char = '\u{E032}';
+pub const KEY_BRIGHT_DOWN: char = '\u{E033}';
+pub const KEY_BRIGHT_UP: char = '\u{E034}';
 
 /// Supported Phase 12 keyboard layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +366,11 @@ pub fn process_scancode_byte(scancode: u8) {
                     0x47 => Some(KEY_HOME),
                     0x4F => Some(KEY_END),
                     0x53 => Some(KEY_DELETE),
+                    0x20 => Some(KEY_VOL_MUTE),
+                    0x2E => Some(KEY_VOL_DOWN),
+                    0x30 => Some(KEY_VOL_UP),
+                    0x6E => Some(KEY_BRIGHT_UP),
+                    0x6F => Some(KEY_BRIGHT_DOWN),
                     0x37 => Some(if SHIFT_HELD.load(Ordering::Relaxed) {
                         KEY_SHIFT_PRINTSCREEN
                     } else {
@@ -422,7 +437,29 @@ pub fn process_scancode_byte(scancode: u8) {
                 push_char(KEY_ALT_RELEASE);
             }
         }
-        // Function keys F8 (0x42 = Safe Boot) & F9 (0x43 = Kernel Recovery Environment)
+        // Universal VM/Laptop Fn+ fallback: Alt/Super + F1/F2/F3 (Mute/Vol-/Vol+) & F6/F7 (Bright-/Bright+)
+        0x3B if ALT_HELD.load(Ordering::Relaxed) || SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_VOL_MUTE);
+        }
+        0x3C if ALT_HELD.load(Ordering::Relaxed) || SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_VOL_DOWN);
+        }
+        0x3D if ALT_HELD.load(Ordering::Relaxed) || SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_VOL_UP);
+        }
+        0x40 if ALT_HELD.load(Ordering::Relaxed) || SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_BRIGHT_DOWN);
+        }
+        0x41 if ALT_HELD.load(Ordering::Relaxed) || SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_BRIGHT_UP);
+        }
+        // Function keys F2 (0x3C = Inline Rename), F5 (0x3F = Refresh), F8 (Safe Boot), F9 (Recovery)
+        0x3C => {
+            push_char(KEY_F2);
+        }
+        0x3F => {
+            push_char(KEY_F5);
+        }
         0x42 => {
             push_char(KEY_F8);
         }
@@ -501,6 +538,7 @@ pub fn process_scancode_byte(scancode: u8) {
                         'n' | 'N' => push_char(KEY_CTRL_N),
                         'w' | 'W' => push_char(KEY_CTRL_W),
                         'h' | 'H' => push_char(KEY_CTRL_H),
+                        't' | 'T' => push_char(KEY_CTRL_T),
                         _ => {}
                     }
                 } else {
@@ -628,9 +666,18 @@ fn usb_hid_usage_to_set1(u: u8) -> Option<(bool, u8)> {
         0x37 => (false, 0x34), // .
         0x38 => (false, 0x35), // /
         0x39 => (false, 0x3A), // CapsLock
+        0x3A => (false, 0x3B), // F1
+        0x3B => (false, 0x3C), // F2
+        0x3C => (false, 0x3D), // F3
+        0x3D => (false, 0x3E), // F4
+        0x3E => (false, 0x3F), // F5
+        0x3F => (false, 0x40), // F6
+        0x40 => (false, 0x41), // F7
         0x41 => (false, 0x42), // F8
         0x42 => (false, 0x43), // F9
+        0x43 => (false, 0x44), // F10
         0x44 => (false, 0x57), // F11
+        0x45 => (false, 0x58), // F12
         0x46 => (true, 0x37),  // PrintScreen
         0x4A => (true, 0x47),  // Home
         0x4C => (true, 0x53),  // Delete
@@ -645,6 +692,9 @@ fn usb_hid_usage_to_set1(u: u8) -> Option<(bool, u8)> {
         0x57 => (false, 0x4E), // KP +
         0x58 => (true, 0x1C),  // KP Enter
         0x64 => (false, 0x56), // Non-US \ / < >
+        0x7F => (true, 0x20),  // Keyboard Mute
+        0x80 => (true, 0x30),  // Keyboard Volume Up
+        0x81 => (true, 0x2E),  // Keyboard Volume Down
         _ => return None,
     };
     Some(pair)

@@ -1,4 +1,4 @@
-# Artan OS Native Application Container Specification (`*.artapp` v1)
+# Artan OS Native Application Container Specification (`*.artapp`)
 
 Artan OS packages every standalone Ring 3 application as a **single-file, CRC32-verified binary container** (`*.artapp`), inspired by `.exe` / `.deb` workflows while staying 100% self-contained for bare-metal `#![no_std]` systems.
 

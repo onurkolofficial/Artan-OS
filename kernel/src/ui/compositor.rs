@@ -1054,7 +1054,7 @@ impl Compositor {
         );
     }
 
-    /// Draws a subtle Artan 1.0 rounded focus ring (`1px` accent hairline + delicate outer whisper).
+    /// Draws a subtle Artan rounded focus ring (`1px` accent hairline + delicate outer whisper).
     #[allow(dead_code)]
     pub fn draw_focus_glow_border(
         &mut self,

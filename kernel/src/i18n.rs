@@ -1,6 +1,6 @@
 //! # Artan OS Localization & `.artloc` Language Engine (`kernel/src/i18n.rs`)
 //!
-//! Live multi-language localization subsystem backed by UTF-8 `.artloc` v1
+//! Live multi-language localization subsystem backed by UTF-8 `.artloc`
 //! catalogs in `/System/Languages/*.artloc` and persisted in
 //! `/Data/System/locale.cfg`.
 //!

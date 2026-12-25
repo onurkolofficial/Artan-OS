@@ -1,6 +1,6 @@
 //! # Artan UI Notification Center & Live Toast Banners (`kernel/src/ui/notifications.rs`)
 //!
-//! Phase 17B system notification service and Artan 1.0 frosted-glass UI:
+//! Phase 17B system notification service and Artan frosted-glass UI:
 //! - Thread-safe global [`push`] callable from kernel subsystems, shell `notify`,
 //!   and Ring 3 apps via `SYS_NOTIFY`.
 //! - Up to `3` live stacked Toast banners sliding cleanly near the panel corner

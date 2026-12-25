@@ -63,7 +63,7 @@ pub fn render(
         1,
     );
 
-    // Main recessed Artan 1.0 Display Card
+    // Main recessed Artan Display Card
     draw_card(canvas, theme, display, 10);
 
     // Expression breadcrumb (top-right muted)

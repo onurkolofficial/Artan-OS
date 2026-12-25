@@ -1,6 +1,6 @@
-//! # Artan UI 1.0 Panel & Dockbar Subsystem (`kernel/src/ui/panel.rs`)
+//! # Artan UI Panel & Dockbar Subsystem (`kernel/src/ui/panel.rs`)
 //!
-//! Renders and hit-tests the sleek Artan 1.0 frosted-glass floating panels across
+//! Renders and hit-tests the sleek Artan frosted-glass floating panels across
 //! all three persistent layout modes (`TopOnly`, `BottomOnly`, `TopAndBottom`):
 //! - **Left:** Minimalist `Artan` brand launcher pill + active app indicator.
 //! - **Center (Top Bar):** Centered `HH:MM:SS · GG.AA.YYYY` clock pill (opens Calendar popup).
@@ -960,7 +960,7 @@ impl PanelManager {
 
         match self.mode {
             PanelMode::TopAndBottom => {
-                // Sleek Artan 1.0 Top Status Bar (`42px`)
+                // Sleek Artan Top Status Bar (`42px`)
                 let top_h = DUAL_TOP_BAR_H;
                 let top_y = fy;
                 let ctl_h = 30;
@@ -1272,7 +1272,7 @@ impl PanelManager {
         None
     }
 
-    /// Renders active top and/or bottom Artan 1.0 frosted-glass floating panels.
+    /// Renders active top and/or bottom Artan frosted-glass floating panels.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
@@ -1420,7 +1420,7 @@ impl PanelManager {
             br.right() - brand_txt_x - 4,
         );
 
-        // 2b. Phase 17C: Artan 1.0 Virtual Workspace Switcher Pill `( (1) 2 3 4 )`
+        // 2b. Phase 17C: Artan Virtual Workspace Switcher Pill `( (1) 2 3 4 )`
         let wsp = layout.ws_pill;
         comp.fill_rounded_rect_alpha(
             wsp.x,
@@ -1755,7 +1755,7 @@ impl PanelManager {
             );
         }
 
-        // 9. Phase 17B: Artan 1.0 Notification Center Bell Capsule with Unread / DND badge dot
+        // 9. Phase 17B: Artan Notification Center Bell Capsule with Unread / DND badge dot
         let blr = layout.bell_rect;
         let bell_t = self.hover.strength(PanelHit::NotificationBell, now_tick);
         if notify_open {

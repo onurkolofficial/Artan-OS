@@ -18,7 +18,7 @@ Artan OS schedules both Ring 0 kernel threads and Ring 3 user processes with a `
 - `IA32_LSTAR` (`0xC0000082`): Points to the assembly `syscall_entry` trampoline.
 - `IA32_FMASK` (`0xC0000084`): Clears `IF`, `DF`, and `TF` atomically upon Ring 0 entry.
 
-### Syscall Table (ABI v1)
+### Syscall Table (ABI)
 
 | Number (`rax`) | Name | Arguments | Behavior |
 | :--- | :--- | :--- | :--- |

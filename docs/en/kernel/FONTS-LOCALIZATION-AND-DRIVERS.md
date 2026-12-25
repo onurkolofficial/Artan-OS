@@ -9,7 +9,7 @@ This document covers **Phase 11** (TrueType + UTF-8 Typography), **Phase 12** (T
 ## 2. Phases 12 & 14F — Timezones, Date Formats, Keyboard Layouts & `.artloc` `i18n`
 - **`kernel/src/drivers/rtc.rs`:** 7 regional timezone presets, selectable `DD.MM.YYYY` (`dmy`), `YYYY-MM-DD` (`ymd`), and `MM/DD/YYYY` (`mdy`) date formats, and `24h` / `12h` clock formats (`PATH.CFG.CLOCK` = `/Data/System/clock.cfg`, `DRIVER.CLOCK.*`, `tz`, `datefmt`).
 - **`kernel/src/drivers/keyboard.rs`:** 32-bit Unicode ring buffer supporting live **Turkish Q (`trq`)**, **Turkish F (`trf`, TS 2117)**, and **US QWERTY (`us`)** layouts (`Alt+Shift`, `kbd <trq|trf|us>`, `PATH.CFG.INPUT` = `/Data/System/input.cfg`, `DRIVER.KEYBOARD.*`).
-- **`kernel/src/i18n.rs` & `shared/src/artloc.rs`:** Live `.artloc` v1 catalog loader dynamically discovering `/System/Languages/{en-US,tr-TR}.artloc` with `en-US` fallback and `{placeholder}` formatting (`lang [list|set <code>|next]`, `PATH.CFG.LOCALE` = `/Data/System/locale.cfg`, `SYSTEM.LOCALE.*`). Live switches broadcast `WIN_EVENT_LANG_CHANGED` to every Ring 3 app.
+- **`kernel/src/i18n.rs` & `shared/src/artloc.rs`:** Live `.artloc` catalog loader dynamically discovering `/System/Languages/{en-US,tr-TR}.artloc` with `en-US` fallback and `{placeholder}` formatting (`lang [list|set <code>|next]`, `PATH.CFG.LOCALE` = `/Data/System/locale.cfg`, `SYSTEM.LOCALE.*`). Live switches broadcast `WIN_EVENT_LANG_CHANGED` to every Ring 3 app.
 
 ## 3. Phases 13A–13I — Hardware Drivers & Ring 3 Device Manager
 | Phase | Module | Hardware / Capabilities | Constants Namespace / Commands |

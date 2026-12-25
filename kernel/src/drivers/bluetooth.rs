@@ -148,7 +148,6 @@ pub fn set_powered(on: bool) {
     save_locked(&st.snap);
 }
 
-#[allow(dead_code)]
 pub fn set_discoverable(on: bool) {
     let mut st = BT.lock();
     if on {

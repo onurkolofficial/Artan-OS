@@ -6,11 +6,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::locale_eq;
-use libartan::{audio_play_tone, uptime_ms};
+use libartan::{audio_play_tone, create_dir, list_dir_entries, notify, remove, sync, uptime_ms, write_file};
 use libartan_ui::{
     draw_button, draw_card, draw_icon, draw_option_row, draw_progress_bar, draw_section_header,
-    draw_segmented_control, draw_slider, ButtonVariant, Canvas, Color, GridAction, IconId,
-    PointerEvent, Rect, SegmentedControl, Slider, Theme, WidgetId,
+    draw_segmented_control, draw_slider, draw_subpage_nav_row, ArtanWindow, ButtonVariant, Canvas,
+    Color, GridAction, IconId, PointerEvent, Rect, SegmentedControl, Slider, SubPage,
+    SubPageAction, Theme, WidgetId,
 };
 use libartan_ui::CSD_HEADER_H;
 
@@ -25,16 +26,43 @@ const CHOICE_H: i32 = 92;
 #[derive(Clone)]
 pub(crate) enum PageAction {
     Command(String),
-    AudioVol(i32),
-    AudioMute,
     AudioChime,
+    AudioTone(u32, u32),
+    BrowseWallpaper,
+    EmptyTrash,
     RefreshHw,
     SetLang(usize),
     OpenQuick,
     OpenNotifications,
     DndToggle,
     NotificationsClear,
+    OpenSubScreen(SubScreen),
+    GenerateSystemReport,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectKind {
+    Font,
+    Timezone,
+}
+
+const FONT_FAMILIES: [(&str, &str); 5] = [
+    ("artan", "Artan Sans Regular"),
+    ("artan-light", "Artan Sans Light"),
+    ("artan-medium", "Artan Sans Medium"),
+    ("artan-semibold", "Artan Sans SemiBold"),
+    ("artan-bold", "Artan Sans Bold"),
+];
+
+const TZ_CHOICES: [(&str, &str); 7] = [
+    ("-8", "UTC-08:00 (Pacific)"),
+    ("-5", "UTC-05:00 (New York)"),
+    ("0", "UTC+00:00 (London / UTC)"),
+    ("+1", "UTC+01:00 (Berlin / CET)"),
+    ("+3", "UTC+03:00 (Istanbul)"),
+    ("+5:30", "UTC+05:30 (New Delhi)"),
+    ("+9", "UTC+09:00 (Tokyo)"),
+];
 
 struct ChoiceOption {
     id: WidgetId,
@@ -116,11 +144,43 @@ enum Block {
         desc: String,
         icon: IconId,
     },
+    SelectRow {
+        rect: Rect,
+        select_rect: Rect,
+        kind: SelectKind,
+        title: String,
+        desc: String,
+        icon: IconId,
+    },
     MonitorArrange {
         rect: Rect,
     },
     AboutHero {
         rect: Rect,
+    },
+    SubNavRow {
+        rect: Rect,
+        id: WidgetId,
+        title: String,
+        desc: String,
+        badge: String,
+        icon: IconId,
+        sub: SubScreen,
+    },
+    DeveloperCredits {
+        rect: Rect,
+        btn_rect: Rect,
+    },
+    AiNotice {
+        rect: Rect,
+    },
+    QuickSettingsConfig {
+        rect: Rect,
+        row1_rect: Rect,
+        tog_rect: Rect,
+        seg_rect: Rect,
+        fullscreen: bool,
+        cols: u8,
     },
     Meter {
         rect: Rect,
@@ -153,8 +213,13 @@ fn block_rect(block: &Block) -> Rect {
         | Block::WallpaperGrid { rect }
         | Block::ColorPickerBox { rect, .. }
         | Block::ResSelect { rect, .. }
+        | Block::SelectRow { rect, .. }
         | Block::MonitorArrange { rect }
         | Block::AboutHero { rect }
+        | Block::SubNavRow { rect, .. }
+        | Block::DeveloperCredits { rect, .. }
+        | Block::AiNotice { rect }
+        | Block::QuickSettingsConfig { rect, .. }
         | Block::Meter { rect, .. }
         | Block::Info { rect, .. }
         | Block::Note { rect, .. } => *rect,
@@ -192,10 +257,21 @@ fn block_matches(block: &Block, query: &str) -> bool {
         Block::ResSelect { title, desc, .. } => {
             hit(title) || hit(desc) || hit("resolution") || hit("cozunurluk") || hit("monitor")
         }
+        Block::SelectRow { title, desc, .. } => hit(title) || hit(desc),
         Block::MonitorArrange { .. } => {
             hit("monitor") || hit("ekran") || hit("mirror") || hit("extend") || hit("yansit") || hit("genislet")
         }
         Block::AboutHero { .. } => hit("artan") || hit("about") || hit("hakkinda") || hit("version") || hit("surum"),
+        Block::SubNavRow { title, desc, .. } => hit(title) || hit(desc),
+        Block::DeveloperCredits { .. } => {
+            hit("developer") || hit("license") || hit("turkiye") || hit("report") || hit("gelistirici") || hit("lisans") || hit("rapor")
+        }
+        Block::AiNotice { .. } => {
+            hit("artificial") || hit("intelligence") || hit("ai") || hit("yapay") || hit("zeka")
+        }
+        Block::QuickSettingsConfig { .. } => {
+            hit("quick") || hit("fullscreen") || hit("column") || hit("hizli") || hit("sutun") || hit("tam ekran")
+        }
         Block::Meter { title, desc, .. } => hit(title) || hit(desc),
         Block::Info { title, lines, .. } => hit(title) || lines.iter().any(|l| hit(l)),
         Block::Note { text, .. } => hit(text),
@@ -427,22 +503,12 @@ fn compact_str(lines: &[String], limit: usize) -> Vec<String> {
 
 impl SettingsWindow {
     pub(crate) fn page_content_rect(&self) -> Rect {
-        let sb = self.sidebar_rect();
-        let x = sb.right() + 14;
-        let y = CSD_HEADER_H + 8;
-        let w = (self.width - x - 14).max(180);
-        let h = (self.height - y - 34).max(120);
-        Rect::new(x, y, w, h)
+        let body = Rect::new(0, CSD_HEADER_H + 8, self.width, (self.height - CSD_HEADER_H - 42).max(120));
+        SubPage::content_rect(body, self.sidebar_rect(), self.is_sidebar_hidden(), 14)
     }
 
     pub(crate) fn page_viewport_rect(&self) -> Rect {
-        let content = self.page_content_rect();
-        Rect::new(
-            content.x + 14,
-            content.y + 78,
-            (content.w - 28).max(120),
-            (content.h - 92).max(60),
-        )
+        SubPage::viewport_rect(self.page_content_rect())
     }
 
     fn display_contains(&self, needle: &str) -> bool {
@@ -456,12 +522,22 @@ impl SettingsWindow {
     }
 
     fn night_light_on(&self) -> bool {
+        if self.get("night_light") == "true" {
+            return true;
+        }
+        if self.get("night_light") == "false" {
+            return false;
+        }
         self.display_contains("NightLight=ON")
             || self.display_contains("Night Light: ON")
             || self.display_contains("Night Light: true")
     }
 
     fn bluetooth_on(&self) -> bool {
+        let bt = self.get("bt");
+        if bt == "true" || bt == "false" {
+            return bt == "true";
+        }
         self.bt_lines.first().map_or(false, |line| {
             line.contains("Guc=true")
                 || line.contains("Powered=true")
@@ -612,6 +688,100 @@ impl SettingsWindow {
                     lines,
                 });
                 y += h + BLOCK_GAP;
+
+                let wifi_on = self.get("wifi") == "true";
+                let cur_ssid = self.get("wifi_ssid");
+                let wifi_desc = if wifi_on && !cur_ssid.is_empty() {
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.network.connected_ssid", "Connected SSID"),
+                        cur_ssid
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.network.wifi_desc",
+                        "Enable or disable the wireless adapter profile",
+                    )
+                };
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_WIFI_TOG,
+                    self.loc.tr("settings.network.wifi_adapter", "Wi-Fi Wireless Adapter"),
+                    wifi_desc,
+                    IconId::Wifi,
+                    wifi_on,
+                    PageAction::Command(String::from(if wifi_on { "wifi off" } else { "wifi on" })),
+                );
+
+                let wrect = Rect::new(x, y, w, CHOICE_H);
+                let wlabels = vec![
+                    String::from("Artan-5G"),
+                    String::from("Artan-Office"),
+                    String::from("Artan-Guest"),
+                ];
+                let wsel = vec![
+                    wifi_on && cur_ssid == "Artan-5G",
+                    wifi_on && cur_ssid == "Artan-Office",
+                    wifi_on && cur_ssid == "Artan-Guest",
+                ];
+                let wvars = vec![ButtonVariant::Standard; 3];
+                let wids = [ID_WIFI_P1, ID_WIFI_P2, ID_WIFI_P3];
+                let wacts = vec![
+                    PageAction::Command(String::from("wifi connect Artan-5G")),
+                    PageAction::Command(String::from("wifi connect Artan-Office")),
+                    PageAction::Command(String::from("wifi connect Artan-Guest")),
+                ];
+                let wopts = choice_option_rects(wrect, 3, &wlabels, &wsel, &wvars, wacts, &wids);
+                push_choice(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.network.profiles", "Saved Wireless Networks"),
+                    self.loc.tr(
+                        "settings.network.profiles_desc",
+                        "Switch wireless profile or reconnect instantly",
+                    ),
+                    IconId::Wifi,
+                    wopts,
+                );
+
+                let drect = Rect::new(x, y, w, CHOICE_H);
+                let dlabels = vec![
+                    self.loc.tr("settings.network.dhcp", "Renew DHCP"),
+                    self.loc.tr("settings.network.ping", "Ping Gateway"),
+                    self.loc.tr("settings.network.ntp", "Sync NTP Clock"),
+                ];
+                let dsel = vec![false; 3];
+                let dvars = vec![
+                    ButtonVariant::Primary,
+                    ButtonVariant::Standard,
+                    ButtonVariant::Standard,
+                ];
+                let dids = [ID_NET_DHCP, ID_NET_PING, ID_NET_NTP];
+                let dacts = vec![
+                    PageAction::Command(String::from("dhcp")),
+                    PageAction::Command(String::from("ping 10.0.2.2")),
+                    PageAction::Command(String::from("ntp")),
+                ];
+                let dopts = choice_option_rects(drect, 3, &dlabels, &dsel, &dvars, dacts, &dids);
+                push_choice(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.network.diag", "Network Diagnostics & Tools"),
+                    self.loc.tr(
+                        "settings.network.diag_desc",
+                        "Lease IPv4 via DHCP, test ICMP gateway reachability, or sync SNTP",
+                    ),
+                    IconId::Network,
+                    dopts,
+                );
+
                 push_button(
                     &mut blocks,
                     x,
@@ -628,22 +798,6 @@ impl SettingsWindow {
                     ButtonVariant::Standard,
                     PageAction::RefreshHw,
                 );
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    String::new(),
-                    None,
-                );
-                let note = self.loc.tr(
-                    "settings.network.hint",
-                    "Ethernet, Wi-Fi and IP configuration are reported live by the kernel network driver.",
-                );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: note,
-                });
             }
             PAGE_BLUETOOTH => {
                 push_section(
@@ -657,6 +811,73 @@ impl SettingsWindow {
                         "Controller state and paired devices reported by the kernel",
                     )),
                 );
+                let is_on = self.bluetooth_on();
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_BT_ON,
+                    self.loc.tr("settings.bluetooth.power", "Adapter Power"),
+                    self.loc.tr(
+                        "settings.bluetooth.power_desc",
+                        "Enable or disable the Bluetooth controller",
+                    ),
+                    IconId::Bluetooth,
+                    is_on,
+                    PageAction::Command(String::from(if is_on { "bt off" } else { "bt on" })),
+                );
+
+                let disc = self.get("bt_disc") == "true";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_BT_DISC_TOG,
+                    self.loc.tr("settings.bluetooth.discoverable", "Discoverable Mode"),
+                    self.loc.tr(
+                        "settings.bluetooth.discoverable_desc",
+                        "Allow nearby Bluetooth peripherals to discover this Artan OS device",
+                    ),
+                    IconId::Bluetooth,
+                    disc,
+                    PageAction::Command(String::from(if disc {
+                        "bt discoverable off"
+                    } else {
+                        "bt discoverable on"
+                    })),
+                );
+
+                let prect = Rect::new(x, y, w, CHOICE_H);
+                let plabels = vec![
+                    String::from("Artan-Headset"),
+                    String::from("Artan-Mouse"),
+                    String::from("Artan-Speaker"),
+                ];
+                let psel = vec![false; 3];
+                let pvars = vec![ButtonVariant::Standard; 3];
+                let pids = [ID_BT_PAIR1, ID_BT_PAIR2, ID_BT_PAIR3];
+                let pacts = vec![
+                    PageAction::Command(String::from("bt pair Artan-Headset")),
+                    PageAction::Command(String::from("bt pair Artan-Mouse")),
+                    PageAction::Command(String::from("bt pair Artan-Speaker")),
+                ];
+                let popts = choice_option_rects(prect, 3, &plabels, &psel, &pvars, pacts, &pids);
+                push_choice(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.bluetooth.quick_pair", "Quick Pair Peripheral"),
+                    self.loc.tr(
+                        "settings.bluetooth.quick_pair_desc",
+                        "Pair and connect a Bluetooth audio or HID device",
+                    ),
+                    IconId::Bluetooth,
+                    popts,
+                );
+
                 let lines = self.bt_info_lines();
                 let h = 38 + lines.len() as i32 * 18 + 12;
                 blocks.push(Block::Info {
@@ -666,41 +887,7 @@ impl SettingsWindow {
                     lines,
                 });
                 y += h + BLOCK_GAP;
-                let is_on = self.bluetooth_on();
-                let labels = vec![
-                    self.loc.tr("settings.bluetooth.on", "Turn Bluetooth On"),
-                    self.loc.tr("settings.bluetooth.off", "Turn Bluetooth Off"),
-                ];
-                let selected = vec![is_on, !is_on];
-                let variants = vec![ButtonVariant::Standard, ButtonVariant::Standard];
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let ids = [ID_BT_ON, ID_BT_OFF];
-                let actions = vec![
-                    PageAction::Command(String::from("bt on")),
-                    PageAction::Command(String::from("bt off")),
-                ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.bluetooth.power", "Adapter Power"),
-                    self.loc.tr(
-                        "settings.bluetooth.power_desc",
-                        "Enable or disable the Bluetooth controller",
-                    ),
-                    IconId::Bluetooth,
-                    opts,
-                );
+
                 push_button(
                     &mut blocks,
                     x,
@@ -927,29 +1114,67 @@ impl SettingsWindow {
                     "audio volume",
                 );
 
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_AUD_MUTE_TOG,
+                    self.loc.tr("settings.audio.mute_toggle", "Mute Audio Output"),
+                    self.loc.tr(
+                        "settings.audio.mute_toggle_desc",
+                        "Silence hardware DMA PCM output without changing master volume",
+                    ),
+                    IconId::AudioMuted,
+                    self.audio_muted,
+                    PageAction::Command(String::from(if self.audio_muted {
+                        "audio mute off"
+                    } else {
+                        "audio mute on"
+                    })),
+                );
+
+                let dnd = self.get("dnd") == "true";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_AUD_DND_TOG,
+                    self.loc.tr("settings.quick.dnd", "Do Not Disturb"),
+                    self.loc.tr(
+                        "settings.quick.dnd_desc",
+                        "Silence incoming desktop notifications and chime alerts",
+                    ),
+                    IconId::Moon,
+                    dnd,
+                    PageAction::Command(String::from(if dnd {
+                        "notify dnd off"
+                    } else {
+                        "notify dnd on"
+                    })),
+                );
+
                 let rect = Rect::new(x, y, w, CHOICE_H);
                 let labels = vec![
-                    self.loc.tr("settings.audio.vol_down", "Vol -10%"),
-                    self.loc.tr("settings.audio.vol_up", "Vol +10%"),
-                    if self.audio_muted {
-                        self.loc.tr("settings.audio.unmute", "Unmute")
-                    } else {
-                        self.loc.tr("settings.audio.mute", "Mute")
-                    },
-                    self.loc.tr("settings.audio.chime", "Test Chime"),
+                    self.loc.tr("settings.audio.chime", "Artan Chime"),
+                    self.loc.tr("settings.audio.bell", "Bell 660 Hz"),
+                    self.loc.tr("settings.audio.bass", "Bass 220 Hz"),
+                    self.loc.tr("settings.action.refresh", "Refresh"),
                 ];
                 let selected = vec![false; 4];
-                let mut variants = vec![ButtonVariant::Standard; 4];
-                if self.audio_muted {
-                    variants[2] = ButtonVariant::Danger;
-                }
-                variants[3] = ButtonVariant::Primary;
-                let ids = [ID_AUD_VOLDN, ID_AUD_VOLUP, ID_AUD_MUTE, ID_AUD_CHIME];
+                let variants = vec![
+                    ButtonVariant::Primary,
+                    ButtonVariant::Standard,
+                    ButtonVariant::Standard,
+                    ButtonVariant::Subtle,
+                ];
+                let ids = [ID_AUD_CHIME, ID_AUD_BELL, ID_AUD_BASS, ID_REFRESH_HW];
                 let actions = vec![
-                    PageAction::AudioVol(-10),
-                    PageAction::AudioVol(10),
-                    PageAction::AudioMute,
                     PageAction::AudioChime,
+                    PageAction::AudioTone(660, 160),
+                    PageAction::AudioTone(220, 220),
+                    PageAction::RefreshHw,
                 ];
                 let opts = choice_option_rects(
                     rect,
@@ -965,21 +1190,14 @@ impl SettingsWindow {
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.audio.controls", "Volume & Output Controls"),
+                    self.loc.tr("settings.audio.test_suite", "Hardware Audio Test Suite"),
                     self.loc.tr(
-                        "settings.audio.controls_desc",
-                        "Adjust output volume, mute state or play a test chime",
+                        "settings.audio.test_suite_desc",
+                        "Verify Intel HDA / AC'97 DMA output using synthesized test tones",
                     ),
                     IconId::Audio,
                     opts,
                 );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: self.loc.tr(
-                        "settings.audio.hint",
-                        "Audio is routed through the kernel Intel HDA / AC'97 DMA driver.",
-                    ),
-                });
             }
             PAGE_MOUSE => {
                 push_section(
@@ -990,9 +1208,75 @@ impl SettingsWindow {
                     self.loc.tr("settings.mouse.section", "Pointer & Touchpad"),
                     Some(self.loc.tr(
                         "settings.mouse.subtitle",
-                        "HID input devices detected by the Artan kernel",
+                        "Adjust pointer sensitivity, button layout, and scroll direction",
                     )),
                 );
+
+                let mspeed = self.get_i32("mouse_speed", 100).clamp(50, 200);
+                push_slider(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SLIDER_MOUSE,
+                    self.loc.tr("settings.mouse.speed", "Pointer Speed"),
+                    self.loc.tr(
+                        "settings.mouse.speed_desc",
+                        "Adjust PS/2 and USB HID cursor sensitivity (50% - 200%)",
+                    ),
+                    IconId::Mouse,
+                    mspeed,
+                    50,
+                    200,
+                    "%",
+                    "mouse speed",
+                );
+
+                let left_hand = self.get("mouse_left") == "true";
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_MOUSE_BTN,
+                    self.loc.tr("settings.mouse.primary_btn", "Primary Mouse Button"),
+                    self.loc.tr(
+                        "settings.mouse.primary_btn_desc",
+                        "Swap primary and secondary click buttons for left-handed comfort",
+                    ),
+                    IconId::Mouse,
+                    vec![
+                        self.loc.tr("settings.mouse.btn_left", "Left (Standard)"),
+                        self.loc.tr("settings.mouse.btn_right", "Right (Left-Handed)"),
+                    ],
+                    Some(if left_hand { 1 } else { 0 }),
+                    vec![
+                        PageAction::Command(String::from("mouse button left")),
+                        PageAction::Command(String::from("mouse button right")),
+                    ],
+                );
+
+                let nat = self.get("mouse_natural") == "true";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_MOUSE_NAT_TOG,
+                    self.loc.tr("settings.mouse.natural_scroll", "Natural Scrolling"),
+                    self.loc.tr(
+                        "settings.mouse.natural_scroll_desc",
+                        "Reverse vertical scroll wheel direction to follow content movement",
+                    ),
+                    IconId::Mouse,
+                    nat,
+                    PageAction::Command(String::from(if nat {
+                        "mouse natural off"
+                    } else {
+                        "mouse natural on"
+                    })),
+                );
+
                 let lines = self.input_info_lines();
                 let h = 38 + lines.len() as i32 * 18 + 12;
                 blocks.push(Block::Info {
@@ -1018,13 +1302,6 @@ impl SettingsWindow {
                     ButtonVariant::Standard,
                     PageAction::RefreshHw,
                 );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: self.loc.tr(
-                        "settings.mouse.hint",
-                        "Pointer speed and touchpad gestures use the system defaults.",
-                    ),
-                });
             }
             PAGE_POWER => {
                 push_section(
@@ -1038,17 +1315,58 @@ impl SettingsWindow {
                         "Battery telemetry, power profiles and saver mode",
                     )),
                 );
-                let lines = self.power_info_lines();
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.power.telemetry", "Battery & Power Telemetry"),
+
+                let bat_pct = self.get_i32("battery_pct", 100).clamp(0, 100) as u8;
+                let bat_ac = self.get("battery_ac") != "false";
+                let bat_desc = if bat_ac {
+                    self.loc.tr("settings.power.ac_plugged", "Plugged in (AC Power Adapter)")
+                } else {
+                    self.loc.tr("settings.power.on_battery", "Running on Battery Power")
+                };
+                blocks.push(Block::Meter {
+                    rect: Rect::new(x, y, w, 78),
+                    title: self.loc.tr("settings.power.charge", "Battery Charge"),
+                    desc: bat_desc,
                     icon: IconId::Battery,
-                    lines,
+                    value: bat_pct,
+                    danger: !bat_ac && bat_pct <= 20,
                 });
-                y += h + BLOCK_GAP;
+                y += 78 + BLOCK_GAP;
 
                 let saver = self.get("power_saver") == "true";
+                let cur_profile = self.get("power_profile");
+                let p_sel = if cur_profile == "performance" {
+                    0
+                } else if cur_profile == "powersaver" || cur_profile == "power_saver" || saver {
+                    2
+                } else {
+                    1
+                };
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_PWR_PROF,
+                    self.loc.tr("settings.power.profile", "Power Profile"),
+                    self.loc.tr(
+                        "settings.power.profile_desc",
+                        "Choose how the kernel balances performance and efficiency",
+                    ),
+                    IconId::Cpu,
+                    vec![
+                        self.loc.tr("settings.power.profile_performance", "Performance"),
+                        self.loc.tr("settings.power.profile_balanced", "Balanced"),
+                        self.loc.tr("settings.power.profile_saver", "Power Saver"),
+                    ],
+                    Some(p_sel),
+                    vec![
+                        PageAction::Command(String::from("power performance")),
+                        PageAction::Command(String::from("power balanced")),
+                        PageAction::Command(String::from("power powersaver")),
+                    ],
+                );
+
                 let toggle_cmd = if saver {
                     String::from("power balanced")
                 } else {
@@ -1073,62 +1391,47 @@ impl SettingsWindow {
                     PageAction::Command(toggle_cmd),
                 );
 
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let labels = vec![
-                    self.loc.tr("settings.power.profile_performance", "Performance"),
-                    self.loc.tr("settings.power.profile_balanced", "Balanced"),
-                    self.loc.tr("settings.power.profile_saver", "Power Saver"),
+                let lines = self.power_info_lines();
+                let h = 38 + lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, h),
+                    title: self.loc.tr("settings.power.telemetry", "Battery & Power Telemetry"),
+                    icon: IconId::Battery,
+                    lines,
+                });
+                y += h + BLOCK_GAP;
+
+                let prect = Rect::new(x, y, w, CHOICE_H);
+                let plabels = vec![
+                    self.loc.tr("settings.system.lock", "Lock Screen"),
+                    self.loc.tr("settings.power.reboot", "Restart"),
+                    self.loc.tr("settings.power.shutdown", "Shut Down"),
                 ];
-                let cur_profile = self.get("power_profile");
-                let selected = vec![
-                    cur_profile == "performance",
-                    cur_profile == "balanced",
-                    cur_profile == "powersaver" || cur_profile == "power_saver" || saver,
+                let psel = vec![false; 3];
+                let pvars = vec![
+                    ButtonVariant::Standard,
+                    ButtonVariant::Operator,
+                    ButtonVariant::Danger,
                 ];
-                let variants = vec![ButtonVariant::Standard; 3];
-                let ids = [ID_POWER_PERF, ID_POWER_BAL, ID_POWER_SAVE];
-                let actions = vec![
-                    PageAction::Command(String::from("power performance")),
-                    PageAction::Command(String::from("power balanced")),
-                    PageAction::Command(String::from("power powersaver")),
+                let pids = [ID_PWR_LOCK, ID_PWR_REBOOT, ID_PWR_SHUTDOWN];
+                let pacts = vec![
+                    PageAction::Command(String::from("lock")),
+                    PageAction::Command(String::from("reboot")),
+                    PageAction::Command(String::from("shutdown")),
                 ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
+                let popts = choice_option_rects(prect, 3, &plabels, &psel, &pvars, pacts, &pids);
                 push_choice(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.power.profile", "Power Profile"),
+                    self.loc.tr("settings.power.actions", "System Power Actions"),
                     self.loc.tr(
-                        "settings.power.profile_desc",
-                        "Choose how the kernel balances performance and efficiency",
+                        "settings.power.actions_desc",
+                        "Lock, restart, or safely flush buffers and power off Artan OS",
                     ),
-                    IconId::Cpu,
-                    opts,
-                );
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_POWER_REFRESH,
-                    self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
-                    self.loc.tr(
-                        "settings.power.refresh_desc",
-                        "Re-read battery percentage and power profile telemetry",
-                    ),
-                    IconId::Battery,
-                    self.loc.tr("settings.action.refresh", "Refresh"),
-                    ButtonVariant::Standard,
-                    PageAction::RefreshHw,
+                    IconId::PowerOff,
+                    popts,
                 );
             }
             PAGE_STORAGE => {
@@ -1137,21 +1440,84 @@ impl SettingsWindow {
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.storage.section", "Storage Devices"),
+                    self.loc.tr("settings.storage.section", "Storage & Volumes"),
                     Some(self.loc.tr(
                         "settings.storage.subtitle",
-                        "Storage devices and controllers reported by the kernel",
+                        "Block devices, mounted filesystems, and Trash cleanup",
                     )),
                 );
-                let lines = self.storage_info_lines();
+                let mut lines = self.storage_info_lines();
+                if !self.mount_lines.is_empty() {
+                    for ml in self.mount_lines.iter().take(6) {
+                        lines.push(ml.clone());
+                    }
+                }
                 let h = 38 + lines.len() as i32 * 18 + 12;
                 blocks.push(Block::Info {
                     rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.storage.devices", "Disks & Volumes"),
+                    title: self.loc.tr("settings.storage.devices", "Disks & Mounted Volumes"),
                     icon: IconId::Disk,
                     lines,
                 });
                 y += h + BLOCK_GAP;
+
+                let trash_desc = format!(
+                    "{} {} ({} KiB)",
+                    self.trash_items,
+                    self.loc.tr("settings.storage.trash_items", "item(s) in Trash"),
+                    (self.trash_bytes + 1023) / 1024
+                );
+                push_button(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_STOR_TRASH,
+                    self.loc.tr("settings.storage.trash_title", "User Trash Cleanup"),
+                    trash_desc,
+                    IconId::Trash,
+                    self.loc.tr("settings.storage.empty_trash", "Empty Trash"),
+                    if self.trash_items > 0 {
+                        ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Subtle
+                    },
+                    PageAction::EmptyTrash,
+                );
+
+                let srect = Rect::new(x, y, w, CHOICE_H);
+                let slabels = vec![
+                    self.loc.tr("settings.storage.sync_btn", "Flush Cache"),
+                    self.loc.tr("settings.storage.fsck_btn", "Verify FS (fsck)"),
+                    self.loc.tr("settings.storage.open_fm", "File Manager"),
+                ];
+                let ssel = vec![false; 3];
+                let svars = vec![
+                    ButtonVariant::Standard,
+                    ButtonVariant::Standard,
+                    ButtonVariant::Primary,
+                ];
+                let sids = [ID_STOR_SYNC, ID_STOR_FSCK, ID_STOR_OPEN_FM];
+                let sacts = vec![
+                    PageAction::Command(String::from("sync")),
+                    PageAction::Command(String::from("fsck")),
+                    PageAction::Command(String::from("open files")),
+                ];
+                let sopts = choice_option_rects(srect, 3, &slabels, &ssel, &svars, sacts, &sids);
+                push_choice(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.storage.maint", "Storage Maintenance"),
+                    self.loc.tr(
+                        "settings.storage.maint_desc",
+                        "Sync dirty blocks, audit FAT32/AFS volumes, or browse files",
+                    ),
+                    IconId::Disk,
+                    sopts,
+                );
+
                 push_button(
                     &mut blocks,
                     x,
@@ -1161,20 +1527,13 @@ impl SettingsWindow {
                     self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
                     self.loc.tr(
                         "settings.storage.refresh_desc",
-                        "Re-enumerate AHCI, storage devices and USB controllers",
+                        "Re-enumerate AHCI, NVMe, storage volumes and USB controllers",
                     ),
                     IconId::Disk,
                     self.loc.tr("settings.action.refresh", "Refresh"),
                     ButtonVariant::Standard,
                     PageAction::RefreshHw,
                 );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: self.loc.tr(
-                        "settings.storage.hint",
-                        "Disk health, partitions and capacity come from the kernel storage stack.",
-                    ),
-                });
             }
             PAGE_APPEARANCE => {
                 push_section(
@@ -1233,6 +1592,23 @@ impl SettingsWindow {
                     rect: Rect::new(x, y, w, wp_h),
                 });
                 y += wp_h + BLOCK_GAP;
+
+                push_button(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_WP_BROWSE,
+                    self.loc.tr("settings.appearance.wp_custom", "Custom Wallpaper Image"),
+                    self.loc.tr(
+                        "settings.appearance.wp_custom_desc",
+                        "Choose any PNG, JPEG, WebP, GIF, or BMP image from your files",
+                    ),
+                    IconId::FileImage,
+                    self.loc.tr("settings.appearance.wp_browse", "Browse..."),
+                    ButtonVariant::Primary,
+                    PageAction::BrowseWallpaper,
+                );
 
                 push_section(
                     &mut blocks,
@@ -1392,6 +1768,57 @@ impl SettingsWindow {
                         &cmd_a,
                     );
                 }
+                let anim_on = self.get("anim") != "false";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_ANIM_TOG,
+                    self.loc.tr("settings.fx.animations", "Smooth UI Animations"),
+                    self.loc.tr(
+                        "settings.fx.animations_desc",
+                        "Enable spring and cubic easing for menus, windows, and popups",
+                    ),
+                    IconId::Sliders,
+                    anim_on,
+                    PageAction::Command(String::from(if anim_on { "anim off" } else { "anim on" })),
+                );
+
+                let rad_v = self.get_i32("radius", 14).clamp(0, 20);
+                push_slider(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SLIDER_RADIUS,
+                    self.loc.tr("settings.fx.radius", "Window Corner Radius"),
+                    self.loc.tr("settings.fx.radius_desc", "Rounded corner softness for Artan windows (0 - 20 px)"),
+                    IconId::Sliders,
+                    rad_v,
+                    0,
+                    20,
+                    "px",
+                    "fx radius",
+                );
+
+                let sh_v = self.get_i32("shadow", 14).clamp(0, 24);
+                push_slider(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SLIDER_SHADOW,
+                    self.loc.tr("settings.fx.shadow", "Window Drop Shadow"),
+                    self.loc.tr("settings.fx.shadow_desc", "Elevation shadow softness around windows (0 - 24 px)"),
+                    IconId::Sliders,
+                    sh_v,
+                    0,
+                    24,
+                    "px",
+                    "fx shadow",
+                );
+
                 push_button(
                     &mut blocks,
                     x,
@@ -1576,8 +2003,125 @@ impl SettingsWindow {
                     Some(sel),
                     actions,
                 );
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.desktop.icons_section", "Desktop Icons & Launcher"),
+                    Some(self.loc.tr(
+                        "settings.desktop.icons_section_desc",
+                        "Adjust desktop icon scale and default Start Launcher presentation",
+                    )),
+                );
+
+                let dsz = self.get("desktop_icon_size");
+                let dsz_sel = if dsz == "small" {
+                    0
+                } else if dsz == "large" {
+                    2
+                } else {
+                    1
+                };
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_DESK_ICON,
+                    self.loc.tr("desktop.ctx.icon_size", "Desktop Icon Size"),
+                    self.loc.tr(
+                        "settings.desktop.icon_size_desc",
+                        "Choose Small, Medium, or Large shortcut icons on the Desktop",
+                    ),
+                    IconId::UiKit,
+                    vec![
+                        self.loc.tr("desktop.ctx.size_small", "Small"),
+                        self.loc.tr("desktop.ctx.size_medium", "Medium"),
+                        self.loc.tr("desktop.ctx.size_large", "Large"),
+                    ],
+                    Some(dsz_sel),
+                    vec![
+                        PageAction::Command(String::from("desktop iconsize small")),
+                        PageAction::Command(String::from("desktop iconsize medium")),
+                        PageAction::Command(String::from("desktop iconsize large")),
+                    ],
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_LNCH_MODE,
+                    self.loc.tr("settings.desktop.launcher_mode", "Launcher Mode"),
+                    self.loc.tr(
+                        "settings.desktop.launcher_mode_desc",
+                        "Open Start Launcher as a floating panel or full-screen overlay",
+                    ),
+                    IconId::ArtanLogo,
+                    vec![
+                        self.loc.tr("startmenu.mode.panel", "Panel Mode"),
+                        self.loc.tr("startmenu.mode.fullscreen", "Full Screen"),
+                    ],
+                    None,
+                    vec![
+                        PageAction::Command(String::from("start panel")),
+                        PageAction::Command(String::from("start fullscreen")),
+                    ],
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_LNCH_VIEW,
+                    self.loc.tr("settings.desktop.launcher_view", "Launcher Layout"),
+                    self.loc.tr(
+                        "settings.desktop.launcher_view_desc",
+                        "Switch default Start Launcher catalog between List and Grid",
+                    ),
+                    IconId::ArtanLogo,
+                    vec![
+                        self.loc.tr("startmenu.view.list", "List"),
+                        self.loc.tr("startmenu.view.grid", "Grid"),
+                    ],
+                    None,
+                    vec![
+                        PageAction::Command(String::from("start list")),
+                        PageAction::Command(String::from("start grid")),
+                    ],
+                );
             }
             PAGE_QUICK => {
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.quick.panel_section", "Quick Settings Panel"),
+                    None,
+                );
+                let qs_fs = self.get("qs_fullscreen") == "true";
+                let qs_cols = (self.get_i32("qs_columns", 2).clamp(1, 3)) as u8;
+                let cfg_h = 138;
+                let cfg_rect = Rect::new(x, y, w, cfg_h);
+                let row1_rect = Rect::new(x, y, w, 68);
+                let tog_rect = Rect::new(cfg_rect.right() - 16 - 48, y + (68 - 26) / 2, 48, 26);
+                let seg_w = 136;
+                let seg_rect = Rect::new(cfg_rect.right() - 16 - seg_w, y + 69 + (68 - 34) / 2, seg_w, 34);
+                blocks.push(Block::QuickSettingsConfig {
+                    rect: cfg_rect,
+                    row1_rect,
+                    tog_rect,
+                    seg_rect,
+                    fullscreen: qs_fs,
+                    cols: qs_cols,
+                });
+                y += cfg_h + BLOCK_GAP + 4;
+
                 push_section(
                     &mut blocks,
                     x,
@@ -1733,13 +2277,97 @@ impl SettingsWindow {
                     IconId::Globe,
                     opts,
                 );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: self.loc.tr(
-                        "settings.language.note",
-                        "Language packs are loaded from /System/Languages as .artloc catalogs.",
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.region.section", "Date, Time & Time Zone"),
+                    Some(self.loc.tr(
+                        "settings.region.subtitle",
+                        "Configure local UTC offset and panel clock display formats",
+                    )),
+                );
+
+                let tz_h = 70;
+                let tz_rect = Rect::new(x, y, w, tz_h);
+                let tz_sel_w = 232;
+                let tz_sel_rect = Rect::new(
+                    tz_rect.right() - 14 - tz_sel_w,
+                    tz_rect.y + (tz_h - 38) / 2,
+                    tz_sel_w,
+                    38,
+                );
+                blocks.push(Block::SelectRow {
+                    rect: tz_rect,
+                    select_rect: tz_sel_rect,
+                    kind: SelectKind::Timezone,
+                    title: self.loc.tr("settings.region.timezone", "Time Zone"),
+                    desc: self.loc.tr(
+                        "settings.region.timezone_desc",
+                        "Choose the regional UTC offset persisted to RTC config",
                     ),
+                    icon: IconId::Clock,
                 });
+                y += tz_h + BLOCK_GAP;
+
+                let tfmt = self.get("time_fmt");
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_TIMEFMT,
+                    self.loc.tr("settings.region.time_fmt", "Clock Format"),
+                    self.loc.tr(
+                        "settings.region.time_fmt_desc",
+                        "Display system time in 24-hour or 12-hour AM/PM format",
+                    ),
+                    IconId::Clock,
+                    vec![
+                        self.loc.tr("settings.region.fmt_24h", "24-Hour"),
+                        self.loc.tr("settings.region.fmt_12h", "12-Hour (AM/PM)"),
+                    ],
+                    Some(if tfmt == "12h" { 1 } else { 0 }),
+                    vec![
+                        PageAction::Command(String::from("datefmt 24h")),
+                        PageAction::Command(String::from("datefmt 12h")),
+                    ],
+                );
+
+                let dfmt = self.get("date_fmt");
+                let df_sel = if dfmt == "ymd" {
+                    1
+                } else if dfmt == "mdy" {
+                    2
+                } else {
+                    0
+                };
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_DATEFMT,
+                    self.loc.tr("settings.region.date_fmt", "Date Format"),
+                    self.loc.tr(
+                        "settings.region.date_fmt_desc",
+                        "Choose the date order used across panels and applications",
+                    ),
+                    IconId::Clock,
+                    vec![
+                        String::from("DD.MM.YYYY"),
+                        String::from("YYYY-MM-DD"),
+                        String::from("MM/DD/YYYY"),
+                    ],
+                    Some(df_sel),
+                    vec![
+                        PageAction::Command(String::from("datefmt dmy")),
+                        PageAction::Command(String::from("datefmt ymd")),
+                        PageAction::Command(String::from("datefmt mdy")),
+                    ],
+                );
             }
             PAGE_KEYBOARD => {
                 let cur_kbd = self.get("kbd");
@@ -1813,40 +2441,28 @@ impl SettingsWindow {
                     self.loc.tr("settings.fonts.section", "System Typography"),
                     Some(subtitle),
                 );
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let labels = vec![
-                    self.loc.tr("settings.system.font_prev", "Previous Font"),
-                    self.loc.tr("settings.system.font_next", "Next Font"),
-                ];
-                let selected = vec![false, false];
-                let variants = vec![ButtonVariant::Standard; 2];
-                let ids = [ID_FONT_PREV, ID_FONT_NEXT];
-                let actions = vec![
-                    PageAction::Command(String::from("font prev")),
-                    PageAction::Command(String::from("font next")),
-                ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
+
+                let f_h = 70;
+                let f_rect = Rect::new(x, y, w, f_h);
+                let f_sel_w = 232;
+                let f_sel_rect = Rect::new(
+                    f_rect.right() - 14 - f_sel_w,
+                    f_rect.y + (f_h - 38) / 2,
+                    f_sel_w,
+                    38,
                 );
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.fonts.family", "Font Family"),
-                    self.loc.tr(
+                blocks.push(Block::SelectRow {
+                    rect: f_rect,
+                    select_rect: f_sel_rect,
+                    kind: SelectKind::Font,
+                    title: self.loc.tr("settings.fonts.family", "Font Family & Weight"),
+                    desc: self.loc.tr(
                         "settings.fonts.family_desc",
-                        "Cycle the active system font family",
+                        "Select the active Artan Sans TrueType weight across the desktop",
                     ),
-                    IconId::Font,
-                    opts,
-                );
+                    icon: IconId::Font,
+                });
+                y += f_h + BLOCK_GAP;
 
                 let cur_fsize = self.get("font_size");
                 let labels = vec![
@@ -1886,12 +2502,32 @@ impl SettingsWindow {
                     Some(sel),
                     actions,
                 );
+
+                let prev_lines = vec![
+                    String::from("Artan Sans TrueType — The quick brown fox jumps over the lazy dog."),
+                    String::from("Türkçe Karakterler: Çç Ğğ İı Öö Şş Üü  |  0123456789  ₺ € ° ✓"),
+                    format!(
+                        "{}: {} ({})",
+                        self.loc.tr("settings.fonts.active_preview", "Active Style"),
+                        cur_font,
+                        cur_fsize
+                    ),
+                ];
+                let prev_h = 38 + prev_lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, prev_h),
+                    title: self.loc.tr("settings.fonts.preview", "Live Typography Preview"),
+                    icon: IconId::Font,
+                    lines: prev_lines,
+                });
             }
             PAGE_USERS => {
+                let uname = self.get("user");
+                let urole = self.get("role");
                 let u_lbl = self.loc.tr_fmt(
                     "settings.system.user",
                     "Active User: {user} ({role})",
-                    &[("user", self.get("user")), ("role", self.get("role"))],
+                    &[("user", uname), ("role", urole)],
                 );
                 push_section(
                     &mut blocks,
@@ -1901,6 +2537,34 @@ impl SettingsWindow {
                     self.loc.tr("settings.users.section", "Active Session"),
                     Some(u_lbl),
                 );
+
+                let acct_lines = vec![
+                    format!(
+                        "{}: {}  ({})",
+                        self.loc.tr("settings.users.account", "Account"),
+                        uname,
+                        urole
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.users.home_dir", "Home Directory"),
+                        self.active_user_home_dir()
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.users.session_state", "Session State"),
+                        self.get("session")
+                    ),
+                ];
+                let acct_h = 38 + acct_lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, acct_h),
+                    title: self.loc.tr("settings.users.profile", "User Profile"),
+                    icon: IconId::User,
+                    lines: acct_lines,
+                });
+                y += acct_h + BLOCK_GAP;
+
                 let boot = self.get("boot_login") == "true";
                 push_toggle(
                     &mut blocks,
@@ -1964,13 +2628,6 @@ impl SettingsWindow {
                     IconId::UserSwitch,
                     opts,
                 );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: self.loc.tr(
-                        "settings.users.note",
-                        "Switching users or signing out ends the active session cleanly.",
-                    ),
-                });
             }
             PAGE_RECOVERY => {
                 push_section(
@@ -1981,9 +2638,60 @@ impl SettingsWindow {
                     self.loc.tr("settings.recovery.section", "Kernel Recovery & Security"),
                     Some(self.loc.tr(
                         "settings.recovery.subtitle",
-                        "Advanced recovery tools for the Artan OS kernel",
+                        "Hardware isolation, package verification, and recovery boot controls",
                     )),
                 );
+
+                let sec_lines = if self.sec_lines.is_empty() {
+                    vec![String::from("Ring 3 ASLR + W^X + 4 KiB Guard Pages + Ed25519 Package Verification")]
+                } else {
+                    compact_str(&self.sec_lines, 8)
+                };
+                let sec_h = 38 + sec_lines.len() as i32 * 18 + 12;
+                blocks.push(Block::Info {
+                    rect: Rect::new(x, y, w, sec_h),
+                    title: self.loc.tr("settings.recovery.security_card", "Kernel Security & Sandbox"),
+                    icon: IconId::ShieldAdmin,
+                    lines: sec_lines,
+                });
+                y += sec_h + BLOCK_GAP;
+
+                let rrect = Rect::new(x, y, w, CHOICE_H);
+                let rlabels = vec![
+                    self.loc.tr("settings.recovery.verify", "Verify Packages"),
+                    self.loc.tr("settings.recovery.safe_once", "Next Boot: Safe"),
+                    self.loc.tr("settings.recovery.normal", "Normal Boot"),
+                    self.loc.tr("settings.recovery.reset_ui", "Reset UI"),
+                ];
+                let rsel = vec![false; 4];
+                let rvars = vec![
+                    ButtonVariant::Primary,
+                    ButtonVariant::Operator,
+                    ButtonVariant::Standard,
+                    ButtonVariant::Subtle,
+                ];
+                let rids = [ID_REC_VERIFY, ID_REC_SAFE, ID_REC_NORMAL, ID_REC_RESET_UI];
+                let racts = vec![
+                    PageAction::Command(String::from("recovery verify")),
+                    PageAction::Command(String::from("recovery safe-once")),
+                    PageAction::Command(String::from("recovery normal")),
+                    PageAction::Command(String::from("recovery reset-ui")),
+                ];
+                let ropts = choice_option_rects(rrect, 4, &rlabels, &rsel, &rvars, racts, &rids);
+                push_choice(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.recovery.tools", "Maintenance & Boot Options"),
+                    self.loc.tr(
+                        "settings.recovery.tools_desc",
+                        "Verify system packages, schedule Safe Mode, or reset UI defaults",
+                    ),
+                    IconId::ShieldAdmin,
+                    ropts,
+                );
+
                 push_button(
                     &mut blocks,
                     x,
@@ -1997,125 +2705,224 @@ impl SettingsWindow {
                     ),
                     IconId::ShieldAdmin,
                     self.loc.tr("settings.recovery.enter", "Enter Recovery"),
-                    ButtonVariant::Subtle,
+                    ButtonVariant::Danger,
                     PageAction::Command(String::from("recovery enter")),
                 );
-                blocks.push(Block::Note {
-                    rect: Rect::new(x, y, w, 24),
-                    text: self.loc.tr(
-                        "settings.recovery.note",
-                        "Recovery mode runs before the desktop shell and exposes kernel diagnostics.",
-                    ),
-                });
             }
             PAGE_ABOUT => {
-                blocks.push(Block::AboutHero {
-                    rect: Rect::new(x, y, w, 92),
-                });
-                y += 92 + BLOCK_GAP;
+                if self.sub_screen == SubScreen::HardwareSpecs {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.hw_cpu_mem", "Processor & Memory"),
+                        Some(self.loc.tr(
+                            "settings.about.hw_sub_desc",
+                            "Live hardware inventory reported by Artan Kernel & .artdrv drivers",
+                        )),
+                    );
+                    let mut cpu_lines = self.hw_tabs.first().cloned().unwrap_or_default();
+                    if let Some(ref snap) = self.sys_snap {
+                        let total_mib = snap.total_ram_kib / 1024;
+                        let used_mib = snap.used_ram_kib / 1024;
+                        let free_mib = snap.total_ram_kib.saturating_sub(snap.used_ram_kib) / 1024;
+                        cpu_lines.push(format!(
+                            "{}: {} MiB / {} MiB ({} MiB free)  |  Heap: {} KiB",
+                            self.loc.tr("settings.about.memory", "Memory (RAM)"),
+                            used_mib,
+                            total_mib,
+                            free_mib,
+                            snap.heap_used_kib
+                        ));
+                        cpu_lines.push(format!(
+                            "{}: {} CPU cores  |  {} tasks  |  {} syscalls",
+                            self.loc.tr("settings.about.runtime", "Runtime"),
+                            snap.cpu_cores,
+                            snap.active_tasks,
+                            snap.syscall_count
+                        ));
+                    }
+                    if cpu_lines.is_empty() {
+                        cpu_lines.push(String::from("x86_64 SMP Processor"));
+                    }
+                    let cpu_h = 38 + cpu_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, cpu_h),
+                        title: self.loc.tr("settings.about.hw_cpu_card", "CPU, SMP & Physical Memory"),
+                        icon: IconId::Cpu,
+                        lines: cpu_lines,
+                    });
+                    y += cpu_h + BLOCK_GAP;
 
-                let mut os_lines = Vec::new();
-                os_lines.push(format!(
-                    "{}: Artan OS {}",
-                    self.loc.tr("settings.about.os_name", "Operating System"),
-                    libartan::ARTAN_OS_VERSION
-                ));
-                os_lines.push(format!(
-                    "{}: Artan Kernel {} (x86_64 UEFI #![no_std])",
-                    self.loc.tr("settings.about.kernel", "Kernel"),
-                    libartan::ARTAN_KERNEL_VERSION
-                ));
-                let user = {
-                    let u = self.get("user");
-                    if u.is_empty() { "artan" } else { u }
-                };
-                let loc_code = {
-                    let l = self.get("locale");
-                    if l.is_empty() { "en-US" } else { l }
-                };
-                let up_sec = uptime_ms() / 1000;
-                os_lines.push(format!(
-                    "{}: {}   |   {}: {}   |   {}: {}m {}s",
-                    self.loc.tr("settings.about.user", "User"),
-                    user,
-                    self.loc.tr("settings.about.locale", "Locale"),
-                    loc_code,
-                    self.loc.tr("settings.about.uptime", "Uptime"),
-                    up_sec / 60,
-                    up_sec % 60
-                ));
-                let os_h = 38 + os_lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, os_h),
-                    title: self.loc.tr("settings.about.os_section", "Operating System"),
-                    icon: IconId::ArtanLogo,
-                    lines: os_lines,
-                });
-                y += os_h + BLOCK_GAP;
+                    let mut disp_lines = vec![format!(
+                        "{}: {} ({} native)",
+                        self.loc.tr("settings.about.display", "Display"),
+                        self.disp_mon1_res,
+                        self.disp_native
+                    )];
+                    if let Some(t) = self.hw_tabs.get(2) {
+                        for l in t {
+                            disp_lines.push(l.clone());
+                        }
+                    }
+                    let disp_h = 38 + disp_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, disp_h),
+                        title: self.loc.tr("settings.about.hw_gpu_card", "Display, GPU & Input"),
+                        icon: IconId::Gpu,
+                        lines: disp_lines,
+                    });
+                    y += disp_h + BLOCK_GAP;
 
-                let mut hw_lines = Vec::new();
-                if let Some(cpu_line) = self.hw_tabs.first().and_then(|t| t.first()) {
-                    hw_lines.push(cpu_line.clone());
-                }
-                if let Some(ref snap) = self.sys_snap {
-                    let total_mib = snap.total_ram_kib / 1024;
-                    let used_mib = snap.used_ram_kib / 1024;
-                    let free_mib = snap.total_ram_kib.saturating_sub(snap.used_ram_kib) / 1024;
-                    hw_lines.push(format!(
-                        "{}: {} MiB / {} MiB ({} MiB free)  |  Heap: {} KiB",
-                        self.loc.tr("settings.about.memory", "Memory (RAM)"),
-                        used_mib,
-                        total_mib,
-                        free_mib,
-                        snap.heap_used_kib
+                    let mut net_aud_lines = self.hw_tabs.get(1).cloned().unwrap_or_default();
+                    if net_aud_lines.is_empty() {
+                        net_aud_lines.push(self.audio_info.clone());
+                    }
+                    let na_h = 38 + net_aud_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, na_h),
+                        title: self.loc.tr("settings.about.hw_io_card", "Network, Bluetooth & Audio"),
+                        icon: IconId::Network,
+                        lines: net_aud_lines,
+                    });
+                    y += na_h + BLOCK_GAP;
+
+                    let mut bus_lines = self.hw_tabs.get(3).cloned().unwrap_or_default();
+                    for m in self.mount_lines.iter().take(6) {
+                        bus_lines.push(m.clone());
+                    }
+                    if bus_lines.is_empty() {
+                        bus_lines.push(String::from("No PCI/storage inventory reported"));
+                    }
+                    let bus_h = 38 + bus_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, bus_h),
+                        title: self.loc.tr("settings.about.hw_bus_card", "Storage, Mounts, USB & PCI Bus"),
+                        icon: IconId::Disk,
+                        lines: bus_lines,
+                    });
+                    y += bus_h + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.about.refresh_hw", "Refresh Hardware Specifications"),
+                        self.loc.tr(
+                            "settings.about.refresh_hw_desc",
+                            "Re-query processor, display, storage, and PCI telemetry",
+                        ),
+                        IconId::Reboot,
+                        self.loc.tr("common.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    blocks.push(Block::AboutHero {
+                        rect: Rect::new(x, y, w, 92),
+                    });
+                    y += 92 + BLOCK_GAP;
+
+                    let mut os_lines = Vec::new();
+                    os_lines.push(format!(
+                        "{}: Artan OS {}",
+                        self.loc.tr("settings.about.os_name", "Operating System"),
+                        libartan::ARTAN_OS_VERSION
                     ));
-                    hw_lines.push(format!(
-                        "{}: {} CPU cores  |  {} tasks  |  {} syscalls",
-                        self.loc.tr("settings.about.runtime", "Runtime"),
-                        snap.cpu_cores,
-                        snap.active_tasks,
-                        snap.syscall_count
+                    os_lines.push(format!(
+                        "{}: Artan Kernel {} (x86_64 UEFI #![no_std])",
+                        self.loc.tr("settings.about.kernel", "Kernel"),
+                        libartan::ARTAN_KERNEL_VERSION
                     ));
-                }
-                hw_lines.push(format!(
-                    "{}: {} ({} native)",
-                    self.loc.tr("settings.about.display", "Display"),
-                    self.disp_mon1_res,
-                    self.disp_native
-                ));
-                if let Some(stor) = self.hw_tabs.get(1).and_then(|t| t.first()) {
-                    hw_lines.push(stor.clone());
-                }
-                let hw_h = 38 + hw_lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, hw_h),
-                    title: self.loc.tr("settings.about.hw_section", "Hardware Specifications"),
-                    icon: IconId::Cpu,
-                    lines: hw_lines,
-                });
-                y += hw_h + BLOCK_GAP;
+                    let user = {
+                        let u = self.get("user");
+                        if u.is_empty() { "artan" } else { u }
+                    };
+                    let loc_code = {
+                        let l = self.get("lang");
+                        if l.is_empty() { "en-US" } else { l }
+                    };
+                    let up_sec = self.sys_snap.as_ref().map(|s| s.uptime_ms / 1000).unwrap_or(0);
+                    os_lines.push(format!(
+                        "{}: {}   |   {}: {}   |   {}: {}m {}s",
+                        self.loc.tr("settings.about.user", "User"),
+                        user,
+                        self.loc.tr("settings.about.locale", "Locale"),
+                        loc_code,
+                        self.loc.tr("settings.about.uptime", "Uptime"),
+                        up_sec / 60,
+                        up_sec % 60
+                    ));
+                    let os_h = 38 + os_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, os_h),
+                        title: self.loc.tr("settings.about.os_section", "Operating System"),
+                        icon: IconId::ArtanLogo,
+                        lines: os_lines,
+                    });
+                    y += os_h + BLOCK_GAP;
 
-                let lic_lines = vec![
-                    self.loc.tr(
-                        "settings.about.lic_line1",
-                        "Architecture: Pure Rust #![no_std] + x86_64 Assembly (Zero External Crates)",
-                    ),
-                    self.loc.tr(
-                        "settings.about.lic_line2",
-                        "UI Framework: Unified Artan UI Toolkit + Hybrid Ring 3 Desktop Shell",
-                    ),
-                    self.loc.tr(
-                        "settings.about.lic_line3",
-                        "License: MIT License — Copyright (c) 2026 Onur (Artan OS Project)",
-                    ),
-                ];
-                let lic_h = 38 + lic_lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, lic_h),
-                    title: self.loc.tr("settings.about.legal_section", "Build & License"),
-                    icon: IconId::Info,
-                    lines: lic_lines,
-                });
+                    // Sub-screen navigation row to dedicated Hardware Specifications screen
+                    let hw_badge = if let Some(ref snap) = self.sys_snap {
+                        format!("{} Cores · {} MiB", snap.cpu_cores, snap.total_ram_kib / 1024)
+                    } else {
+                        self.loc.tr("settings.about.view_details", "Details")
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_ABOUT_HW_SUB,
+                        title: self.loc.tr("settings.about.hw_section", "Hardware Specifications"),
+                        desc: self.loc.tr(
+                            "settings.about.hw_nav_desc",
+                            "View processor, memory, graphics, storage, and PCI bus details",
+                        ),
+                        badge: hw_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::HardwareSpecs,
+                    });
+                    y += ROW_H + BLOCK_GAP + 4;
+
+                    // Developer and Legal Credits section (Country: Türkiye + Generate System Report)
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.dev_section", "Developer and Legal Credits"),
+                        None,
+                    );
+                    let dev_h = 112;
+                    let dev_rect = Rect::new(x, y, w, dev_h);
+                    let rep_w = 186;
+                    let btn_rect = Rect::new(
+                        dev_rect.right() - 16 - rep_w,
+                        dev_rect.y + (dev_h - 36) / 2,
+                        rep_w,
+                        36,
+                    );
+                    blocks.push(Block::DeveloperCredits {
+                        rect: dev_rect,
+                        btn_rect,
+                    });
+                    y += dev_h + BLOCK_GAP + 4;
+
+                    // Artificial Intelligence development notice section
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.ai_section", "Artificial Intelligence"),
+                        None,
+                    );
+                    let ai_h = 74;
+                    blocks.push(Block::AiNotice {
+                        rect: Rect::new(x, y, w, ai_h),
+                    });
+                }
             }
             _ => {}
         }
@@ -2145,7 +2952,29 @@ impl SettingsWindow {
         (blocks, total_h)
     }
 
-    pub(crate) fn interact_page(&mut self, ev: PointerEvent) -> bool {
+    pub(crate) fn interact_page(&mut self, win: &ArtanWindow, ev: PointerEvent) -> bool {
+        if self.sub_screen != SubScreen::None {
+            let content = self.page_content_rect();
+            let toggle_lbl = if self.sub_hide_sidebar {
+                self.loc.tr("settings.subpage.show_sidebar", "Show Sidebar")
+            } else {
+                self.loc.tr("settings.subpage.hide_sidebar", "Hide Sidebar")
+            };
+            let sp = SubPage::new(ID_SUB_BACK, "")
+                .hide_sidebar(self.sub_hide_sidebar)
+                .sidebar_toggle(ID_SUB_TOGGLE_SIDEBAR, &toggle_lbl);
+            match sp.interact(&mut self.ui, content, ev) {
+                SubPageAction::Back => {
+                    self.leave_sub_screen();
+                    return true;
+                }
+                SubPageAction::ToggleSidebar => {
+                    self.sub_hide_sidebar = !self.sub_hide_sidebar;
+                    return true;
+                }
+                SubPageAction::None => {}
+            }
+        }
         let page = self.page;
         let vp = self.page_viewport_rect();
         let (_, total_h) = self.build_page_blocks(page, vp, 0);
@@ -2153,18 +2982,54 @@ impl SettingsWindow {
         let (blocks, _) = self.build_page_blocks(page, vp, self.page_scroll.offset);
 
         let mut clicked: Option<PageAction> = None;
+        let bounds = Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
 
-        // Handle open Resolution SelectBox popup FIRST so it captures pointer input above all blocks.
+        // Handle any open SelectBox dropdown popup FIRST so it captures pointer input above all blocks.
         if self.res_select.open {
             for block in &blocks {
                 if let Block::ResSelect { select_rect, .. } = block {
-                    let bounds = Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
                     let (consumed, picked) =
                         self.res_select
                             .interact(*select_rect, self.disp_modes.len(), bounds, ev);
                     if let Some(idx) = picked {
                         if let Some(mode) = self.disp_modes.get(idx).cloned() {
-                            self.execute_action(PageAction::Command(format!("display mode {}", mode)));
+                            self.execute_action(win, PageAction::Command(format!("display mode {}", mode)));
+                            return true;
+                        }
+                    }
+                    if consumed {
+                        return true;
+                    }
+                }
+            }
+        }
+        if self.font_select.open {
+            for block in &blocks {
+                if let Block::SelectRow { select_rect, kind: SelectKind::Font, .. } = block {
+                    let (consumed, picked) =
+                        self.font_select
+                            .interact(*select_rect, FONT_FAMILIES.len(), bounds, ev);
+                    if let Some(idx) = picked {
+                        if let Some(&(fid, _)) = FONT_FAMILIES.get(idx) {
+                            self.execute_action(win, PageAction::Command(format!("font set {}", fid)));
+                            return true;
+                        }
+                    }
+                    if consumed {
+                        return true;
+                    }
+                }
+            }
+        }
+        if self.tz_select.open {
+            for block in &blocks {
+                if let Block::SelectRow { select_rect, kind: SelectKind::Timezone, .. } = block {
+                    let (consumed, picked) =
+                        self.tz_select
+                            .interact(*select_rect, TZ_CHOICES.len(), bounds, ev);
+                    if let Some(idx) = picked {
+                        if let Some(&(off, _)) = TZ_CHOICES.get(idx) {
+                            self.execute_action(win, PageAction::Command(format!("tz {}", off)));
                             return true;
                         }
                     }
@@ -2188,8 +3053,6 @@ impl SettingsWindow {
                     }
                     let s_vis = intersect_rect(*select_rect, vp);
                     if s_vis.w > 0 && s_vis.h > 12 {
-                        let bounds =
-                            Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
                         let (dirty, picked) =
                             self.res_select
                                 .interact(*select_rect, self.disp_modes.len(), bounds, ev);
@@ -2199,6 +3062,47 @@ impl SettingsWindow {
                             }
                         } else if dirty {
                             return true;
+                        }
+                    }
+                }
+                Block::SelectRow {
+                    select_rect,
+                    kind,
+                    ..
+                } => {
+                    let s_vis = intersect_rect(*select_rect, vp);
+                    if s_vis.w > 0 && s_vis.h > 12 {
+                        match *kind {
+                            SelectKind::Font => {
+                                let (dirty, picked) = self.font_select.interact(
+                                    *select_rect,
+                                    FONT_FAMILIES.len(),
+                                    bounds,
+                                    ev,
+                                );
+                                if let Some(idx) = picked {
+                                    if let Some(&(fid, _)) = FONT_FAMILIES.get(idx) {
+                                        clicked = Some(PageAction::Command(format!("font set {}", fid)));
+                                    }
+                                } else if dirty {
+                                    return true;
+                                }
+                            }
+                            SelectKind::Timezone => {
+                                let (dirty, picked) = self.tz_select.interact(
+                                    *select_rect,
+                                    TZ_CHOICES.len(),
+                                    bounds,
+                                    ev,
+                                );
+                                if let Some(idx) = picked {
+                                    if let Some(&(off, _)) = TZ_CHOICES.get(idx) {
+                                        clicked = Some(PageAction::Command(format!("tz {}", off)));
+                                    }
+                                } else if dirty {
+                                    return true;
+                                }
+                            }
                         }
                     }
                 }
@@ -2255,6 +3159,40 @@ impl SettingsWindow {
                             }
                         }
                         _ => {}
+                    }
+                }
+                Block::SubNavRow { rect, id, sub, .. } => {
+                    let vis = intersect_rect(*rect, vp);
+                    if vis.w > 0 && vis.h > 20 && self.ui.interact(*id, vis, ev) {
+                        clicked = Some(PageAction::OpenSubScreen(*sub));
+                    }
+                }
+                Block::DeveloperCredits { btn_rect, .. } => {
+                    let vis = intersect_rect(*btn_rect, vp);
+                    if vis.w > 0 && vis.h > 12 && self.ui.interact(ID_ABOUT_GEN_REPORT, vis, ev) {
+                        clicked = Some(PageAction::GenerateSystemReport);
+                    }
+                }
+                Block::QuickSettingsConfig {
+                    row1_rect,
+                    seg_rect,
+                    fullscreen,
+                    ..
+                } => {
+                    let r1_vis = intersect_rect(*row1_rect, vp);
+                    if r1_vis.w > 0 && r1_vis.h > 20 && self.ui.interact(ID_QS_FULLSCREEN_TOG, r1_vis, ev) {
+                        clicked = Some(PageAction::Command(String::from(if *fullscreen {
+                            "quick fullscreen off"
+                        } else {
+                            "quick fullscreen on"
+                        })));
+                    }
+                    let seg_vis = intersect_rect(*seg_rect, vp);
+                    if seg_vis.w > 0 && seg_vis.h > 12 {
+                        let seg = SegmentedControl::new(ID_SEG_QS_COLS, 3);
+                        if let Some(idx) = seg.interact(&mut self.ui, *seg_rect, ev) {
+                            clicked = Some(PageAction::Command(format!("quick cols {}", idx + 1)));
+                        }
                     }
                 }
                 Block::Toggle {
@@ -2378,7 +3316,7 @@ impl SettingsWindow {
         }
 
         if let Some(action) = clicked {
-            self.execute_action(action);
+            self.execute_action(win, action);
             return true;
         }
 
@@ -2386,26 +3324,10 @@ impl SettingsWindow {
         self.page_scroll.interact_scrollbar(track, ev)
     }
 
-    pub(crate) fn execute_action(&mut self, action: PageAction) {
+    pub(crate) fn execute_action(&mut self, win: &ArtanWindow, action: PageAction) {
         match action {
             PageAction::Command(cmd) => {
                 self.apply(&cmd);
-                self.handle_action_done();
-            }
-            PageAction::AudioVol(delta) => {
-                self.audio_vol = ((self.audio_vol as i32) + delta).clamp(0, 100) as u8;
-                let cmd = format!("audio volume {}", self.audio_vol);
-                self.apply(&cmd);
-                self.handle_action_done();
-            }
-            PageAction::AudioMute => {
-                self.audio_muted = !self.audio_muted;
-                let cmd = if self.audio_muted {
-                    "audio mute on"
-                } else {
-                    "audio mute off"
-                };
-                self.apply(cmd);
                 self.handle_action_done();
             }
             PageAction::AudioChime => {
@@ -2414,6 +3336,39 @@ impl SettingsWindow {
                 self.status = self.loc.tr(
                     "settings.audio.chime_status",
                     "Played hardware DMA audio test chime",
+                );
+            }
+            PageAction::AudioTone(hz, ms) => {
+                let _ = audio_play_tone(hz, ms);
+                self.status = format!("Played {} Hz hardware audio test tone ({} ms)", hz, ms);
+            }
+            PageAction::BrowseWallpaper => {
+                let title = self
+                    .loc
+                    .tr("settings.appearance.wp_dialog_title", "Choose Custom Wallpaper");
+                let start_dir = "/System/ui/Wallpapers";
+                if !win.openFileDialog(TAG_WP_OPEN, &title, start_dir) {
+                    self.status = self.loc.tr(
+                        "settings.appearance.wp_dialog_err",
+                        "Unable to open system file dialog",
+                    );
+                }
+            }
+            PageAction::EmptyTrash => {
+                let trash_dir = format!("{}/.Trash", self.active_user_home_dir());
+                let mut removed = 0usize;
+                for ent in list_dir_entries(&trash_dir) {
+                    let full = format!("{}/{}", trash_dir, ent.name);
+                    if remove(&full) && !ent.name.ends_with(".trashinfo") {
+                        removed += 1;
+                    }
+                }
+                let _ = sync();
+                self.refresh_hw_status();
+                self.status = format!(
+                    "{} ({})",
+                    self.loc.tr("settings.storage.trash_emptied", "Trash emptied"),
+                    removed
                 );
             }
             PageAction::RefreshHw => {
@@ -2449,6 +3404,73 @@ impl SettingsWindow {
                 self.apply("notify clear");
                 self.handle_action_done();
             }
+            PageAction::OpenSubScreen(sub) => {
+                self.open_sub_screen(sub);
+            }
+            PageAction::GenerateSystemReport => {
+                self.refresh_hw_status();
+                let docs_dir = format!("{}/Documents", self.active_user_home_dir());
+                let _ = create_dir(&docs_dir);
+                let out_path = format!("{}/system-report.txt", docs_dir);
+                let mut report = String::new();
+                report.push_str("=== Artan OS System Report ===\n");
+                report.push_str(&format!("Operating System : Artan OS {}\n", libartan::ARTAN_OS_VERSION));
+                report.push_str(&format!("Kernel           : Artan Kernel {} (x86_64 UEFI)\n", libartan::ARTAN_KERNEL_VERSION));
+                report.push_str("Developer        : Onur Kol (Artan OS Project)\n");
+                report.push_str("Country          : Türkiye\n");
+                report.push_str("License          : MIT License — Copyright (c) 2026 Onur\n");
+                report.push_str("AI Disclosure    : Artificial intelligence models were utilized during development.\n\n");
+                if let Some(ref snap) = self.sys_snap {
+                    report.push_str(&format!(
+                        "Memory           : {} MiB used / {} MiB total (Heap: {} KiB)\n",
+                        snap.used_ram_kib / 1024,
+                        snap.total_ram_kib / 1024,
+                        snap.heap_used_kib
+                    ));
+                    report.push_str(&format!(
+                        "Runtime          : {} CPU cores | {} tasks | {} syscalls\n",
+                        snap.cpu_cores, snap.active_tasks, snap.syscall_count
+                    ));
+                }
+                report.push_str(&format!(
+                    "Display          : {} (Native: {})\n\n",
+                    self.disp_mon1_res, self.disp_native
+                ));
+                for (i, sec) in self.hw_tabs.iter().enumerate() {
+                    report.push_str(&format!("--- Hardware Section {} ---\n", i + 1));
+                    for line in sec {
+                        report.push_str(line);
+                        report.push('\n');
+                    }
+                    report.push('\n');
+                }
+                if !self.mount_lines.is_empty() {
+                    report.push_str("--- Mounted Filesystems ---\n");
+                    for line in &self.mount_lines {
+                        report.push_str(line);
+                        report.push('\n');
+                    }
+                }
+                if write_file(&out_path, report.as_bytes()).is_some() {
+                    let _ = sync();
+                    let msg = self.loc.tr_fmt(
+                        "settings.about.report_saved",
+                        "System report saved to {path}",
+                        &[("path", &out_path)],
+                    );
+                    self.status = msg.clone();
+                    let _ = notify(
+                        &self.loc.tr("settings.about.report_title", "System Report Generated"),
+                        &msg,
+                        1,
+                    );
+                } else {
+                    self.status = self.loc.tr(
+                        "settings.about.report_err",
+                        "Failed to write system report",
+                    );
+                }
+            }
         }
     }
 
@@ -2460,22 +3482,41 @@ impl SettingsWindow {
         draw_card(canvas, theme, content, 14);
         cursor_stroke(canvas, theme, content, 14);
 
-        let title = category_title(&self.loc, self.page);
-        let desc = category_desc(&self.loc, self.page);
         let accent = category_accent(theme, self.page);
-        let icon = CATEGORIES[self.page % PAGE_COUNT].icon;
+        if self.sub_screen != SubScreen::None {
+            let sub_title = match self.sub_screen {
+                SubScreen::HardwareSpecs => self.loc.tr("settings.about.hw_section", "Hardware Specifications"),
+                SubScreen::None => category_title(&self.loc, self.page),
+            };
+            let crumb = format!("{}  /  {}", category_title(&self.loc, self.page), sub_title);
+            let toggle_lbl = if self.sub_hide_sidebar {
+                self.loc.tr("settings.subpage.show_sidebar", "Show Sidebar")
+            } else {
+                self.loc.tr("settings.subpage.hide_sidebar", "Hide Sidebar")
+            };
+            let sp = SubPage::new(ID_SUB_BACK, &sub_title)
+                .breadcrumb(&crumb)
+                .icon(IconId::Cpu)
+                .accent(accent)
+                .hide_sidebar(self.sub_hide_sidebar)
+                .sidebar_toggle(ID_SUB_TOGGLE_SIDEBAR, &toggle_lbl);
+            sp.draw_header(canvas, theme, &self.ui, content);
+        } else {
+            let title = category_title(&self.loc, self.page);
+            let desc = category_desc(&self.loc, self.page);
+            let icon = CATEGORIES[self.page % PAGE_COUNT].icon;
+            let tile = Rect::new(content.x + 16, content.y + 16, 44, 44);
+            canvas.fill_rounded_rect(tile, 12, accent.with_alpha(44));
+            canvas.stroke_rounded_rect(tile, 12, accent.with_alpha(92));
+            let mut accent_theme = *theme;
+            accent_theme.accent = accent;
+            draw_icon(canvas, &accent_theme, icon, tile.x + 12, tile.y + 12, 20, 255);
 
-        let tile = Rect::new(content.x + 16, content.y + 16, 44, 44);
-        canvas.fill_rounded_rect(tile, 12, accent.with_alpha(44));
-        canvas.stroke_rounded_rect(tile, 12, accent.with_alpha(92));
-        let mut accent_theme = *theme;
-        accent_theme.accent = accent;
-        draw_icon(canvas, &accent_theme, icon, tile.x + 12, tile.y + 12, 20, 255);
-
-        let text_x = tile.right() + 14;
-        let max_w = (content.right() - 18 - text_x).max(80);
-        canvas.draw_text_scaled(text_x, content.y + 13, &title, theme.text_primary, 2, max_w);
-        canvas.draw_text(text_x, content.y + 48, &desc, theme.text_muted, max_w);
+            let text_x = tile.right() + 14;
+            let max_w = (content.right() - 18 - text_x).max(80);
+            canvas.draw_text_scaled(text_x, content.y + 13, &title, theme.text_primary, 2, max_w);
+            canvas.draw_text(text_x, content.y + 48, &desc, theme.text_muted, max_w);
+        }
 
         let vp = self.page_viewport_rect();
         let (_, total_h) = self.build_page_blocks(self.page, vp, 0);
@@ -2484,11 +3525,28 @@ impl SettingsWindow {
 
         canvas.set_clip(Some(vp));
         let mut open_res_anchor: Option<Rect> = None;
+        let mut open_font_anchor: Option<Rect> = None;
+        let mut open_tz_anchor: Option<Rect> = None;
         for block in &blocks {
-            if let Block::ResSelect { select_rect, .. } = block {
-                if self.res_select.open {
+            match block {
+                Block::ResSelect { select_rect, .. } if self.res_select.open => {
                     open_res_anchor = Some(*select_rect);
                 }
+                Block::SelectRow {
+                    select_rect,
+                    kind: SelectKind::Font,
+                    ..
+                } if self.font_select.open => {
+                    open_font_anchor = Some(*select_rect);
+                }
+                Block::SelectRow {
+                    select_rect,
+                    kind: SelectKind::Timezone,
+                    ..
+                } if self.tz_select.open => {
+                    open_tz_anchor = Some(*select_rect);
+                }
+                _ => {}
             }
             let r = block_rect(block);
             if r.bottom() <= vp.y || r.y >= vp.bottom() {
@@ -2498,11 +3556,22 @@ impl SettingsWindow {
         }
         canvas.set_clip(None);
 
-        // Render open SelectBox dropdown popup ABOVE all clipped page cards.
+        // Render any open SelectBox dropdown popup ABOVE all clipped page cards.
+        let popup_bounds = Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
         if let Some(anchor) = open_res_anchor {
-            let bounds = Rect::new(0, CSD_HEADER_H, self.width, self.height - CSD_HEADER_H - 26);
             let labels = self.display_mode_labels();
-            self.res_select.draw_popup(canvas, theme, anchor, &labels, bounds);
+            self.res_select
+                .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
+        }
+        if let Some(anchor) = open_font_anchor {
+            let labels: Vec<String> = FONT_FAMILIES.iter().map(|(_, n)| String::from(*n)).collect();
+            self.font_select
+                .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
+        }
+        if let Some(anchor) = open_tz_anchor {
+            let labels: Vec<String> = TZ_CHOICES.iter().map(|(_, n)| String::from(*n)).collect();
+            self.tz_select
+                .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
         }
 
         let track = Rect::new(vp.right() - 6, vp.y, 6, vp.h);
@@ -2793,6 +3862,46 @@ impl SettingsWindow {
                     1,
                 );
             }
+            Block::SelectRow {
+                rect,
+                select_rect,
+                kind,
+                title,
+                desc,
+                icon,
+            } => {
+                draw_option_row(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    0,
+                    *rect,
+                    title,
+                    desc,
+                    Some(*icon),
+                    select_rect.w + 8,
+                    false,
+                );
+                let sel_hov = select_rect.contains(self.ui.mouse_x, self.ui.mouse_y);
+                match *kind {
+                    SelectKind::Font => {
+                        let cur = FONT_FAMILIES
+                            .get(self.font_select.selected)
+                            .map(|(_, n)| *n)
+                            .unwrap_or("Artan Sans Regular");
+                        self.font_select
+                            .draw_header(canvas, theme, *select_rect, cur, sel_hov);
+                    }
+                    SelectKind::Timezone => {
+                        let cur = TZ_CHOICES
+                            .get(self.tz_select.selected)
+                            .map(|(_, n)| *n)
+                            .unwrap_or("UTC+03:00 (Istanbul)");
+                        self.tz_select
+                            .draw_header(canvas, theme, *select_rect, cur, sel_hov);
+                    }
+                }
+            }
             Block::MonitorArrange { rect } => {
                 self.draw_monitor_arrange(canvas, theme, *rect);
             }
@@ -2816,6 +3925,184 @@ impl SettingsWindow {
                     "64-bit Bare-Metal Rust Operating System · UEFI x86_64 · Zero External Crates",
                 );
                 canvas.draw_text_px(tx, rect.y + 56, &sub, theme.text_muted, 13, max_w);
+            }
+            Block::SubNavRow {
+                rect,
+                id,
+                title,
+                desc,
+                badge,
+                icon,
+                ..
+            } => {
+                draw_subpage_nav_row(canvas, theme, &self.ui, *id, *rect, title, desc, badge, *icon);
+            }
+            Block::DeveloperCredits { rect, btn_rect } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 36).with_alpha(148)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 104).with_alpha(76)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    12,
+                    if theme.is_light {
+                        theme.border.with_alpha(64)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+                let tx = rect.x + 16;
+                let max_w = (btn_rect.x - 16 - tx).max(120);
+                let dev_line = self.loc.tr(
+                    "settings.about.dev_line",
+                    "Developer: Onur Kol (Artan OS Project)",
+                );
+                let country_line = self.loc.tr(
+                    "settings.about.country_line",
+                    "Developed in: Türkiye  •  Pure Rust #![no_std] & x86_64 Assembly",
+                );
+                let lic1 = self.loc.tr(
+                    "settings.about.lic_line3",
+                    "License: MIT License — Copyright (c) 2026 Onur (Artan OS Project)",
+                );
+                let lic2 = self.loc.tr(
+                    "settings.about.lic_line2",
+                    "UI Framework: Unified Artan UI Toolkit + Hybrid Ring 3 Desktop Shell",
+                );
+                canvas.draw_text(tx, rect.y + 14, &dev_line, theme.text_primary, max_w);
+                canvas.draw_text_px(tx, rect.y + 38, &country_line, theme.accent, 13, max_w);
+                canvas.draw_text_px(tx, rect.y + 62, &lic1, theme.text_muted, 13, max_w);
+                canvas.draw_text_px(tx, rect.y + 82, &lic2, theme.text_muted, 13, max_w);
+
+                let btn_lbl = self.loc.tr("settings.about.gen_report", "Generate System Report");
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_ABOUT_GEN_REPORT,
+                    *btn_rect,
+                    &btn_lbl,
+                    ButtonVariant::Standard,
+                    1,
+                );
+            }
+            Block::AiNotice { rect } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 36).with_alpha(148)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 104).with_alpha(76)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    12,
+                    if theme.is_light {
+                        theme.border.with_alpha(64)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+                let badge = Rect::new(rect.x + 16, rect.y + (rect.h - 40) / 2, 40, 40);
+                canvas.fill_rounded_rect(badge, 11, theme.accent.with_alpha(44));
+                canvas.stroke_rounded_rect(badge, 11, theme.accent.with_alpha(96));
+                draw_icon(canvas, theme, IconId::Sparkles, badge.x + 10, badge.y + 10, 20, 255);
+
+                let tx = badge.right() + 14;
+                let max_w = (rect.right() - 16 - tx).max(100);
+                let title = self.loc.tr("settings.about.ai_title", "Artificial Intelligence Models");
+                let desc = self.loc.tr(
+                    "settings.about.ai_desc",
+                    "Artificial intelligence models were utilized during the development stages of this project.",
+                );
+                canvas.draw_text(tx, rect.y + 16, &title, theme.text_primary, max_w);
+                canvas.draw_text_px(tx, rect.y + 40, &desc, theme.text_muted, 13, max_w);
+            }
+            Block::QuickSettingsConfig {
+                rect,
+                row1_rect,
+                tog_rect,
+                seg_rect,
+                fullscreen,
+                cols,
+            } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 36).with_alpha(148)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 104).with_alpha(76)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    12,
+                    if theme.is_light {
+                        theme.border.with_alpha(64)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+
+                // Row 1: Fullscreen Panel toggle
+                if self.ui.is_hovered(ID_QS_FULLSCREEN_TOG) {
+                    canvas.fill_rounded_rect(
+                        row1_rect.inset(2, 2),
+                        10,
+                        if theme.is_light {
+                            Color::rgba(0, 0, 0, 10)
+                        } else {
+                            Color::rgba(255, 255, 255, 14)
+                        },
+                    );
+                }
+                let tx = rect.x + 16;
+                let r1_max = (tog_rect.x - 16 - tx).max(80);
+                let fs_title = self.loc.tr("settings.quick.fullscreen_panel", "Fullscreen Panel");
+                let fs_desc = self.loc.tr(
+                    "settings.quick.fullscreen_desc",
+                    "Makes quick settings panel height fullscreen, fits content when off",
+                );
+                canvas.draw_text(tx, row1_rect.y + 14, &fs_title, theme.text_primary, r1_max);
+                canvas.draw_text_px(tx, row1_rect.y + 38, &fs_desc, theme.text_muted, 13, r1_max);
+                draw_compact_switch(
+                    canvas,
+                    theme,
+                    *tog_rect,
+                    *fullscreen,
+                    self.ui.is_hovered(ID_QS_FULLSCREEN_TOG),
+                    self.ui.is_active(ID_QS_FULLSCREEN_TOG),
+                );
+
+                // Internal horizontal hairline divider
+                canvas.fill_rect(
+                    Rect::new(rect.x + 16, row1_rect.bottom(), (rect.w - 32).max(20), 1),
+                    if theme.is_light {
+                        theme.border.with_alpha(68)
+                    } else {
+                        Color::rgba(255, 255, 255, 22)
+                    },
+                );
+
+                // Row 2: Button Column Count [1 | 2 | 3]
+                let r2_y = row1_rect.bottom() + 1;
+                let r2_max = (seg_rect.x - 16 - tx).max(80);
+                let col_title = self.loc.tr("settings.quick.col_count", "Button Column Count");
+                let col_desc = self.loc.tr(
+                    "settings.quick.col_count_desc",
+                    "Number of buttons displayed per row in quick settings grid",
+                );
+                canvas.draw_text(tx, r2_y + 14, &col_title, theme.text_primary, r2_max);
+                canvas.draw_text_px(tx, r2_y + 38, &col_desc, theme.text_muted, 13, r2_max);
+                let col_labels = ["1", "2", "3"];
+                draw_segmented_control(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_SEG_QS_COLS,
+                    *seg_rect,
+                    &col_labels,
+                    Some(((*cols).clamp(1, 3) - 1) as usize),
+                );
             }
             Block::Meter {
                 rect,

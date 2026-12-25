@@ -3,7 +3,7 @@
 //! Ring 3 (`CPL = 3`) diagnostic binary that intentionally triggers selectable
 //! faults to verify Artan OS's hardware crash isolation, `SYS_REPORT_CRASH`
 //! panic reporting, persistent `/Data/Logs/crashes/*.log` generation, and the
-//! graphical Artan 1.0 Crash Feedback Dialog without harming the kernel or desktop.
+//! graphical Artan Crash Feedback Dialog without harming the kernel or desktop.
 //!
 //! Usage:
 //! - `crashtest pf`    (default) — dereference unmapped address `0xDEAD_BEE0` (`#PF`)

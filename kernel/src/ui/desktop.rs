@@ -14,10 +14,11 @@ use alloc::vec::Vec;
 use crate::arch::power;
 use crate::drivers::{
     keyboard::{
-        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_DOWN, KEY_F11, KEY_LEFT,
-        KEY_PRINTSCREEN, KEY_RIGHT, KEY_SHIFT_PRINTSCREEN, KEY_SNAP_DOWN, KEY_SNAP_LEFT,
-        KEY_SNAP_RIGHT, KEY_SNAP_UP, KEY_UP, KEY_WS_1, KEY_WS_2, KEY_WS_3, KEY_WS_4,
-        KEY_WS_MOVE_1, KEY_WS_MOVE_2, KEY_WS_MOVE_3, KEY_WS_MOVE_4,
+        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_BRIGHT_DOWN, KEY_BRIGHT_UP, KEY_DOWN,
+        KEY_F11, KEY_LEFT, KEY_PRINTSCREEN, KEY_RIGHT, KEY_SHIFT_PRINTSCREEN, KEY_SNAP_DOWN,
+        KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP, KEY_UP, KEY_VOL_DOWN, KEY_VOL_MUTE, KEY_VOL_UP,
+        KEY_WS_1, KEY_WS_2, KEY_WS_3, KEY_WS_4, KEY_WS_MOVE_1, KEY_WS_MOVE_2, KEY_WS_MOVE_3,
+        KEY_WS_MOVE_4,
     },
     mouse::MouseState,
     timer,
@@ -76,6 +77,8 @@ pub struct ArtanDesktop {
     context_menu: ContextMenu,
     task_switcher: TaskSwitcher,
     dialog: DialogManager,
+    osd: crate::ui::osd::OsdOverlay,
+    win_tooltip: artan_ui::Tooltip,
     lock_screen: LockScreen,
     screenshot_region_mode: bool,
     screenshot_drag: Option<(i32, i32, i32, i32)>,
@@ -150,6 +153,8 @@ impl ArtanDesktop {
         let context_menu = ContextMenu::new();
         let task_switcher = TaskSwitcher::new();
         let dialog = DialogManager::new();
+        let osd = crate::ui::osd::OsdOverlay::new();
+        let win_tooltip = artan_ui::Tooltip::new();
         let lock_screen = LockScreen::new();
         let initial_wp = config.wallpaper_path.clone().map(Some);
 
@@ -171,6 +176,8 @@ impl ArtanDesktop {
             context_menu,
             task_switcher,
             dialog,
+            osd,
+            win_tooltip,
             lock_screen,
             screenshot_region_mode: false,
             screenshot_drag: None,
@@ -355,7 +362,7 @@ impl ArtanDesktop {
         self.dialog.open_for_remote(req, handle, user_tag);
     }
 
-    /// Displays the Artan 1.0 graphical Crash Feedback Dialog for an isolated Ring 3 crash.
+    /// Displays the Artan graphical Crash Feedback Dialog for an isolated Ring 3 crash.
     pub fn on_app_crash(&mut self, report: crate::crash::CrashReport) {
         if crate::ui::shell_svc::is_managed_shell_path(&report.exec_path) {
             serial_println!(
@@ -840,7 +847,7 @@ impl ArtanDesktop {
         }
     }
 
-    /// Toggles the Artan 1.0 frosted Calendar popup open/closed with slide/fade animation.
+    /// Toggles the Artan frosted Calendar popup open/closed with slide/fade animation.
     pub fn toggle_calendar_popup(&mut self) {
         if crate::ui::shell_svc::is_panel_managed_by_ring3() {
             if crate::ui::shell_svc::is_panel_shell_ready() {
@@ -860,7 +867,7 @@ impl ArtanDesktop {
         self.calendar_popup.toggle(now);
     }
 
-    /// Toggles the Artan 1.0 frosted Quick Settings Control Center popup open/closed with slide/fade animation.
+    /// Toggles the Artan frosted Quick Settings Control Center popup open/closed with slide/fade animation.
     pub fn toggle_quick_settings(&mut self) {
         if crate::ui::shell_svc::is_panel_managed_by_ring3() {
             if crate::ui::shell_svc::is_panel_shell_ready() {
@@ -989,6 +996,7 @@ impl ArtanDesktop {
             || self.dock_preview.is_animating(now_tick)
             || self.snap_flyout.is_animating(now_tick)
             || self.task_switcher.is_animating(now_tick)
+            || self.osd.is_animating(now_tick)
             || self.panel.is_animating(now_tick)
             || self.surface.is_animating(now_tick)
     }
@@ -1606,6 +1614,7 @@ impl ArtanDesktop {
                 })
             })
             .collect();
+        crate::ui::shell_svc::set_visible_window_rects(self.wm.visible_window_rects());
         crate::ui::shell_svc::publish_shell_state(
             crate::ui::shell_svc::ShellStateCache {
                 panel_mode: self.panel.mode(),
@@ -1615,6 +1624,8 @@ impl ArtanDesktop {
                 dock_align: self.panel.dock_align(),
                 dock_order,
                 launcher: self.config.launcher,
+                qs_fullscreen: self.config.qs_fullscreen,
+                qs_columns: self.config.qs_columns.clamp(1, 3),
                 active_ws,
                 ws_counts: [
                     ws_counts[0] as usize,
@@ -1628,6 +1639,18 @@ impl ArtanDesktop {
             },
             notify,
         );
+    }
+
+    /// Updates Quick Settings overlay height mode & grid column count (`1..=3`) and persists `desktop.cfg`.
+    pub fn set_quick_settings_config(&mut self, fullscreen: Option<bool>, columns: Option<u8>) {
+        if let Some(fs) = fullscreen {
+            self.config.qs_fullscreen = fs;
+        }
+        if let Some(cols) = columns {
+            self.config.qs_columns = cols.clamp(1, 3);
+        }
+        let _ = self.config.save();
+        self.publish_panel_state(true);
     }
 
     fn apply_shell_mutate(&mut self, raw: &str, wa: Rect) {
@@ -1773,7 +1796,39 @@ impl ArtanDesktop {
                     }
                     "bt" => {
                         let on = !crate::drivers::bluetooth::snapshot().powered;
+                        if on {
+                            crate::drivers::net::set_airplane_mode(false);
+                        }
                         crate::drivers::bluetooth::set_powered(on);
+                    }
+                    "airplane" => {
+                        let next = !crate::drivers::net::airplane_mode();
+                        crate::drivers::net::set_airplane_mode(next);
+                    }
+                    "hotspot" => {
+                        let next = !crate::drivers::net::hotspot_enabled();
+                        crate::drivers::net::set_hotspot_enabled(next);
+                    }
+                    "mirror" => {
+                        let cur = crate::drivers::display::topology().layout;
+                        let next = if cur == crate::drivers::display::DisplayLayoutMode::Mirror {
+                            crate::drivers::display::DisplayLayoutMode::Single
+                        } else {
+                            crate::drivers::display::DisplayLayoutMode::Mirror
+                        };
+                        crate::drivers::display::set_layout_mode(next);
+                    }
+                    "record" => {
+                        if crate::video::is_recording() {
+                            crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
+                        } else {
+                            crate::video::queue_request(
+                                crate::video::CaptureRequest::StartRecording {
+                                    region: None,
+                                    fps: 8,
+                                },
+                            );
+                        }
                     }
                     "power" => {
                         let prof = match sub.next().unwrap_or("bal") {
@@ -2028,6 +2083,63 @@ impl ArtanDesktop {
             return true;
         }
 
+        // Global Fn+ / Multimedia Volume & Brightness hotkeys with frosted-glass OSD (`Layer 5`).
+        match ch {
+            KEY_VOL_MUTE => {
+                let next_muted = !crate::drivers::audio::is_muted();
+                crate::drivers::audio::set_muted(next_muted);
+                let vol = crate::drivers::audio::volume();
+                let kind = if next_muted || vol == 0 {
+                    artan_ui::OsdKind::VolumeMuted
+                } else {
+                    artan_ui::OsdKind::Volume
+                };
+                self.osd.show(kind, if next_muted { 0 } else { vol }, now);
+                self.publish_panel_state(true);
+                return true;
+            }
+            KEY_VOL_DOWN => {
+                let cur = crate::drivers::audio::volume();
+                let next = cur.saturating_sub(5);
+                crate::drivers::audio::set_muted(false);
+                crate::drivers::audio::set_volume(next);
+                let kind = if next == 0 {
+                    artan_ui::OsdKind::VolumeMuted
+                } else {
+                    artan_ui::OsdKind::Volume
+                };
+                self.osd.show(kind, next, now);
+                self.publish_panel_state(true);
+                return true;
+            }
+            KEY_VOL_UP => {
+                let cur = crate::drivers::audio::volume();
+                let next = cur.saturating_add(5).min(100);
+                crate::drivers::audio::set_muted(false);
+                crate::drivers::audio::set_volume(next);
+                self.osd.show(artan_ui::OsdKind::Volume, next, now);
+                self.publish_panel_state(true);
+                return true;
+            }
+            KEY_BRIGHT_DOWN => {
+                let cur = crate::drivers::display::brightness();
+                let next = cur.saturating_sub(5).clamp(40, 100);
+                crate::drivers::display::set_brightness(next);
+                self.osd.show(artan_ui::OsdKind::Brightness, next, now);
+                self.publish_panel_state(true);
+                return true;
+            }
+            KEY_BRIGHT_UP => {
+                let cur = crate::drivers::display::brightness();
+                let next = cur.saturating_add(5).clamp(40, 100);
+                crate::drivers::display::set_brightness(next);
+                self.osd.show(artan_ui::OsdKind::Brightness, next, now);
+                self.publish_panel_state(true);
+                return true;
+            }
+            _ => {}
+        }
+
         if ch == '\x1b' {
             if crate::drivers::mouse::is_pointer_locked() {
                 crate::drivers::mouse::set_pointer_locked(false);
@@ -2210,6 +2322,12 @@ impl ArtanDesktop {
         if self.notifications.on_tick(tick) {
             full_dirty = true;
         }
+        if self.osd.on_tick(tick) {
+            full_dirty = true;
+        }
+        if self.win_tooltip.update(tick.saturating_mul(10)) {
+            full_dirty = true;
+        }
         if crate::ui::shell_svc::tick_watchdog_and_sync(tick) {
             full_dirty = true;
         }
@@ -2259,6 +2377,8 @@ impl ArtanDesktop {
             && !self.task_switcher.is_open()
             && !self.dialog.is_open()
             && !self.snap_flyout.is_open()
+            && !self.osd.is_visible(tick)
+            && !self.win_tooltip.is_visible()
             && self.dock_preview.visible_window_ids().is_empty()
             && !self.has_active_animations(tick)
             && cur_fx.0 == 100
@@ -2342,6 +2462,35 @@ impl ArtanDesktop {
             tick,
         );
         bar_rect
+    }
+
+    /// Updates or clears the centralized window-button hover tooltip (`Minimize` / `Close`,
+    /// explicitly excluding Maximize which is reserved for `SnapLayoutsFlyout`).
+    fn update_window_btn_tooltip(&mut self, mx: i32, my: i32, tick: u64, allow: bool) -> bool {
+        if !allow
+            || self.snap_flyout.is_open()
+            || self.context_menu.is_open()
+            || self.task_switcher.is_open()
+            || self.dialog.is_open()
+            || self.lock_screen.is_locked()
+        {
+            return self.win_tooltip.clear();
+        }
+        if let Some((wid, btn_kind, btn_rect)) = self.wm.tooltip_window_btn_at(mx, my) {
+            let id = 0x5700_0000u32 ^ ((wid as u32) << 4) ^ (btn_kind as u32);
+            let label = match btn_kind {
+                0 => crate::i18n::tr("win.tip.minimize", "Minimize"),
+                _ => crate::i18n::tr("win.tip.close", "Close"),
+            };
+            return self.win_tooltip.set_hover(
+                id,
+                crate::ui::bridge::to_ui_rect(btn_rect),
+                &label,
+                None,
+                tick.saturating_mul(10),
+            );
+        }
+        self.win_tooltip.clear()
     }
 
     /// Handles mouse events across Start Menu / Dock Preview (`L4`), Panels (`L3`), Windows (`L2`), and Desktop (`L1`).
@@ -2478,6 +2627,8 @@ impl ArtanDesktop {
 
         // 0d. Phase 17A Cross-App Drag-and-Drop tracking (`SYS_DND_BEGIN` -> drop onto target window or Desktop).
         if crate::ui::ipc::dnd_is_active() {
+            self.layer1_capture = false;
+            self.wm.clear_client_capture();
             if just_right_pressed {
                 let _ = crate::ui::ipc::dnd_cancel();
                 return true;
@@ -2555,6 +2706,9 @@ impl ArtanDesktop {
                 self.wm
                     .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
             self.process_actions(actions);
+            if dirty || !self.wm.is_dragging() {
+                crate::ui::shell_svc::set_visible_window_rects(self.wm.visible_window_rects());
+            }
             return dirty;
         }
 
@@ -2628,6 +2782,7 @@ impl ArtanDesktop {
                 let captured = crate::ui::shell_svc::is_panel_pointer_captured();
                 let in_panel = crate::ui::shell_svc::panel_contains_point(mouse.x, mouse.y);
                 if captured || in_panel {
+                    let tip_cleared = self.win_tooltip.clear();
                     let _ = self.wm.clear_hover();
                     let _ = self.surface.clear_hover();
                     crate::ui::shell_svc::clear_hover();
@@ -2637,7 +2792,7 @@ impl ArtanDesktop {
                         just_right_pressed,
                         just_released,
                     );
-                    let mut p_dirty = false;
+                    let mut p_dirty = tip_cleared;
                     if just_pressed || just_right_pressed || captured || modal_open {
                         self.ring3_dock_hover = None;
                         if self.dock_preview.dismiss(tick) {
@@ -2663,12 +2818,13 @@ impl ArtanDesktop {
                     return p_dirty;
                 }
                 if modal_open {
+                    let tip_cleared = self.win_tooltip.clear();
                     if just_pressed || just_right_pressed {
                         crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
-                        return false;
+                        return tip_cleared;
                     }
                     crate::ui::shell_svc::clear_panel_hover();
-                    return false;
+                    return tip_cleared;
                 }
                 crate::ui::shell_svc::clear_panel_hover();
             }
@@ -2716,10 +2872,13 @@ impl ArtanDesktop {
                 tick,
             );
             if self.snap_flyout.is_open() && just_pressed {
+                let _ = self.win_tooltip.clear();
                 match self.snap_flyout.handle_click(mouse.x, mouse.y, tick) {
                     SnapFlyoutClick::SelectZone { window_id, zone } => {
-                        let actions = self.wm.snap_window(window_id, zone, wa);
+                        let mut actions = self.wm.focus_window(window_id, wa);
+                        actions.extend(self.wm.snap_window(window_id, zone, wa));
                         self.process_actions(actions);
+                        self.publish_panel_state(true);
                         return true;
                     }
                     SnapFlyoutClick::ConsumedInside => return true,
@@ -2727,10 +2886,18 @@ impl ArtanDesktop {
                 }
             }
             if self.snap_flyout.contains_point(mouse.x, mouse.y) {
+                let tip_dirty = self.win_tooltip.clear();
                 let _ = self.wm.clear_hover();
                 crate::ui::shell_svc::clear_hover();
-                return snap_dirty || preview_dirty;
+                return snap_dirty || preview_dirty || tip_dirty;
             }
+
+            let tip_dirty = self.update_window_btn_tooltip(
+                mouse.x,
+                mouse.y,
+                tick,
+                !just_pressed && !just_right_pressed && !mouse.left,
+            );
 
             let (win_dirty, hit_window, actions) =
                 self.wm
@@ -2744,13 +2911,14 @@ impl ArtanDesktop {
                     self.publish_panel_state(true);
                 }
                 if let Some((ctx_wid, cx, cy)) = self.wm.take_title_context_menu() {
+                    let _ = self.win_tooltip.clear();
                     self.open_window_context_menu(ctx_wid, cx, cy);
                     return true;
                 }
-                return win_dirty || snap_dirty || cleared_surf || preview_dirty;
+                return win_dirty || snap_dirty || cleared_surf || preview_dirty || tip_dirty;
             }
 
-            let mut desktop_dirty = snap_dirty || preview_dirty;
+            let mut desktop_dirty = snap_dirty || preview_dirty || tip_dirty;
             if just_pressed || just_right_pressed {
                 if self.focus_desktop() {
                     desktop_dirty = true;
@@ -3281,6 +3449,9 @@ impl ArtanDesktop {
                 hover_dirty = true;
             }
             if phit != PanelHit::Outside {
+                if self.win_tooltip.clear() {
+                    hover_dirty = true;
+                }
                 if self.snap_flyout.on_mouse_move(
                     mouse.x,
                     mouse.y,
@@ -3320,6 +3491,9 @@ impl ArtanDesktop {
                 hover_dirty = true;
             }
             if self.snap_flyout.contains_point(mouse.x, mouse.y) {
+                if self.win_tooltip.clear() {
+                    hover_dirty = true;
+                }
                 if self.wm.clear_hover() {
                     hover_dirty = true;
                 }
@@ -3351,6 +3525,12 @@ impl ArtanDesktop {
         }
 
         // 4. Hit-test visible windows (`Layer 2`).
+        let tip_dirty = self.update_window_btn_tooltip(
+            mouse.x,
+            mouse.y,
+            tick,
+            !just_pressed && !just_right_pressed && !mouse.left,
+        );
         let (win_dirty, hit_window, actions) =
             self.wm
                 .handle_mouse(mouse, just_pressed, just_right_pressed, wa, tick);
@@ -3359,14 +3539,15 @@ impl ArtanDesktop {
             crate::ui::shell_svc::clear_hover();
             self.process_actions(actions);
             if let Some((ctx_wid, cx, cy)) = self.wm.take_title_context_menu() {
+                let _ = self.win_tooltip.clear();
                 self.open_window_context_menu(ctx_wid, cx, cy);
                 return true;
             }
-            return win_dirty || menu_closed_dirty || cleared_surf;
+            return win_dirty || menu_closed_dirty || cleared_surf || tip_dirty;
         }
 
         // 5. Missed Panels and Windows -> event landed on `Layer 1` Desktop Workspace!
-        let mut desktop_dirty = menu_closed_dirty;
+        let mut desktop_dirty = menu_closed_dirty || tip_dirty;
         if just_pressed || just_right_pressed {
             if self.focus_desktop() {
                 desktop_dirty = true;
@@ -3413,8 +3594,8 @@ impl ArtanDesktop {
         let mut items = Vec::new();
         if on_shortcut || self.surface.has_selection() {
             items.push(ContextMenuItem::action(
-                IconId::ArtanLogo,
-                crate::i18n::tr("desktop.ctx.open_selected", "Open Selected"),
+                IconId::ExternalOpen,
+                crate::i18n::tr("desktop.ctx.open_selected", "Open"),
                 ContextMenuCommand::OpenSelectedShortcuts,
             ));
             items.push(ContextMenuItem::action(
@@ -3424,66 +3605,71 @@ impl ArtanDesktop {
             ));
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::action(
-                IconId::Folder,
-                crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
-                ContextMenuCommand::NewDesktopFolder,
+                IconId::Cut,
+                crate::i18n::tr("common.cut", "Cut"),
+                ContextMenuCommand::DesktopCutSelected,
             ));
             items.push(ContextMenuItem::action(
-                IconId::FileText,
-                crate::i18n::tr("desktop.ctx.new_text_file", "New Text File"),
-                ContextMenuCommand::NewDesktopTextFile,
+                IconId::Copy,
+                crate::i18n::tr("common.copy", "Copy"),
+                ContextMenuCommand::DesktopCopySelected,
+            ));
+            items.push(ContextMenuItem::action(
+                IconId::Paste,
+                crate::i18n::tr("common.paste", "Paste"),
+                ContextMenuCommand::DesktopPaste,
             ));
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::action(
-                IconId::Settings,
-                crate::i18n::tr("desktop.ctx.settings", "Appearance & Settings"),
-                ContextMenuCommand::Desktop(DesktopAction::SpawnApp(BuiltinAppKind::Appearance)),
+                IconId::Edit,
+                crate::i18n::tr("common.rename", "Rename"),
+                ContextMenuCommand::DesktopRenameSelected,
             ));
             items.push(ContextMenuItem::action(
-                IconId::Lock,
-                crate::i18n::tr("desktop.ctx.lock", "Lock Session"),
-                ContextMenuCommand::Desktop(DesktopAction::LockSession),
+                IconId::Trash,
+                crate::i18n::tr("common.delete", "Delete"),
+                ContextMenuCommand::DesktopDeleteSelected,
             ));
         } else {
             let icon_sz = self.current_desktop_icon_size();
             let is_light = self.theme.is_light();
-            let is_dual = self.panel.mode() == PanelMode::TopAndBottom;
+            let pmode = self.panel.mode();
 
             items.push(ContextMenuItem::action(
-                IconId::Folder,
+                IconId::FolderPlus,
                 crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
                 ContextMenuCommand::NewDesktopFolder,
             ));
             items.push(ContextMenuItem::action(
-                IconId::FileText,
+                IconId::FilePlus,
                 crate::i18n::tr("desktop.ctx.new_text_file", "New Text File"),
                 ContextMenuCommand::NewDesktopTextFile,
             ));
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::action(
-                IconId::Notes,
+                IconId::Paste,
                 crate::i18n::tr("desktop.ctx.paste", "Paste"),
                 ContextMenuCommand::DesktopPaste,
             ));
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::Submenu {
-                icon: IconId::UiKit,
+                icon: IconId::IconSize,
                 label: crate::i18n::tr("desktop.ctx.icon_size", "Icon Size"),
                 children: vec![
                     ContextMenuItem::action_checked(
-                        IconId::UiKit,
+                        IconId::IconSize,
                         crate::i18n::tr("desktop.ctx.size_small", "Small"),
                         ContextMenuCommand::SetDesktopIconSize(0),
                         icon_sz == 0,
                     ),
                     ContextMenuItem::action_checked(
-                        IconId::UiKit,
+                        IconId::IconSize,
                         crate::i18n::tr("desktop.ctx.size_medium", "Medium"),
                         ContextMenuCommand::SetDesktopIconSize(1),
                         icon_sz == 1,
                     ),
                     ContextMenuItem::action_checked(
-                        IconId::UiKit,
+                        IconId::IconSize,
                         crate::i18n::tr("desktop.ctx.size_large", "Large"),
                         ContextMenuCommand::SetDesktopIconSize(2),
                         icon_sz == 2,
@@ -3514,15 +3700,21 @@ impl ArtanDesktop {
                 children: vec![
                     ContextMenuItem::action_checked(
                         IconId::Display,
-                        crate::i18n::tr("desktop.ctx.panel_single", "Single Panel"),
-                        ContextMenuCommand::PanelSetMode(PanelMode::BottomOnly),
-                        !is_dual,
+                        crate::i18n::tr("desktop.ctx.panel_top", "Top"),
+                        ContextMenuCommand::PanelSetMode(PanelMode::TopOnly),
+                        pmode == PanelMode::TopOnly,
                     ),
                     ContextMenuItem::action_checked(
                         IconId::Display,
-                        crate::i18n::tr("desktop.ctx.panel_dual", "Dual Panel"),
+                        crate::i18n::tr("desktop.ctx.panel_bottom", "Bottom"),
+                        ContextMenuCommand::PanelSetMode(PanelMode::BottomOnly),
+                        pmode == PanelMode::BottomOnly,
+                    ),
+                    ContextMenuItem::action_checked(
+                        IconId::Display,
+                        crate::i18n::tr("desktop.ctx.panel_dual", "Dual"),
                         ContextMenuCommand::PanelSetMode(PanelMode::TopAndBottom),
-                        is_dual,
+                        pmode == PanelMode::TopAndBottom,
                     ),
                 ],
             });
@@ -3544,32 +3736,32 @@ impl ArtanDesktop {
     fn open_panel_context_menu(&mut self, mx: i32, my: i32) {
         let mut items = Vec::new();
         items.push(ContextMenuItem::action_checked(
-            IconId::UiKit,
+            IconId::Layers,
             crate::i18n::tr("desktop.ctx.toggle_floating", "Toggle Floating Panels"),
             ContextMenuCommand::ToggleFloatingPanel,
             self.panel.floating(),
         ));
         items.push(ContextMenuItem::action_checked(
             IconId::Display,
-            crate::i18n::tr("panel.ctx.top_only", "Top Panel Only"),
+            crate::i18n::tr("panel.ctx.top", "Top Panel Only"),
             ContextMenuCommand::PanelSetMode(PanelMode::TopOnly),
             self.panel.mode() == PanelMode::TopOnly,
         ));
         items.push(ContextMenuItem::action_checked(
             IconId::Display,
-            crate::i18n::tr("panel.ctx.bottom_only", "Bottom Panel Only"),
+            crate::i18n::tr("panel.ctx.bottom", "Bottom Panel Only"),
             ContextMenuCommand::PanelSetMode(PanelMode::BottomOnly),
             self.panel.mode() == PanelMode::BottomOnly,
         ));
         items.push(ContextMenuItem::action_checked(
             IconId::Display,
-            crate::i18n::tr("panel.ctx.dual", "Top & Bottom Panels"),
+            crate::i18n::tr("panel.ctx.both", "Top & Bottom Panels"),
             ContextMenuCommand::PanelSetMode(PanelMode::TopAndBottom),
             self.panel.mode() == PanelMode::TopAndBottom,
         ));
         items.push(ContextMenuItem::action(
             IconId::Sliders,
-            crate::i18n::tr("panel.ctx.toggle_dock_mode", "Toggle Icon / Title Mode"),
+            crate::i18n::tr("panel.ctx.dock_mode", "Toggle Icon / Title Mode"),
             ContextMenuCommand::PanelToggleDockMode,
         ));
         items.push(ContextMenuItem::Separator);
@@ -3580,7 +3772,7 @@ impl ArtanDesktop {
         ));
         items.push(ContextMenuItem::action(
             IconId::Settings,
-            crate::i18n::tr("desktop.ctx.settings", "Appearance & Settings"),
+            crate::i18n::tr("desktop.ctx.settings", "System Settings"),
             ContextMenuCommand::Desktop(DesktopAction::SpawnApp(BuiltinAppKind::Appearance)),
         ));
         let now = timer::ticks();
@@ -3605,11 +3797,11 @@ impl ArtanDesktop {
         let mut items = Vec::new();
         if !launch_path.is_empty() {
             items.push(ContextMenuItem::action(
-                IconId::Rocket,
+                IconId::ExternalOpen,
                 if win_ids.is_empty() {
                     crate::i18n::tr("common.open", "Open")
                 } else {
-                    crate::i18n::tr("dock.ctx.new_window", "New Window")
+                    crate::i18n::tr("dock.ctx.open_new", "Open New Window")
                 },
                 ContextMenuCommand::DockLaunch(String::from(launch_path)),
             ));
@@ -3618,7 +3810,7 @@ impl ArtanDesktop {
         if !pin_id.is_empty() {
             let is_pinned = !pinned_key.is_empty();
             items.push(ContextMenuItem::action(
-                if is_pinned { IconId::Trash } else { IconId::CheckCircle },
+                if is_pinned { IconId::Trash } else { IconId::Pin },
                 if is_pinned {
                     crate::i18n::tr("dock.ctx.unpin", "Unpin from Dockbar")
                 } else {
@@ -3633,17 +3825,17 @@ impl ArtanDesktop {
         if !win_ids.is_empty() {
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::action(
-                IconId::UiKit,
+                IconId::Minimize,
                 crate::i18n::tr("dock.ctx.toggle_window", "Show / Minimize"),
                 ContextMenuCommand::DockToggleWindow(win_ids[0]),
             ));
             items.push(ContextMenuItem::action(
-                IconId::Display,
+                IconId::Fullscreen,
                 crate::i18n::tr("win.ctx.fullscreen", "Fullscreen (F11)"),
                 ContextMenuCommand::WindowToggleFullscreen(win_ids[0]),
             ));
             items.push(ContextMenuItem::action(
-                IconId::LogOut,
+                IconId::Close,
                 if win_ids.len() > 1 {
                     crate::i18n::tr("dock.ctx.close_all", "Close All Windows")
                 } else {
@@ -3666,19 +3858,19 @@ impl ArtanDesktop {
         let mut items = Vec::new();
         if self.wm.is_window_maximized_or_snapped(wid) {
             items.push(ContextMenuItem::action(
-                IconId::UiKit,
+                IconId::Restore,
                 crate::i18n::tr("win.ctx.restore", "Restore Window"),
                 ContextMenuCommand::WindowRestore(wid),
             ));
         } else {
             items.push(ContextMenuItem::action(
-                IconId::UiKit,
+                IconId::Maximize,
                 crate::i18n::tr("win.ctx.maximize", "Maximize Window"),
                 ContextMenuCommand::WindowSnap(wid, SnapZone::Maximized),
             ));
         }
         items.push(ContextMenuItem::action(
-            IconId::Display,
+            IconId::Fullscreen,
             crate::i18n::tr("win.ctx.fullscreen", "Fullscreen (F11)"),
             ContextMenuCommand::WindowToggleFullscreen(wid),
         ));
@@ -3688,7 +3880,7 @@ impl ArtanDesktop {
             crate::i18n::tr("win.ctx.always_on_top", "Always on Top")
         };
         items.push(ContextMenuItem::action_checked(
-            IconId::Info,
+            IconId::Pin,
             pin_lbl,
             ContextMenuCommand::WindowToggleOnTop(wid),
             self.wm.is_always_on_top(wid),
@@ -3701,7 +3893,7 @@ impl ArtanDesktop {
             }
             let ws_str = alloc::format!("{}", ws + 1);
             items.push(ContextMenuItem::action(
-                IconId::Folder,
+                IconId::Layers,
                 crate::i18n::tr_fmt(
                     "win.ctx.move_ws",
                     "Move to Workspace {n}",
@@ -3712,7 +3904,7 @@ impl ArtanDesktop {
         }
         items.push(ContextMenuItem::Separator);
         items.push(ContextMenuItem::action(
-            IconId::LogOut,
+            IconId::Close,
             crate::i18n::tr("win.ctx.close", "Close Window"),
             ContextMenuCommand::WindowClose(wid),
         ));
@@ -3760,6 +3952,26 @@ impl ArtanDesktop {
                 } else {
                     let acts = self.surface.launch_selected();
                     self.process_actions(acts);
+                }
+            }
+            ContextMenuCommand::DesktopCutSelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::CUT_SELECTED);
+                }
+            }
+            ContextMenuCommand::DesktopCopySelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::COPY_SELECTED);
+                }
+            }
+            ContextMenuCommand::DesktopRenameSelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::RENAME_SELECTED);
+                }
+            }
+            ContextMenuCommand::DesktopDeleteSelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::DELETE_SELECTED);
                 }
             }
             ContextMenuCommand::RunSelectedAsAdmin => {
@@ -3822,44 +4034,56 @@ impl ArtanDesktop {
                 self.publish_panel_state(true);
             }
             ContextMenuCommand::NewDesktopFolder => {
-                self.show_dialog(DialogRequest::Input {
-                    tag: String::from("desktop_new_folder"),
-                    tone: DialogTone::Info,
-                    title: crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
-                    prompt: crate::i18n::tr(
-                        "desktop.ctx.new_folder_prompt",
-                        "Folder name (in Desktop):",
-                    ),
-                    initial: String::from("New Folder"),
-                    password: false,
-                    ok_label: crate::i18n::tr("common.ok", "OK"),
-                });
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::NEW_FOLDER_INLINE);
+                } else {
+                    self.show_dialog(DialogRequest::Input {
+                        tag: String::from("desktop_new_folder"),
+                        tone: DialogTone::Info,
+                        title: crate::i18n::tr("desktop.ctx.new_folder", "New Folder"),
+                        prompt: crate::i18n::tr(
+                            "desktop.ctx.new_folder_prompt",
+                            "Folder name (in Desktop):",
+                        ),
+                        initial: String::from("New Folder"),
+                        password: false,
+                        ok_label: crate::i18n::tr("common.ok", "OK"),
+                    });
+                }
             }
             ContextMenuCommand::NewDesktopTextFile => {
-                self.show_dialog(DialogRequest::Input {
-                    tag: String::from("desktop_new_text_file"),
-                    tone: DialogTone::Info,
-                    title: crate::i18n::tr("desktop.ctx.new_text_file", "New Text File"),
-                    prompt: crate::i18n::tr(
-                        "desktop.ctx.new_text_prompt",
-                        "Text file name (in Desktop):",
-                    ),
-                    initial: crate::i18n::tr("desktop.ctx.new_text_default", "New Text Document.txt"),
-                    password: false,
-                    ok_label: crate::i18n::tr("common.ok", "OK"),
-                });
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::NEW_TEXT_INLINE);
+                } else {
+                    self.show_dialog(DialogRequest::Input {
+                        tag: String::from("desktop_new_text_file"),
+                        tone: DialogTone::Info,
+                        title: crate::i18n::tr("desktop.ctx.new_text_file", "New Text File"),
+                        prompt: crate::i18n::tr(
+                            "desktop.ctx.new_text_prompt",
+                            "Text file name (in Desktop):",
+                        ),
+                        initial: crate::i18n::tr("desktop.ctx.new_text_default", "New Text Document.txt"),
+                        password: false,
+                        ok_label: crate::i18n::tr("common.ok", "OK"),
+                    });
+                }
             }
             ContextMenuCommand::DesktopPaste => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::PASTE_AT_DESKTOP);
+                    return;
+                }
                 let home = security::active_user().home_dir;
                 let desk = alloc::format!("{}/Desktop", home);
                 let _ = crate::fs::create_dir(&desk);
                 let (clip_text, _mime, _seq) = crate::ui::ipc::clipboard_get();
                 if !clip_text.is_empty() {
                     let text = clip_text.trim();
-                    if text.starts_with('/') && crate::fs::read_file(text).is_ok() {
+                    if text.starts_with('/') && crate::fs::exists(text) {
                         let base = text.rsplit('/').next().unwrap_or("pasted_file");
                         let mut dst = alloc::format!("{}/{}", desk, base);
-                        if crate::fs::read_file(&dst).is_ok() {
+                        if crate::fs::exists(&dst) {
                             dst = alloc::format!("{}/copy_{}", desk, base);
                         }
                         if let Ok(bytes) = crate::fs::read_file(text) {
@@ -3874,10 +4098,10 @@ impl ArtanDesktop {
                         }
                     } else {
                         let mut dst = alloc::format!("{}/Clipboard.txt", desk);
-                        if crate::fs::read_file(&dst).is_ok() {
+                        if crate::fs::exists(&dst) {
                             for n in 1..=99u32 {
                                 let c = alloc::format!("{}/Clipboard_{}.txt", desk, n);
-                                if crate::fs::read_file(&c).is_err() {
+                                if !crate::fs::exists(&c) {
                                     dst = c;
                                     break;
                                 }
@@ -4079,6 +4303,15 @@ impl ArtanDesktop {
             }
             self.context_menu.render(comp, &self.theme, tick);
             self.snap_flyout.render(comp, &self.theme, tick);
+            if !self.snap_flyout.is_open()
+                && !self.context_menu.is_open()
+                && !self.task_switcher.is_open()
+            {
+                let ui_theme = crate::ui::bridge::to_ui_theme(&self.theme);
+                let bounds = artan_ui::Rect::new(0, 0, self.screen_w, self.screen_h);
+                let mut painter = crate::ui::bridge::KernelPainter(comp);
+                self.win_tooltip.draw(&mut painter, &ui_theme, bounds);
+            }
             self.task_switcher.render(
                 comp,
                 &self.theme,
@@ -4086,6 +4319,15 @@ impl ArtanDesktop {
                 tick,
             );
             self.dialog.render(comp, &self.theme, tick);
+            let bottom_offset = (self.screen_h - wa.bottom()).max(0);
+            self.osd.render(
+                comp,
+                &self.theme,
+                self.screen_w,
+                self.screen_h,
+                bottom_offset,
+                tick,
+            );
 
             // Phase 17D: Interactive Screenshot Region Selection Overlay (`Layer 5`).
             if self.screenshot_region_mode {
@@ -4176,7 +4418,9 @@ impl ArtanDesktop {
                     } else {
                         IconId::Package
                     }
-                } else if dnd_mime == artan_shared::clipboard_mime::FILE_PATHS {
+                } else if dnd_mime == artan_shared::clipboard_mime::FILE_PATHS
+                    || dnd_mime == artan_shared::clipboard_mime::FILE_CUT
+                {
                     IconId::Folder
                 } else {
                     IconId::Notes

@@ -1,4 +1,4 @@
-"""Zero-dependency Python packager for Artan OS single-file ``*.artdrv`` v1 drivers.
+"""Zero-dependency Python packager for Artan OS single-file ``*.artdrv`` drivers.
 
 Produces byte-for-byte identical binaries to ``scripts/dotnet/ArtDrvPacker.cs``,
 including CRC32 integrity and RFC 8032 Ed25519 digital signatures verified by
@@ -69,7 +69,7 @@ def write_container(
     out_path: PathLike,
     signing_seed: Optional[bytes] = DEFAULT_SIGNING_SEED,
 ) -> int:
-    """Serializes sections into a CRC32 + Ed25519 verified ``*.artdrv`` v1 binary file."""
+    """Serializes sections into a CRC32 + Ed25519 verified ``*.artdrv`` binary file."""
     final_sections = list(sections)
     flags = header_flags
 

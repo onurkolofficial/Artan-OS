@@ -1,4 +1,4 @@
-//! # Artan OS Desktop Shortcut Format (`.artcut` v1 — `shared/src/artcut.rs`)
+//! # Artan OS Desktop Shortcut Format (`.artcut` — `shared/src/artcut.rs`)
 //!
 //! Zero-allocation, pure `#![no_std]` (`core`-only) parser and serializer for
 //! standardized `.artcut` desktop shortcut files synchronized with

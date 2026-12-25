@@ -3,6 +3,7 @@
 //! Single source of truth for Artan UI components shared across both Ring 0
 //! kernel desktop overlays and all Ring 3 `.artapp` applications.
 
+pub mod breadcrumb;
 pub mod button;
 pub mod card;
 pub mod colorpicker;
@@ -15,6 +16,7 @@ pub mod layout;
 pub mod listview;
 pub mod modal;
 pub mod option_row;
+pub mod osd;
 pub mod progressbar;
 pub mod scrollview;
 pub mod segmented;
@@ -22,6 +24,7 @@ pub mod selectbox;
 pub mod sidebar;
 pub mod slider;
 pub mod snapflyout;
+pub mod subpage;
 pub mod tabbar;
 pub mod tableview;
 pub mod textbox;
@@ -30,7 +33,9 @@ pub mod textview;
 pub mod tile;
 pub mod toast;
 pub mod toggle;
+pub mod tooltip;
 
+pub use breadcrumb::{Breadcrumb, BreadcrumbAction, BreadcrumbItem, BREADCRUMB_HEIGHT};
 pub use button::{
     draw_button, draw_button_styled, Button, ButtonVariant, BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT,
     BUTTON_HEIGHT_LARGE,
@@ -52,24 +57,37 @@ pub use option_row::{
     draw_option_row, draw_section_header, OptionRow, SectionHeader, OPTION_ROW_HEIGHT,
     OPTION_ROW_PADDING,
 };
+pub use osd::{draw_osd_pill, OsdKind, OSD_HEIGHT, OSD_WIDTH};
 pub use progressbar::draw_progress_bar;
 pub use scrollview::ScrollState;
 pub use segmented::{draw_segmented_control, SegmentedControl, SEGMENTED_HEIGHT};
 pub use selectbox::{SelectBox, SELECT_BOX_HEIGHT, SELECT_BOX_ITEM_HEIGHT};
 pub use sidebar::{
-    draw_sidebar_item, draw_sidebar_panel, draw_sidebar_section, Sidebar,
-    SIDEBAR_ITEM_HEIGHT, SIDEBAR_SECTION_HEIGHT, SIDEBAR_WIDTH,
+    draw_sidebar_footer_divider, draw_sidebar_item, draw_sidebar_item_styled, draw_sidebar_panel,
+    draw_sidebar_panel_styled, draw_sidebar_section, draw_sidebar_section_styled, Sidebar,
+    SidebarStyle, SIDEBAR_ITEM_HEIGHT, SIDEBAR_SECTION_HEIGHT, SIDEBAR_WIDTH,
 };
 pub use slider::{draw_slider, Slider, SLIDER_HEIGHT};
 pub use snapflyout::{
     compute_snap_flyout_bounds, draw_snap_flyout, draw_snap_preview, snap_flyout_tiles, SnapTile,
     SnapZone, SNAP_FLYOUT_H, SNAP_FLYOUT_W, SNAP_TILE_COUNT,
 };
+pub use subpage::{
+    draw_pixel_chevron, draw_subpage_nav_row, SubPage, SubPageAction, SUBPAGE_HEADER_HEIGHT,
+};
 pub use tabbar::{draw_tab_bar, interact_tab_bar, tab_item_rect, TabBar, TAB_BAR_HEIGHT};
-pub use tableview::{draw_table_header, draw_table_row, TableColumn, TABLE_ROW_HEIGHT};
+pub use tableview::{
+    draw_sort_triangle, draw_table_header, draw_table_row, SortDirection, TableAction,
+    TableColSpec, TableColumn, TableRowData, TableView, TABLE_COMPACT_ROW_HEIGHT,
+    TABLE_HEADER_HEIGHT, TABLE_ROW_HEIGHT,
+};
 pub use textbox::TextBox;
 pub use textinput::TextInput;
 pub use textview::{draw_text_view, TextView};
 pub use tile::{draw_tile, Tile, TILE_HEIGHT};
 pub use toast::{draw_notification_card, draw_toast_card, ToastTone};
 pub use toggle::{draw_toggle, ToggleSwitch, TOGGLE_HEIGHT};
+pub use tooltip::{
+    compute_tooltip_rect, draw_tooltip, Tooltip, TooltipPlacement, TOOLTIP_DELAY_MS,
+    TOOLTIP_PAD_X, TOOLTIP_PAD_Y, TOOLTIP_RADIUS,
+};

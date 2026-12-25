@@ -1,8 +1,11 @@
-//! # Artan Media Player (`media.artapp`)
+//! # Artan Media Studio (`media.artapp` — Artan UI CSD)
 //!
-//! Multi-format Ring 3 audio player & playlist manager built on `SYS_AUDIO_OP`
-//! (`.wav`, `.flac`, `.aiff`, `.au`, `.artau`, `.ogg`, `.mp3`, `.opus`, `.m4a`, `.aac`),
-//! Phase 16D Intel HDA / AC'97 DMA audio, and Artan UI CSD.
+//! Modern Ring 3 multi-format audio player & playlist manager built on `SYS_AUDIO_OP`,
+//! Intel HDA / AC'97 DMA audio, and Artan UI:
+//! - 12-band animated spectrum visualizer + live elapsed/duration timeline bar
+//! - Smooth `Slider` Master Volume (`0..100%`), Mute, Repeat & Shuffle controls
+//! - Native `Layer 5` File Open dialog (`win.openFileDialog`), dynamic active-user Music folder
+//! - Filter `TextInput`, `44px` `ListView` playlist, and right-click `ContextMenuState`.
 
 #![no_std]
 #![no_main]
@@ -12,18 +15,20 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
 use libartan::{
-    audio_play_file, audio_play_tone, audio_probe, cursor_kind, exec_shell, is_audio_extension,
-    list_dir_entries, AudioMeta,
+    audio_play_file, audio_play_tone, audio_probe, clipboard_set, cursor_kind, exec_shell,
+    is_audio_extension, list_dir_entries, sys_config, uptime_ms, AudioMeta,
 };
 use libartan_ui::{
-    draw_button, draw_card, draw_progress_bar, draw_table_header, draw_table_row, AppHandler,
-    ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color, CsdState, DragRegionState, ModalDialog,
-    ModalResult, PointerEvent, Rect, ScrollState, TableColumn, Theme, UiState, WidgetId,
-    WindowConfig, BUTTON_HEIGHT, CSD_HEADER_H,
+    draw_button, draw_card, draw_divider, draw_progress_bar, draw_slider, AppHandler, ArtanApp,
+    ArtanWindow, ButtonVariant, Canvas, Color, ContextMenuState, CsdState, DragRegionState,
+    IconId, ListAction, ListItem, ListView, MenuEntry, ModalDialog, ModalResult, PointerEvent,
+    Rect, Slider, TextInput, Theme, UiState, WidgetEvent, WidgetId, WindowConfig,
+    BUTTON_HEIGHT_COMPACT, CSD_HEADER_H,
 };
 
 libartan::entry_point!(main);
@@ -32,13 +37,19 @@ const ID_PLAY: WidgetId = 10;
 const ID_PREV: WidgetId = 11;
 const ID_NEXT: WidgetId = 12;
 const ID_TONE: WidgetId = 13;
-const ID_VOLDN: WidgetId = 14;
-const ID_VOLUP: WidgetId = 15;
-const ID_MUTE: WidgetId = 16;
+const ID_MUTE: WidgetId = 14;
+const ID_REPEAT: WidgetId = 15;
+const ID_SHUFFLE: WidgetId = 16;
 const ID_OPEN: WidgetId = 17;
 const ID_SCAN: WidgetId = 18;
-const ID_ROW_BASE: WidgetId = 100;
+const ID_VOL_SLIDER: WidgetId = 19;
+
 const TAG_OPEN: u32 = 1;
+
+const CTX_PLAY: u32 = 1;
+const CTX_COPY_PATH: u32 = 2;
+const CTX_REMOVE: u32 = 3;
+const CTX_RESCAN: u32 = 4;
 
 struct TrackItem {
     path: String,
@@ -51,15 +62,23 @@ struct MediaApp {
     ui: UiState,
     csd: CsdState,
     drag: DragRegionState,
+    ctx_menu: ContextMenuState,
     modal: ModalDialog,
+    filter: TextInput,
+    list: ListView,
     tracks: Vec<TrackItem>,
+    visible_indices: Vec<usize>,
     selected: usize,
-    scroll: ScrollState,
     volume: u8,
     muted: bool,
+    repeat: bool,
+    shuffle: bool,
     status: String,
     eq_phase: u32,
     eq_active_ticks: u32,
+    play_start_ms: u64,
+    play_dur_ms: u64,
+    last_vol_apply_ms: u64,
     win_w: i32,
     win_h: i32,
     init_arg: String,
@@ -67,24 +86,50 @@ struct MediaApp {
 
 impl MediaApp {
     fn new(arg: &str) -> Self {
+        let loc = LocaleCatalog::for_current_app("artan.media");
+        let mut filter = TextInput::new(&loc.tr("media.filter", "Filter tracks by title or codec..."))
+            .with_max_len(48);
+        filter.leading_icon = Some("search");
+        filter.show_clear_btn = true;
         Self {
-            loc: LocaleCatalog::for_current_app("artan.media"),
+            loc,
             ui: UiState::new(),
             csd: CsdState::new(),
             drag: DragRegionState::new(),
+            ctx_menu: ContextMenuState::new(),
             modal: ModalDialog::new(),
+            filter,
+            list: ListView::new().with_empty_text("No audio tracks found — click Open or drop a file"),
             tracks: Vec::new(),
+            visible_indices: Vec::new(),
             selected: 0,
-            scroll: ScrollState::new(),
             volume: 80,
             muted: false,
+            repeat: false,
+            shuffle: false,
             status: String::new(),
             eq_phase: 0,
             eq_active_ticks: 0,
-            win_w: 720,
-            win_h: 500,
+            play_start_ms: 0,
+            play_dur_ms: 0,
+            last_vol_apply_ms: 0,
+            win_w: 780,
+            win_h: 560,
             init_arg: String::from(arg.trim()),
         }
+    }
+
+    fn user_music_dir() -> String {
+        let cfg = sys_config();
+        for line in cfg.lines() {
+            if let Some(u) = line.strip_prefix("user=") {
+                let name = u.trim();
+                if !name.is_empty() {
+                    return format!("/Artan/Users/{}/Music", name);
+                }
+            }
+        }
+        String::from("/Artan/Users/artan/Music")
     }
 
     fn scan_dir(dir: &str) -> Vec<String> {
@@ -100,8 +145,9 @@ impl MediaApp {
 
     fn load_playlist(&mut self, target: &str) {
         let clean = target.trim();
+        let default_dir = Self::user_music_dir();
         let mut paths = if clean.is_empty() {
-            Self::scan_dir("/Artan/Users/artan/Music")
+            Self::scan_dir(&default_dir)
         } else {
             let d = Self::scan_dir(clean);
             if !d.is_empty() {
@@ -118,9 +164,8 @@ impl MediaApp {
                 sib
             }
         };
-        if paths.is_empty() {
-            // Also check /Artan/Users/guest/Music if present
-            paths = Self::scan_dir("/Artan/Users/guest/Music");
+        if paths.is_empty() && default_dir != "/Artan/Users/artan/Music" {
+            paths = Self::scan_dir("/Artan/Users/artan/Music");
         }
         self.tracks.clear();
         for p in paths {
@@ -137,6 +182,53 @@ impl MediaApp {
         } else {
             self.selected = 0;
         }
+        self.sync_list();
+    }
+
+    fn sync_list(&mut self) {
+        let q = self.filter.text.trim().to_ascii_lowercase();
+        self.visible_indices.clear();
+        let mut items = Vec::new();
+        for (i, tr) in self.tracks.iter().enumerate() {
+            let title = tr
+                .meta
+                .as_ref()
+                .filter(|m| !m.title.is_empty())
+                .map(|m| m.title.as_str())
+                .unwrap_or(tr.name.as_str());
+            let fmt_str = tr.meta.as_ref().map(|m| m.format.as_str()).unwrap_or("AUDIO");
+            if !q.is_empty()
+                && !title.to_ascii_lowercase().contains(&q)
+                && !tr.name.to_ascii_lowercase().contains(&q)
+                && !fmt_str.to_ascii_lowercase().contains(&q)
+            {
+                continue;
+            }
+            self.visible_indices.push(i);
+            let sub = if let Some(m) = &tr.meta {
+                if !m.artist.is_empty() {
+                    format!("{}  |  {} {} Hz {} ch", m.artist, m.codec, m.sample_rate, m.channels)
+                } else {
+                    format!("{}  |  {} Hz  |  {} kbps", m.codec, m.sample_rate, m.bitrate_kbps)
+                }
+            } else {
+                tr.path.clone()
+            };
+            let badge = if let Some(m) = &tr.meta {
+                format!("{}  {}", fmt_str, Self::fmt_dur(m.duration_ms))
+            } else {
+                String::from("--:--")
+            };
+            let mut item = ListItem::new(title, badge)
+                .with_subtitle(sub)
+                .with_icon(IconId::Audio);
+            if i == self.selected {
+                item = item.accented();
+            }
+            items.push(item);
+        }
+        self.list.set_items(items);
+        self.list.selected = self.visible_indices.iter().position(|&idx| idx == self.selected);
     }
 
     fn play_selected(&mut self) {
@@ -145,6 +237,7 @@ impl MediaApp {
         };
         let path = track.path.clone();
         let playable = track.meta.as_ref().map(|m| m.playable).unwrap_or(false);
+        let dur = track.meta.as_ref().map(|m| m.duration_ms).unwrap_or(0);
         if playable {
             if let Some(frames) = audio_play_file(&path) {
                 self.status = format!(
@@ -152,32 +245,41 @@ impl MediaApp {
                     self.loc.tr("media.playing", "Playing via Hardware DMA Audio"),
                     frames
                 );
-                self.eq_active_ticks = 22;
+                self.eq_active_ticks = 32;
+                self.play_start_ms = uptime_ms();
+                self.play_dur_ms = dur.max(1500);
             } else {
                 self.status = format!("Audio playback failed: {}", path);
             }
         } else {
-            self.status = self.loc.tr("media.meta_only", "Metadata probed.");
+            self.status = self.loc.tr("media.meta_only", "Container metadata probed.");
         }
+        self.sync_list();
+    }
+
+    fn step_track(&mut self, delta: isize) {
+        if self.tracks.is_empty() {
+            return;
+        }
+        if self.shuffle && self.tracks.len() > 1 {
+            let next = ((uptime_ms() as usize).wrapping_mul(31) + self.selected + 1) % self.tracks.len();
+            self.selected = next;
+        } else {
+            let len = self.tracks.len() as isize;
+            self.selected = ((self.selected as isize + delta).rem_euclid(len)) as usize;
+        }
+        self.sync_list();
     }
 
     fn sync_audio_state(&mut self) {
-        let out = exec_shell("audio");
-        for line in out.lines() {
-            if let Some(pos) = line.find("Volume") {
-                for tok in line[pos..].split(|c: char| !c.is_ascii_digit()) {
-                    if let Ok(v) = tok.parse::<u8>() {
-                        if v <= 100 {
-                            self.volume = v;
-                            break;
-                        }
-                    }
+        let cfg = sys_config();
+        for line in cfg.lines() {
+            if let Some(v) = line.strip_prefix("volume=") {
+                if let Ok(vol) = v.trim().parse::<u8>() {
+                    self.volume = vol.min(100);
                 }
-            }
-            if line.contains("Muted: Yes") || line.contains("Muted=Yes") {
-                self.muted = true;
-            } else if line.contains("Muted: No") || line.contains("Muted=No") {
-                self.muted = false;
+            } else if let Some(m) = line.strip_prefix("audio_muted=") {
+                self.muted = m.trim() == "true";
             }
         }
     }
@@ -187,8 +289,77 @@ impl MediaApp {
         format!("{:02}:{:02}", s / 60, s % 60)
     }
 
+    fn hero_rect(&self) -> Rect {
+        Rect::new(14, CSD_HEADER_H + 10, (self.win_w - 28).max(240), 178)
+    }
+
+    fn control_rects(&self) -> ([Rect; 8], Rect) {
+        let top = self.hero_rect();
+        let by = top.bottom() - 40;
+        let sl_w = 152;
+        let vol_slider = Rect::new(top.right() - 14 - sl_w, by - 2, sl_w, 32);
+        let btns = [
+            Rect::new(top.x + 14, by, 90, BUTTON_HEIGHT_COMPACT),  // Play
+            Rect::new(top.x + 110, by, 44, BUTTON_HEIGHT_COMPACT), // Prev
+            Rect::new(top.x + 160, by, 44, BUTTON_HEIGHT_COMPACT), // Next
+            Rect::new(top.x + 212, by, 60, BUTTON_HEIGHT_COMPACT), // Repeat
+            Rect::new(top.x + 278, by, 62, BUTTON_HEIGHT_COMPACT), // Shuffle
+            Rect::new(top.x + 348, by, 72, BUTTON_HEIGHT_COMPACT), // Chime
+            Rect::new(vol_slider.x - 58, by, 50, BUTTON_HEIGHT_COMPACT), // Mute
+            Rect::new(top.right() - 134, top.y + 12, 58, BUTTON_HEIGHT_COMPACT), // Open
+        ];
+        (btns, vol_slider)
+    }
+
+    fn scan_btn_rect(&self) -> Rect {
+        let top = self.hero_rect();
+        Rect::new(top.right() - 70, top.y + 12, 56, BUTTON_HEIGHT_COMPACT)
+    }
+
+    fn filter_rect(&self) -> Rect {
+        let top = self.hero_rect();
+        Rect::new(14, top.bottom() + 10, (self.win_w - 28).max(200), 30)
+    }
+
+    fn list_rect(&self) -> Rect {
+        let fr = self.filter_rect();
+        Rect::new(14, fr.bottom() + 8, (self.win_w - 28).max(200), (self.win_h - fr.bottom() - 36).max(96))
+    }
+
     fn handle_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
         self.ui.begin(ev);
+
+        if self.ctx_menu.open {
+            let (consumed, picked) = self.ctx_menu.interact(ev);
+            if let Some(act) = picked {
+                match act {
+                    CTX_PLAY => self.play_selected(),
+                    CTX_COPY_PATH => {
+                        if let Some(tr) = self.tracks.get(self.selected) {
+                            let _ = clipboard_set(&tr.path);
+                            self.status = format!("Copied path: {}", tr.path);
+                        }
+                    }
+                    CTX_REMOVE => {
+                        if self.selected < self.tracks.len() {
+                            self.tracks.remove(self.selected);
+                            if self.selected >= self.tracks.len() && !self.tracks.is_empty() {
+                                self.selected = self.tracks.len() - 1;
+                            }
+                            self.sync_list();
+                        }
+                    }
+                    CTX_RESCAN => self.load_playlist(""),
+                    _ => {}
+                }
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+            if consumed {
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+        }
 
         if self.modal.open {
             let res = self.modal.interact(self.win_w, self.win_h, &mut self.ui, ev);
@@ -205,49 +376,60 @@ impl MediaApp {
             return true;
         }
 
-        let top_card = Rect::new(14, CSD_HEADER_H + 10, self.win_w - 28, 156);
-        let by = top_card.bottom() - 44;
-        let btns = [
-            Rect::new(top_card.x + 14, by, 98, BUTTON_HEIGHT),  // Play
-            Rect::new(top_card.x + 118, by, 54, BUTTON_HEIGHT), // Prev
-            Rect::new(top_card.x + 178, by, 54, BUTTON_HEIGHT), // Next
-            Rect::new(top_card.x + 240, by, 84, BUTTON_HEIGHT), // Test Tone
-            Rect::new(top_card.right() - 252, by, 30, BUTTON_HEIGHT), // Vol -
-            Rect::new(top_card.right() - 216, by, 30, BUTTON_HEIGHT), // Vol +
-            Rect::new(top_card.right() - 182, by, 54, BUTTON_HEIGHT), // Mute
-            Rect::new(top_card.right() - 122, by, 54, BUTTON_HEIGHT), // Open
-            Rect::new(top_card.right() - 62, by, 48, BUTTON_HEIGHT),  // Scan
-        ];
-
+        let top_card = self.hero_rect();
+        let (btns, vol_slider) = self.control_rects();
+        let r_scan = self.scan_btn_rect();
         let mut dirty = false;
+
+        let sl = Slider::new(
+            ID_VOL_SLIDER,
+            vol_slider,
+            if self.muted { 0 } else { self.volume as i32 },
+            0,
+            100,
+        )
+        .suffix("%");
+        if let Some(next) = sl.interact(&mut self.ui, ev) {
+            self.volume = next.clamp(0, 100) as u8;
+            if self.volume > 0 && self.muted {
+                self.muted = false;
+                let _ = exec_shell("audio mute off");
+            }
+            let now = uptime_ms();
+            let is_up = matches!(ev, PointerEvent::Up { .. });
+            if is_up || now.saturating_sub(self.last_vol_apply_ms) >= 75 {
+                self.last_vol_apply_ms = now;
+                let _ = exec_shell(&format!("audio volume {}", self.volume));
+            }
+            dirty = true;
+        }
+
         if self.ui.interact(ID_PLAY, btns[0], ev) {
             self.play_selected();
             dirty = true;
         }
-        if self.ui.interact(ID_PREV, btns[1], ev) && !self.tracks.is_empty() {
-            self.selected = (self.selected + self.tracks.len() - 1) % self.tracks.len();
+        if self.ui.interact(ID_PREV, btns[1], ev) {
+            self.step_track(-1);
             dirty = true;
         }
-        if self.ui.interact(ID_NEXT, btns[2], ev) && !self.tracks.is_empty() {
-            self.selected = (self.selected + 1) % self.tracks.len();
+        if self.ui.interact(ID_NEXT, btns[2], ev) {
+            self.step_track(1);
             dirty = true;
         }
-        if self.ui.interact(ID_TONE, btns[3], ev) {
-            let _ = audio_play_tone(523, 180);
-            let _ = audio_play_tone(659, 180);
-            let _ = audio_play_tone(784, 220);
-            self.eq_active_ticks = 16;
+        if self.ui.interact(ID_REPEAT, btns[3], ev) {
+            self.repeat = !self.repeat;
+            dirty = true;
+        }
+        if self.ui.interact(ID_SHUFFLE, btns[4], ev) {
+            self.shuffle = !self.shuffle;
+            dirty = true;
+        }
+        if self.ui.interact(ID_TONE, btns[5], ev) {
+            let _ = audio_play_tone(523, 150);
+            let _ = audio_play_tone(659, 150);
+            let _ = audio_play_tone(784, 200);
+            self.eq_active_ticks = 18;
             self.status = String::from("Played C-Major Hardware DMA Test Chord");
-            dirty = true;
-        }
-        if self.ui.interact(ID_VOLDN, btns[4], ev) {
-            self.volume = self.volume.saturating_sub(10);
-            let _ = exec_shell(&format!("audio volume {}", self.volume));
-            dirty = true;
-        }
-        if self.ui.interact(ID_VOLUP, btns[5], ev) {
-            self.volume = (self.volume + 10).min(100);
-            let _ = exec_shell(&format!("audio volume {}", self.volume));
             dirty = true;
         }
         if self.ui.interact(ID_MUTE, btns[6], ev) {
@@ -256,64 +438,79 @@ impl MediaApp {
             dirty = true;
         }
         if self.ui.interact(ID_OPEN, btns[7], ev) {
-            let title = self.loc.tr("media.open", "Open");
-            let body = self.loc.tr("media.open_prompt", "Enter VFS audio file or folder path:");
-            self.modal.open_prompt(
-                TAG_OPEN,
-                &title,
-                &body,
-                "/Artan/Users/artan/Music",
-                "/Artan/Users/artan/Music/...",
-                &title,
-            );
+            let title = self.loc.tr("media.open", "Open Audio File");
+            let start = Self::user_music_dir();
+            if !win.openFileDialog(TAG_OPEN, &title, &start) {
+                let body = self.loc.tr("media.open_prompt", "Enter VFS audio file or folder path:");
+                self.modal.open_prompt(TAG_OPEN, &title, &body, &start, "/Artan/Users/...", &title);
+            }
             dirty = true;
         }
-        if self.ui.interact(ID_SCAN, btns[8], ev) {
+        if self.ui.interact(ID_SCAN, r_scan, ev) {
             self.load_playlist("");
             dirty = true;
         }
 
-        // Free-area drag on top card empty backdrop!
-        if self.drag.interact(win, top_card, ev, &btns, false) {
+        let mut excl = btns.to_vec();
+        excl.push(vol_slider);
+        excl.push(r_scan);
+        if !dirty && self.drag.interact(win, top_card, ev, &excl, false) {
             let _ = self.ui.finish(ev);
             return true;
         }
 
-        // Playlist rows + scrollbar
-        let list_card = Rect::new(
-            14,
-            top_card.bottom() + 10,
-            self.win_w - 28,
-            (self.win_h - top_card.bottom() - 22).max(100),
-        );
-        let rows_y0 = list_card.y + 38;
-        let rows_h = (list_card.bottom() - rows_y0 - 8).max(28);
-        self.scroll.set_bounds((self.tracks.len() as i32) * 30, rows_h);
-        let sb_track = Rect::new(list_card.right() - 12, rows_y0, 8, rows_h);
-        if self.scroll.interact_scrollbar(sb_track, ev) {
-            dirty = true;
-        }
-        let mut clicked_row = None;
-        for i in 0..self.tracks.len() {
-            let ry = rows_y0 + (i as i32) * 30 - self.scroll.offset;
-            if ry + 28 < rows_y0 || ry > list_card.bottom() - 8 {
-                continue;
-            }
-            let rr = Rect::new(list_card.x + 8, ry, list_card.w - 24, 28);
-            if self.ui.interact(ID_ROW_BASE + i as WidgetId, rr, ev) {
-                clicked_row = Some(i);
-            }
-        }
-        if let Some(i) = clicked_row {
-            let same = self.selected == i;
-            self.selected = i;
-            if same {
-                self.play_selected();
-            }
+        let fr = self.filter_rect();
+        let (f_dirty, _) = self.filter.interact(fr, ev);
+        if f_dirty {
+            self.sync_list();
             dirty = true;
         }
 
-        win.setCursor(if self.ui.hovered.is_some() {
+        let lr = self.list_rect();
+        if let PointerEvent::Down { x, y, button: 2 } = ev {
+            if lr.contains(x, y) {
+                self.ctx_menu.show(
+                    x,
+                    y,
+                    self.win_w,
+                    self.win_h,
+                    vec![
+                        MenuEntry::item(CTX_PLAY, "Play Selected Track").with_icon(IconId::Audio),
+                        MenuEntry::item(CTX_COPY_PATH, "Copy Track Path").with_icon(IconId::Notes),
+                        MenuEntry::item(CTX_RESCAN, "Rescan Music Folder")
+                            .with_icon(IconId::Folder)
+                            .with_divider(),
+                        MenuEntry::danger(CTX_REMOVE, "Remove from Queue"),
+                    ],
+                );
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+        }
+
+        match self.list.interact(lr, ev) {
+            ListAction::Selected(vis_idx) => {
+                if let Some(&orig) = self.visible_indices.get(vis_idx) {
+                    self.selected = orig;
+                    self.sync_list();
+                }
+                dirty = true;
+            }
+            ListAction::Activated(vis_idx) => {
+                if let Some(&orig) = self.visible_indices.get(vis_idx) {
+                    self.selected = orig;
+                    self.play_selected();
+                }
+                dirty = true;
+            }
+            ListAction::Redraw => dirty = true,
+            _ => {}
+        }
+
+        let (mx, my) = ev.coords();
+        win.setCursor(if fr.contains(mx, my) {
+            cursor_kind::IBEAM
+        } else if self.ui.hovered.is_some() || lr.contains(mx, my) {
             cursor_kind::HAND
         } else {
             cursor_kind::ARROW
@@ -343,7 +540,26 @@ impl AppHandler for MediaApp {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
+        self.filter.placeholder = self.loc.tr("media.filter", "Filter tracks by title or codec...");
         win.setTitle(&self.loc.tr("media.title", "Artan Media Player"));
+    }
+
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        value: &str,
+    ) -> bool {
+        if accepted && tag == TAG_OPEN && !value.trim().is_empty() {
+            self.load_playlist(value);
+            if !self.tracks.is_empty() {
+                self.play_selected();
+            }
+            return true;
+        }
+        false
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
@@ -359,7 +575,30 @@ impl AppHandler for MediaApp {
     }
 
     fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
-        self.scroll.scroll_wheel(delta_y, 30)
+        let lr = self.list_rect();
+        self.list.on_scroll(lr, delta_y)
+    }
+
+    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        if self.modal.open {
+            let (dirty, res) = self.modal.handle_key(ch);
+            if let ModalResult::Confirmed(TAG_OPEN, val) = res {
+                self.load_playlist(&val);
+                return true;
+            }
+            return dirty || matches!(res, ModalResult::Cancelled);
+        }
+        if self.filter.focused {
+            let fr = self.filter_rect();
+            match self.filter.handle_key_ex(Some(fr), ch) {
+                WidgetEvent::TextChanged => {
+                    self.sync_list();
+                    return true;
+                }
+                ev => return ev.is_dirty(),
+            }
+        }
+        false
     }
 
     fn onDrop(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, _mime: u32, payload: &str) -> bool {
@@ -372,10 +611,16 @@ impl AppHandler for MediaApp {
         false
     }
 
-    fn onTick(&mut self, _win: &mut ArtanWindow, _uptime_ms: u64) -> bool {
+    fn onTick(&mut self, _win: &mut ArtanWindow, now_ms: u64) -> bool {
         if self.eq_active_ticks > 0 {
             self.eq_active_ticks -= 1;
             self.eq_phase = self.eq_phase.wrapping_add(1);
+            if self.eq_active_ticks == 0 && self.repeat && !self.tracks.is_empty() {
+                self.play_selected();
+            }
+            return true;
+        }
+        if self.play_dur_ms > 0 && now_ms.saturating_sub(self.play_start_ms) < self.play_dur_ms {
             return true;
         }
         false
@@ -386,37 +631,44 @@ impl AppHandler for MediaApp {
 
         let title = self.loc.tr("media.title", "Artan Media Player");
         let badge = format!(
-            "Vol {}%{}",
+            "{} tracks  |  Vol {}%{}",
+            self.tracks.len(),
             self.volume,
             if self.muted { " (Muted)" } else { "" }
         );
         CsdState::draw_header(canvas, theme, &self.ui, &title, &badge);
 
-        // Now Playing Card
-        let top_card = Rect::new(14, CSD_HEADER_H + 10, self.win_w - 28, 156);
-        draw_card(canvas, theme, top_card, 12);
+        // Now Playing Studio Hero Card
+        let top_card = self.hero_rect();
+        draw_card(canvas, theme, top_card, 14);
 
-        // Animated Equalizer Album Tile
-        let art = Rect::new(top_card.x + 14, top_card.y + 14, 84, 84);
-        canvas.fill_rounded_rect(art, 12, theme.accent.with_alpha(45));
-        canvas.stroke_rounded_rect(art, 12, theme.accent.with_alpha(120));
-        for b in 0..6i32 {
+        // 12-Band Animated Spectrum Tile
+        let art = Rect::new(top_card.x + 14, top_card.y + 14, 108, 86);
+        canvas.fill_rounded_rect(art, 12, theme.accent.with_alpha(38));
+        canvas.stroke_rounded_rect(art, 12, theme.accent.with_alpha(110));
+        for b in 0..12i32 {
             let h = if self.eq_active_ticks > 0 {
-                let p = ((self.eq_phase as i32 * 7 + b * 13) % 16) - 8;
-                (20 + (8 - p.abs()) * 6).clamp(12, 64)
+                let p = ((self.eq_phase as i32 * 5 + b * 11) % 18) - 9;
+                (16 + (9 - p.abs()) * 6).clamp(10, 68)
             } else {
-                14 + ((b * 9) % 22)
+                12 + ((b * 13) % 24)
+            };
+            let bar_col = if b % 3 == 0 {
+                theme.accent
+            } else {
+                theme.accent.mix(theme.ok_green, 80)
             };
             canvas.fill_rounded_rect(
-                Rect::new(art.x + 11 + b * 11, art.bottom() - 10 - h, 7, h),
-                3,
-                theme.accent,
+                Rect::new(art.x + 7 + b * 8, art.bottom() - 8 - h, 5, h),
+                2,
+                bar_col,
             );
         }
 
         // Track Metadata
         let tx = art.right() + 16;
-        let tw = (top_card.right() - tx - 14).max(120);
+        let tw = (top_card.right() - tx - 144).max(120);
+        let mut dur_ms = 0u64;
         if let Some(tr) = self.tracks.get(self.selected) {
             let display_title = tr
                 .meta
@@ -424,14 +676,15 @@ impl AppHandler for MediaApp {
                 .filter(|m| !m.title.is_empty())
                 .map(|m| m.title.as_str())
                 .unwrap_or(tr.name.as_str());
-            canvas.draw_text_scaled(tx, top_card.y + 16, display_title, theme.text_primary, 1, tw);
+            canvas.draw_text_scaled(tx, top_card.y + 14, display_title, theme.text_primary, 1, tw);
             if let Some(m) = &tr.meta {
+                dur_ms = m.duration_ms;
                 let sub = if !m.artist.is_empty() {
                     format!("{}  |  {} ({})", m.artist, m.format, m.codec)
                 } else {
                     format!("{}  |  {}", m.format, m.codec)
                 };
-                canvas.draw_text(tx, top_card.y + 40, &sub, theme.accent, tw);
+                canvas.draw_text(tx, top_card.y + 38, &sub, theme.accent, tw);
                 let tech = format!(
                     "{} Hz  |  {} ch  |  {} kbps  |  {}",
                     m.sample_rate,
@@ -439,93 +692,114 @@ impl AppHandler for MediaApp {
                     m.bitrate_kbps,
                     Self::fmt_dur(m.duration_ms)
                 );
-                canvas.draw_text(tx, top_card.y + 62, &tech, theme.text_muted, tw);
+                canvas.draw_text_px(tx, top_card.y + 60, &tech, theme.text_muted, 13, tw);
             }
             if !self.status.is_empty() {
-                canvas.draw_text(tx, top_card.y + 84, &self.status, theme.ok_green, tw);
+                canvas.draw_text_px(tx, top_card.y + 82, &self.status, theme.ok_green, 13, tw);
             }
         } else {
-            let empty = self.loc.tr("media.empty", "No audio files found.");
+            let empty = self.loc.tr("media.empty", "No audio files found — click Open to browse.");
             canvas.draw_text(tx, top_card.y + 38, &empty, theme.text_muted, tw);
         }
 
-        // Volume capsule bar
+        // Elapsed / Total Timeline Bar
+        let tl_y = top_card.y + 112;
+        let elapsed_ms = if self.play_dur_ms > 0 {
+            uptime_ms().saturating_sub(self.play_start_ms).min(self.play_dur_ms)
+        } else {
+            0
+        };
+        let pct = if self.play_dur_ms > 0 {
+            ((elapsed_ms * 100) / self.play_dur_ms.max(1)).min(100) as u8
+        } else {
+            0
+        };
+        let t_left = Self::fmt_dur(elapsed_ms);
+        let t_right = Self::fmt_dur(dur_ms.max(self.play_dur_ms));
+        canvas.draw_text_px(top_card.x + 14, tl_y - 2, &t_left, theme.text_muted, 13, 48);
         draw_progress_bar(
             canvas,
             theme,
-            Rect::new(top_card.right() - 150, top_card.y + 18, 134, 10),
-            if self.muted { 0 } else { self.volume },
-            if self.muted { theme.danger_red } else { theme.accent },
+            Rect::new(top_card.x + 64, tl_y + 2, (top_card.w - 128).max(80), 8),
+            pct,
+            theme.accent,
+        );
+        canvas.draw_text_right(
+            Rect::new(top_card.right() - 60, tl_y - 3, 46, 18),
+            &t_right,
+            theme.text_muted,
+            1,
+            0,
         );
 
-        let by = top_card.bottom() - 44;
-        let l_play = self.loc.tr("media.play", "Play Track");
-        let l_prev = self.loc.tr("media.prev", "Prev");
-        let l_next = self.loc.tr("media.next", "Next");
-        let l_tone = self.loc.tr("media.tone", "Test Tone");
-        let l_mute = self.loc.tr("media.mute", "Mute");
+        let (btns, vol_slider) = self.control_rects();
+        let r_scan = self.scan_btn_rect();
+        let l_play = self.loc.tr("media.play", "Play");
         let l_open = self.loc.tr("media.open", "Open");
-        draw_button(canvas, theme, &self.ui, ID_PLAY, Rect::new(top_card.x + 14, by, 98, BUTTON_HEIGHT), &l_play, ButtonVariant::Primary, 1);
-        draw_button(canvas, theme, &self.ui, ID_PREV, Rect::new(top_card.x + 118, by, 54, BUTTON_HEIGHT), &l_prev, ButtonVariant::Standard, 1);
-        draw_button(canvas, theme, &self.ui, ID_NEXT, Rect::new(top_card.x + 178, by, 54, BUTTON_HEIGHT), &l_next, ButtonVariant::Standard, 1);
-        draw_button(canvas, theme, &self.ui, ID_TONE, Rect::new(top_card.x + 240, by, 84, BUTTON_HEIGHT), &l_tone, ButtonVariant::Operator, 1);
-        draw_button(canvas, theme, &self.ui, ID_VOLDN, Rect::new(top_card.right() - 252, by, 30, BUTTON_HEIGHT), "-", ButtonVariant::Subtle, 1);
-        draw_button(canvas, theme, &self.ui, ID_VOLUP, Rect::new(top_card.right() - 216, by, 30, BUTTON_HEIGHT), "+", ButtonVariant::Subtle, 1);
+        let l_mute = self.loc.tr("media.mute", "Mute");
+        draw_button(canvas, theme, &self.ui, ID_PLAY, btns[0], &l_play, ButtonVariant::Primary, 1);
+        draw_button(canvas, theme, &self.ui, ID_PREV, btns[1], "|<", ButtonVariant::Standard, 1);
+        draw_button(canvas, theme, &self.ui, ID_NEXT, btns[2], ">|", ButtonVariant::Standard, 1);
+        draw_button(
+            canvas,
+            theme,
+            &self.ui,
+            ID_REPEAT,
+            btns[3],
+            "Loop",
+            if self.repeat { ButtonVariant::Operator } else { ButtonVariant::Subtle },
+            1,
+        );
+        draw_button(
+            canvas,
+            theme,
+            &self.ui,
+            ID_SHUFFLE,
+            btns[4],
+            "Shuf",
+            if self.shuffle { ButtonVariant::Operator } else { ButtonVariant::Subtle },
+            1,
+        );
+        draw_button(canvas, theme, &self.ui, ID_TONE, btns[5], "Chime", ButtonVariant::Subtle, 1);
         draw_button(
             canvas,
             theme,
             &self.ui,
             ID_MUTE,
-            Rect::new(top_card.right() - 182, by, 54, BUTTON_HEIGHT),
+            btns[6],
             &l_mute,
             if self.muted { ButtonVariant::Danger } else { ButtonVariant::Subtle },
             1,
         );
-        draw_button(canvas, theme, &self.ui, ID_OPEN, Rect::new(top_card.right() - 122, by, 54, BUTTON_HEIGHT), &l_open, ButtonVariant::Standard, 1);
-        draw_button(canvas, theme, &self.ui, ID_SCAN, Rect::new(top_card.right() - 62, by, 48, BUTTON_HEIGHT), "Scan", ButtonVariant::Subtle, 1);
-
-        // Playlist Table Card
-        let list_card = Rect::new(
-            14,
-            top_card.bottom() + 10,
-            self.win_w - 28,
-            (self.win_h - top_card.bottom() - 22).max(100),
+        draw_button(canvas, theme, &self.ui, ID_OPEN, btns[7], &l_open, ButtonVariant::Standard, 1);
+        draw_button(canvas, theme, &self.ui, ID_SCAN, r_scan, "Scan", ButtonVariant::Subtle, 1);
+        draw_slider(
+            canvas,
+            theme,
+            &self.ui,
+            ID_VOL_SLIDER,
+            vol_slider,
+            if self.muted { 0 } else { self.volume as i32 },
+            0,
+            100,
+            "%",
         );
-        draw_card(canvas, theme, list_card, 12);
-        let cols = [
-            TableColumn { label: "Track", width: (list_card.w - 240).max(140), right_align: false },
-            TableColumn { label: "Format", width: 84, right_align: false },
-            TableColumn { label: "Status", width: 76, right_align: false },
-            TableColumn { label: "Time", width: 64, right_align: true },
-        ];
-        draw_table_header(canvas, theme, Rect::new(list_card.x + 8, list_card.y + 8, list_card.w - 16, 26), &cols);
 
-        let rows_y0 = list_card.y + 38;
-        let rows_h = (list_card.bottom() - rows_y0 - 8).max(28);
-        self.scroll.set_bounds((self.tracks.len() as i32) * 30, rows_h);
-        for (i, tr) in self.tracks.iter().enumerate() {
-            let ry = rows_y0 + (i as i32) * 30 - self.scroll.offset;
-            if ry + 28 < rows_y0 || ry > list_card.bottom() - 8 {
-                continue;
-            }
-            let fmt_s = tr.meta.as_ref().map(|m| m.format.as_str()).unwrap_or("Audio");
-            let st_s = if tr.meta.as_ref().map(|m| m.playable).unwrap_or(false) { "DMA" } else { "Meta" };
-            let dur_s = tr.meta.as_ref().map(|m| Self::fmt_dur(m.duration_ms)).unwrap_or_else(|| String::from("--:--"));
-            draw_table_row(
-                canvas,
-                theme,
-                Rect::new(list_card.x + 8, ry, list_card.w - 24, 28),
-                &cols,
-                &[&tr.name, fmt_s, st_s, &dur_s],
-                i == self.selected,
-                self.ui.is_hovered(ID_ROW_BASE + i as WidgetId),
-                None,
-            );
-        }
-        self.scroll
-            .draw_scrollbar(canvas, theme, Rect::new(list_card.right() - 12, rows_y0, 8, rows_h));
+        // Filter Input + 44px ListView Playlist
+        let fr = self.filter_rect();
+        let f_hov = fr.contains(self.ui.mouse_x, self.ui.mouse_y);
+        self.filter
+            .draw_styled(canvas, theme, fr, self.filter.focused, f_hov, true);
+
+        let lr = self.list_rect();
+        self.list.draw(canvas, theme, lr, true);
+
+        draw_divider(canvas, theme, 14, self.win_h - 24, self.win_w - 28);
+        let foot = format!("{} track(s) in library", self.visible_indices.len());
+        canvas.draw_text_px(16, self.win_h - 19, &foot, theme.text_muted, 13, self.win_w - 32);
 
         self.modal.draw(canvas, theme, &self.ui);
+        self.ctx_menu.draw(canvas, theme);
     }
 }
 
@@ -536,10 +810,10 @@ fn main(args: &str) -> i32 {
         WindowConfig {
             app_id: "artan.media",
             title: &title,
-            width: 720,
-            height: 500,
-            min_width: 560,
-            min_height: 380,
+            width: 780,
+            height: 560,
+            min_width: 620,
+            min_height: 420,
         },
         MediaApp::new(args),
     )

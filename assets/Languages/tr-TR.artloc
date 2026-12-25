@@ -1,4 +1,4 @@
-# Artan OS Sistem Yerelleştirme Kataloğu (.artloc v1)
+# Artan OS Sistem Yerelleştirme Kataloğu (.artloc)
 @format=artloc/1
 @locale=tr-TR
 @name=Türkçe
@@ -78,14 +78,16 @@ ctx.light_theme=Aydınlık Tema
 ctx.dark_theme=Koyu Tema
 ctx.panel=Panel
 ctx.panel_single=Tek Panel
-ctx.panel_dual=Çift Panel
+ctx.panel_top=Üst
+ctx.panel_bottom=Alt
+ctx.panel_dual=Çift
 ctx.open_terminal=Terminalde Aç
 ctx.capture_app=Ekran Yakalama ve Video Kaydı
 ctx.screenshot=Ekran Görüntüsü Al (PNG)
 ctx.screenshot_region=Bölge Ekran Görüntüsü Al
 ctx.new_terminal=Terminali Aç
 ctx.file_manager=Dosya Yöneticisi
-ctx.settings=Görünüm ve Ayarlar
+ctx.settings=Sistem Ayarları
 ctx.toggle_theme=Aydınlık / Koyu Tema Değiştir
 ctx.toggle_floating=Yüzen Panelleri Aç / Kapat
 ctx.reset_shortcuts=Masaüstü Kısayollarını Sıfırla
@@ -128,10 +130,22 @@ cat.settings=Ayarlar
 [quicksettings]
 wifi=Wi-Fi
 bluetooth=Bluetooth
+airplane=Uçak Modu
 night_light=Gece Işığı
 dark_theme=Koyu Tema
+dark_mode=Koyu Mod
 power_saver=Güç Tasarrufu
+hotspot=Erişim Noktası
+mirroring=Ekran Yansıtma
+recording=Ekran Kaydı
+screenshot=Ekran Görüntüsü
 floating_bar=Yüzen Panel
+state_on=Açık
+state_off=Kapalı
+state_dark=Koyu
+state_light=Aydınlık
+state_recording=Kaydediyor
+state_capture=Yakala
 dark=Koyu
 light=Aydınlık
 balanced=Dengeli
@@ -198,7 +212,7 @@ error.bad_password=Hatalı parola. Tekrar deneyin.
 default_hint=Varsayılan: artan / artan  |  guest / (boş)
 
 [settings]
-title=Görünüm ve Ayarlar
+title=Sistem Ayarları
 tab.appearance=Görünüm
 tab.effects=Efektler FX
 tab.display=Ekran ve Ses
@@ -308,6 +322,33 @@ about.tagline=64-bit Saf Rust İşletim Sistemi · UEFI x86_64 · Sıfır Dış 
 about.os_section=İşletim Sistemi
 about.os_name=İşletim Sistemi
 about.kernel=Çekirdek
+about.hw_cpu_mem=İşlemci ve Bellek
+about.hw_sub_desc=Artan Çekirdek ve .artdrv sürücüleri tarafından bildirilen canlı donanım envanteri
+about.hw_cpu_card=İşlemci, SMP ve Fiziksel Bellek
+about.hw_gpu_card=Ekran, GPU ve Giriş Aygıtları
+about.hw_io_card=Ağ, Bluetooth ve Ses
+about.hw_bus_card=Depolama, Bağlamalar, USB ve PCI Veri Yolu
+about.hw_nav_desc=İşlemci, bellek, grafik, depolama ve PCI veri yolu özelliklerini görüntüleyin
+about.view_details=Ayrıntılar
+about.refresh_hw=Donanım Özelliklerini Yenile
+about.refresh_hw_desc=İşlemci, ekran, depolama ve PCI telemetrisini yeniden sorgula
+about.dev_section=Geliştirici ve Yasal Bilgiler
+about.dev_line=Geliştirici: Onur Kol (Artan OS Projesi)
+about.country_line=Geliştirilen Ülke: Türkiye  •  Saf Rust #![no_std] ve x86_64 Assembly
+about.gen_report=Sistem Raporu Oluştur
+about.report_title=Sistem Raporu Oluşturuldu
+about.report_saved=Sistem raporu kaydedildi: {path}
+about.report_err=Sistem raporu yazılamadı
+about.ai_section=Yapay Zeka
+about.ai_title=Yapay Zeka Modelleri
+about.ai_desc=Bu projenin geliştirme aşamalarında yapay zeka modellerinden yararlanılmıştır.
+quick.panel_section=Hızlı Ayarlar Paneli
+quick.fullscreen_panel=Tam Ekran Panel
+quick.fullscreen_desc=Hızlı ayarlar paneli yüksekliğini tam ekran yapar, kapalıyken içeriğe göre uyarlar
+quick.col_count=Buton Sütun Sayısı
+quick.col_count_desc=Hızlı ayarlar ızgarasında satır başına gösterilen buton sayısı
+subpage.show_sidebar=Kenar Çubuğu
+subpage.hide_sidebar=Tam Genişlik
 about.user=Kullanıcı
 about.locale=Dil
 about.uptime=Çalışma Süresi
@@ -491,7 +532,7 @@ welcome=Artan OS Yerel Terminali — Komutlar için 'help' yazın.
 
 [uikit]
 title=Artan UI Bileşenleri
-subtitle=Etkileşimli Artan UI 1.0 Bileşen Vitrini
+subtitle=Etkileşimli Artan UI Bileşen Vitrini
 
 [shortcut]
 terminal=Terminal
@@ -521,7 +562,7 @@ installer.desc=.artapp yazılım paketleri için grafik kurulum sihirbazı
 monitor.desc=Canlı RAM, heap, işlemci ve Ring 3 görev yöneticisi
 settings.desc=Tema, paneller, cam efektleri, ekran çözünürlüğü, ses, yazı tipi ve dil ayarları
 terminal.desc=Etkileşimli Ring 3 komut satırı ve uygulama başlatıcı
-uikit.desc=Etkileşimli Artan 1.0 Ring 3 UI bileşen stüdyosu
+uikit.desc=Etkileşimli Artan Ring 3 UI bileşen stüdyosu
 
 [recovery]
 safe_badge=GÜVENLİ KİP
@@ -624,9 +665,34 @@ rec_failed_title=Video Kaydı Başarısız
 desc=Ekran görüntüsü (PNG) ve video kaydı (AVI) için üst yüzen araç çubuğu
 
 [monitor]
-title=Sistem İzleyici
+title=Sistem İzleyicisi
+sidebar.heading=SİSTEM İZLEYİCİSİ
+sidebar.settings=Ayarlar
+tab.applications=Uygulamalar
 tab.processes=İşlemler
+tab.system=Sistem
 tab.services=Hizmetler
+tab.startup=Başlangıç
+card.cpu=İşlemci (CPU)
+card.memory=Bellek
+card.gpu=Grafik Sürücüsü
+card.disk=Disk
+apps.header=Çalışan Kullanıcı Uygulamaları ({count})
+apps.end_btn=Uygulamayı Sonlandır
+startup.header=Oturum Başlangıç Uygulamaları (/Data/System/autostart.cfg)
+startup.toggle_btn=Etkinleştir / Devre Dışı Bırak
+startup.enabled=Etkin
+startup.disabled=Devre Dışı
+col.name=Ad
+col.app=Uygulama
+col.process=İşlem
+col.service=Hizmet
+col.pid=PID
+col.type=Tür
+col.class=Sınıf
+col.state=Durum
+col.cpu=İşlemci (Tick)
+col.status=Açıklama
 kill_btn=Görevi Sonlandır
 proc.hint=Sonlandırmak için bir uygulama seçin ([SVC] hizmetleri Hizmetler sekmesinden yönetilir)
 svc.header=Artan Sistem ve Donanım Hizmetleri: {running} çalışıyor / {total} toplam (.artdrv)
@@ -689,3 +755,187 @@ fx.blur_desc=Buzlu cam bulanıklık yarıçapı (0 - 16 px)
 fx.alpha_label=Yüzey Saydamlığı
 fx.alpha_desc=Cam saydamlık değeri (96 - 255)
 audio.volume_slider=Ana Ses Seviyesi
+audio.mute_toggle=Sesi Kapat
+audio.mute_toggle_desc=Ana ses düzeyini değiştirmeden donanım DMA ses çıkışını sustur
+audio.test_suite=Donanım Ses Testi
+audio.test_suite_desc=Intel HDA / AC'97 DMA çıkışını test tonlarıyla doğrulayın
+audio.bell=Zil 660 Hz
+audio.bass=Bas 220 Hz
+appearance.wp_custom=Özel Duvar Kağıdı Görseli
+appearance.wp_custom_desc=Dosyalarınızdan herhangi bir PNG, JPEG, WebP, GIF veya BMP seçin
+appearance.wp_browse=Gözat...
+appearance.wp_dialog_title=Özel Duvar Kağıdı Seç
+appearance.wp_invalid=Seçilen dosya desteklenen bir görsel biçimi değil
+fx.animations=Akıcı Arayüz Animasyonları
+fx.animations_desc=Menüler, pencereler ve açılır kutular için yumuşak geçişleri etkinleştir
+fx.radius=Pencere Köşe Yuvarlama
+fx.radius_desc=Artan pencereleri için köşe yumuşaklığı (0 - 20 px)
+fx.shadow=Pencere Gölge Yayılımı
+fx.shadow_desc=Pencerelerin etrafındaki derinlik gölgesi (0 - 24 px)
+network.wifi_adapter=Wi-Fi Kablosuz Bağdaştırıcı
+network.wifi_desc=Kablosuz ağ profilini açın veya kapatın
+network.connected_ssid=Bağlı Ağ (SSID)
+network.profiles=Kayıtlı Kablosuz Ağlar
+network.profiles_desc=Kablosuz profili değiştirin veya anında yeniden bağlanın
+network.diag=Ağ Tanılama ve Araçlar
+network.diag_desc=DHCP IPv4 al, ağ geçidine ping at veya SNTP saatini eşitle
+network.dhcp=DHCP Yenile
+network.ping=Ağ Geçidi Ping
+network.ntp=NTP Eşitle
+bluetooth.discoverable=Keşfedilebilir Mod
+bluetooth.discoverable_desc=Yakındaki Bluetooth aygıtlarının bu cihazı bulmasına izin ver
+
+[filemanager]
+search_placeholder=Dosya ara... (Ctrl+F)
+section.places=KONUMLAR
+section.drives=SÜRÜCÜLER
+place.home=Ana Klasör
+place.desktop=Masaüstü
+place.documents=Belgeler
+place.downloads=İndirilenler
+place.music=Müzik
+place.pictures=Resimler
+place.videos=Videolar
+place.trash=Çöp Kutusu
+drive.system=Sistem Sürücüsü
+drive.apps=Sistem Uygulamaları
+col.name=Ad
+col.type=Tür
+col.modified=Değiştirme Tarihi
+col.size=Boyut
+type.folder=Klasör
+type.app=Uygulama
+type.driver=Sistem Sürücüsü
+type.shortcut=Kısayol
+type.image=Görsel
+type.video=Video
+type.audio=Ses
+type.archive=Arşiv
+type.document=Metin Belgesi
+type.file=Dosya
+items_count={count} öğe
+items_selected={count} öğe ({sel} seçili)
+empty_trash=Çöpü Boşalt
+bluetooth.quick_pair=Hızlı Aygıt Eşleştirme
+bluetooth.quick_pair_desc=Bluetooth ses veya HID çevre birimini eşleştirip bağlanın
+mouse.speed=İşaretçi Hızı
+mouse.speed_desc=PS/2 ve USB HID fare hassasiyetini ayarlayın (%50 - %200)
+mouse.primary_btn=Birincil Fare Tuşu
+mouse.primary_btn_desc=Sol el kullanımı için birincil ve ikincil tuşları değiştirin
+mouse.btn_left=Sol (Standart)
+mouse.btn_right=Sağ (Sol El)
+mouse.natural_scroll=Doğal Kaydırma
+mouse.natural_scroll_desc=İçerik yönünü izlemek için tekerlek kaydırma yönünü ters çevir
+power.charge=Pil Doluluğu
+power.ac_plugged=Prize Takılı (AC Güç Adaptörü)
+power.on_battery=Pil Gücüyle Çalışıyor
+power.actions=Sistem Güç İşlemleri
+power.actions_desc=Oturumu kilitleyin, yeniden başlatın veya güvenli şekilde kapatın
+power.reboot=Yeniden Başlat
+power.shutdown=Sistemi Kapat
+storage.trash_title=Çöp Kutusu Temizliği
+storage.trash_items=öğe Çöp Kutusunda
+storage.empty_trash=Çöpü Boşalt
+storage.trash_emptied=Çöp Kutusu boşaltıldı
+storage.maint=Depolama Bakımı
+storage.maint_desc=Önbelleği diske yaz, FAT32/AFS denetle veya Dosya Yöneticisini aç
+storage.sync_btn=Önbelleği Yaz
+storage.fsck_btn=FS Denetle (fsck)
+storage.open_fm=Dosya Yöneticisi
+desktop.icons_section=Masaüstü Simgeleri ve Başlatıcı
+desktop.icons_section_desc=Masaüstü simge boyutunu ve Başlatıcı varsayılan görünümünü ayarlayın
+desktop.icon_size_desc=Masaüstü kısayolları için Küçük, Orta veya Büyük boyut seçin
+desktop.launcher_mode=Başlatıcı Modu
+desktop.launcher_mode_desc=Başlatıcıyı yüzer panel veya tam ekran olarak açın
+desktop.launcher_view=Başlatıcı Görünümü
+desktop.launcher_view_desc=Varsayılan Başlatıcı düzenini Liste veya Izgara olarak ayarlayın
+region.section=Tarih, Saat ve Saat Dilimi
+region.subtitle=Yerel UTC farkını ve panel saat biçimini yapılandırın
+region.timezone=Saat Dilimi
+region.timezone_desc=RTC yapılandırmasına kaydedilecek yerel UTC saat farkı
+region.time_fmt=Saat Biçimi
+region.time_fmt_desc=Sistem saatini 24 saat veya 12 saat (AM/PM) olarak göster
+region.fmt_24h=24 Saat
+region.fmt_12h=12 Saat (AM/PM)
+region.date_fmt=Tarih Biçimi
+region.date_fmt_desc=Panellerde ve uygulamalarda kullanılacak tarih sıralaması
+fonts.preview=Canlı Yazı Tipi Önizleme
+fonts.active_preview=Etkin Stil
+users.profile=Kullanıcı Profili
+users.account=Hesap
+users.home_dir=Ev Klasörü
+users.session_state=Oturum Durumu
+recovery.security_card=Çekirdek Güvenliği ve Yalıtım
+recovery.tools=Bakım ve Önyükleme Seçenekleri
+recovery.tools_desc=Sistem paketlerini doğrula, Güvenli Mod planla veya arayüzü sıfırla
+recovery.verify=Paketleri Doğrula
+recovery.safe_once=Sonraki: Güvenli Mod
+recovery.normal=Normal Önyükleme
+recovery.reset_ui=Arayüzü Sıfırla
+
+[devices]
+filter=Aygıt, PCI kimliği veya sürücü ara...
+
+[monitor]
+tab.performance=Performans
+filter=İşlem adı veya PID ara...
+perf.ram_chart=Fiziksel Bellek Geçmişi
+perf.sched_chart=Zamanlayıcı Etkinliği (Bağlam Değişimi / sn)
+perf.hint=Canlı çekirdek telemetrisi her 750 ms'de güncellenir (60 örnek)
+
+[media]
+filter=Parça adı veya kodek ara...
+
+[clock]
+test_chime=Test Et
+
+[common]
+cut=Kes
+copy=Kopyala
+paste=Yapıştır
+rename=Yeniden Adlandır
+delete=Sil
+refresh=Yenile
+
+[filemanager]
+copy_path=VFS Yolunu Kopyala
+copy_folder_path=Klasör Yolunu Kopyala
+new_folder_default=Yeni Klasör
+new_text_default=Yeni Metin Belgesi.txt
+ctx.new_folder=Yeni Klasör Oluştur
+ctx.new_text_file=Yeni Metin Dosyası
+ctx.open_terminal=Bu Klasörü Terminalde Aç
+menu.sort_name=Ada Göre Sırala
+menu.sort_type=Türe Göre Sırala
+menu.sort_modified=Tarihe Göre Sırala
+menu.sort_size=Boyuta Göre Sırala
+menu.show_hidden=Gizli Dosyaları Göster
+path_not_found=Klasör bulunamadı
+tip.back=Geri
+tip.forward=İleri
+tip.up=Üst Klasör
+tip.refresh=Yenile
+tip.table_view=Ayrıntılar Görünümü
+tip.grid_view=Izgara Görünümü
+tip.more_menu=Görünüm ve Seçenekler
+tip.new_tab=Yeni Sekme
+
+[desktop]
+ctx.new_text_default=Yeni Metin Belgesi.txt
+
+[win]
+tip.minimize=Simge Durumuna Küçült
+tip.close=Kapat
+
+[panel]
+tip.start=Başlat Menüsü
+tip.workspace=Çalışma Alanı {n}
+tip.clock=Saat ve Takvim
+tip.quick_settings=Hızlı Ayarlar
+tip.notifications=Bildirimler
+tip.stop_rec=Ekran Kaydını Durdur
+
+[osd]
+volume=Ses
+muted=Sessiz
+brightness=Parlaklık

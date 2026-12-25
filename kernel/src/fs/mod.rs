@@ -1,7 +1,7 @@
 //! # Artan OS Unified Multi-Filesystem Virtual File System (`kernel/src/fs/mod.rs`)
 //!
 //! Phase 20A Multi-Filesystem VFS supporting:
-//! - **`AFS` (`afs.rs`)**: Native Artan File System v1 (journaled WAL, CRC32 superblocks/inodes,
+//! - **`AFS` (`afs.rs`)**: Native Artan File System (journaled WAL, CRC32 superblocks/inodes,
 //!   extents + 128 B inline files/symlinks, POSIX `mode`/`uid`/`gid`, `mkfs`, `fsck`),
 //! - **`FAT12 / FAT16 / FAT32` (`fat.rs` & `fat_vol.rs`)**: Full R/W + VFAT LFN + FSInfo,
 //! - **`NTFS 3.x` (`ntfs.rs`)**: `$MFT` + USA fixup + `$INDEX_ROOT`/`$INDEX_ALLOCATION` +
@@ -197,7 +197,20 @@ struct MountEntry {
     vol: MountedVolume,
 }
 
+struct RootAfsMount {
+    vol: AfsVolume,
+    source: String,
+}
+
+static ROOT_AFS: IrqSpinLock<Option<RootAfsMount>> = IrqSpinLock::new(None);
 static MOUNTS: IrqSpinLock<Vec<MountEntry>> = IrqSpinLock::new(Vec::new());
+
+/// Returns `true` when the active Artan OS root filesystem `/` is natively backed by `AFS`.
+#[allow(dead_code)]
+#[inline]
+pub fn is_root_afs() -> bool {
+    ROOT_AFS.lock().is_some()
+}
 
 /// Normalizes an absolute or cleaned VFS path into a slash-trimmed relative key (`"/System/ui/"` -> `"System/ui"`).
 fn trim_root(path: &str) -> &str {
@@ -415,91 +428,149 @@ fn auto_mount_secondary_partitions(root_disk: Option<DiskKind>, root_part_lba: O
 }
 
 /// Initializes the unified Artan OS root hierarchy (`/`), runs AFS WAL self-test,
-/// mounts root FAT16/FAT32 + all secondary AFS/FAT32/NTFS/ext4 partitions, and logs boot telemetry.
+/// mounts native root AFS (falling back to FAT16/FAT32 on Live ISO / legacy disks)
+/// plus all secondary AFS/FAT32/NTFS/ext4 partitions, and logs boot telemetry.
 pub fn init() -> FsInitReport {
     ramfs::init();
 
-    // Try the primary selected block backend first, then automatically probe secondary physical
-    // backends (`AHCI -> NVMe -> ATA/IDE`) and finally fall back to Live ISO RAM Disk.
-    let mount_res = match fat::init() {
-        Ok(info) => Ok(info),
-        Err(first_err) => {
-            let initial = ahci::active_root_backend();
-            let candidates = [
-                (ahci::RootBackend::Ahci, ahci::has_physical_ahci()),
-                (ahci::RootBackend::Nvme, crate::drivers::nvme::disk_info().is_some()),
-                (ahci::RootBackend::AtaIde, crate::drivers::ata_ide::disk_info().is_some()),
-            ];
-            let mut found = Err(first_err);
-            for (cand, avail) in candidates {
-                if !avail || cand == initial {
-                    continue;
-                }
-                serial_println!(
-                    "[VFS] Primary backend '{}' had no FAT volume ({}); probing '{}'.",
-                    initial.label(),
-                    first_err,
-                    cand.label()
-                );
-                ahci::select_root_backend(cand);
-                if let Ok(info) = fat::init() {
-                    crate::drivers::storage::init();
-                    found = Ok(info);
-                    break;
-                }
-            }
-            if found.is_err() && ahci::has_live_ram_disk() && !ahci::is_live_ram_disk() {
-                serial_println!(
-                    "[VFS] No physical disk contains a FAT volume ({}); switching to Live ISO RAM Disk.",
-                    first_err
-                );
-                let _ = ahci::activate_live_ram_disk();
-                crate::drivers::storage::init();
-                found = fat::init();
-            }
-            found
-        }
-    };
-
+    let mut root_disk: Option<DiskKind> = None;
     let mut root_lba: Option<u64> = None;
-    let (fat_mounted, fat_label, fat_kind_str) = match mount_res {
-        Ok(info) => {
-            root_lba = Some(info.partition_lba);
-            let kind_str = match info.fat_type {
-                fat::FatType::Fat12 => "FAT12",
-                fat::FatType::Fat16 => "FAT16",
-                fat::FatType::Fat32 { .. } => "FAT32",
-            };
-            let free_mib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64))
-                / (1024 * 1024);
-            let backing = ahci::active_backend_label();
-            serial_println!(
-                "[VFS] Root '/' backed by {} {} '{}' (LBA={}, cluster={}B, free={}MiB).",
-                backing,
-                kind_str,
-                info.volume_label,
-                info.partition_lba,
-                info.bytes_per_cluster,
-                free_mib
-            );
-            (true, info.volume_label, kind_str)
-        }
-        Err(err) => {
-            serial_println!("[VFS] Warning: Root FAT filesystem unavailable ({})", err);
-            (false, String::from("NONE"), "RamOnly")
-        }
-    };
+    let mut fat_mounted = false;
+    let mut fat_writable = false;
+    let mut fat_label = String::from("NONE");
+    let mut fat_kind_str: &'static str = "RamOnly";
 
-    let fat_writable = fat::is_writable_mounted();
+    // 1. Prefer a native persistent Artan File System (`AFS`) root partition on physical storage!
+    let physical_parts = block::scan_all_partitions();
+    let afs_candidate = physical_parts
+        .iter()
+        .find(|p| p.fs_kind == DetectedFs::Afs && p.label_hint.eq_ignore_ascii_case("ARTAN_OS"))
+        .or_else(|| physical_parts.iter().find(|p| p.fs_kind == DetectedFs::Afs))
+        .cloned();
 
-    // Auto-mount all secondary partitions (AFS, FAT32, NTFS, ext4) under `/Volumes/<label>`!
-    let root_disk = DiskKind::from_root_backend(ahci::active_root_backend());
+    if let Some(p) = afs_candidate {
+        let backend = match p.disk {
+            DiskKind::Ahci => ahci::RootBackend::Ahci,
+            DiskKind::Nvme => ahci::RootBackend::Nvme,
+            DiskKind::AtaIde => ahci::RootBackend::AtaIde,
+            DiskKind::LiveRam => ahci::RootBackend::LiveRam,
+            DiskKind::MemImage => ahci::RootBackend::None,
+        };
+        if backend != ahci::RootBackend::None {
+            ahci::select_root_backend(backend);
+            crate::drivers::storage::init();
+        }
+        let dev = BlockDevice::from_partition(p.disk, p.start_lba, p.sector_count);
+        match AfsVolume::mount(dev) {
+            Ok(vol) => {
+                let free_mib = (vol.sb.free_blocks * (afs::AFS_BLOCK_SIZE as u64)) / (1024 * 1024);
+                let label = vol.sb.label.clone();
+                let backing = ahci::active_backend_label();
+                let source = format!("{} ({}p{}@{})", backing, p.disk.short_name(), p.part_index, p.start_lba);
+                serial_println!(
+                    "[VFS] Root '/' backed by {} AFS '{}' (LBA={}, block=4096B, inodes={}/{}, free={}MiB).",
+                    backing,
+                    label,
+                    p.start_lba,
+                    vol.sb.inode_count - vol.sb.free_inodes,
+                    vol.sb.inode_count,
+                    free_mib
+                );
+                *ROOT_AFS.lock() = Some(RootAfsMount { vol, source });
+                root_disk = Some(p.disk);
+                root_lba = Some(p.start_lba);
+                fat_mounted = true;
+                fat_writable = true;
+                fat_label = label;
+                fat_kind_str = "AFS";
+            }
+            Err(err) => {
+                serial_println!("[VFS] Warning: AFS root partition mount failed ({}); falling back to FAT.", err);
+            }
+        }
+    }
+
+    // 2. Fallback to FAT16/FAT32 root (used automatically by Live ISO RAM-Disk & legacy FAT disks).
+    if !fat_mounted {
+        let mount_res = match fat::init() {
+            Ok(info) => Ok(info),
+            Err(first_err) => {
+                let initial = ahci::active_root_backend();
+                let candidates = [
+                    (ahci::RootBackend::Ahci, ahci::has_physical_ahci()),
+                    (ahci::RootBackend::Nvme, crate::drivers::nvme::disk_info().is_some()),
+                    (ahci::RootBackend::AtaIde, crate::drivers::ata_ide::disk_info().is_some()),
+                ];
+                let mut found = Err(first_err);
+                for (cand, avail) in candidates {
+                    if !avail || cand == initial {
+                        continue;
+                    }
+                    serial_println!(
+                        "[VFS] Primary backend '{}' had no FAT volume ({}); probing '{}'.",
+                        initial.label(),
+                        first_err,
+                        cand.label()
+                    );
+                    ahci::select_root_backend(cand);
+                    if let Ok(info) = fat::init() {
+                        crate::drivers::storage::init();
+                        found = Ok(info);
+                        break;
+                    }
+                }
+                if found.is_err() && ahci::has_live_ram_disk() && !ahci::is_live_ram_disk() {
+                    serial_println!(
+                        "[VFS] No physical disk contains a FAT volume ({}); switching to Live ISO RAM Disk.",
+                        first_err
+                    );
+                    let _ = ahci::activate_live_ram_disk();
+                    crate::drivers::storage::init();
+                    found = fat::init();
+                }
+                found
+            }
+        };
+
+        match mount_res {
+            Ok(info) => {
+                root_disk = DiskKind::from_root_backend(ahci::active_root_backend());
+                root_lba = Some(info.partition_lba);
+                let kind_str = match info.fat_type {
+                    fat::FatType::Fat12 => "FAT12",
+                    fat::FatType::Fat16 => "FAT16",
+                    fat::FatType::Fat32 { .. } => "FAT32",
+                };
+                let free_mib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64))
+                    / (1024 * 1024);
+                let backing = ahci::active_backend_label();
+                serial_println!(
+                    "[VFS] Root '/' backed by {} {} '{}' (LBA={}, cluster={}B, free={}MiB).",
+                    backing,
+                    kind_str,
+                    info.volume_label,
+                    info.partition_lba,
+                    info.bytes_per_cluster,
+                    free_mib
+                );
+                fat_mounted = true;
+                fat_writable = fat::is_writable_mounted();
+                fat_label = info.volume_label;
+                fat_kind_str = kind_str;
+            }
+            Err(err) => {
+                serial_println!("[VFS] Warning: Root filesystem unavailable ({})", err);
+            }
+        }
+    }
+
+    // Auto-mount all secondary partitions (EFI ESP, FAT32, NTFS, ext4, secondary AFS) under `/Volumes/<label>`!
     let extra_mounts = auto_mount_secondary_partitions(root_disk, root_lba);
 
-    // Run AFS v1 + WAL journal crash-recovery self-test!
+    // Run AFS + WAL journal crash-recovery self-test!
     let afs_ok = afs::self_test();
     serial_println!(
-        "[AFS] Native Artan File System v1 (WAL journal replay + extents + POSIX + symlinks + fsck) self-test -> ok={}",
+        "[AFS] Native Artan File System (WAL journal replay + extents + POSIX + symlinks + fsck) self-test -> ok={}",
         afs_ok
     );
 
@@ -522,7 +593,7 @@ pub fn init() -> FsInitReport {
         .map(|d| format!("{} ({} MiB)", d.model, (d.total_sectors * 512) / (1024 * 1024)))
         .unwrap_or_else(|| String::from("None"));
     let boot_log = format!(
-        "Artan OS {} Kernel Boot Log\nBoot Time   : {:04}-{:02}-{:02} {:02}:{:02}:{:02} (UTC{:+03}:{:02})\nRoot Layout : /Boot, /Artan, /Data, /System, /Volumes\nStorage Dev : {}\nRoot Volume : {} ({}, writable={})\nFS Drivers  : AFS v1 (Journaled), FAT12/16/32, NTFS 3.x, ext4, RamFS\nExtra Mounts: {}\nStatus      : OK\n",
+        "Artan OS {} Kernel Boot Log\nBoot Time   : {:04}-{:02}-{:02} {:02}:{:02}:{:02} (UTC{:+03}:{:02})\nRoot Layout : /Boot, /Artan, /Data, /System, /Volumes\nStorage Dev : {}\nRoot Volume : {} ({}, writable={})\nFS Drivers  : AFS (Journaled), FAT12/16/32, NTFS 3.x, ext4, RamFS\nExtra Mounts: {}\nStatus      : OK\n",
         artan_shared::ARTAN_OS_VERSION,
         now.year,
         now.month,
@@ -545,7 +616,7 @@ pub fn init() -> FsInitReport {
         && read_file("/Data/Temp/.vfs_check").as_deref() == Ok(b"ARTAN_TEMP_OK".as_slice())
         && remove("/Data/Temp/.vfs_check").is_ok();
 
-    // Self-test 2: Persistent root FAT read & DMA write/flush round-trip.
+    // Self-test 2: Persistent root (AFS or FAT) read & DMA write/flush round-trip.
     let disk_ok = if fat_mounted {
         let boot_cfg_ok = read_file("/Boot/boot.cfg").map(|b| !b.is_empty()).unwrap_or(false)
             && read_file("/System/ui/Themes/artan-ui.cfg")
@@ -553,7 +624,7 @@ pub fn init() -> FsInitReport {
                 .unwrap_or(false);
         let write_rt_ok = if fat_writable {
             write_file("/Data/System/.dma_write_check", b"ARTAN_PERSIST_OK").is_ok()
-                && fat::read_file("Data/System/.dma_write_check").as_deref()
+                && read_file("/Data/System/.dma_write_check").as_deref()
                     == Ok(b"ARTAN_PERSIST_OK".as_slice())
                 && remove("/Data/System/.dma_write_check").is_ok()
         } else {
@@ -588,27 +659,38 @@ pub fn init() -> FsInitReport {
 /// Lists all active mounted filesystems (root + `/Data/Temp` + all `/Volumes/*` / loopback mounts).
 pub fn list_mounts() -> Vec<MountInfo> {
     let mut out = Vec::new();
-    if let Some(info) = fat::mount_info() {
-        let kind = match info.fat_type {
-            fat::FatType::Fat12 => FsKind::Fat12,
-            fat::FatType::Fat16 => FsKind::Fat16,
-            fat::FatType::Fat32 { .. } => FsKind::Fat32,
-        };
-        let total_kib = ((info.total_clusters as u64) * (info.bytes_per_cluster as u64)) / 1024;
-        let free_kib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64)) / 1024;
-        out.push(MountInfo {
-            mount_point: String::from("/"),
-            source: String::from(ahci::active_backend_label()),
-            fs_kind: kind,
-            writable: fat::is_writable_mounted(),
-            summary: format!(
-                "{} '{}' | {} KiB total ({} KiB free)",
-                kind.name(),
-                info.volume_label,
-                total_kib,
-                free_kib
-            ),
-        });
+    {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            out.push(MountInfo {
+                mount_point: String::from("/"),
+                source: r.source.clone(),
+                fs_kind: FsKind::Afs,
+                writable: true,
+                summary: r.vol.summary_line(),
+            });
+        } else if let Some(info) = fat::mount_info() {
+            let kind = match info.fat_type {
+                fat::FatType::Fat12 => FsKind::Fat12,
+                fat::FatType::Fat16 => FsKind::Fat16,
+                fat::FatType::Fat32 { .. } => FsKind::Fat32,
+            };
+            let total_kib = ((info.total_clusters as u64) * (info.bytes_per_cluster as u64)) / 1024;
+            let free_kib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64)) / 1024;
+            out.push(MountInfo {
+                mount_point: String::from("/"),
+                source: String::from(ahci::active_backend_label()),
+                fs_kind: kind,
+                writable: fat::is_writable_mounted(),
+                summary: format!(
+                    "{} '{}' | {} KiB total ({} KiB free)",
+                    kind.name(),
+                    info.volume_label,
+                    total_kib,
+                    free_kib
+                ),
+            });
+        }
     }
     out.push(MountInfo {
         mount_point: String::from("/Data/Temp"),
@@ -663,7 +745,7 @@ pub fn unmount(mount_point: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Formats a brand-new journaled `AFS v1` image file at `vfs_img_path` (`size_kib` >= 128 KiB).
+/// Formats a brand-new journaled `AFS` image file at `vfs_img_path` (`size_kib` >= 128 KiB).
 pub fn format_afs_image(
     vfs_img_path: &str,
     size_kib: usize,
@@ -683,9 +765,16 @@ pub fn format_afs_image(
     Ok(summary)
 }
 
-/// Runs `AfsVolume::fsck` on a mounted AFS volume OR an AFS image path in VFS.
+/// Runs `AfsVolume::fsck` on the AFS root `/`, a mounted AFS volume, OR an AFS image path in VFS.
 pub fn fsck_afs(target: &str) -> Result<AfsFsckReport, &'static str> {
     let rel = trim_root(target);
+    if rel.is_empty() {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            return r.vol.fsck();
+        }
+        return Err("VFS: Root '/' is not mounted as AFS");
+    }
     {
         let mounts = MOUNTS.lock();
         if let Some((idx, _)) = match_mount_locked(&mounts, rel) {
@@ -698,6 +787,11 @@ pub fn fsck_afs(target: &str) -> Result<AfsFsckReport, &'static str> {
     let bytes = read_file(target)?;
     let vol = AfsVolume::mount(BlockDevice::from_mem(bytes, None))?;
     vol.fsck()
+}
+
+/// Fast existence check without reading file payloads.
+pub fn exists(path: &str) -> bool {
+    stat(path, false).is_ok()
 }
 
 /// Checks whether `path` refers to a valid existing directory across all mounted filesystems.
@@ -719,6 +813,12 @@ pub fn dir_exists(path: &str) -> bool {
     }
     if ramfs::dir_exists(rel) {
         return true;
+    }
+    {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            return r.vol.stat(rel, true).map(|m| m.kind == VfsNodeKind::Directory).unwrap_or(false);
+        }
     }
     fat::list_dir(rel).is_ok()
 }
@@ -769,7 +869,15 @@ pub fn list_dir(path: &str) -> Result<Vec<VfsDirEntry>, &'static str> {
     }
 
     let overlay_list = ramfs::list_dir(rel);
-    let disk_list = fat::list_dir(rel).ok();
+    let disk_list = {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            r.vol.list_dir(rel).ok()
+        } else {
+            drop(root_afs);
+            fat::list_dir(rel).ok()
+        }
+    };
 
     if overlay_list.is_none() && disk_list.is_none() {
         return Err("Directory not found");
@@ -850,10 +958,104 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
     if let Some(bytes) = ramfs::read_file(rel) {
         return Ok(bytes);
     }
+    {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            let meta = r.vol.stat(rel, true)?;
+            check_posix_perm(&meta, false)?;
+            return r.vol.read_file(rel);
+        }
+    }
     fat::read_file(rel)
 }
 
-/// Writes `data` to `path` across mounted AFS/FAT32/ext4 volumes, `/Data/Temp`, or Root FAT.
+/// Reads up to `out.len()` bytes of `path` starting at `offset` (zero-freeze streaming read).
+/// Returns `(bytes_read, total_file_size)`.
+pub fn read_file_range(
+    path: &str,
+    offset: usize,
+    out: &mut [u8],
+) -> Result<(usize, usize), &'static str> {
+    let rel = trim_root(path);
+    if rel.is_empty() {
+        return Err("Cannot read root directory '/' as a file");
+    }
+
+    {
+        let mounts = MOUNTS.lock();
+        if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
+            return match &mounts[idx].vol {
+                MountedVolume::Afs(v) => {
+                    let meta = v.stat(sub, true)?;
+                    check_posix_perm(&meta, false)?;
+                    v.read_file_range(sub, offset, out)
+                }
+                MountedVolume::Fat(v) => {
+                    let data = v.read_file(sub)?;
+                    let total = data.len();
+                    if offset >= total || out.is_empty() {
+                        return Ok((0, total));
+                    }
+                    let n = (total - offset).min(out.len());
+                    out[..n].copy_from_slice(&data[offset..offset + n]);
+                    Ok((n, total))
+                }
+                MountedVolume::Ntfs(v) => {
+                    let data = v.read_file(sub)?;
+                    let total = data.len();
+                    if offset >= total || out.is_empty() {
+                        return Ok((0, total));
+                    }
+                    let n = (total - offset).min(out.len());
+                    out[..n].copy_from_slice(&data[offset..offset + n]);
+                    Ok((n, total))
+                }
+                MountedVolume::Ext4(v) => {
+                    let meta = v.stat(sub, true)?;
+                    check_posix_perm(&meta, false)?;
+                    let data = v.read_file(sub)?;
+                    let total = data.len();
+                    if offset >= total || out.is_empty() {
+                        return Ok((0, total));
+                    }
+                    let n = (total - offset).min(out.len());
+                    out[..n].copy_from_slice(&data[offset..offset + n]);
+                    Ok((n, total))
+                }
+            };
+        }
+    }
+
+    if let Some(bytes) = ramfs::read_file(rel) {
+        let total = bytes.len();
+        if offset >= total || out.is_empty() {
+            return Ok((0, total));
+        }
+        let n = (total - offset).min(out.len());
+        out[..n].copy_from_slice(&bytes[offset..offset + n]);
+        return Ok((n, total));
+    }
+
+    {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            let meta = r.vol.stat(rel, true)?;
+            check_posix_perm(&meta, false)?;
+            return r.vol.read_file_range(rel, offset, out);
+        }
+    }
+
+    let data = fat::read_file(rel)?;
+    let total = data.len();
+    if offset >= total || out.is_empty() {
+        return Ok((0, total));
+    }
+    let n = (total - offset).min(out.len());
+    out[..n].copy_from_slice(&data[offset..offset + n]);
+    Ok((n, total))
+}
+
+/// Writes `data` to `path` across mounted AFS/FAT32/ext4 volumes, `/Data/Temp`, Root AFS, or Root FAT.
 pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
     let rel = trim_root(path);
     if rel.is_empty() {
@@ -887,7 +1089,29 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
     if is_write_protected(rel) {
         return Err("Target system directory is write-protected");
     }
-    if is_ephemeral_temp(rel) || !fat::is_writable_mounted() {
+    if is_ephemeral_temp(rel) {
+        let res = ramfs::write_file(rel, data);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
+    }
+
+    {
+        let mut root_afs = ROOT_AFS.lock();
+        if let Some(ref mut r) = *root_afs {
+            let (uid, gid) = crate::security::current_uid_gid();
+            if let Ok(meta) = r.vol.stat(rel, true) {
+                check_posix_perm(&meta, true)?;
+            }
+            r.vol.write_file(rel, data, uid, gid)?;
+            ramfs::remove_file_if_present(rel);
+            maybe_bump_desktop_gen(rel);
+            return Ok(());
+        }
+    }
+
+    if !fat::is_writable_mounted() {
         let res = ramfs::write_file(rel, data);
         if res.is_ok() {
             maybe_bump_desktop_gen(rel);
@@ -899,6 +1123,70 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
     ramfs::remove_file_if_present(rel);
     maybe_bump_desktop_gen(rel);
     Ok(())
+}
+
+/// Streams a chunk of a large file into `path` (`truncate_first=true` pre-allocates `total_size_hint` on AFS).
+pub fn write_file_chunk(
+    path: &str,
+    offset: usize,
+    chunk: &[u8],
+    total_size_hint: usize,
+    truncate_first: bool,
+) -> Result<(), &'static str> {
+    let rel = trim_root(path);
+    if rel.is_empty() {
+        return Err("Invalid file path '/'");
+    }
+
+    {
+        let mut mounts = MOUNTS.lock();
+        if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
+            let (uid, gid) = crate::security::current_uid_gid();
+            if let MountedVolume::Afs(v) = &mut mounts[idx].vol {
+                if let Ok(meta) = v.stat(sub, true) {
+                    check_posix_perm(&meta, true)?;
+                }
+                return v.write_file_chunk(sub, offset, chunk, total_size_hint, truncate_first, uid, gid);
+            }
+        }
+    }
+
+    if is_write_protected(rel) {
+        return Err("Target system directory is write-protected");
+    }
+
+    if !is_ephemeral_temp(rel) && !MOUNTS.lock().iter().any(|m| has_path_prefix(rel, &m.mount_rel)) {
+        let mut root_afs = ROOT_AFS.lock();
+        if let Some(ref mut r) = *root_afs {
+            let (uid, gid) = crate::security::current_uid_gid();
+            if truncate_first {
+                if let Ok(meta) = r.vol.stat(rel, true) {
+                    check_posix_perm(&meta, true)?;
+                }
+            }
+            r.vol.write_file_chunk(rel, offset, chunk, total_size_hint, truncate_first, uid, gid)?;
+            if truncate_first {
+                ramfs::remove_file_if_present(rel);
+            }
+            if offset.saturating_add(chunk.len()) >= total_size_hint {
+                maybe_bump_desktop_gen(rel);
+            }
+            return Ok(());
+        }
+    }
+
+    // Fallback for FAT/RamFS/ext4 mounts: read-modify-write buffer
+    let mut buf = if truncate_first {
+        Vec::with_capacity(total_size_hint.max(offset + chunk.len()))
+    } else {
+        read_file(path).unwrap_or_default()
+    };
+    let end = offset.saturating_add(chunk.len());
+    if buf.len() < end {
+        buf.resize(end, 0);
+    }
+    buf[offset..end].copy_from_slice(chunk);
+    write_file(path, &buf)
 }
 
 /// Creates a directory at `path` across mounted AFS/FAT32/ext4 volumes, `/Data/Temp`, or Root FAT.
@@ -924,7 +1212,25 @@ pub fn create_dir(path: &str) -> Result<(), &'static str> {
     if is_write_protected(rel) {
         return Err("Target system directory is write-protected");
     }
-    if is_ephemeral_temp(rel) || !fat::is_writable_mounted() {
+    if is_ephemeral_temp(rel) {
+        let res = ramfs::create_dir(rel);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
+    }
+    {
+        let mut root_afs = ROOT_AFS.lock();
+        if let Some(ref mut r) = *root_afs {
+            let (uid, gid) = crate::security::current_uid_gid();
+            let res = r.vol.create_dir(rel, uid, gid);
+            if res.is_ok() {
+                maybe_bump_desktop_gen(rel);
+            }
+            return res;
+        }
+    }
+    if !fat::is_writable_mounted() {
         let res = ramfs::create_dir(rel);
         if res.is_ok() {
             maybe_bump_desktop_gen(rel);
@@ -973,7 +1279,29 @@ pub fn remove(path: &str) -> Result<(), &'static str> {
     if is_write_protected(rel) {
         return Err("Target system directory is write-protected");
     }
-    if is_ephemeral_temp(rel) || !fat::is_writable_mounted() {
+    if is_ephemeral_temp(rel) {
+        let res = ramfs::remove(rel);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
+    }
+    {
+        let mut root_afs = ROOT_AFS.lock();
+        if let Some(ref mut r) = *root_afs {
+            if let Ok(meta) = r.vol.stat(rel, false) {
+                check_posix_perm(&meta, true)?;
+            }
+            let disk_res = r.vol.remove(rel);
+            let ram_res = ramfs::remove(rel);
+            if disk_res.is_ok() || ram_res.is_ok() {
+                maybe_bump_desktop_gen(rel);
+                return Ok(());
+            }
+            return disk_res;
+        }
+    }
+    if !fat::is_writable_mounted() {
         let res = ramfs::remove(rel);
         if res.is_ok() {
             maybe_bump_desktop_gen(rel);
@@ -991,18 +1319,129 @@ pub fn remove(path: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Creates a symbolic link (`AFS` and `ext4` volumes).
+/// Renames or moves a file, symlink, or directory (O(1) atomic WAL move on AFS; recursive fallback otherwise).
+pub fn rename(old_path: &str, new_path: &str) -> Result<(), &'static str> {
+    let old_rel = trim_root(old_path);
+    let new_rel = trim_root(new_path);
+    if old_rel.is_empty() || new_rel.is_empty() {
+        return Err("Cannot rename root directory");
+    }
+    if old_rel == new_rel {
+        return Ok(());
+    }
+    if is_core_skeleton_dir(old_rel) {
+        return Err("Core Artan OS system directory cannot be renamed");
+    }
+    if is_write_protected(old_rel) || is_write_protected(new_rel) {
+        return Err("Target system directory is write-protected");
+    }
+
+    // Fast O(1) path: both paths inside the same mounted AFS sub-volume
+    {
+        let mut mounts = MOUNTS.lock();
+        let m1 = match_mount_locked(&mounts, old_rel);
+        let m2 = match_mount_locked(&mounts, new_rel);
+        if let (Some((i1, s1)), Some((i2, s2))) = (m1, m2) {
+            if i1 == i2 {
+                if let MountedVolume::Afs(v) = &mut mounts[i1].vol {
+                    if let Ok(meta) = v.stat(s1, false) {
+                        check_posix_perm(&meta, true)?;
+                    }
+                    return v.rename(s1, s2);
+                }
+            }
+        }
+    }
+
+    // Fast O(1) path: both paths reside on Root AFS `/`
+    let in_sub_or_temp = is_ephemeral_temp(old_rel)
+        || is_ephemeral_temp(new_rel)
+        || MOUNTS
+            .lock()
+            .iter()
+            .any(|m| has_path_prefix(old_rel, &m.mount_rel) || has_path_prefix(new_rel, &m.mount_rel));
+    if !in_sub_or_temp {
+        let mut root_afs = ROOT_AFS.lock();
+        if let Some(ref mut r) = *root_afs {
+            if let Ok(meta) = r.vol.stat(old_rel, false) {
+                check_posix_perm(&meta, true)?;
+            }
+            r.vol.rename(old_rel, new_rel)?;
+            maybe_bump_desktop_gen(old_rel);
+            maybe_bump_desktop_gen(new_rel);
+            return Ok(());
+        }
+    }
+
+    // Cross-mount or FAT/RamFS fallback: copy then remove
+    fn copy_recursive_fallback(src: &str, dst: &str, depth: u8) -> Result<(), &'static str> {
+        if depth > 16 {
+            return Err("VFS: Directory nesting limit exceeded");
+        }
+        let st = stat(src, false)?;
+        if st.kind == VfsNodeKind::Directory {
+            create_dir(dst)?;
+            let entries = list_dir(src)?;
+            for e in entries {
+                let cs = format!("{}/{}", src.trim_end_matches('/'), e.name);
+                let cd = format!("{}/{}", dst.trim_end_matches('/'), e.name);
+                copy_recursive_fallback(&cs, &cd, depth + 1)?;
+            }
+            Ok(())
+        } else {
+            let bytes = read_file(src)?;
+            write_file(dst, &bytes)
+        }
+    }
+
+    fn remove_recursive_fallback(target: &str, depth: u8) -> Result<(), &'static str> {
+        if depth > 16 {
+            return Err("VFS: Directory nesting limit exceeded");
+        }
+        let st = stat(target, false)?;
+        if st.kind == VfsNodeKind::Directory {
+            let entries = list_dir(target)?;
+            for e in entries {
+                let child = format!("{}/{}", target.trim_end_matches('/'), e.name);
+                remove_recursive_fallback(&child, depth + 1)?;
+            }
+        }
+        remove(target)
+    }
+
+    copy_recursive_fallback(old_path, new_path, 0)?;
+    remove_recursive_fallback(old_path, 0)?;
+    maybe_bump_desktop_gen(old_rel);
+    maybe_bump_desktop_gen(new_rel);
+    Ok(())
+}
+
+/// Creates a symbolic link (`AFS` root/volumes and `ext4` volumes).
 pub fn create_symlink(link_path: &str, target: &str) -> Result<(), &'static str> {
     let rel = trim_root(link_path);
-    let mut mounts = MOUNTS.lock();
-    if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
+    {
+        let mut mounts = MOUNTS.lock();
+        if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
+            let (uid, gid) = crate::security::current_uid_gid();
+            return match &mut mounts[idx].vol {
+                MountedVolume::Afs(v) => v.create_symlink(sub, target, uid, gid),
+                MountedVolume::Ext4(v) => v.create_symlink(sub, target, uid, gid),
+                MountedVolume::Fat(_) => Err("FAT does not support POSIX symbolic links"),
+                MountedVolume::Ntfs(_) => Err("NTFS volume is mounted read-only"),
+            };
+        }
+    }
+    if is_write_protected(rel) {
+        return Err("Target system directory is write-protected");
+    }
+    let mut root_afs = ROOT_AFS.lock();
+    if let Some(ref mut r) = *root_afs {
         let (uid, gid) = crate::security::current_uid_gid();
-        return match &mut mounts[idx].vol {
-            MountedVolume::Afs(v) => v.create_symlink(sub, target, uid, gid),
-            MountedVolume::Ext4(v) => v.create_symlink(sub, target, uid, gid),
-            MountedVolume::Fat(_) => Err("FAT does not support POSIX symbolic links"),
-            MountedVolume::Ntfs(_) => Err("NTFS volume is mounted read-only"),
-        };
+        let res = r.vol.create_symlink(rel, target, uid, gid);
+        if res.is_ok() {
+            maybe_bump_desktop_gen(rel);
+        }
+        return res;
     }
     Err("Symbolic links are supported on AFS and ext4 mounted volumes")
 }
@@ -1010,30 +1449,45 @@ pub fn create_symlink(link_path: &str, target: &str) -> Result<(), &'static str>
 /// Updates POSIX octal permissions (`mode`, e.g. `0o644` / `0o755`) on `AFS` and `ext4` volumes.
 pub fn chmod(path: &str, mode: u16) -> Result<(), &'static str> {
     let rel = trim_root(path);
-    let mut mounts = MOUNTS.lock();
-    if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
-        return match &mut mounts[idx].vol {
-            MountedVolume::Afs(v) => {
-                if !crate::security::can_write_system() {
-                    let meta = v.stat(sub, true)?;
-                    if meta.uid != crate::security::current_uid_gid().0 {
-                        return Err("Permission denied (not file owner)");
+    {
+        let mut mounts = MOUNTS.lock();
+        if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
+            return match &mut mounts[idx].vol {
+                MountedVolume::Afs(v) => {
+                    if !crate::security::can_write_system() {
+                        let meta = v.stat(sub, true)?;
+                        if meta.uid != crate::security::current_uid_gid().0 {
+                            return Err("Permission denied (not file owner)");
+                        }
                     }
+                    v.chmod(sub, mode)
                 }
-                v.chmod(sub, mode)
-            }
-            MountedVolume::Ext4(v) => {
-                if !crate::security::can_write_system() {
-                    let meta = v.stat(sub, true)?;
-                    if meta.uid != crate::security::current_uid_gid().0 {
-                        return Err("Permission denied (not file owner)");
+                MountedVolume::Ext4(v) => {
+                    if !crate::security::can_write_system() {
+                        let meta = v.stat(sub, true)?;
+                        if meta.uid != crate::security::current_uid_gid().0 {
+                            return Err("Permission denied (not file owner)");
+                        }
                     }
+                    v.chmod(sub, mode)
                 }
-                v.chmod(sub, mode)
+                MountedVolume::Fat(_) => Err("FAT does not store POSIX mode bits"),
+                MountedVolume::Ntfs(_) => Err("NTFS volume is mounted read-only"),
+            };
+        }
+    }
+    if is_write_protected(rel) {
+        return Err("Target system directory is write-protected");
+    }
+    let mut root_afs = ROOT_AFS.lock();
+    if let Some(ref mut r) = *root_afs {
+        if !crate::security::can_write_system() {
+            let meta = r.vol.stat(rel, true)?;
+            if meta.uid != crate::security::current_uid_gid().0 {
+                return Err("Permission denied (not file owner)");
             }
-            MountedVolume::Fat(_) => Err("FAT does not store POSIX mode bits"),
-            MountedVolume::Ntfs(_) => Err("NTFS volume is mounted read-only"),
-        };
+        }
+        return r.vol.chmod(rel, mode);
     }
     Err("chmod is supported on AFS and ext4 mounted volumes")
 }
@@ -1044,14 +1498,20 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<(), &'static str> {
         return Err("Administrator privileges required for chown");
     }
     let rel = trim_root(path);
-    let mut mounts = MOUNTS.lock();
-    if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
-        return match &mut mounts[idx].vol {
-            MountedVolume::Afs(v) => v.chown(sub, uid, gid),
-            MountedVolume::Ext4(v) => v.chown(sub, uid, gid),
-            MountedVolume::Fat(_) => Err("FAT does not store POSIX ownership"),
-            MountedVolume::Ntfs(_) => Err("NTFS volume is mounted read-only"),
-        };
+    {
+        let mut mounts = MOUNTS.lock();
+        if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
+            return match &mut mounts[idx].vol {
+                MountedVolume::Afs(v) => v.chown(sub, uid, gid),
+                MountedVolume::Ext4(v) => v.chown(sub, uid, gid),
+                MountedVolume::Fat(_) => Err("FAT does not store POSIX ownership"),
+                MountedVolume::Ntfs(_) => Err("NTFS volume is mounted read-only"),
+            };
+        }
+    }
+    let mut root_afs = ROOT_AFS.lock();
+    if let Some(ref mut r) = *root_afs {
+        return r.vol.chown(rel, uid, gid);
     }
     Err("chown is supported on AFS and ext4 mounted volumes")
 }
@@ -1060,6 +1520,12 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<(), &'static str> {
 pub fn stat(path: &str, follow_symlink: bool) -> Result<VfsMetadata, &'static str> {
     let rel = trim_root(path);
     if rel.is_empty() {
+        {
+            let root_afs = ROOT_AFS.lock();
+            if let Some(ref r) = *root_afs {
+                return r.vol.stat("", follow_symlink);
+            }
+        }
         let kind = fat::mount_info()
             .map(|i| match i.fat_type {
                 fat::FatType::Fat12 => FsKind::Fat12,
@@ -1131,6 +1597,13 @@ pub fn stat(path: &str, follow_symlink: bool) -> Result<VfsMetadata, &'static st
                 fs_kind: FsKind::RamFs,
                 symlink_target: None,
             });
+        }
+    }
+
+    {
+        let root_afs = ROOT_AFS.lock();
+        if let Some(ref r) = *root_afs {
+            return r.vol.stat(rel, follow_symlink);
         }
     }
 
@@ -1212,16 +1685,53 @@ pub fn sync() -> Result<(), &'static str> {
     for (path, bytes) in loopbacks {
         let _ = write_file(&path, &bytes);
     }
+    {
+        let mut root_afs = ROOT_AFS.lock();
+        if let Some(ref mut r) = *root_afs {
+            return r.vol.sync();
+        }
+    }
     fat::sync()
 }
 
-/// Returns the FAT last-modified `(year, month, day, hour, minute, second)` of `path` if backed by disk.
+/// Converts Unix epoch seconds to `(year, month, day, hour, minute, second)` (Howard Hinnant algorithm).
+fn epoch_secs_to_ymd_hms(epoch_secs: i64) -> (u16, u8, u8, u8, u8, u8) {
+    let secs_per_day = 86_400i64;
+    let days = epoch_secs.div_euclid(secs_per_day);
+    let rem = epoch_secs.rem_euclid(secs_per_day) as u32;
+    let hour = (rem / 3600) as u8;
+    let minute = ((rem % 3600) / 60) as u8;
+    let second = (rem % 60) as u8;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = (y + if m <= 2 { 1 } else { 0 }).clamp(1970, 9999) as u16;
+    (year, m, d, hour, minute, second)
+}
+
+/// Returns the last-modified `(year, month, day, hour, minute, second)` of `path` if backed by disk.
 pub fn modified_timestamp(path: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     let rel = trim_root(path);
     if rel.is_empty() || is_ephemeral_temp(rel) {
         return None;
     }
+    if let Ok(meta) = stat(path, true) {
+        if meta.mtime_utc > 0 {
+            let tz_secs = (rtc::now_local().tz_offset_mins as i64) * 60;
+            return Some(epoch_secs_to_ymd_hms(meta.mtime_utc + tz_secs));
+        }
+    }
     if MOUNTS.lock().iter().any(|m| has_path_prefix(rel, &m.mount_rel)) {
+        return None;
+    }
+    if ROOT_AFS.lock().is_some() {
         return None;
     }
     fat::modified_timestamp(rel)

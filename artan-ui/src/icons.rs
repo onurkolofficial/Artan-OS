@@ -74,6 +74,35 @@ pub enum IconId {
     Rocket,
     Mouse,
     Touchpad,
+    Airplane,
+    Hotspot,
+    Sparkles,
+    ChevronLeft,
+    ChevronRight,
+    ChevronUp,
+    ChevronDown,
+    Refresh,
+    ListView,
+    GridView,
+    FolderPlus,
+    FilePlus,
+    Cut,
+    Copy,
+    Paste,
+    Edit,
+    Layers,
+    Menu,
+    Eye,
+    Pin,
+    Maximize,
+    Minimize,
+    Restore,
+    Close,
+    Fullscreen,
+    IconSize,
+    SortAlpha,
+    Code,
+    ExternalOpen,
 }
 
 #[inline]
@@ -205,6 +234,201 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Rocket => ("rocket", Some(accent)),
         IconId::Mouse => ("mouse", Some(accent)),
         IconId::Touchpad => ("touchpad", Some(accent)),
+        IconId::Airplane => ("airplane", Some(fg)),
+        IconId::Hotspot => ("hotspot", Some(accent)),
+        IconId::Sparkles => ("sparkles", Some(accent)),
+        IconId::ChevronLeft => ("chevron_left", Some(fg)),
+        IconId::ChevronRight => ("chevron_right", Some(fg)),
+        IconId::ChevronUp => ("chevron_up", Some(fg)),
+        IconId::ChevronDown => ("chevron_down", Some(fg)),
+        IconId::Refresh => ("refresh_cw", Some(fg)),
+        IconId::ListView => ("list", Some(fg)),
+        IconId::GridView => ("grid", Some(fg)),
+        IconId::FolderPlus => ("folder_plus", Some(folder_gold)),
+        IconId::FilePlus => ("file_plus", Some(fg)),
+        IconId::Cut => ("cut", Some(fg)),
+        IconId::Copy => ("copy", Some(fg)),
+        IconId::Paste => ("paste", Some(fg)),
+        IconId::Edit => ("edit", Some(fg)),
+        IconId::Layers => ("layers", Some(accent)),
+        IconId::Menu => ("menu", Some(fg)),
+        IconId::Eye => ("eye", Some(fg)),
+        IconId::Pin => ("pin", Some(accent)),
+        IconId::Maximize => ("maximize", Some(fg)),
+        IconId::Minimize => ("minimize_screen", Some(fg)),
+        IconId::Restore => ("window_restore", Some(fg)),
+        IconId::Close => ("window_close", Some(red)),
+        IconId::Fullscreen => ("fullscreen", Some(fg)),
+        IconId::IconSize => ("icon_size", Some(fg)),
+        IconId::SortAlpha => ("sort_alpha", Some(fg)),
+        IconId::Code => ("code", Some(fg)),
+        IconId::ExternalOpen => ("folder_open", Some(fg)),
+    }
+}
+
+/// Maps any [`IconId`] to its pure monochrome white-outline asset name in `/System/ui/Icons/*.png`
+/// so context menus and toolbars render uniform SVG-style stroked icons tinted to the active theme.
+/// Returns `None` when a dedicated crisp procedural vector outline should be drawn instead.
+pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
+    match id {
+        IconId::ArtanLogo => Some("arrow_up_right"),
+        IconId::Terminal => None,
+        IconId::FileManager | IconId::Folder => Some("folder"),
+        IconId::FolderPlus => Some("folder_plus"),
+        IconId::ExternalOpen => Some("folder_open"),
+        IconId::SystemMonitor => Some("activity"),
+        IconId::Settings => Some("settings"),
+        IconId::UiKit | IconId::Layers => Some("layers"),
+        IconId::DeviceManager | IconId::Cpu => Some("cpu"),
+        IconId::FileText | IconId::FileDoc | IconId::FilePdf | IconId::FileCode | IconId::FileSheet => {
+            Some("document")
+        }
+        IconId::FilePlus => Some("file_plus"),
+        IconId::FileBinary | IconId::Package => Some("package"),
+        IconId::FileImage => Some("image"),
+        IconId::FileVideo => Some("video"),
+        IconId::Capture => Some("camera"),
+        IconId::Notes | IconId::Edit => Some("edit"),
+        IconId::Cut => Some("cut"),
+        IconId::Copy => Some("copy"),
+        IconId::Paste => Some("paste"),
+        IconId::PowerOff => Some("power"),
+        IconId::Reboot | IconId::Refresh => Some("refresh_cw"),
+        IconId::Lock => Some("lock"),
+        IconId::User => Some("user"),
+        IconId::UserSwitch => Some("user_switch"),
+        IconId::ShieldAdmin => Some("shield_key"),
+        IconId::Network | IconId::Globe => Some("globe"),
+        IconId::Wifi => Some("wifi"),
+        IconId::WifiOff => Some("wifi_off"),
+        IconId::Audio => Some("volume_high"),
+        IconId::AudioMuted => Some("volume_mute"),
+        IconId::Bluetooth => Some("bluetooth"),
+        IconId::BluetoothOff => Some("bluetooth_off"),
+        IconId::Battery => Some("battery"),
+        IconId::BatteryCharging => Some("battery_charging"),
+        IconId::Display => Some("display"),
+        IconId::Disk => Some("harddrive"),
+        IconId::Keyboard => Some("keyboard"),
+        IconId::Info => Some("info"),
+        IconId::Warning => Some("alert_triangle"),
+        IconId::Error => Some("alert_circle"),
+        IconId::Question => Some("help"),
+        IconId::Calculator => Some("calculator"),
+        IconId::Installer | IconId::Download => Some("download"),
+        IconId::Home => Some("home"),
+        IconId::Search => Some("search"),
+        IconId::Trash => Some("trash"),
+        IconId::Sun => Some("sun"),
+        IconId::Moon => Some("moon"),
+        IconId::Clock => Some("clock"),
+        IconId::Gpu => Some("gpu"),
+        IconId::Usb => Some("usb"),
+        IconId::CheckCircle => Some("check_circle"),
+        IconId::LogOut => Some("log_out"),
+        IconId::Sliders => Some("sliders"),
+        IconId::Palette => Some("palette"),
+        IconId::Font => Some("font"),
+        IconId::Bell => Some("bell"),
+        IconId::Rocket => Some("rocket"),
+        IconId::Mouse => Some("mouse"),
+        IconId::Touchpad => Some("touchpad"),
+        IconId::Airplane => Some("airplane"),
+        IconId::Hotspot => Some("hotspot"),
+        IconId::Sparkles => Some("star"),
+        IconId::ChevronLeft => Some("chevron_left"),
+        IconId::ChevronRight => Some("chevron_right"),
+        IconId::ChevronUp => Some("chevron_up"),
+        IconId::ChevronDown => Some("chevron_down"),
+        IconId::ListView => Some("list"),
+        IconId::GridView => Some("grid"),
+        IconId::Menu => Some("menu"),
+        IconId::Eye => Some("eye"),
+        IconId::Pin => Some("pin"),
+        IconId::Maximize => Some("maximize"),
+        IconId::Minimize => Some("minimize_screen"),
+        IconId::Restore => Some("window_restore"),
+        IconId::Close => Some("window_close"),
+        IconId::Fullscreen => Some("fullscreen"),
+        IconId::IconSize => Some("icon_size"),
+        IconId::SortAlpha => Some("sort_alpha"),
+        IconId::Code => Some("code"),
+    }
+}
+
+/// Renders a monochrome SVG-style stroked outline icon tinted uniformly with `color` and `alpha`.
+/// Used across all Ring 0 and Ring 3 context menus and toolbars for theme-harmonious iconography.
+pub fn draw_outline_icon<P: UiPainter>(
+    painter: &mut P,
+    id: IconId,
+    x: i32,
+    y: i32,
+    size: i32,
+    color: Color,
+    alpha: u8,
+) {
+    if size <= 4 || alpha == 0 {
+        return;
+    }
+    if let Some(name) = outline_icon_asset_name(id) {
+        if painter.draw_named_icon(name, x, y, size, Some(color), alpha) {
+            return;
+        }
+    }
+
+    let c = color.with_alpha(alpha);
+    match id {
+        IconId::Terminal => {
+            // Crisp 1px stroked terminal frame with `>_` prompt inside
+            let frame = Rect::new(x + 1, y + 2, (size - 2).max(8), (size - 4).max(8));
+            painter.stroke_rounded_rect(frame, 3, c);
+            let px = x + 4;
+            let py = y + size / 2;
+            for k in 0..3 {
+                painter.fill_rect(Rect::new(px + k, py - 2 + k, 1, 1), c);
+                painter.fill_rect(Rect::new(px + k, py + 2 - k, 1, 1), c);
+            }
+            painter.fill_rect(Rect::new(px + 5, py + 2, (size / 4).max(3), 1), c);
+        }
+        IconId::ChevronLeft => {
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            for k in 0..4 {
+                painter.fill_rect(Rect::new(cx + 1 - k, cy - 3 + k, 2, 1), c);
+                painter.fill_rect(Rect::new(cx + 1 - k, cy + 3 - k, 2, 1), c);
+            }
+        }
+        IconId::ChevronRight => {
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            for k in 0..4 {
+                painter.fill_rect(Rect::new(cx - 2 + k, cy - 3 + k, 2, 1), c);
+                painter.fill_rect(Rect::new(cx - 2 + k, cy + 3 - k, 2, 1), c);
+            }
+        }
+        IconId::ChevronUp => {
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            for k in 0..4 {
+                painter.fill_rect(Rect::new(cx - 3 + k, cy + 1 - k, 1, 2), c);
+                painter.fill_rect(Rect::new(cx + 3 - k, cy + 1 - k, 1, 2), c);
+            }
+        }
+        IconId::ChevronDown => {
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            for k in 0..4 {
+                painter.fill_rect(Rect::new(cx - 3 + k, cy - 2 + k, 1, 2), c);
+                painter.fill_rect(Rect::new(cx + 3 - k, cy - 2 + k, 1, 2), c);
+            }
+        }
+        _ => {
+            painter.stroke_rounded_rect(
+                Rect::new(x + 2, y + 2, (size - 4).max(4), (size - 4).max(4)),
+                3,
+                c,
+            );
+        }
     }
 }
 
@@ -437,6 +661,22 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 8, 6, 2, 2, 0, white, alpha);
             icon_rect(painter, x, y, size, 7, 8, 2, 2, 0, white, alpha);
             icon_rect(painter, x, y, size, 7, 11, 2, 2, 1, white, alpha);
+        }
+        IconId::Airplane => {
+            icon_rect(painter, x, y, size, 7, 2, 2, 12, 1, fg, alpha);
+            icon_rect(painter, x, y, size, 2, 7, 12, 2, 1, fg, alpha);
+            icon_rect(painter, x, y, size, 4, 5, 8, 2, 1, fg, alpha);
+            icon_rect(painter, x, y, size, 5, 12, 6, 2, 1, fg, alpha);
+        }
+        IconId::Hotspot => {
+            icon_rect(painter, x, y, size, 2, 4, 12, 2, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 4, 7, 8, 2, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 6, 10, 4, 4, 2, white, alpha);
+        }
+        IconId::Sparkles => {
+            icon_rect(painter, x, y, size, 7, 2, 2, 12, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 2, 7, 12, 2, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 5, 5, 6, 6, 2, white, alpha);
         }
         _ => {
             icon_rect(painter, x, y, size, 2, 2, 12, 12, 3, accent, alpha);

@@ -53,7 +53,7 @@ Artan OS keeps essential boot/recovery hardware resident in Ring 0 while delegat
 ### Filesystems (Unified VFS)
 | Filesystem | Access | Highlights |
 | :--- | :--- | :--- |
-| **AFS v1** *(Native)* | Read / Write | Journaled WAL, CRC32 superblocks/inodes, extents + inline files/symlinks, POSIX `mode`/`uid`/`gid`, `mkfs`, `fsck` |
+| **AFS** *(Native)* | Read / Write | Journaled WAL, CRC32 superblocks/inodes, extents + inline files/symlinks, POSIX `mode`/`uid`/`gid`, `mkfs`, `fsck` |
 | **FAT12 / FAT16 / FAT32** | Read / Write | VFAT Long File Names (LFN), FSInfo, primary system disk (`FAT16`) & Live ISO volume |
 | **ext4** *(ext2/ext3 compat)* | Read / Write | Extent tree (`0xF30A`), legacy block pointers, symlinks, POSIX permissions |
 | **NTFS 3.x** | Read-Only | `$MFT` + USA fixup, `$INDEX_ROOT` / `$INDEX_ALLOCATION`, resident/non-resident `$DATA`, UTF-16LE |

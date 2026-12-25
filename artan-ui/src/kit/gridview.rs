@@ -99,7 +99,9 @@ pub struct GridView {
     pub items: Vec<GridItem>,
     pub scroll: ScrollState,
     pub selected: Option<usize>,
+    pub multi_selected: Vec<usize>,
     pub hovered: Option<usize>,
+    pub drop_target: Option<usize>,
     pub min_cell_w: i32,
     pub cell_h: i32,
     pub gap: i32,
@@ -122,7 +124,9 @@ impl GridView {
             items: Vec::new(),
             scroll: ScrollState::new(),
             selected: None,
+            multi_selected: Vec::new(),
             hovered: None,
+            drop_target: None,
             min_cell_w: 156,
             cell_h: 112,
             gap: 10,
@@ -163,6 +167,19 @@ impl GridView {
                 self.hovered = None;
             }
         }
+        self.multi_selected.retain(|&i| i < self.items.len());
+        if let Some(d) = self.drop_target {
+            if d >= self.items.len() {
+                self.drop_target = None;
+            }
+        }
+    }
+
+    pub fn item_at(&self, viewport: Rect, x: i32, y: i32) -> Option<usize> {
+        if !viewport.contains(x, y) || x >= viewport.right() - 10 {
+            return None;
+        }
+        (0..self.items.len()).find(|&i| self.cell_rect(viewport, i).contains(x, y))
     }
 
     fn grid_metrics(&self, viewport: Rect) -> (usize, i32, i32) {
@@ -277,10 +294,13 @@ impl GridView {
                 continue;
             }
             let is_hov = self.hovered == Some(i);
-            let is_sel = self.selected == Some(i);
+            let is_drop = self.drop_target == Some(i);
+            let is_sel = self.selected == Some(i) || self.multi_selected.contains(&i);
             let acc = item.accent.unwrap_or(theme.accent);
 
-            let bg = if is_sel {
+            let bg = if is_drop {
+                theme.accent.with_alpha(86)
+            } else if is_sel {
                 acc.with_alpha(if theme.is_light { 44 } else { 58 })
             } else if is_hov {
                 if theme.is_light {
@@ -293,7 +313,9 @@ impl GridView {
             } else {
                 theme.surface_alt.mix(theme.surface, 100).with_alpha(72)
             };
-            let rim = if is_sel {
+            let rim = if is_drop {
+                theme.accent.with_alpha(240)
+            } else if is_sel {
                 acc.with_alpha(228)
             } else if is_hov {
                 acc.with_alpha(132)

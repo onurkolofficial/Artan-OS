@@ -1,4 +1,4 @@
-//! # Artan OS Native Application Container Format (`*.artapp` v1)
+//! # Artan OS Native Application Container Format (`*.artapp`)
 //!
 //! Single-file binary executable & resource container for standalone Ring 3
 //! Artan OS applications (`shared/src/artapp.rs`).
@@ -20,7 +20,7 @@
 
 use core::mem::size_of;
 
-/// 8-byte magic signature identifying an Artan OS `.artapp` v1 package.
+/// 8-byte magic signature identifying an Artan OS `.artapp` package.
 pub const ARTAPP_MAGIC: [u8; 8] = *b"ARTAPP\0\x01";
 
 /// Current binary container schema version.

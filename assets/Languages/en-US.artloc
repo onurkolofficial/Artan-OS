@@ -1,4 +1,4 @@
-# Artan OS System Localization Catalog (.artloc v1)
+# Artan OS System Localization Catalog (.artloc)
 @format=artloc/1
 @locale=en-US
 @name=English
@@ -78,14 +78,16 @@ ctx.light_theme=Light Theme
 ctx.dark_theme=Dark Theme
 ctx.panel=Panel
 ctx.panel_single=Single Panel
-ctx.panel_dual=Dual Panel
+ctx.panel_top=Top
+ctx.panel_bottom=Bottom
+ctx.panel_dual=Dual
 ctx.open_terminal=Open in Terminal
 ctx.capture_app=Screen Capture & Record
 ctx.screenshot=Take Screenshot (PNG)
 ctx.screenshot_region=Capture Screen Region
 ctx.new_terminal=Open Terminal
 ctx.file_manager=File Manager
-ctx.settings=Appearance & Settings
+ctx.settings=System Settings
 ctx.toggle_theme=Toggle Light / Dark Theme
 ctx.toggle_floating=Toggle Floating Panels
 ctx.reset_shortcuts=Reset Desktop Shortcuts
@@ -128,10 +130,22 @@ cat.settings=Settings
 [quicksettings]
 wifi=Wi-Fi
 bluetooth=Bluetooth
+airplane=Airplane Mode
 night_light=Night Light
 dark_theme=Dark Theme
+dark_mode=Dark Mode
 power_saver=Power Saver
+hotspot=Hotspot
+mirroring=Screen Mirroring
+recording=Screen Recording
+screenshot=Screenshot
 floating_bar=Floating Bar
+state_on=On
+state_off=Off
+state_dark=Dark
+state_light=Light
+state_recording=Recording
+state_capture=Capture
 dark=Dark
 light=Light
 balanced=Balanced
@@ -198,7 +212,7 @@ error.bad_password=Incorrect password. Try again.
 default_hint=Default: artan / artan  |  guest / (empty)
 
 [settings]
-title=Appearance & Settings
+title=System Settings
 tab.appearance=Appearance
 tab.effects=Effects FX
 tab.display=Display & Audio
@@ -308,6 +322,33 @@ about.tagline=64-bit Bare-Metal Rust Operating System · UEFI x86_64 · Zero Ext
 about.os_section=Operating System
 about.os_name=Operating System
 about.kernel=Kernel
+about.hw_cpu_mem=Processor & Memory
+about.hw_sub_desc=Live hardware inventory reported by Artan Kernel & .artdrv drivers
+about.hw_cpu_card=CPU, SMP & Physical Memory
+about.hw_gpu_card=Display, GPU & Input
+about.hw_io_card=Network, Bluetooth & Audio
+about.hw_bus_card=Storage, Mounts, USB & PCI Bus
+about.hw_nav_desc=View processor, memory, graphics, storage, and PCI bus details
+about.view_details=Details
+about.refresh_hw=Refresh Hardware Specifications
+about.refresh_hw_desc=Re-query processor, display, storage, and PCI telemetry
+about.dev_section=Developer and Legal Credits
+about.dev_line=Developer: Onur Kol (Artan OS Project)
+about.country_line=Developed in: Türkiye  •  Pure Rust #![no_std] & x86_64 Assembly
+about.gen_report=Generate System Report
+about.report_title=System Report Generated
+about.report_saved=System report saved to {path}
+about.report_err=Failed to write system report
+about.ai_section=Artificial Intelligence
+about.ai_title=Artificial Intelligence Models
+about.ai_desc=Artificial intelligence models were utilized during the development stages of this project.
+quick.panel_section=Quick Settings Panel
+quick.fullscreen_panel=Fullscreen Panel
+quick.fullscreen_desc=Makes quick settings panel height fullscreen, fits content when off
+quick.col_count=Button Column Count
+quick.col_count_desc=Number of buttons displayed per row in quick settings grid
+subpage.show_sidebar=Show Sidebar
+subpage.hide_sidebar=Hide Sidebar
 about.user=User
 about.locale=Locale
 about.uptime=Uptime
@@ -491,7 +532,7 @@ welcome=Artan OS Native Terminal — Type 'help' for commands.
 
 [uikit]
 title=Artan UI Showcase
-subtitle=Interactive Artan UI 1.0 Component Showcase
+subtitle=Interactive Artan UI Component Showcase
 
 [shortcut]
 terminal=Terminal
@@ -521,7 +562,7 @@ installer.desc=Setup wizard for installing .artapp software packages
 monitor.desc=Real-time RAM, heap, CPU and Ring 3 task manager
 settings.desc=Theme, panels, frosted glass effects, display resolution, audio, fonts and language
 terminal.desc=Interactive Ring 3 shell and application runner
-uikit.desc=Interactive Artan 1.0 Ring 3 UI component studio
+uikit.desc=Interactive Artan Ring 3 UI component studio
 
 [recovery]
 safe_badge=SAFE MODE
@@ -625,8 +666,33 @@ desc=Floating top bar for PNG screenshots and AVI screen recording
 
 [monitor]
 title=System Monitor
+sidebar.heading=SYSTEM MONITOR
+sidebar.settings=Settings
+tab.applications=Applications
 tab.processes=Processes
+tab.system=System
 tab.services=Services
+tab.startup=Startup
+card.cpu=CPU
+card.memory=Memory
+card.gpu=Graphics Driver
+card.disk=Disk
+apps.header=Running User Applications ({count})
+apps.end_btn=End Application
+startup.header=Session Startup Applications (/Data/System/autostart.cfg)
+startup.toggle_btn=Enable / Disable
+startup.enabled=Enabled
+startup.disabled=Disabled
+col.name=Name
+col.app=Application
+col.process=Process
+col.service=Service
+col.pid=PID
+col.type=Type
+col.class=Class
+col.state=State
+col.cpu=CPU Ticks
+col.status=Status
 kill_btn=End Task
 proc.hint=Select a Ring 3 app to terminate ([SVC] services are managed under Services)
 svc.header=Artan System & Hardware Services: {running} running / {total} total (.artdrv)
@@ -689,3 +755,187 @@ fx.blur_desc=Gaussian frosted glass radius (0 - 16 px)
 fx.alpha_label=Surface Opacity
 fx.alpha_desc=Glass translucency alpha (96 - 255)
 audio.volume_slider=Master Volume
+audio.mute_toggle=Mute Audio Output
+audio.mute_toggle_desc=Silence hardware DMA PCM output without changing master volume
+audio.test_suite=Hardware Audio Test Suite
+audio.test_suite_desc=Verify Intel HDA / AC'97 DMA output using synthesized test tones
+audio.bell=Bell 660 Hz
+audio.bass=Bass 220 Hz
+appearance.wp_custom=Custom Wallpaper Image
+appearance.wp_custom_desc=Choose any PNG, JPEG, WebP, GIF, or BMP image from your files
+appearance.wp_browse=Browse...
+appearance.wp_dialog_title=Choose Custom Wallpaper
+appearance.wp_invalid=Selected file is not a supported image format
+fx.animations=Smooth UI Animations
+fx.animations_desc=Enable spring and cubic easing for menus, windows, and popups
+fx.radius=Window Corner Radius
+fx.radius_desc=Rounded corner softness for Artan windows (0 - 20 px)
+fx.shadow=Window Drop Shadow
+fx.shadow_desc=Elevation shadow softness around windows (0 - 24 px)
+network.wifi_adapter=Wi-Fi Wireless Adapter
+network.wifi_desc=Enable or disable the wireless adapter profile
+network.connected_ssid=Connected SSID
+network.profiles=Saved Wireless Networks
+network.profiles_desc=Switch wireless profile or reconnect instantly
+network.diag=Network Diagnostics & Tools
+network.diag_desc=Lease IPv4 via DHCP, test ICMP gateway reachability, or sync SNTP
+network.dhcp=Renew DHCP
+network.ping=Ping Gateway
+network.ntp=Sync NTP Clock
+bluetooth.discoverable=Discoverable Mode
+bluetooth.discoverable_desc=Allow nearby Bluetooth peripherals to discover this Artan OS device
+
+[filemanager]
+search_placeholder=Search files... (Ctrl+F)
+section.places=PLACES
+section.drives=DRIVES
+place.home=Home
+place.desktop=Desktop
+place.documents=Documents
+place.downloads=Downloads
+place.music=Music
+place.pictures=Pictures
+place.videos=Videos
+place.trash=Trash
+drive.system=System Drive
+drive.apps=System Apps
+col.name=Name
+col.type=Type
+col.modified=Modified Date
+col.size=Size
+type.folder=Folder
+type.app=Application
+type.driver=System Driver
+type.shortcut=Shortcut
+type.image=Image
+type.video=Video
+type.audio=Audio
+type.archive=Archive
+type.document=Text Document
+type.file=File
+items_count={count} items
+items_selected={count} items ({sel} selected)
+empty_trash=Empty Trash
+bluetooth.quick_pair=Quick Pair Peripheral
+bluetooth.quick_pair_desc=Pair and connect a Bluetooth audio or HID device
+mouse.speed=Pointer Speed
+mouse.speed_desc=Adjust PS/2 and USB HID cursor sensitivity (50% - 200%)
+mouse.primary_btn=Primary Mouse Button
+mouse.primary_btn_desc=Swap primary and secondary click buttons for left-handed comfort
+mouse.btn_left=Left (Standard)
+mouse.btn_right=Right (Left-Handed)
+mouse.natural_scroll=Natural Scrolling
+mouse.natural_scroll_desc=Reverse vertical scroll wheel direction to follow content movement
+power.charge=Battery Charge
+power.ac_plugged=Plugged in (AC Power Adapter)
+power.on_battery=Running on Battery Power
+power.actions=System Power Actions
+power.actions_desc=Lock, restart, or safely flush buffers and power off Artan OS
+power.reboot=Restart
+power.shutdown=Shut Down
+storage.trash_title=User Trash Cleanup
+storage.trash_items=item(s) in Trash
+storage.empty_trash=Empty Trash
+storage.trash_emptied=Trash emptied
+storage.maint=Storage Maintenance
+storage.maint_desc=Sync dirty blocks, audit FAT32/AFS volumes, or browse files
+storage.sync_btn=Flush Cache
+storage.fsck_btn=Verify FS (fsck)
+storage.open_fm=File Manager
+desktop.icons_section=Desktop Icons & Launcher
+desktop.icons_section_desc=Adjust desktop icon scale and default Start Launcher presentation
+desktop.icon_size_desc=Choose Small, Medium, or Large shortcut icons on the Desktop
+desktop.launcher_mode=Launcher Mode
+desktop.launcher_mode_desc=Open Start Launcher as a floating panel or full-screen overlay
+desktop.launcher_view=Launcher Layout
+desktop.launcher_view_desc=Switch default Start Launcher catalog between List and Grid
+region.section=Date, Time & Time Zone
+region.subtitle=Configure local UTC offset and panel clock display formats
+region.timezone=Time Zone
+region.timezone_desc=Choose the regional UTC offset persisted to RTC config
+region.time_fmt=Clock Format
+region.time_fmt_desc=Display system time in 24-hour or 12-hour AM/PM format
+region.fmt_24h=24-Hour
+region.fmt_12h=12-Hour (AM/PM)
+region.date_fmt=Date Format
+region.date_fmt_desc=Choose the date order used across panels and applications
+fonts.preview=Live Typography Preview
+fonts.active_preview=Active Style
+users.profile=User Profile
+users.account=Account
+users.home_dir=Home Directory
+users.session_state=Session State
+recovery.security_card=Kernel Security & Sandbox
+recovery.tools=Maintenance & Boot Options
+recovery.tools_desc=Verify system packages, schedule Safe Mode, or reset UI defaults
+recovery.verify=Verify Packages
+recovery.safe_once=Next Boot: Safe
+recovery.normal=Normal Boot
+recovery.reset_ui=Reset UI
+
+[devices]
+filter=Filter devices, PCI IDs, drivers...
+
+[monitor]
+tab.performance=Performance
+filter=Filter processes by name or PID...
+perf.ram_chart=Physical Memory History
+perf.sched_chart=Scheduler Activity (Context Switches / s)
+perf.hint=Live kernel telemetry sampled every 750 ms (60-point rolling window)
+
+[media]
+filter=Filter tracks by title or codec...
+
+[clock]
+test_chime=Test
+
+[common]
+cut=Cut
+copy=Copy
+paste=Paste
+rename=Rename
+delete=Delete
+refresh=Refresh
+
+[filemanager]
+copy_path=Copy VFS Path
+copy_folder_path=Copy Folder Path
+new_folder_default=New Folder
+new_text_default=New Text Document.txt
+ctx.new_folder=Create New Folder
+ctx.new_text_file=New Text File
+ctx.open_terminal=Open This Folder in Terminal
+menu.sort_name=Sort by Name
+menu.sort_type=Sort by Type
+menu.sort_modified=Sort by Modified Date
+menu.sort_size=Sort by Size
+menu.show_hidden=Show Hidden Files
+path_not_found=Folder not found
+tip.back=Back
+tip.forward=Forward
+tip.up=Parent Folder
+tip.refresh=Refresh
+tip.table_view=Details View
+tip.grid_view=Grid View
+tip.more_menu=View & Options
+tip.new_tab=New Tab
+
+[desktop]
+ctx.new_text_default=New Text Document.txt
+
+[win]
+tip.minimize=Minimize
+tip.close=Close
+
+[panel]
+tip.start=Start Menu
+tip.workspace=Workspace {n}
+tip.clock=Clock & Calendar
+tip.quick_settings=Quick Settings
+tip.notifications=Notifications
+tip.stop_rec=Stop Recording
+
+[osd]
+volume=Volume
+muted=Muted
+brightness=Brightness

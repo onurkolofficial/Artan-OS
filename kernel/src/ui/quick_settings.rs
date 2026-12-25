@@ -1,6 +1,6 @@
 //! # Artan UI Quick Settings Control Center Popup (`kernel/src/ui/quick_settings.rs`)
 //!
-//! Frosted-glass Quick Settings tray popup (matching the Artan 1.0 control panel):
+//! Frosted-glass Quick Settings tray popup (matching the Artan control panel):
 //! - 2×3 grid of tactile cyan-accent toggle tiles (**Wi-Fi**, **Bluetooth**, **Gece Işığı**,
 //!   **Koyu Tema**, **Güç Tasarrufu**, **Yüzen Panel**),
 //! - Live **Master Audio Volume** (`0..100%`) and **Display Brightness** (`40..100%`) sliders,

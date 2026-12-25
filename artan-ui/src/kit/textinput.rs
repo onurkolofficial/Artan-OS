@@ -201,6 +201,37 @@ impl TextInput {
         self.select_all = !self.text.is_empty();
     }
 
+    /// Focuses the input and selects the filename stem before the final `.ext` (Windows-style `F2` rename).
+    /// For directories or filenames without an extension, selects the entire name.
+    pub fn select_filename_stem(&mut self, is_dir: bool) {
+        self.focused = true;
+        self.scroll_chars = 0;
+        let len = self.char_len();
+        if len == 0 {
+            self.anchor = 0;
+            self.cursor = 0;
+            self.select_all = false;
+            return;
+        }
+        if !is_dir {
+            let mut last_dot: Option<usize> = None;
+            for (ci, ch) in self.text.chars().enumerate() {
+                if ch == '.' {
+                    last_dot = Some(ci);
+                }
+            }
+            if let Some(d) = last_dot {
+                if d > 0 {
+                    self.anchor = 0;
+                    self.cursor = d;
+                    self.select_all = false;
+                    return;
+                }
+            }
+        }
+        self.select_all_text();
+    }
+
     #[inline]
     pub fn clear_selection(&mut self) {
         self.anchor = self.cursor;

@@ -366,14 +366,27 @@ if (-not $BootOnly) {
         }
     }
 
-    # Preserve persistent user/data files from existing `artan-disk.img` (for local SATA disk only, unless `-ResetDisk`).
+    # Preserve persistent user/data files from existing `artan-disk.img` (supports AFS and auto-migrates FAT16).
+    $PythonCmd = Get-Command "python" -ErrorAction SilentlyContinue
+    if (-not $PythonCmd) { $PythonCmd = Get-Command "py" -ErrorAction SilentlyContinue }
+    $AfsScript = Join-Path $PSScriptRoot "lib\afs_disk.py"
     $PreservedCount = 0
     if ((Test-Path $DiskImgPath) -and (-not $ResetDisk)) {
-        $PreservedCount = $FatBuilderType::PreserveSubtrees(
-            $DiskImgPath,
-            $EspRoot,
-            @("Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
-        )
+        if ($PythonCmd -and (Test-Path $AfsScript)) {
+            $pyArgs = if ($PythonCmd.Name -ieq "py.exe" -or $PythonCmd.Name -ieq "py") {
+                @("-3", $AfsScript, "preserve", $DiskImgPath, $EspRoot, "Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
+            } else {
+                @($AfsScript, "preserve", $DiskImgPath, $EspRoot, "Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
+            }
+            $outNum = & $PythonCmd.Source @pyArgs
+            if ($LASTEXITCODE -eq 0 -and $outNum) { $PreservedCount = [int]($outNum | Select-Object -Last 1) }
+        } else {
+            $PreservedCount = $FatBuilderType::PreserveSubtrees(
+                $DiskImgPath,
+                $EspRoot,
+                @("Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
+            )
+        }
     }
 
     # Migrate legacy directory layouts cleanly into the canonical hierarchy:
@@ -517,8 +530,26 @@ if (-not $BootOnly) {
         }
     }
 
-    $FatBuilderType::BuildFromDirectory($EspRoot, $DiskImgPath)
-    Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+    if ($PythonCmd -and (Test-Path $AfsScript)) {
+        $EfiRoot = Join-Path $RootDir "build\esp_efi"
+        if (Test-Path $EfiRoot) { Remove-Item -Recurse -Force $EfiRoot }
+        New-Item -ItemType Directory -Force -Path (Join-Path $EfiRoot "EFI\BOOT") | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $EfiRoot "Boot") | Out-Null
+        Copy-Item -Force (Join-Path $EspRoot "EFI\BOOT\BOOTX64.EFI") (Join-Path $EfiRoot "EFI\BOOT\BOOTX64.EFI")
+        Copy-Item -Force (Join-Path $EspRoot "Boot\kernel.elf") (Join-Path $EfiRoot "Boot\kernel.elf")
+        Copy-Item -Force (Join-Path $EspRoot "Boot\boot.cfg") (Join-Path $EfiRoot "Boot\boot.cfg")
+        $pyBuildArgs = if ($PythonCmd.Name -ieq "py.exe" -or $PythonCmd.Name -ieq "py") {
+            @("-3", $AfsScript, "build", $EfiRoot, $EspRoot, $DiskImgPath)
+        } else {
+            @($AfsScript, "build", $EfiRoot, $EspRoot, $DiskImgPath)
+        }
+        & $PythonCmd.Source @pyBuildArgs
+        if ($LASTEXITCODE -ne 0) { throw "AFS disk build failed." }
+        Write-Host "[Artan OS] Built persistent 192 MiB Hybrid UEFI+AFS SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+    } else {
+        $FatBuilderType::BuildFromDirectory($EspRoot, $DiskImgPath)
+        Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+    }
 }
 
 # 3. Optionally boot inside QEMU using OVMF UEFI firmware (`artan-disk.img` or `-Iso` CD-ROM).

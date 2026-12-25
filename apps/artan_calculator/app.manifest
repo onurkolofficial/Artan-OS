@@ -1,4 +1,4 @@
-# Artan OS Application Package Manifest (.artapp v1)
+# Artan OS Application Package Manifest (.artapp)
 id=artan.calculator
 name=Calculator
 name_key=calc.title

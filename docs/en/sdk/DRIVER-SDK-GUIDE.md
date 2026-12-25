@@ -12,7 +12,7 @@ Every `.artdrv` driver runs in its own Ring 3 address space hardened with **ASLR
 
 ---
 
-## 1. Binary Container Format (`.artdrv` v1)
+## 1. Binary Container Format (`.artdrv`)
 
 Defined in [`shared/src/artdrv.rs`](../../../shared/src/artdrv.rs):
 

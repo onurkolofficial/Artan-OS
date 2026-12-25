@@ -53,7 +53,7 @@ Artan OS, temel açılış ve kurtarma donanımlarını Ring 0 çekirdeğinde tu
 ### Dosya Sistemleri (Birleşik VFS)
 | Dosya Sistemi | Erişim | Öne Çıkanlar |
 | :--- | :--- | :--- |
-| **AFS v1** *(Yerel)* | Okuma / Yazma | Günlüklü WAL, CRC32 süperblok/inode, extent ve satır içi dosya/sembolik bağ, POSIX `mode`/`uid`/`gid`, `mkfs`, `fsck` |
+| **AFS** *(Yerel)* | Okuma / Yazma | Günlüklü WAL, CRC32 süperblok/inode, extent ve satır içi dosya/sembolik bağ, POSIX `mode`/`uid`/`gid`, `mkfs`, `fsck` |
 | **FAT12 / FAT16 / FAT32** | Okuma / Yazma | VFAT Uzun Dosya Adları (LFN), FSInfo, ana sistem diski (`FAT16`) ve Live ISO bölümü |
 | **ext4** *(ext2/ext3 uyumlu)* | Okuma / Yazma | Extent ağacı (`0xF30A`), klasik blok işaretçileri, sembolik bağlar, POSIX izinleri |
 | **NTFS 3.x** | Salt Okunur | `$MFT` + USA düzeltmesi, `$INDEX_ROOT` / `$INDEX_ALLOCATION`, yerleşik/harici `$DATA`, UTF-16LE |

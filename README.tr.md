@@ -32,7 +32,7 @@ Artan OS, üretici yazılımından (UEFI) günlük masaüstü uygulamalarına ka
 - **Kurtarma ve Güvenlik:** Çoklu kullanıcı oturum yönetimi, **Yönetici Olarak Çalıştır (UAC)** parola doğrulama, Güvenli Mod (`F8`), Kurtarma Ortamı (`F9`), animasyonlu Önyükleme/Hoş Geldiniz/Güç ekranları ve `/Data/Logs/System/` çökme günlüğü kaydı.
 
 ### Depolama, Ağ ve Kriptografi
-- **Çoklu Dosya Sistemli VFS:** Günlüklü yerel **AFS v1** (WAL oynatma, CRC32, extent, POSIX izinleri, `mkfs`/`fsck`), okuma/yazma **FAT12/16/32** (VFAT LFN), okuma/yazma **ext4**, salt okunur **NTFS 3.x**, geçici **RamFS** ve kullanıcı bazlı `.Trash`.
+- **Çoklu Dosya Sistemli VFS:** Günlüklü yerel **AFS** (WAL oynatma, CRC32, extent, POSIX izinleri, `mkfs`/`fsck`), okuma/yazma **FAT12/16/32** (VFAT LFN), okuma/yazma **ext4**, salt okunur **NTFS 3.x**, geçici **RamFS** ve kullanıcı bazlı `.Trash`.
 - **Depolama Denetleyicileri:** AHCI SATA (LBA48), PCIe NVMe ve Legacy ATA/IDE (`/Volumes/<etiket>` otomatik bağlama).
 - **TCP/IP ve Saf Rust Kriptografi:** IPv4, ARP, ICMP, DHCP, DNS, durumlu TCP, SNTP, SHA-256/512, ChaCha20-Poly1305, AES-128-GCM, X25519, **TLS 1.3 HTTPS** ve **Ed25519** paket/sürücü imzalama.
 
@@ -50,7 +50,7 @@ Artan OS, üretici yazılımından (UEFI) günlük masaüstü uygulamalarına ka
 | Kategori | Uygulamalar |
 | :--- | :--- |
 | **Kabuk ve Sistem Hizmetleri** | `desktop.artapp` (Katman 1 masaüstü), `shell.artapp` (Panel, Dock, Başlatıcı ve açılır pencereler), `installer.artapp` (Paket Kurucu) |
-| **Sistem Yönetimi** | `settings.artapp` (Ayarlar 2.0), `monitor.artapp` (Sistem İzleyici ve `[SVC]` Yönetimi), `devices.artapp` (Donanım Yöneticisi), `terminal.artapp` (Boru `\|`, `>`, `>>`, Tab tamamlama, geçmiş) |
+| **Sistem Yönetimi** | `settings.artapp` (Ayarlar), `monitor.artapp` (Sistem İzleyici ve `[SVC]` Yönetimi), `devices.artapp` (Donanım Yöneticisi), `terminal.artapp` (Boru `\|`, `>`, `>>`, Tab tamamlama, geçmiş) |
 | **Üretkenlik** | `filemanager.artapp` (Arama, `GridView` küçük resimler, Çöp Kutusu), `notepad.artapp`, `calculator.artapp`, `clock.artapp`, `archive.artapp` |
 | **Medya ve Yakalama** | `capture.artapp` (Ekran Görüntüsü ve Video Kayıt), `photos.artapp`, `video.artapp`, `media.artapp` |
 | **UI Vitrini ve CLI Araçları** | `uikit.artapp`, `sysinfo.artapp`, `listdir.artapp`, `crashtest.artapp` (`/Artan/Apps/` altında çökme yalıtım testi) |

@@ -1,4 +1,4 @@
-//! # Artan OS Native Driver Container Format (`*.artdrv` v1)
+//! # Artan OS Native Driver Container Format (`*.artdrv`)
 //!
 //! Single-file binary driver container for Artan OS system drivers (`/System/Drivers/*.artdrv`),
 //! future first-party hardware drivers, and 3rd-party vendor drivers (`/Artan/Drivers/*.artdrv`).
@@ -22,7 +22,7 @@ use core::mem::size_of;
 
 use crate::artapp::crc32;
 
-/// 8-byte magic signature identifying an Artan OS `.artdrv` v1 driver container.
+/// 8-byte magic signature identifying an Artan OS `.artdrv` driver container.
 pub const ARTDRV_MAGIC: [u8; 8] = *b"ARTDRV\0\x01";
 
 /// Current binary driver container schema version.

@@ -1,6 +1,6 @@
 # Faz 17: Masaüstü Üretkenlik Servisleri, Video Motoru ve Artan Capture
 
-Bu belge **Faz 17A–17E** kapsamında Artan UI 1.5 masaüstüne eklenen üretkenlik servislerini, çok biçimli çekirdek video/görsel kodlayıcılarını, çerçevesiz yüzen **Artan Capture (`capture.artapp`)** uygulamasını ve canlı `/Artan/Users/<kullanici>/Desktop` `.artcut` eşitlemesini belgeler.
+Bu belge **Faz 17A–17E** kapsamında Artan UI masaüstüne eklenen üretkenlik servislerini, çok biçimli çekirdek video/görsel kodlayıcılarını, çerçevesiz yüzen **Artan Capture (`capture.artapp`)** uygulamasını ve canlı `/Artan/Users/<kullanici>/Desktop` `.artcut` eşitlemesini belgeler.
 
 ## 1. Faz 17A — Sistem Panosu (Clipboard) ve Uygulamalar Arası Sürükle-Bırak (DnD)
 - **Çekirdek Panosu (`kernel/src/ui/ipc.rs`, `SYS_CLIPBOARD_SET`/`GET`):** Ring 0 `TextBox` ve tüm Ring 3 `.artapp` uygulamaları (`Terminal`, `Dosya Yöneticisi`, `Hesap Makinesi`, `libartan::clipboard`) arasında paylaşılan 64 KiB UTF-8/dosya yolu panosu (`Ctrl+C`, `Ctrl+V`, `Ctrl+X` ve `clip` kabuk komutu).

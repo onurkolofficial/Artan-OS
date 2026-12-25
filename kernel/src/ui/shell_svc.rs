@@ -106,6 +106,8 @@ pub struct ShellStateCache {
     pub dock_align: DockAlignment,
     pub dock_order: Vec<String>,
     pub launcher: LauncherConfig,
+    pub qs_fullscreen: bool,
+    pub qs_columns: u8,
     pub active_ws: u8,
     pub ws_counts: [usize; 4],
     pub focused_title: String,
@@ -128,6 +130,8 @@ impl ShellStateCache {
                 sort: crate::ui::start_menu::LauncherSortMode::Alphabet,
                 icon_size: crate::ui::start_menu::LauncherIconSize::Medium,
             },
+            qs_fullscreen: false,
+            qs_columns: 2,
             active_ws: 0,
             ws_counts: [0; 4],
             focused_title: String::new(),
@@ -212,6 +216,7 @@ struct ShellServiceInner {
     state_cache: ShellStateCache,
     pending_actions: Vec<ShellPendingAction>,
     tray_icons: Vec<AppTrayEntry>,
+    visible_win_rects: Vec<Rect>,
 }
 
 impl ShellServiceInner {
@@ -239,8 +244,23 @@ impl ShellServiceInner {
             state_cache: ShellStateCache::empty(),
             pending_actions: Vec::new(),
             tray_icons: Vec::new(),
+            visible_win_rects: Vec::new(),
         }
     }
+}
+
+/// Updates the cached screen-space rectangles of visible non-minimized windows on the active workspace.
+pub fn set_visible_window_rects(rects: Vec<Rect>) {
+    SHELL_SVC.lock().visible_win_rects = rects;
+}
+
+/// Returns `true` if screen coordinate `(sx, sy)` hits any visible non-minimized Layer 2 app window.
+pub fn has_visible_window_at(sx: i32, sy: i32) -> bool {
+    SHELL_SVC
+        .lock()
+        .visible_win_rects
+        .iter()
+        .any(|r| r.contains(sx, sy))
 }
 
 /// Registers or updates an application System Tray icon in the Ring 3 panel bar.
@@ -377,6 +397,12 @@ pub fn notify_panel_state_changed() {
     }
 }
 
+/// Returns live cached `(qs_fullscreen, qs_columns)` for `SYS_SYS_CONFIG`.
+pub fn quick_settings_config() -> (bool, u8) {
+    let s = SHELL_SVC.lock();
+    (s.state_cache.qs_fullscreen, s.state_cache.qs_columns.clamp(1, 3))
+}
+
 /// Formats complete live shell state for `SYS_SHELL_OP (GET_SHELL_STATE)`.
 pub fn format_shell_state_snapshot() -> String {
     let now_tick = timer::ticks();
@@ -403,7 +429,7 @@ pub fn format_shell_state_snapshot() -> String {
 
     let mut out = String::new();
     out.push_str(&format!(
-        "CFG|{}|{}|{}|{}|{}|{}|{},{},{},{}|{}|{},{},{},{}|{}|{}\n",
+        "CFG|{}|{}|{}|{}|{}|{}|{},{},{},{}|{}|{},{},{},{}|{}|{}|{}|{}\n",
         cache.panel_mode.as_cfg_str(),
         if cache.floating { 1 } else { 0 },
         cache.dock_mode.as_cfg_str(),
@@ -421,6 +447,8 @@ pub fn format_shell_state_snapshot() -> String {
         cache.ws_counts[3],
         if cache.is_light { 1 } else { 0 },
         clean(&cache.focused_title),
+        if cache.qs_fullscreen { 1 } else { 0 },
+        cache.qs_columns.clamp(1, 3),
     ));
 
     let role_str = if user.role == crate::security::UserRole::Admin {
@@ -449,8 +477,9 @@ pub fn format_shell_state_snapshot() -> String {
     } else {
         clean(&net_s.wifi_ssid)
     };
+    let mirror_on = display::topology().layout == display::DisplayLayoutMode::Mirror;
     out.push_str(&format!(
-        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
         if net_s.wifi_enabled { 1 } else { 0 },
         if net_s.link_up { 1 } else { 0 },
         if bt_s.powered { 1 } else { 0 },
@@ -474,6 +503,9 @@ pub fn format_shell_state_snapshot() -> String {
         pwr_prof,
         wifi_ssid,
         ip_str,
+        if net::airplane_mode() { 1 } else { 0 },
+        if net::hotspot_enabled() { 1 } else { 0 },
+        if mirror_on { 1 } else { 0 },
     ));
 
     for t in &SHELL_SVC.lock().tray_icons {

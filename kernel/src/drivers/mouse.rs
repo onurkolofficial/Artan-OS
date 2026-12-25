@@ -84,6 +84,12 @@ static HAS_WHEEL: AtomicBool = AtomicBool::new(false);
 /// Pointer sensitivity in percent (`50..=200`, default `100`).
 static SENSITIVITY_PCT: AtomicU16 = AtomicU16::new(100);
 
+/// Natural scrolling direction (`true` = invert vertical scroll wheel delta).
+static NATURAL_SCROLL: AtomicBool = AtomicBool::new(false);
+
+/// Left-handed primary button mode (`true` = swap physical Left and Right mouse buttons).
+static LEFT_HANDED: AtomicBool = AtomicBool::new(false);
+
 /// Packet assembly state updated inside `IRQ12`.
 static PACKET_STEP: AtomicU8 = AtomicU8::new(0);
 static PACKET_B0: AtomicU8 = AtomicU8::new(0);
@@ -161,20 +167,55 @@ pub fn set_bounds(width: u32, height: u32) {
 }
 
 #[inline]
-#[allow(dead_code)]
 pub fn has_scroll_wheel() -> bool {
     HAS_WHEEL.load(Ordering::Relaxed)
 }
 
 #[inline]
-#[allow(dead_code)]
 pub fn sensitivity_percent() -> u16 {
     SENSITIVITY_PCT.load(Ordering::Relaxed)
 }
 
-#[allow(dead_code)]
 pub fn set_sensitivity_percent(pct: u16) {
     SENSITIVITY_PCT.store(pct.clamp(50, 200), Ordering::Relaxed);
+}
+
+#[inline]
+pub fn natural_scroll() -> bool {
+    NATURAL_SCROLL.load(Ordering::Relaxed)
+}
+
+pub fn set_natural_scroll(enabled: bool) {
+    NATURAL_SCROLL.store(enabled, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn left_handed() -> bool {
+    LEFT_HANDED.load(Ordering::Relaxed)
+}
+
+pub fn set_left_handed(enabled: bool) {
+    LEFT_HANDED.store(enabled, Ordering::Relaxed);
+}
+
+#[inline]
+fn map_buttons(raw: u8) -> u8 {
+    let b = raw & 0x07;
+    if LEFT_HANDED.load(Ordering::Relaxed) {
+        ((b & 0x01) << 1) | ((b & 0x02) >> 1) | (b & 0x04)
+    } else {
+        b
+    }
+}
+
+#[inline]
+fn map_scroll(raw: i8) -> i8 {
+    let clamped = raw.clamp(-3, 3);
+    if NATURAL_SCROLL.load(Ordering::Relaxed) {
+        -clamped
+    } else {
+        clamped
+    }
 }
 
 /// Initializes the 8042 auxiliary mouse port, probes IntelliMouse wheel mode, and starts streaming.
@@ -300,7 +341,7 @@ fn commit_packet(b0: u8, b1: u8, b2: u8, b3_wheel: Option<u8>) {
             } else {
                 nibble
             };
-            signed.clamp(-3, 3)
+            map_scroll(signed)
         }
         None => 0,
     };
@@ -314,7 +355,7 @@ fn commit_packet(b0: u8, b1: u8, b2: u8, b3_wheel: Option<u8>) {
     let new_x = (MOUSE_X.load(Ordering::Relaxed) + dx).clamp(0, max_x);
     let new_y = (MOUSE_Y.load(Ordering::Relaxed) + dy).clamp(0, max_y);
 
-    let btns = b0 & 0x07;
+    let btns = map_buttons(b0);
     MOUSE_X.store(new_x, Ordering::Relaxed);
     MOUSE_Y.store(new_y, Ordering::Relaxed);
     MOUSE_BUTTONS.store(btns, Ordering::Relaxed);
@@ -421,14 +462,15 @@ pub fn inject_absolute(
 
     let px = (((abs_x as u64).min(mx) * (sw - 1) + (mx / 2)) / mx) as i32;
     let py = (((abs_y as u64).min(my) * (sh - 1) + (my / 2)) / my) as i32;
-    let btns = buttons & 0x07;
+    let btns = map_buttons(buttons);
+    let mapped_scroll = map_scroll(scroll_y);
 
     let prev_x = MOUSE_X.swap(px, Ordering::Relaxed);
     let prev_y = MOUSE_Y.swap(py, Ordering::Relaxed);
     let prev_b = MOUSE_BUTTONS.swap(btns, Ordering::Relaxed);
     RAW_REL_DX.fetch_add(px - prev_x, Ordering::Relaxed);
     RAW_REL_DY.fetch_add(py - prev_y, Ordering::Relaxed);
-    if px == prev_x && py == prev_y && btns == prev_b && scroll_y == 0 {
+    if px == prev_x && py == prev_y && btns == prev_b && mapped_scroll == 0 {
         return;
     }
 
@@ -439,7 +481,7 @@ pub fn inject_absolute(
         left: (btns & 0x01) != 0,
         right: (btns & 0x02) != 0,
         middle: (btns & 0x04) != 0,
-        scroll_y: scroll_y.clamp(-3, 3),
+        scroll_y: mapped_scroll,
     };
     enqueue_mouse_event(ev);
 }
@@ -461,14 +503,15 @@ pub fn inject_relative(dx: i32, dy: i32, buttons: u8, scroll_y: i8) {
     let max_y = SCREEN_H.load(Ordering::Relaxed) - 1;
     let new_x = (MOUSE_X.load(Ordering::Relaxed) + sdx).clamp(0, max_x);
     let new_y = (MOUSE_Y.load(Ordering::Relaxed) + sdy).clamp(0, max_y);
-    let btns = buttons & 0x07;
+    let btns = map_buttons(buttons);
+    let mapped_scroll = map_scroll(scroll_y);
 
     let prev_x = MOUSE_X.swap(new_x, Ordering::Relaxed);
     let prev_y = MOUSE_Y.swap(new_y, Ordering::Relaxed);
     let prev_b = MOUSE_BUTTONS.swap(btns, Ordering::Relaxed);
     RAW_REL_DX.fetch_add(sdx, Ordering::Relaxed);
     RAW_REL_DY.fetch_add(sdy, Ordering::Relaxed);
-    if new_x == prev_x && new_y == prev_y && btns == prev_b && scroll_y == 0 {
+    if new_x == prev_x && new_y == prev_y && btns == prev_b && mapped_scroll == 0 {
         return;
     }
 
@@ -479,7 +522,7 @@ pub fn inject_relative(dx: i32, dy: i32, buttons: u8, scroll_y: i8) {
         left: (btns & 0x01) != 0,
         right: (btns & 0x02) != 0,
         middle: (btns & 0x04) != 0,
-        scroll_y: scroll_y.clamp(-3, 3),
+        scroll_y: mapped_scroll,
     };
     enqueue_mouse_event(ev);
 }

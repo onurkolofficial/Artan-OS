@@ -9,4 +9,4 @@ description_key=app.monitor.desc
 entry=monitor
 min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=system.telemetry,process.kill,hardware.control
+permissions=system.telemetry,process.kill,process.spawn,hardware.read,hardware.control,fs.read,fs.write

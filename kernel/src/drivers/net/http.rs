@@ -95,7 +95,7 @@ fn get_once(u: &ParsedUrl) -> Result<(HttpResponse, Option<String>), &'static st
     let handle = tcp::connect(ip, u.port, 0, 5000)?;
 
     let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ArtanOS/1.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ArtanOS\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         u.path, u.host
     );
 

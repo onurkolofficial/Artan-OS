@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Onur"]
 license = "MIT"
-description = "Standalone Ring 3 Artan 1.0 UI Application Framework, Canvas Renderer, and Widget Toolkit."
+description = "Standalone Ring 3 Artan UI Application Framework, Canvas Renderer, and Widget Toolkit."
 
 [lib]
 name = "libartan_ui"

@@ -145,7 +145,7 @@ impl TerminalWindow {
         self.scroll_to_bottom();
     }
 
-    fn new() -> Self {
+    fn new(initial_dir: &str) -> Self {
         let loc = LocaleCatalog::for_current_app("artan.terminal");
         let welcome_msg = loc.tr(
             "terminal.welcome",
@@ -177,6 +177,11 @@ impl TerminalWindow {
         s.push_line(welcome_msg, 0);
         s.load_history();
         s.sync_cwd();
+        let dir = initial_dir.trim();
+        if dir.starts_with('/') {
+            let _ = exec_shell(&format!("cd {}", dir));
+            s.sync_cwd();
+        }
         s
     }
 
@@ -615,7 +620,7 @@ impl AppHandler for TerminalWindow {
     }
 }
 
-fn run(_args: &str) -> i32 {
+fn run(args: &str) -> i32 {
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.terminal",
@@ -625,6 +630,6 @@ fn run(_args: &str) -> i32 {
             min_width: 440,
             min_height: 280,
         },
-        TerminalWindow::new(),
+        TerminalWindow::new(args),
     )
 }

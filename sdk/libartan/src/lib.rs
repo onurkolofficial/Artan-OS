@@ -29,7 +29,7 @@ use core::fmt;
 pub use artan_shared::syscall::{
     SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
     SYS_CLIPBOARD_SET,
-    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID,
+    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_FS_OP, SYS_GETPID,
     SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
     SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
     SYS_LIST_TASKS, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
@@ -40,12 +40,12 @@ pub use artan_shared::syscall::{
 };
 pub use artan_shared::{
     artcut, artdrv, audio_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind, dialog_op,
-    drv_op, image_op, net_op, notify_tone, shell_action, shell_cmd, shell_op, shell_region_flags,
-    shell_region_style, video_op, win_ctl, win_event, win_flags, AudioOpDesc, CaptureActionDesc,
-    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState,
-    RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
-    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION,
-    ARTAN_OS_VERSION,
+    drv_op, fs_op, image_op, net_op, notify_tone, shell_action, shell_cmd, shell_op,
+    shell_region_flags, shell_region_style, video_op, win_ctl, win_event, win_flags, AudioOpDesc,
+    CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc,
+    NetOpDesc, NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo,
+    ShellOpDesc, ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc,
+    WinEvent, ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -642,7 +642,7 @@ pub fn read_file(path: &str, out_buf: &mut [u8]) -> Option<usize> {
 
 /// Convenience helper reading up to `limit` bytes from `path` into a heap-allocated `Vec<u8>`.
 pub fn read_file_vec_limit(path: &str, limit: usize) -> Option<Vec<u8>> {
-    let cap = limit.clamp(4096, 8 * 1024 * 1024);
+    let cap = limit.clamp(4096, 32 * 1024 * 1024);
     let mut buf = vec![0u8; cap];
     let n = read_file(path, &mut buf)?;
     buf.truncate(n);
@@ -705,7 +705,7 @@ pub fn list_dir_entries(path: &str) -> Vec<VfsEntry> {
                     size_label: alloc::string::String::from("DIR"),
                 });
             }
-        } else if let Some(rest) = t.strip_prefix("[FILE]") {
+        } else if let Some(rest) = t.strip_prefix("[FILE]").or_else(|| t.strip_prefix("[LINK]")) {
             let r = rest.trim();
             if let Some(idx) = r.rfind('(') {
                 let name = r[..idx].trim();
@@ -739,6 +739,266 @@ pub fn remove(path: &str) -> bool {
 
 pub fn sync() -> bool {
     syscall0(SYS_SYNC) == 0
+}
+
+/// Fast O(1) VFS metadata snapshot returned by [`stat_path`].
+#[derive(Debug, Clone, Copy)]
+pub struct VfsStat {
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mode: u32,
+    /// Optional local modified timestamp `(year, month, day, hour, minute)`.
+    pub mtime: Option<(u16, u8, u8, u8, u8)>,
+}
+
+/// Queries VFS metadata for `path` without reading file bytes (`SYS_FS_OP::STAT`).
+pub fn stat_path(path: &str) -> Option<VfsStat> {
+    if path.is_empty() {
+        return None;
+    }
+    let mut desc = FsOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        ..FsOpDesc::default()
+    };
+    if syscall2(SYS_FS_OP, fs_op::STAT, (&mut desc as *mut FsOpDesc) as u64) == 0 {
+        let mtime = if desc.offset != 0 {
+            let yr = ((desc.offset >> 32) & 0xFFFF) as u16;
+            let mo = ((desc.offset >> 24) & 0xFF) as u8;
+            let da = ((desc.offset >> 16) & 0xFF) as u8;
+            let hr = ((desc.offset >> 8) & 0xFF) as u8;
+            let mi = (desc.offset & 0xFF) as u8;
+            if yr >= 1970 && (1..=12).contains(&mo) && (1..=31).contains(&da) {
+                Some((yr, mo, da, hr, mi))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Some(VfsStat {
+            is_dir: desc.node_kind == 2,
+            is_symlink: desc.node_kind == 3,
+            size: desc.total_size,
+            mode: desc.mode,
+            mtime,
+        })
+    } else {
+        None
+    }
+}
+
+/// Returns `true` if `path` exists in VFS (file, directory, or symlink) without reading file data.
+#[inline]
+pub fn path_exists(path: &str) -> bool {
+    stat_path(path).is_some()
+}
+
+/// Renames or moves a file/directory (`SYS_FS_OP::RENAME`, O(1) atomic WAL move on AFS).
+pub fn rename_path(old_path: &str, new_path: &str) -> bool {
+    if old_path.is_empty() || new_path.is_empty() {
+        return false;
+    }
+    let mut desc = FsOpDesc {
+        path_ptr: old_path.as_ptr() as u64,
+        path_len: old_path.len() as u64,
+        path2_ptr: new_path.as_ptr() as u64,
+        path2_len: new_path.len() as u64,
+        ..FsOpDesc::default()
+    };
+    syscall2(SYS_FS_OP, fs_op::RENAME, (&mut desc as *mut FsOpDesc) as u64) == 0
+}
+
+/// Reads a byte range from `path` starting at `offset` (`SYS_FS_OP::READ_RANGE`).
+/// Returns `Some((bytes_read, total_file_size))`.
+pub fn read_file_range(path: &str, offset: usize, out: &mut [u8]) -> Option<(usize, usize)> {
+    let mut desc = FsOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        buf_ptr: out.as_mut_ptr() as u64,
+        buf_len: out.len() as u64,
+        offset: offset as u64,
+        ..FsOpDesc::default()
+    };
+    let r = syscall2(SYS_FS_OP, fs_op::READ_RANGE, (&mut desc as *mut FsOpDesc) as u64);
+    if r == SYSCALL_ERR {
+        None
+    } else {
+        Some((desc.buf_len as usize, desc.total_size as usize))
+    }
+}
+
+/// Streams a byte chunk into `path` (`SYS_FS_OP::WRITE_CHUNK`).
+pub fn write_file_chunk(
+    path: &str,
+    offset: usize,
+    chunk: &[u8],
+    total_size: usize,
+    truncate_first: bool,
+) -> bool {
+    let mut desc = FsOpDesc {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        buf_ptr: chunk.as_ptr() as u64,
+        buf_len: chunk.len() as u64,
+        offset: offset as u64,
+        total_size: total_size as u64,
+        flags: if truncate_first { 1 } else { 0 },
+        ..FsOpDesc::default()
+    };
+    syscall2(SYS_FS_OP, fs_op::WRITE_CHUNK, (&mut desc as *mut FsOpDesc) as u64) != SYSCALL_ERR
+}
+
+/// Cooperative zero-freeze chunked file copy (`256 KiB` chunks with `yield_now()` between chunks).
+pub fn copy_file_chunked(src: &str, dst: &str) -> bool {
+    if src.is_empty() || dst.is_empty() || src == dst {
+        return false;
+    }
+    let Some(st) = stat_path(src) else {
+        return false;
+    };
+    if st.is_dir {
+        return false;
+    }
+    let total = st.size as usize;
+    if total == 0 {
+        return write_file(dst, &[]).is_some();
+    }
+    const CHUNK_BYTES: usize = 256 * 1024;
+    let mut buf = vec![0u8; total.min(CHUNK_BYTES)];
+    let mut off = 0usize;
+    while off < total {
+        let want = (total - off).min(buf.len());
+        let Some((got, _)) = read_file_range(src, off, &mut buf[..want]) else {
+            return false;
+        };
+        if got == 0 {
+            break;
+        }
+        if !write_file_chunk(dst, off, &buf[..got], total, off == 0) {
+            return false;
+        }
+        off += got;
+        if off < total {
+            yield_now();
+        }
+    }
+    true
+}
+
+fn is_descendant_path(parent: &str, candidate: &str) -> bool {
+    let p = parent.trim_end_matches('/');
+    let c = candidate.trim_end_matches('/');
+    if p.eq_ignore_ascii_case(c) {
+        return true;
+    }
+    c.len() > p.len()
+        && c[..p.len()].eq_ignore_ascii_case(p)
+        && c.as_bytes()[p.len()] == b'/'
+}
+
+/// Recursively removes a file or directory tree (bounded depth `<= 16`).
+pub fn remove_tree(path: &str) -> bool {
+    fn inner(p: &str, depth: u8) -> bool {
+        if depth > 16 || p.is_empty() || p == "/" {
+            return false;
+        }
+        let Some(st) = stat_path(p) else {
+            return false;
+        };
+        if st.is_dir {
+            let base = p.trim_end_matches('/');
+            for ent in list_dir_entries(base) {
+                let child = alloc::format!("{}/{}", base, ent.name);
+                if !inner(&child, depth + 1) {
+                    return false;
+                }
+            }
+        }
+        remove(p)
+    }
+    inner(path, 0)
+}
+
+/// Recursively copies a file or directory tree using cooperative 256 KiB chunked streaming.
+pub fn copy_tree(src: &str, dst: &str) -> bool {
+    fn inner(s: &str, d: &str, depth: u8) -> bool {
+        if depth > 16 || s.is_empty() || d.is_empty() || is_descendant_path(s, d) {
+            return false;
+        }
+        let Some(st) = stat_path(s) else {
+            return false;
+        };
+        if st.is_dir {
+            if !create_dir(d) {
+                return false;
+            }
+            let sb = s.trim_end_matches('/');
+            let db = d.trim_end_matches('/');
+            for ent in list_dir_entries(sb) {
+                let cs = alloc::format!("{}/{}", sb, ent.name);
+                let cd = alloc::format!("{}/{}", db, ent.name);
+                if !inner(&cs, &cd, depth + 1) {
+                    return false;
+                }
+            }
+            true
+        } else {
+            copy_file_chunked(s, d)
+        }
+    }
+    inner(src, dst, 0)
+}
+
+/// Moves a file or directory tree (O(1) `rename_path` first, falling back to `copy_tree` + `remove_tree`).
+pub fn move_tree(src: &str, dst: &str) -> bool {
+    if src.is_empty() || dst.is_empty() || is_descendant_path(src, dst) {
+        return false;
+    }
+    if rename_path(src, dst) {
+        return true;
+    }
+    if copy_tree(src, dst) {
+        remove_tree(src)
+    } else {
+        false
+    }
+}
+
+/// Computes a collision-free Windows-style destination path (`name`, `name - Copy.ext`, `name - Copy (2).ext`).
+pub fn unique_dest_path(dest_dir: &str, name: &str, is_dir: bool) -> alloc::string::String {
+    let dir = dest_dir.trim_end_matches('/');
+    let join = |leaf: &str| -> alloc::string::String {
+        if dir.is_empty() {
+            alloc::format!("/{}", leaf)
+        } else {
+            alloc::format!("{}/{}", dir, leaf)
+        }
+    };
+    let first = join(name);
+    if !path_exists(&first) {
+        return first;
+    }
+    let (stem, ext) = if !is_dir {
+        match name.rfind('.') {
+            Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+            _ => (name, ""),
+        }
+    } else {
+        (name, "")
+    };
+    let copy1 = join(&alloc::format!("{} - Copy{}", stem, ext));
+    if !path_exists(&copy1) {
+        return copy1;
+    }
+    for n in 2..=999u32 {
+        let cand = join(&alloc::format!("{} - Copy ({}){}", stem, n, ext));
+        if !path_exists(&cand) {
+            return cand;
+        }
+    }
+    copy1
 }
 
 pub fn datetime() -> Option<RtcDateTime> {
@@ -804,6 +1064,59 @@ pub fn clipboard_get_with_mime() -> (alloc::string::String, u32) {
         alloc::string::String::from_utf8(buf).unwrap_or_default(),
         mime,
     )
+}
+
+/// Writes a list of VFS file/folder paths to the system clipboard with Copy (`FILE_PATHS`) or Cut (`FILE_CUT`).
+pub fn clipboard_set_files(paths: &[alloc::string::String], is_cut: bool) -> bool {
+    let mut joined = alloc::string::String::new();
+    for p in paths {
+        let t = p.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push('\n');
+        }
+        joined.push_str(t);
+    }
+    if joined.is_empty() {
+        return false;
+    }
+    let mime = if is_cut {
+        clipboard_mime::FILE_CUT
+    } else {
+        clipboard_mime::FILE_PATHS
+    };
+    clipboard_set_with_mime(&joined, mime)
+}
+
+/// Reads copied or cut VFS file/folder paths from the system clipboard (`Some((paths, is_cut))`).
+pub fn clipboard_get_files() -> Option<(Vec<alloc::string::String>, bool)> {
+    let (raw, mime) = clipboard_get_with_mime();
+    let is_cut = match mime {
+        clipboard_mime::FILE_PATHS => false,
+        clipboard_mime::FILE_CUT => true,
+        _ => return None,
+    };
+    let paths: Vec<alloc::string::String> = raw
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| l.starts_with('/'))
+        .map(alloc::string::String::from)
+        .collect();
+    if paths.is_empty() {
+        None
+    } else {
+        Some((paths, is_cut))
+    }
+}
+
+/// Clears the clipboard if it currently holds a pending `FILE_CUT` move operation.
+pub fn clipboard_clear_if_cut() {
+    let (_, mime) = clipboard_get_with_mime();
+    if mime == clipboard_mime::FILE_CUT {
+        let _ = clipboard_set_with_mime("", clipboard_mime::TEXT_UTF8);
+    }
 }
 
 /// Starts a cross-app drag-and-drop operation originating from `win_handle` (`SYS_DND_BEGIN`).
@@ -1722,6 +2035,25 @@ pub fn shell_trigger_action(action_code: i32) -> bool {
         shell_op::TRIGGER_ACTION,
         (&mut desc as *mut ShellOpDesc) as u64,
     ) == 0
+}
+
+/// Returns `true` if screen point `(screen_x, screen_y)` lies over any visible app window.
+pub fn shell_has_window_at(screen_x: i32, screen_y: i32) -> bool {
+    let mut desc = ShellOpDesc {
+        a: screen_x,
+        b: screen_y,
+        ..ShellOpDesc::default()
+    };
+    if syscall2(
+        SYS_SHELL_OP,
+        shell_op::HIT_TEST_WINDOW,
+        (&mut desc as *mut ShellOpDesc) as u64,
+    ) == 0
+    {
+        desc.a != 0
+    } else {
+        false
+    }
 }
 
 // ============================================================================

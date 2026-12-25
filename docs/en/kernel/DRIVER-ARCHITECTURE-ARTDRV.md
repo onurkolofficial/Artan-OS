@@ -1,13 +1,13 @@
 # Phase 21 — Modular `.artdrv` Driver Architecture, Kernel Driver Manager & Driver SDK
 
-In this phase, Artan OS introduces a crash-isolated, CRC32 + RFC 8032 Ed25519 signed **`.artdrv` v1** modular driver architecture and official **`sdk/libartan-drv`** SDK supporting **Official System Drivers** (`/System/Drivers/*.artdrv`), **future first-party drivers**, and **3rd-Party Vendor Drivers** (`/Artan/Drivers/*.artdrv`).
+In this phase, Artan OS introduces a crash-isolated, CRC32 + RFC 8032 Ed25519 signed **`.artdrv`** modular driver architecture and official **`sdk/libartan-drv`** SDK supporting **Official System Drivers** (`/System/Drivers/*.artdrv`), **future first-party drivers**, and **3rd-Party Vendor Drivers** (`/Artan/Drivers/*.artdrv`).
 
 ## 1. Three-Tier Driver Architecture
 1. **Core Boot Drivers (Ring 0):** Boot-critical interrupt/SMP (`APIC/HPET`), PCI bus, root storage (`AHCI`/`NVMe`/`ATA-IDE`), GOP display, and `xHCI`/`PS2` input drivers remain resident in `/Boot/kernel.elf`.
 2. **Official System `.artdrv` Drivers (`/System/Drivers/*.artdrv`):** Tagged `ARTDRV_FLAG_SYSTEM`, executing in isolated Ring 3 address spaces hardened with ASLR, 4 KiB Hardware Stack Guard Pages, and strict `W^X`.
 3. **3rd-Party Vendor `.artdrv` Drivers (`/Artan/Drivers/*.artdrv`):** Tagged `ARTDRV_FLAG_THIRD_PARTY` with strict manifest-scoped least-privilege hardware grants. A crashing driver cannot panic the kernel and all DMA/MMIO grants are automatically reclaimed.
 
-## 2. `.artdrv` v1 Single-File Binary Container & Ed25519 Trust
+## 2. `.artdrv` Single-File Binary Container & Ed25519 Trust
 - **Container ABI (`shared/src/artdrv.rs`):** `ARTDRV\0\x01` magic header, ABI version `1`, IEEE 802.3 CRC32 payload integrity, and 8-byte aligned sections (`MANIFEST`, `ELF64`, `FIRMWARE`, `CONFIG`, `SIGNATURE`).
 - **Cryptographic Trust (`kernel/src/crypto/pkg_sign.rs`):** Domain-separated (`ARTDRV-ED25519-V1\0`) RFC 8032 Ed25519 signing/verification supporting the official Artan root key and trusted 3rd-party vendor keys in `/Data/System/trusted_keys.cfg`. Tampered signatures are unconditionally rejected.
 

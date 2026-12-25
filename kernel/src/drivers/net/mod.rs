@@ -17,6 +17,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::sync::IrqSpinLock;
 use crate::{arch, fs, serial_println, task};
 
@@ -155,6 +157,59 @@ impl NetState {
 
 static NET: IrqSpinLock<NetState> = IrqSpinLock::new(NetState::new());
 static UDP_WAITERS: IrqSpinLock<Vec<UdpWaiter>> = IrqSpinLock::new(Vec::new());
+static AIRPLANE_MODE: AtomicBool = AtomicBool::new(false);
+static AIRPLANE_PREV_WIFI: AtomicBool = AtomicBool::new(false);
+static AIRPLANE_PREV_BT: AtomicBool = AtomicBool::new(false);
+static HOTSPOT_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when Airplane Mode is active.
+#[inline]
+pub fn airplane_mode() -> bool {
+    AIRPLANE_MODE.load(Ordering::Relaxed)
+}
+
+/// Toggles Airplane Mode (disabling Wi-Fi, Bluetooth, and Hotspot when enabled, restoring Wi-Fi/BT when disabled).
+pub fn set_airplane_mode(enabled: bool) {
+    let was = AIRPLANE_MODE.swap(enabled, Ordering::AcqRel);
+    if enabled && !was {
+        let prev_wifi = NET.lock().wifi_enabled;
+        let prev_bt = crate::drivers::bluetooth::snapshot().powered;
+        AIRPLANE_PREV_WIFI.store(prev_wifi, Ordering::Relaxed);
+        AIRPLANE_PREV_BT.store(prev_bt, Ordering::Relaxed);
+        HOTSPOT_ENABLED.store(false, Ordering::Relaxed);
+        if prev_wifi {
+            let mut st = NET.lock();
+            st.wifi_enabled = false;
+            save_config_locked(&st);
+        }
+        if prev_bt {
+            crate::drivers::bluetooth::set_powered(false);
+        }
+    } else if !enabled && was {
+        if AIRPLANE_PREV_WIFI.load(Ordering::Relaxed) {
+            let mut st = NET.lock();
+            st.wifi_enabled = true;
+            save_config_locked(&st);
+        }
+        if AIRPLANE_PREV_BT.load(Ordering::Relaxed) {
+            crate::drivers::bluetooth::set_powered(true);
+        }
+    }
+}
+
+/// Returns `true` when Mobile Hotspot sharing is active.
+#[inline]
+pub fn hotspot_enabled() -> bool {
+    HOTSPOT_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Toggles Mobile Hotspot sharing (automatically leaves Airplane Mode when turned on).
+pub fn set_hotspot_enabled(enabled: bool) {
+    if enabled {
+        AIRPLANE_MODE.store(false, Ordering::Relaxed);
+    }
+    HOTSPOT_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 /// Initializes the kernel TCP/IP class subsystem (PCI NIC hardware runs in `/System/Drivers/net_*.artdrv`).
 pub fn init() {
@@ -335,6 +390,9 @@ fn save_config_locked(st: &NetState) {
 
 /// Toggles Wi-Fi adapter profile state and persists `/Data/System/network.cfg`.
 pub fn set_wifi_enabled(enabled: bool) {
+    if enabled {
+        AIRPLANE_MODE.store(false, Ordering::Relaxed);
+    }
     let mut st = NET.lock();
     st.wifi_enabled = enabled;
     save_config_locked(&st);
@@ -342,6 +400,7 @@ pub fn set_wifi_enabled(enabled: bool) {
 
 /// Connects to a Wi-Fi profile SSID, enables Wi-Fi, and persists `/Data/System/network.cfg`.
 pub fn connect_wifi_profile(ssid: &str) {
+    AIRPLANE_MODE.store(false, Ordering::Relaxed);
     let mut st = NET.lock();
     st.wifi_ssid = String::from(ssid.trim());
     st.wifi_enabled = true;

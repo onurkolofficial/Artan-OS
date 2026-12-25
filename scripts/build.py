@@ -25,7 +25,7 @@ ROOT_DIR = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from lib import artapp_packer, artdrv_packer, fat_disk, iso_builder  # noqa: E402
+from lib import afs_disk, artapp_packer, artdrv_packer, fat_disk, iso_builder  # noqa: E402
 
 STANDALONE_DRIVERS: Sequence[Tuple[str, str, str, str, bool]] = (
     ("drivers/artan_drv_telemetry", "sys_telemetry", "System/Drivers/sys_telemetry.artdrv", "assets/telemetry.fw", True),
@@ -474,7 +474,7 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     )
     _write_lf_text(
         esp_root / "Boot" / "boot.cfg",
-        "kernel=/Boot/kernel.elf\ngfx_mode=1280x720\nroot_layout=ArtanNative\npersistent_fat=true\n",
+        "kernel=/Boot/kernel.elf\ngfx_mode=1280x720\nroot_layout=ArtanNative\nroot_fs=afs\npersistent_afs=true\n",
     )
     _write_lf_text(esp_root / "Artan" / "Users" / "ReadMe.txt", default_user_readme)
     _write_lf_text(esp_root / "Data" / "System" / "autostart.cfg", default_autostart_cfg)
@@ -522,19 +522,29 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
         finally:
             live_flag.unlink(missing_ok=True)
 
-    # Preserve persistent user/data subtrees for local SATA disk only (unless `--reset-disk`).
+    # Preserve persistent user/data subtrees for local SATA disk (supports AFS and auto-migrates FAT16).
     preserved_count = 0
     if disk_img.is_file() and not args.reset_disk:
-        preserved_count = fat_disk.preserve_subtrees(disk_img, esp_root, PRESERVE_SUBTREES)
+        preserved_count = afs_disk.preserve_subtrees(disk_img, esp_root, PRESERVE_SUBTREES)
 
     _migrate_preserved_layout(esp_root)
     _write_lf_text(esp_root / "Artan" / "Users" / "ReadMe.txt", default_user_readme)
     if not (esp_root / "Data" / "System" / "autostart.cfg").exists():
         _write_lf_text(esp_root / "Data" / "System" / "autostart.cfg", default_autostart_cfg)
 
-    fat_disk.build_from_directory(esp_root, disk_img)
+    # Stage minimal UEFI EFI System Partition (Part 1: FAT16) + Full AFS Root (Part 2: ARTAN_OS).
+    efi_root = ROOT_DIR / "build" / "esp_efi"
+    if efi_root.exists():
+        shutil.rmtree(efi_root)
+    (efi_root / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
+    (efi_root / "Boot").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(esp_root / "EFI" / "BOOT" / "BOOTX64.EFI", efi_root / "EFI" / "BOOT" / "BOOTX64.EFI")
+    shutil.copy2(esp_root / "Boot" / "kernel.elf", efi_root / "Boot" / "kernel.elf")
+    shutil.copy2(esp_root / "Boot" / "boot.cfg", efi_root / "Boot" / "boot.cfg")
+
+    afs_disk.build_hybrid_disk(efi_root, esp_root, disk_img)
     _log(
-        f"[Artan OS] Built persistent 64 MiB SATA image at build/artan-disk.img "
+        f"[Artan OS] Built persistent 192 MiB Hybrid UEFI+AFS SATA image at build/artan-disk.img "
         f"(preserved {preserved_count} user/log files)",
         "green",
     )

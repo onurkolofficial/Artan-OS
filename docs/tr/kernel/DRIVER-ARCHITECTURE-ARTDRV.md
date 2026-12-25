@@ -7,8 +7,8 @@ Bu aşamada Artan OS, yerleşik önyükleme sürücülerine (Ring 0) ek olarak *
 2. **Resmî Sistem `.artdrv` Sürücüleri (`/System/Drivers/*.artdrv`):** `ARTDRV_FLAG_SYSTEM` bayraklı, ASLR + 4 KiB Yığın Koruma Sayfası + `W^X` korumalı ayrı Ring 3 adres uzayında çalışan modüler sistem sürücüleri.
 3. **3. Parti Üretici `.artdrv` Sürücüleri (`/Artan/Drivers/*.artdrv`):** `ARTDRV_FLAG_THIRD_PARTY` bayraklı, manifest tabanlı en az yetki (*least-privilege*) donanım iznine sahip harici sürücüler. Herhangi bir sürücü çökse dahi çekirdek etkilenmez ve tüm DMA/MMIO kaynakları otomatik geri alınır.
 
-## 2. `.artdrv` v1 Tek Dosya İkili Biçimi ve Ed25519 İmzalama
-- **Kapsayıcı Tanımı (`shared/src/artdrv.rs`):** `ARTDRV\0\x01` sihirli başlığı, ABI sürümü (`v1`), bütün gövde üzerinde IEEE 802.3 CRC32 denetimi ve 8 bayt hizalı bölüm tablosu (`MANIFEST`, `ELF64`, `FIRMWARE`, `CONFIG`, `SIGNATURE`).
+## 2. `.artdrv` Tek Dosya İkili Biçimi ve Ed25519 İmzalama
+- **Kapsayıcı Tanımı (`shared/src/artdrv.rs`):** `ARTDRV\0\x01` sihirli başlığı, bütün gövde üzerinde IEEE 802.3 CRC32 denetimi ve 8 bayt hizalı bölüm tablosu (`MANIFEST`, `ELF64`, `FIRMWARE`, `CONFIG`, `SIGNATURE`).
 - **Kriptografik Güven (`kernel/src/crypto/pkg_sign.rs`):** `ARTDRV-ED25519-V1\0` etki alanı ayrımıyla RFC 8032 Ed25519 imzalama/doğrulama; resmî Artan kök anahtarı ve `/Data/System/trusted_keys.cfg` üzerinden güvenilen 3. parti üretici anahtarları desteklenir. Değiştirilmiş (*tampered*) sürücüler kesin olarak reddedilir.
 
 ## 3. Çekirdek Sürücü Yöneticisi ve Donanım İzin Kum Havuzu (`SYS_DRV_OP = 51`)

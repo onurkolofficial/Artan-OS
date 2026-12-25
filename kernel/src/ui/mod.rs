@@ -24,6 +24,7 @@ pub mod ipc;
 pub mod lifecycle;
 pub mod lock_screen;
 pub mod notifications;
+pub mod osd;
 pub mod panel;
 pub mod quick_settings;
 pub mod shell_svc;
@@ -102,6 +103,9 @@ static PENDING_CALENDAR_TOGGLE: AtomicBool = AtomicBool::new(false);
 
 /// Pending Quick Settings popup toggle requested from shell (`quick` / `hizli`).
 static PENDING_QUICK_TOGGLE: AtomicBool = AtomicBool::new(false);
+
+/// Pending Quick Settings layout update `(fullscreen, columns)` requested from shell (`quick fullscreen|cols`).
+static PENDING_QUICK_CONFIG: IrqSpinLock<Option<(Option<bool>, Option<u8>)>> = IrqSpinLock::new(None);
 
 /// Pending Notification Center drawer toggle requested from shell (`notify toggle`).
 static PENDING_NOTIFY_TOGGLE: AtomicBool = AtomicBool::new(false);
@@ -447,6 +451,18 @@ pub fn request_wallpaper_change(path: Option<&str>) {
     });
 }
 
+/// Peeks at any queued wallpaper change not yet flushed to `DesktopConfig` (`Some(None)` = procedural).
+pub fn pending_wallpaper_override() -> Option<Option<String>> {
+    let slot = PENDING_WALLPAPER.lock();
+    slot.as_ref().map(|s| {
+        if s.is_empty() {
+            None
+        } else {
+            Some(s.clone())
+        }
+    })
+}
+
 /// Schedules a live & persistent panel layout switch (`TopOnly`, `BottomOnly`, `TopAndBottom`).
 pub fn request_panel_mode(mode: PanelMode) {
     *PENDING_PANEL_MODE.lock() = Some(mode);
@@ -509,14 +525,32 @@ pub fn request_launcher_update(upd: PendingLauncherUpdate) {
     }
 }
 
-/// Schedules toggling the Artan 1.0 frosted Calendar popup.
+/// Schedules toggling the Artan frosted Calendar popup.
 pub fn request_toggle_calendar() {
     PENDING_CALENDAR_TOGGLE.store(true, Ordering::Relaxed);
 }
 
-/// Schedules toggling the Artan 1.0 frosted Quick Settings Control Center popup.
+/// Schedules toggling the Artan frosted Quick Settings Control Center popup.
 pub fn request_toggle_quick_settings() {
     PENDING_QUICK_TOGGLE.store(true, Ordering::Relaxed);
+}
+
+/// Schedules updating Quick Settings panel height (`fullscreen`) and tile grid `columns` (`1..=3`).
+pub fn request_quick_config(fullscreen: Option<bool>, columns: Option<u8>) {
+    let mut slot = PENDING_QUICK_CONFIG.lock();
+    match slot.as_mut() {
+        Some((fs, cols)) => {
+            if fullscreen.is_some() {
+                *fs = fullscreen;
+            }
+            if columns.is_some() {
+                *cols = columns;
+            }
+        }
+        None => {
+            *slot = Some((fullscreen, columns));
+        }
+    }
 }
 
 /// Schedules toggling the Phase 17B Notification Center drawer.
@@ -737,6 +771,11 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
 
     if PENDING_QUICK_TOGGLE.swap(false, Ordering::Relaxed) {
         desktop.toggle_quick_settings();
+        dirty = true;
+    }
+
+    if let Some((qs_fs, qs_cols)) = PENDING_QUICK_CONFIG.lock().take() {
+        desktop.set_quick_settings_config(qs_fs, qs_cols);
         dirty = true;
     }
 

@@ -1,12 +1,12 @@
-//! # Artan OS Localization Catalog Format (`*.artloc` v1)
+//! # Artan OS Localization Catalog Format (`*.artloc`)
 //!
 //! Pure `#![no_std]` zero-dependency parser & formatting engine for `.artloc`
 //! localization catalogs shared identically across `artan-kernel` (`Ring 0`),
 //! `libartan` (`Ring 3` SDK), and host packaging tools (`artapp-pack`).
 //!
-//! ## Single-Locale File Format (`.artloc` v1)
+//! ## Single-Locale File Format (`.artloc`)
 //! ```ini
-//! # Artan OS System Localization Catalog (.artloc v1)
+//! # Artan OS System Localization Catalog (.artloc)
 //! @format=artloc/1
 //! @locale=tr-TR
 //! @name=Türkçe
@@ -42,7 +42,7 @@
 
 use core::fmt;
 
-/// Canonical format header marker for `.artloc` v1 catalogs.
+/// Canonical format header marker for `.artloc` catalogs.
 pub const ARTLOC_FORMAT: &str = "artloc/1";
 
 /// Canonical file extension for Artan OS localization catalogs.

@@ -29,15 +29,17 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan::{
-    cursor_kind, datetime, shell_cmd, shell_get_work_area, shell_mutate, shell_register_panel,
-    shell_set_regions, ShellRegion, WorkAreaInfo,
+    cursor_kind, datetime, shell_cmd, shell_get_work_area, shell_mutate, shell_region_style,
+    shell_register_panel, shell_set_regions, uptime_ms, ShellRegion, WorkAreaInfo,
 };
-use libartan_ui::{AppHandler, ArtanApp, ArtanWindow, Canvas, Color, Rect, Theme, WindowConfig};
+use libartan_ui::{
+    AppHandler, ArtanApp, ArtanWindow, Canvas, Color, Rect, Theme, Tooltip, WindowConfig,
+};
 
 use crate::launcher::LauncherOverlay;
 use crate::panel_bar::{PanelDrag, PanelHit, PanelLayout};
 use crate::popups::{CalendarOverlay, NotificationsOverlay, QuickSettingsOverlay};
-use crate::state::ShellState;
+use crate::state::{tr, ShellState};
 
 libartan::entry_point!(run);
 
@@ -49,6 +51,7 @@ struct ShellApp {
     qs: QuickSettingsOverlay,
     cal: CalendarOverlay,
     notif: NotificationsOverlay,
+    tooltip: Tooltip,
     hovered_panel: PanelHit,
     dock_drag: Option<PanelDrag>,
     last_dock_hover: Option<(Vec<u32>, Rect)>,
@@ -69,6 +72,7 @@ impl ShellApp {
             qs: QuickSettingsOverlay::new(),
             cal: CalendarOverlay::new(),
             notif: NotificationsOverlay::new(),
+            tooltip: Tooltip::new(),
             hovered_panel: PanelHit::None,
             dock_drag: None,
             last_dock_hover: None,
@@ -106,10 +110,101 @@ impl ShellApp {
 
     fn close_all_overlays(&mut self) {
         self.dismiss_dock_hover();
+        let _ = self.tooltip.clear();
         self.launcher.close();
         self.qs.close();
         self.cal.open = false;
         self.notif.open = false;
+    }
+
+    /// Updates or clears the unified panel & launcher hover tooltip.
+    /// Explicitly clears on `PanelHit::DockItem(_)` so `DockPreview` remains undisturbed.
+    fn update_panel_tooltip(&mut self, layout: &PanelLayout, nh: &PanelHit, now_ms: u64) -> bool {
+        if self.dock_drag.is_some() {
+            return self.tooltip.clear();
+        }
+        if self.launcher.open {
+            if let Some((id, rect, label)) =
+                self.launcher.hovered_footer_tooltip(self.sw, self.sh, &self.st)
+            {
+                return self.tooltip.set_hover(id, rect, &label, None, now_ms);
+            }
+            if self.launcher.is_fullscreen(&self.st) {
+                return self.tooltip.clear();
+            }
+        }
+        match nh {
+            PanelHit::Brand => self.tooltip.set_hover(
+                0x5348_0001,
+                layout.brand_rect,
+                &tr("panel.tip.start", "Start Menu"),
+                None,
+                now_ms,
+            ),
+            PanelHit::Workspace(ws) => {
+                let n = (*ws as usize).min(3);
+                let label = tr("panel.tip.workspace", "Workspace {n}")
+                    .replace("{n}", &format!("{}", n + 1));
+                let sc = format!("Alt+{}", n + 1);
+                self.tooltip.set_hover(
+                    0x5348_0010 + (*ws as u32),
+                    layout.ws_rects[n],
+                    &label,
+                    Some(&sc),
+                    now_ms,
+                )
+            }
+            PanelHit::StopRec => {
+                if let Some(r) = layout.rec_rect {
+                    self.tooltip.set_hover(
+                        0x5348_0020,
+                        r,
+                        &tr("panel.tip.stop_rec", "Stop Recording"),
+                        None,
+                        now_ms,
+                    )
+                } else {
+                    self.tooltip.clear()
+                }
+            }
+            PanelHit::Clock => self.tooltip.set_hover(
+                0x5348_0021,
+                layout.clock_rect,
+                &tr("panel.tip.clock", "Clock & Calendar"),
+                None,
+                now_ms,
+            ),
+            PanelHit::Tray => self.tooltip.set_hover(
+                0x5348_0022,
+                layout.tray_rect,
+                &tr("panel.tip.quick_settings", "Quick Settings"),
+                None,
+                now_ms,
+            ),
+            PanelHit::AppTray(idx) => {
+                if let (Some(ti), Some(&r)) =
+                    (self.st.tray_icons.get(*idx), layout.app_tray_rects.get(*idx))
+                {
+                    let lbl = if ti.tooltip.is_empty() {
+                        ti.icon_name.as_str()
+                    } else {
+                        ti.tooltip.as_str()
+                    };
+                    self.tooltip
+                        .set_hover(0x5348_0040 + (*idx as u32), r, lbl, None, now_ms)
+                } else {
+                    self.tooltip.clear()
+                }
+            }
+            PanelHit::Bell => self.tooltip.set_hover(
+                0x5348_0023,
+                layout.bell_rect,
+                &tr("panel.tip.notifications", "Notifications"),
+                None,
+                now_ms,
+            ),
+            PanelHit::DockItem(_) | PanelHit::None => self.tooltip.clear(),
+        }
     }
 
     fn open_menu_code(&self) -> u8 {
@@ -146,6 +241,25 @@ impl ShellApp {
             self.qs.push_region(&mut regs, self.sw, self.sh, layout.tray_rect, &self.st);
             self.cal.push_region(&mut regs, self.sw, self.sh, layout.clock_rect, &self.st);
             self.notif.push_regions(&mut regs, self.sw, self.sh, &self.st);
+            if let Some(tr_rect) = self.tooltip.bounds_rect(Rect::new(0, 0, self.sw, self.sh)) {
+                if regs.len() < 12 {
+                    let pad = 8;
+                    let x0 = (tr_rect.x - pad).max(0);
+                    let y0 = (tr_rect.y - pad).max(0);
+                    let x1 = (tr_rect.right() + pad).min(self.sw);
+                    let y1 = (tr_rect.bottom() + pad).min(self.sh);
+                    regs.push(ShellRegion {
+                        x: x0,
+                        y: y0,
+                        w: (x1 - x0).max(1),
+                        h: (y1 - y0).max(1),
+                        radius: 0,
+                        style: shell_region_style::PANEL,
+                        flags: 0,
+                        _pad: 0,
+                    });
+                }
+            }
         }
 
         let modal = self.has_modal();
@@ -324,6 +438,9 @@ impl AppHandler for ShellApp {
             self.st.refresh();
             dirty = true;
         }
+        if self.tooltip.update(now_ms) {
+            dirty = true;
+        }
         if let Some(dt) = datetime() {
             if dt.second != self.last_sec {
                 self.last_sec = dt.second;
@@ -349,11 +466,17 @@ impl AppHandler for ShellApp {
         if x < 0 || y < 0 {
             win.setCursor(cursor_kind::ARROW);
             self.sync_dock_hover(None);
+            let mut dirty = false;
+            if self.tooltip.clear() {
+                let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
+                self.sync_regions(&layout);
+                dirty = true;
+            }
             if self.hovered_panel != PanelHit::None {
                 self.hovered_panel = PanelHit::None;
-                return true;
+                dirty = true;
             }
-            return false;
+            return dirty;
         }
 
         let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
@@ -423,13 +546,18 @@ impl AppHandler for ShellApp {
             cursor_kind::ARROW
         });
         if nh != self.hovered_panel {
-            self.hovered_panel = nh;
+            self.hovered_panel = nh.clone();
+            dirty = true;
+        }
+        if self.update_panel_tooltip(&layout, &nh, uptime_ms()) {
+            self.sync_regions(&layout);
             dirty = true;
         }
         dirty
     }
 
     fn onMouseDown(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        let _ = self.tooltip.clear();
         let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
         let phit = if self.launcher.is_fullscreen(&self.st) {
             PanelHit::None
@@ -615,6 +743,7 @@ impl AppHandler for ShellApp {
     }
 
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        let _ = self.tooltip.clear();
         if self.launcher.open {
             let dirty = self.launcher.on_key(ch, &self.st);
             let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
@@ -637,6 +766,7 @@ impl AppHandler for ShellApp {
 
         if self.launcher.is_fullscreen(&self.st) {
             self.launcher.render(canvas, theme, self.sw, self.sh, &self.st);
+            self.tooltip.draw(canvas, theme, Rect::new(0, 0, self.sw, self.sh));
             return;
         }
 
@@ -652,6 +782,7 @@ impl AppHandler for ShellApp {
         self.qs.render(canvas, theme, self.sw, self.sh, layout.tray_rect, &self.st);
         self.cal.render(canvas, theme, self.sw, self.sh, layout.clock_rect, &self.st);
         self.notif.render(canvas, theme, self.sw, self.sh, &self.st);
+        self.tooltip.draw(canvas, theme, Rect::new(0, 0, self.sw, self.sh));
     }
 }
 

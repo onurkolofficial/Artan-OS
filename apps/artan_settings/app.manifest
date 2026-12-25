@@ -1,5 +1,5 @@
 id=artan.settings
-name=Appearance & Settings
+name=System Settings
 name_key=settings.title
 version=1.0.0.2701
 category=Settings
@@ -9,4 +9,4 @@ description_key=app.settings.desc
 entry=settings
 min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=system.config,shell.exec,audio,hardware.read,hardware.control
+permissions=system.config,shell.exec,audio,hardware.read,hardware.control,fs.read,fs.write

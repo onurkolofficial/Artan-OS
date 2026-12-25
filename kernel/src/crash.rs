@@ -7,7 +7,7 @@
 //! - **Tier 2 (Ring 3 Application Crash Isolation & Feedback):** Captures Ring 3 CPU
 //!   exceptions (`#PF`, `#GP`, `#DE`, `#UD`, etc.) and Rust `panic!` reports submitted
 //!   via `SYS_REPORT_CRASH`, queues them lock-safely for the `PID 0` desktop loop,
-//!   persists structured crash logs to `/Data/Logs/crashes/`, and triggers the Artan 1.0
+//!   persists structured crash logs to `/Data/Logs/crashes/`, and triggers the Artan
 //!   Crash Feedback Dialog with **Restart** and **Close** actions.
 //! - **ANR Watchdog Registry:** Tracks Ring 3 GUI window owners and heartbeats so
 //!   unresponsive processes can be detected cleanly.

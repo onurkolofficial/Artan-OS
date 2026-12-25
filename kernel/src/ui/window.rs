@@ -32,7 +32,7 @@ use crate::ui::lifecycle::{
 use crate::ui::panel::PanelWindowEntry;
 use crate::ui::theme::{scale_color, ArtanTheme, Rect};
 
-/// Height of each window's draggable frosted header bar in pixels (Artan 1.0 chrome).
+/// Height of each window's draggable frosted header bar in pixels (Artan chrome).
 pub const TITLE_BAR_H: i32 = 44;
 
 /// Client-area horizontal padding inside window frame borders.
@@ -448,7 +448,8 @@ impl WindowManager {
     }
 
     /// Returns `(window_id, maximize_button_rect)` if `(mx, my)` currently hovers the unobstructed
-    /// Maximize / Restore (`□`) button of a visible window on the active workspace.
+    /// Maximize / Restore (`□`) button of a visible resizable window on the active workspace
+    /// (supports both classic titlebar and modern CSD `HIDE_TITLEBAR` windows).
     pub fn max_button_at(&self, mx: i32, my: i32) -> Option<(WindowId, Rect)> {
         if self.drag_op.is_some() || self.client_capture.is_some() {
             return None;
@@ -458,17 +459,59 @@ impl WindowManager {
                 continue;
             };
             let win = &self.windows[idx];
-            if win.workspace != self.active_workspace
-                || win.win_state.is_minimized()
-                || win.borderless
-                || win.hide_titlebar
-            {
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
                 continue;
             }
             if win.rect.contains(mx, my) {
-                let max_r = Window::max_btn_for(win.rect);
+                if win.borderless || win.win_state.is_fullscreen() || !win.resizable {
+                    return None;
+                }
+                let base = if win.hide_titlebar {
+                    win.client_rect()
+                } else {
+                    win.rect
+                };
+                let max_r = Window::max_btn_for(base);
                 if max_r.contains(mx, my) {
                     return Some((wid, max_r));
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Returns `(window_id, btn_kind, button_rect)` if `(mx, my)` hovers the unobstructed
+    /// Minimize (`0`) or Close (`2`) button of a visible window on the active workspace.
+    /// Explicitly excludes Maximize (`□`), which is reserved for [`SnapLayoutsFlyout`].
+    pub fn tooltip_window_btn_at(&self, mx: i32, my: i32) -> Option<(WindowId, u8, Rect)> {
+        if self.drag_op.is_some() || self.client_capture.is_some() {
+            return None;
+        }
+        for &wid in self.z_order.iter().rev() {
+            let Some(idx) = self.idx_of(wid) else {
+                continue;
+            };
+            let win = &self.windows[idx];
+            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
+                continue;
+            }
+            if win.rect.contains(mx, my) {
+                if win.borderless || win.win_state.is_fullscreen() {
+                    return None;
+                }
+                let base = if win.hide_titlebar {
+                    win.client_rect()
+                } else {
+                    win.rect
+                };
+                let close_r = Window::close_btn_for(base);
+                if close_r.contains(mx, my) {
+                    return Some((wid, 2, close_r));
+                }
+                let min_r = Window::min_btn_for(base);
+                if min_r.contains(mx, my) {
+                    return Some((wid, 0, min_r));
                 }
                 return None;
             }
@@ -766,6 +809,26 @@ impl WindowManager {
     #[inline]
     pub fn is_dragging(&self) -> bool {
         self.drag_op.is_some() || self.client_capture.is_some()
+    }
+
+    /// Releases any active client-area pointer capture (used when cross-app DnD takes over).
+    #[inline]
+    pub fn clear_client_capture(&mut self) {
+        self.client_capture = None;
+    }
+
+    /// Returns screen rectangles of all visible non-minimized windows on the active workspace.
+    pub fn visible_window_rects(&self) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for &wid in self.z_order.iter().rev() {
+            if let Some(idx) = self.idx_of(wid) {
+                let w = &self.windows[idx];
+                if w.workspace == self.active_workspace && !w.win_state.is_minimized() {
+                    out.push(w.rect);
+                }
+            }
+        }
+        out
     }
 
     /// Number of currently open (including minimized) windows.
@@ -2401,7 +2464,7 @@ impl WindowManager {
             return;
         }
 
-        // 3. Seamless Artan 1.0 unified frosted header (`44px`) blending cleanly into window surface (zero inset seam).
+        // 3. Seamless Artan unified frosted header (`44px`) blending cleanly into window surface (zero inset seam).
         let header_top = blend_rgb(
             theme.title_inactive,
             if theme.is_light() {
@@ -2476,7 +2539,7 @@ impl WindowManager {
                 );
             }
 
-            // 5. Minimalist Artan 1.0 borderless vector window controls (`—`, `□`, `×`) with smooth hover fade.
+            // 5. Minimalist Artan borderless vector window controls (`—`, `□`, `×`) with smooth hover fade.
             let ctl_fg = blend_rgb(theme.text_muted, theme.text_primary, f_blend);
             let hov_fg_std = if theme.is_light() {
                 theme.accent
@@ -2551,7 +2614,7 @@ impl WindowManager {
             win.app.onRender(comp, theme, client, is_focused, tick);
         }
 
-        // 7. Subtle refined Artan 1.0 accent rim on focused window (clean, calm, zero heavy neon box).
+        // 7. Subtle refined Artan accent rim on focused window (clean, calm, zero heavy neon box).
         if f_blend > 24 && op >= 96 && (!win.win_state.is_maximized() || win.rect_tween.is_active(tick)) {
             let a = modulate_alpha(((f_blend * 145) >> 8).min(255) as u8, op);
             comp.stroke_rounded_rect_alpha(r.x, r.y, r.w, r.h, glass.corner_radius, theme.border_active, a);

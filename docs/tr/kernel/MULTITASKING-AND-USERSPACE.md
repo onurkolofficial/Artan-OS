@@ -18,7 +18,7 @@ Artan OS zamanlayıcısı **Round-Robin** algoritmasıyla çalışır (`100 Hz` 
 - `IA32_LSTAR` (`0xC0000082`): `syscall_entry` Assembly giriş noktasını gösterir.
 - `IA32_FMASK` (`0xC0000084`): Girişte `IF`, `DF` ve `TF` bayraklarını atomik olarak temizler.
 
-### Sistem Çağrısı Tablosu (ABI v1)
+### Sistem Çağrısı Tablosu (ABI)
 
 | Numara (`rax`) | Ad | Parametreler | Açıklama |
 | :--- | :--- | :--- | :--- |

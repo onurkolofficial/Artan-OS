@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Builds and packs a standalone Artan OS Ring 3 driver crate into a single-file
-    CRC32 + Ed25519 signed *.artdrv v1 package.
+    CRC32 + Ed25519 signed *.artdrv package.
 
 .EXAMPLE
     .\scripts\build-drv.ps1 drivers\artan_drv_telemetry -Release -System

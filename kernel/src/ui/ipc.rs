@@ -143,17 +143,21 @@ pub fn dnd_begin(source_handle: u64, payload: &str, mime: u32) {
         } else {
             path_part.rsplit('/').next().unwrap_or(path_part)
         }
-    } else if mime == clipboard_mime::FILE_PATHS {
+    } else if mime == clipboard_mime::FILE_PATHS || mime == clipboard_mime::FILE_CUT {
         first_line.rsplit('/').next().unwrap_or(first_line)
     } else {
         first_line
     };
+    let line_count = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
     let mut label = String::new();
-    for ch in short_name.chars().take(28) {
+    for ch in short_name.chars().take(24) {
         label.push(ch);
     }
-    if short_name.chars().count() > 28 {
+    if short_name.chars().count() > 24 {
         label.push_str("...");
+    }
+    if (mime == clipboard_mime::FILE_PATHS || mime == clipboard_mime::FILE_CUT) && line_count > 1 {
+        let _ = core::fmt::write(&mut label, format_args!(" (+{})", line_count - 1));
     }
 
     let mut dnd = ACTIVE_DND.lock();
@@ -245,6 +249,17 @@ pub fn dnd_deliver_drop(target_handle: u64, local_x: i32, local_y: i32) -> bool 
         d: plen,
         _pad: 0,
     });
+    if source != 0 && (mime == clipboard_mime::FILE_PATHS || mime == clipboard_mime::FILE_CUT) {
+        if let Some(src_slot) = tbl.slots.iter_mut().find(|s| s.handle == source) {
+            if !src_slot.closed_by_client && !src_slot.closed_by_wm {
+                src_slot.events.push_back(WinEvent {
+                    kind: win_event::SHELL_CMD,
+                    a: artan_shared::shell_cmd::DND_SOURCE_REFRESH,
+                    ..WinEvent::default()
+                });
+            }
+        }
+    }
     HAS_PENDING_PRESENT.store(true, Ordering::Release);
     serial_println!(
         "[DND] Delivered drop ({} B, mime={}) -> handle={} at ({}, {})",

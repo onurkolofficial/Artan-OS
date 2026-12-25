@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use crate::animation::{modulate_alpha, HoverTransition, RectTween, ScalarTween};
 use crate::color::{Color, Rect, Theme};
-use crate::icons::{draw_icon, IconId};
+use crate::icons::{draw_outline_icon, IconId};
 use crate::painter::UiPainter;
 use crate::runtime::measure_text;
 use crate::state::PointerEvent;
@@ -125,7 +125,13 @@ pub fn draw_context_menu_animated<P: UiPainter>(
                 checked,
             } => {
                 let h_str = hover.strength(i, now_tick);
-                draw_icon(painter, theme, icon, ir.x + 12, ir.y + (ir.h - 18) / 2, 18, op);
+                let base_ic = theme.text_primary.mix(theme.text_muted, 92);
+                let ic_col = if theme.is_light {
+                    base_ic.mix(theme.accent, h_str)
+                } else {
+                    base_ic.mix(theme.text_primary, h_str)
+                };
+                draw_outline_icon(painter, icon, ir.x + 12, ir.y + (ir.h - 16) / 2, 16, ic_col, op);
                 if op >= 72 {
                     let fg = if theme.is_light {
                         theme.text_primary.mix(theme.accent, h_str)
@@ -134,11 +140,11 @@ pub fn draw_context_menu_animated<P: UiPainter>(
                     };
                     let right_pad = if checked { 32 } else { 10 };
                     painter.draw_text(
-                        ir.x + 40,
+                        ir.x + 38,
                         ir.y + (ir.h - 16) / 2,
                         label,
                         fg,
-                        (ir.w - 40 - right_pad).max(0),
+                        (ir.w - 38 - right_pad).max(0),
                     );
                     if checked {
                         let cx = ir.right() - 16;
@@ -167,7 +173,15 @@ pub fn draw_context_menu_animated<P: UiPainter>(
                     );
                 }
                 let h_str = hover.strength(i, now_tick);
-                draw_icon(painter, theme, icon, ir.x + 12, ir.y + (ir.h - 18) / 2, 18, op);
+                let base_ic = theme.text_primary.mix(theme.text_muted, 92);
+                let ic_col = if expanded {
+                    theme.accent
+                } else if theme.is_light {
+                    base_ic.mix(theme.accent, h_str)
+                } else {
+                    base_ic.mix(theme.text_primary, h_str)
+                };
+                draw_outline_icon(painter, icon, ir.x + 12, ir.y + (ir.h - 16) / 2, 16, ic_col, op);
                 if op >= 72 {
                     let fg = if expanded || (theme.is_light && h_str > 120) {
                         theme.text_primary.mix(theme.accent, if expanded { 180 } else { h_str })
@@ -175,11 +189,11 @@ pub fn draw_context_menu_animated<P: UiPainter>(
                         theme.text_primary
                     };
                     painter.draw_text(
-                        ir.x + 40,
+                        ir.x + 38,
                         ir.y + (ir.h - 16) / 2,
                         label,
                         fg,
-                        (ir.w - 68).max(0),
+                        (ir.w - 66).max(0),
                     );
                     let cx = ir.right() - 15;
                     let cy_mid = ir.y + ir.h / 2;
@@ -210,6 +224,8 @@ pub struct MenuEntry {
     pub shortcut: String,
     pub danger: bool,
     pub divider_before: bool,
+    pub checked: bool,
+    pub disabled: bool,
 }
 
 impl MenuEntry {
@@ -221,6 +237,8 @@ impl MenuEntry {
             shortcut: String::new(),
             danger: false,
             divider_before: false,
+            checked: false,
+            disabled: false,
         }
     }
 
@@ -232,6 +250,8 @@ impl MenuEntry {
             shortcut: String::new(),
             danger: true,
             divider_before: true,
+            checked: false,
+            disabled: false,
         }
     }
 
@@ -247,6 +267,16 @@ impl MenuEntry {
 
     pub fn with_divider(mut self) -> Self {
         self.divider_before = true;
+        self
+    }
+
+    pub fn with_checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -282,20 +312,36 @@ impl ContextMenuState {
         let mut max_w = 196i32;
         for e in &entries {
             let ic_w = if e.icon.is_some() { 26 } else { 0 };
+            let chk_w = if e.checked { 24 } else { 0 };
             let sc_w = if e.shortcut.is_empty() {
                 0
             } else {
                 measure_text(&e.shortcut, 1) + 22
             };
-            max_w = max_w.max(measure_text(&e.label, 1) + ic_w + sc_w + 36);
+            max_w = max_w.max(measure_text(&e.label, 1) + ic_w + sc_w + chk_w + 38);
         }
-        self.w = max_w.min(310);
+        self.w = max_w.min(320);
         self.entries = entries;
         let total_h = self.total_height();
         self.x = x.clamp(8, (win_w - self.w - 8).max(8));
         self.y = y.clamp(MENU_TOP_MARGIN, (win_h - total_h - 8).max(8));
         self.hovered_idx = None;
         self.open = true;
+    }
+
+    /// Opens a dropdown menu right-aligned to `right_x` directly below `top_y`.
+    pub fn show_anchored_right(
+        &mut self,
+        right_x: i32,
+        top_y: i32,
+        win_w: i32,
+        win_h: i32,
+        entries: Vec<MenuEntry>,
+    ) {
+        self.show(right_x, top_y, win_w, win_h, entries);
+        if self.open {
+            self.x = (right_x - self.w).clamp(8, (win_w - self.w - 8).max(8));
+        }
     }
 
     pub fn close(&mut self) {
@@ -336,7 +382,7 @@ impl ContextMenuState {
         let (mx, my) = ev.coords();
         let mut new_hov = None;
         for i in 0..self.entries.len() {
-            if self.item_rect(i).contains(mx, my) {
+            if !self.entries[i].disabled && self.item_rect(i).contains(mx, my) {
                 new_hov = Some(i);
                 break;
             }
@@ -386,7 +432,7 @@ impl ContextMenuState {
                 y += CONTEXT_MENU_SEP_HEIGHT;
             }
             let r = Rect::new(self.x + 5, y + 2, self.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
-            let hov = self.hovered_idx == Some(i);
+            let hov = !e.disabled && self.hovered_idx == Some(i);
             if hov {
                 let bg = if e.danger {
                     theme.danger_red.with_alpha(212)
@@ -395,7 +441,9 @@ impl ContextMenuState {
                 };
                 painter.fill_rounded_rect(r, 10, bg);
             }
-            let fg = if hov && e.danger {
+            let fg = if e.disabled {
+                theme.text_muted.with_alpha(115)
+            } else if hov && e.danger {
                 Color::rgb(255, 255, 255)
             } else if e.danger {
                 theme.danger_red
@@ -403,12 +451,29 @@ impl ContextMenuState {
                 theme.text_primary
             };
             let text_x = if let Some(ic) = e.icon {
-                draw_icon(painter, theme, ic, r.x + 11, r.y + (r.h - 18) / 2, 18, 255);
+                let (ic_col, ic_alpha) = if e.disabled {
+                    (theme.text_muted, 115)
+                } else if hov && e.danger {
+                    (Color::rgb(255, 255, 255), 255)
+                } else if e.danger {
+                    (theme.danger_red, 255)
+                } else if hov {
+                    (if theme.is_light { theme.accent } else { theme.text_primary }, 255)
+                } else {
+                    (theme.text_primary.mix(theme.text_muted, 92), 255)
+                };
+                draw_outline_icon(painter, ic, r.x + 12, r.y + (r.h - 16) / 2, 16, ic_col, ic_alpha);
                 r.x + 38
             } else {
                 r.x + 14
             };
-            let sc_reserve = if e.shortcut.is_empty() { 0 } else { measure_text(&e.shortcut, 1) + 18 };
+            let sc_reserve = if e.checked {
+                26
+            } else if e.shortcut.is_empty() {
+                0
+            } else {
+                measure_text(&e.shortcut, 1) + 18
+            };
             painter.draw_text(
                 text_x,
                 r.y + (r.h - 16) / 2,
@@ -416,11 +481,31 @@ impl ContextMenuState {
                 fg,
                 (r.right() - text_x - sc_reserve - 8).max(24),
             );
-            if !e.shortcut.is_empty() {
+            if e.checked {
+                let cx = r.right() - 16;
+                let cy_mid = r.y + r.h / 2;
+                let chk_c = if e.disabled {
+                    theme.text_muted.with_alpha(115)
+                } else {
+                    theme.accent
+                };
+                for k in 0..3 {
+                    painter.fill_rect(Rect::new(cx - 4 + k, cy_mid + k, 2, 2), chk_c);
+                }
+                for k in 0..6 {
+                    painter.fill_rect(Rect::new(cx - 1 + k, cy_mid + 2 - k, 2, 2), chk_c);
+                }
+            } else if !e.shortcut.is_empty() {
                 painter.draw_text_right(
                     r,
                     &e.shortcut,
-                    if hov && e.danger { Color::rgba(255, 255, 255, 210) } else { theme.text_muted },
+                    if e.disabled {
+                        theme.text_muted.with_alpha(95)
+                    } else if hov && e.danger {
+                        Color::rgba(255, 255, 255, 210)
+                    } else {
+                        theme.text_muted
+                    },
                     1,
                     12,
                 );

@@ -1,4 +1,4 @@
-# Artan OS Uygulama Konteyneri Biçimi (`*.artapp` v1)
+# Artan OS Uygulama Konteyneri Biçimi (`*.artapp`)
 
 Artan OS her bağımsız Ring 3 uygulamasını CRC32 doğrulamalı, isteğe bağlı Ed25519 imzalı **tek dosya ikili konteyner (`*.artapp`)** olarak paketler.
 

@@ -111,7 +111,7 @@ def build_uefi_iso(efi_partition_image: bytes | bytearray, iso_path: PathLike) -
         raise ValueError("EFI partition image byte length must be a multiple of 2048.")
 
     readme_bytes = (
-        "Artan OS 1.0 - 64-bit Bare-Metal UEFI Live ISO\r\n"
+        "Artan OS - 64-bit Bare-Metal UEFI Live ISO\r\n"
         "==============================================\r\n\r\n"
         "VirtualBox Quick Setup:\r\n"
         "  1. Type: Other | Version: Other/Unknown (64-bit)\r\n"
@@ -152,7 +152,7 @@ def build_uefi_iso(efi_partition_image: bytes | bytearray, iso_path: PathLike) -
     _write_ascii_padded(iso, pvd + 190, "ARTAN_OS", 128)
     _write_ascii_padded(iso, pvd + 318, "ARTAN OS PROJECT", 128)
     _write_ascii_padded(iso, pvd + 446, "ARTAN OS ISO BUILDER", 128)
-    _write_ascii_padded(iso, pvd + 574, "ARTAN OS 1.0 UEFI LIVE ISO", 128)
+    _write_ascii_padded(iso, pvd + 574, "ARTAN OS UEFI LIVE ISO", 128)
     _write_ascii_padded(iso, pvd + 702, "", 37)
     _write_ascii_padded(iso, pvd + 739, "", 37)
     _write_ascii_padded(iso, pvd + 776, "", 37)

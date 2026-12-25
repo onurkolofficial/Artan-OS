@@ -1,4 +1,4 @@
-//! # Artan 1.0 2-Mode Start Menu & Spotlight Launcher (`apps/artan_shell/src/launcher.rs`)
+//! # Artan 2-Mode Start Menu & Spotlight Launcher (`apps/artan_shell/src/launcher.rs`)
 
 use alloc::format;
 use alloc::string::String;
@@ -105,6 +105,48 @@ impl LauncherOverlay {
 
     pub fn is_hovering(&self) -> bool {
         self.hover != LauncherHover::None
+    }
+
+    /// Returns `(widget_id, anchor_rect, localized_label)` when hovering one of the 5 footer
+    /// session/power icon buttons (`Switch User`, `Sign Out`, `Lock`, `Restart`, `Shut Down`).
+    pub fn hovered_footer_tooltip(
+        &self,
+        sw: i32,
+        sh: i32,
+        st: &ShellState,
+    ) -> Option<(u32, Rect, String)> {
+        if !self.open {
+            return None;
+        }
+        let (_, _, _, _, _, pwr) = self.layout_rects(sw, sh, st);
+        match self.hover {
+            LauncherHover::SwitchUser => Some((
+                0x5348_0100,
+                pwr[0],
+                tr("startmenu.switch_user_tooltip", "Switch User"),
+            )),
+            LauncherHover::SignOut => Some((
+                0x5348_0101,
+                pwr[1],
+                tr("startmenu.sign_out_tooltip", "Sign Out"),
+            )),
+            LauncherHover::Lock => Some((
+                0x5348_0102,
+                pwr[2],
+                tr("startmenu.lock_tooltip", "Lock Session"),
+            )),
+            LauncherHover::Reboot => Some((
+                0x5348_0103,
+                pwr[3],
+                tr("startmenu.reboot_tooltip", "Restart System"),
+            )),
+            LauncherHover::Power => Some((
+                0x5348_0104,
+                pwr[4],
+                tr("startmenu.power_tooltip", "Shut Down"),
+            )),
+            _ => None,
+        }
     }
 
     pub fn has_pending_drag(&self) -> bool {

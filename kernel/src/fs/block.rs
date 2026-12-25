@@ -174,10 +174,10 @@ impl BlockDevice {
             .checked_add(rel_lba)
             .ok_or("Block: LBA overflow")?;
 
-        // Transfer in <= 8-sector chunks to stay within controller DMA bounce limits.
+        // Transfer in <= 128-sector (64 KiB) chunks matching AHCI 16-PRDT scatter-gather DMA.
         let mut done = 0usize;
         while done < count {
-            let chunk = (count - done).min(8);
+            let chunk = (count - done).min(ahci::MAX_SECTORS_PER_DMA);
             let dst = &mut out[done * SECTOR_SIZE..(done + chunk) * SECTOR_SIZE];
             let lba = abs_lba + done as u64;
             match self.kind {
@@ -229,7 +229,7 @@ impl BlockDevice {
 
         let mut done = 0usize;
         while done < count {
-            let chunk = (count - done).min(8);
+            let chunk = (count - done).min(ahci::MAX_SECTORS_PER_DMA);
             let src = &data[done * SECTOR_SIZE..(done + chunk) * SECTOR_SIZE];
             let lba = abs_lba + done as u64;
             match self.kind {
@@ -270,7 +270,7 @@ impl BlockDevice {
             let remain = out.len() - written;
 
             if in_sec == 0 && remain >= SECTOR_SIZE {
-                let full_secs = (remain / SECTOR_SIZE).min(8);
+                let full_secs = (remain / SECTOR_SIZE).min(ahci::MAX_SECTORS_PER_DMA);
                 let chunk_bytes = full_secs * SECTOR_SIZE;
                 self.read_sectors(lba, full_secs, &mut out[written..written + chunk_bytes])?;
                 cur_off += chunk_bytes as u64;
@@ -312,7 +312,7 @@ impl BlockDevice {
             let remain = data.len() - done;
 
             if in_sec == 0 && remain >= SECTOR_SIZE {
-                let full_secs = (remain / SECTOR_SIZE).min(8);
+                let full_secs = (remain / SECTOR_SIZE).min(ahci::MAX_SECTORS_PER_DMA);
                 let chunk_bytes = full_secs * SECTOR_SIZE;
                 self.write_sectors(lba, full_secs, &data[done..done + chunk_bytes])?;
                 cur_off += chunk_bytes as u64;
@@ -374,7 +374,7 @@ pub fn probe_fs_and_label(dev: &BlockDevice) -> (DetectedFs, String) {
         return (DetectedFs::Unknown, String::new());
     }
 
-    // 1. Artan File System v1 (`AFS`): `"ARTANFS1"` at byte 0.
+    // 1. Artan File System (`AFS`): `"ARTANFS1"` at byte 0.
     if &head[0..8] == b"ARTANFS1" {
         let label = extract_cstr(&head[120..152]);
         return (DetectedFs::Afs, label);

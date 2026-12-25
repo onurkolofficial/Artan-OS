@@ -4,7 +4,7 @@
 //! as a first-class [`DesktopApp`].
 //!
 //! Because `RemoteWindowApp` implements `DesktopApp`, every Ring 3 `.elf`/`.artapp`
-//! GUI program automatically inherits Artan 1.0's frosted-glass title bar, glowing
+//! GUI program automatically inherits Artan's frosted-glass title bar, glowing
 //! focus border, 8-way interactive resize, Dockbar pill & live thumbnail preview,
 //! Alt+Tab switcher, and automatic zero-orphan cleanup when the process exits or crashes!
 

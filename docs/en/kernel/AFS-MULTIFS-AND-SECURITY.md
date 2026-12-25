@@ -1,6 +1,6 @@
-# Phase 20 — Multi-Filesystem (`AFS v1`, `FAT32`, `NTFS`, `ext4`), Security Hardening & Release `1.0.0.2701`
+# Phase 20 — Multi-Filesystem (`AFS`, `FAT32`, `NTFS`, `ext4`), Security Hardening & Release `1.0.0.2701`
 
-This document summarizes **Artan OS 1.0.0.2701**'s native journaled **`AFS` (Artan File System v1)**, unified **`FAT32` / `NTFS` / `ext4`** drivers, **Phase 20B** capability sandboxing & memory hardening, and unified **`1.0.0.2701`** release standardization.
+This document summarizes **Artan OS 1.0.0.2701**'s native journaled **`AFS` (Artan File System)**, unified **`FAT32` / `NTFS` / `ext4`** drivers, **Phase 20B** capability sandboxing & memory hardening, and unified **`1.0.0.2701`** release standardization.
 
 ---
 
@@ -11,14 +11,14 @@ This document summarizes **Artan OS 1.0.0.2701**'s native journaled **`AFS` (Art
 
 | Filesystem | Signature / Offset | Access | Highlights |
 | --- | --- | --- | --- |
-| **`AFS v1`** (`afs.rs`) | `"ARTANFS1"` @ `0x00` | **R/W (WAL Journaled)** | 4 KiB blocks, primary+backup CRC32 superblocks, `AFSJRNL1` WAL crash replay, extents + 128 B inline files/symlinks, POSIX `mode`/`uid`/`gid`, `mkfs`/`fsck` |
+| **`AFS`** (`afs.rs`) | `"ARTANFS1"` @ `0x00` | **R/W (WAL Journaled)** | 4 KiB blocks, primary+backup CRC32 superblocks, `AFSJRNL1` WAL crash replay, extents + 128 B inline files/symlinks, POSIX `mode`/`uid`/`gid`, `mkfs`/`fsck` |
 | **`FAT12/16/32`** (`fat.rs`, `fat_vol.rs`) | `0x55AA` + BPB | **R/W** (FAT16/32) | VFAT UTF-16 LFN, dual FAT updates, FAT32 `FSInfo`, UEFI ESP root support |
 | **`NTFS 3.x`** (`ntfs.rs`) | `"NTFS    "` @ `0x03` | **R/O (Safe)** | Multi-run `$MFT`, USA fixup verification, `$VOLUME_NAME`, `$STANDARD_INFORMATION`, UTF-16LE `$FILE_NAME`, `$INDEX_ROOT` + `$INDEX_ALLOCATION` B-trees, resident & non-resident `$DATA` |
 | **`ext4`** (`ext4.rs`) | `0xEF53` @ `0x438` | **R/W** (non-`metadata_csum`) | 1/2/4 KiB blocks, 32/64-bit BGDT, **Extent Tree (`0xF30A`)** + legacy indirect blocks, fast/block symlinks, POSIX permissions |
 
 ---
 
-## 2. Artan File System v1 (`AFS`) On-Disk Layout
+## 2. Artan File System (`AFS`) On-Disk Layout
 
 ```text
 [ Block 0: Primary Superblock (CRC32) ]

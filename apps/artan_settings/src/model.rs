@@ -30,14 +30,29 @@ pub const ID_LNCH_ALPHA_DEC: WidgetId = 72;
 pub const ID_LNCH_ALPHA_INC: WidgetId = 73;
 pub const ID_ACCENT_PICKER: WidgetId = 74;
 pub const ID_ACCENT_RESET: WidgetId = 75;
+pub const ID_WP_BROWSE: WidgetId = 76;
+pub const ID_SLIDER_RADIUS: WidgetId = 77;
+pub const ID_SLIDER_SHADOW: WidgetId = 78;
+pub const ID_ANIM_TOG: WidgetId = 79;
 pub const ID_SLIDER_VOLUME: WidgetId = 94;
 pub const ID_SLIDER_BRIGHT: WidgetId = 95;
+pub const ID_SLIDER_MOUSE: WidgetId = 96;
+pub const ID_MOUSE_NAT_TOG: WidgetId = 97;
 pub const ID_SEG_THEME: WidgetId = 150;
 pub const ID_SEG_PANEL: WidgetId = 155;
 pub const ID_SEG_DOCK_W: WidgetId = 160;
 pub const ID_SEG_DOCK_A: WidgetId = 165;
 pub const ID_SEG_FSIZE: WidgetId = 170;
 pub const ID_SEG_KBD: WidgetId = 175;
+pub const ID_SEG_MOUSE_BTN: WidgetId = 185;
+pub const ID_SEG_PWR_PROF: WidgetId = 190;
+pub const ID_SEG_DESK_ICON: WidgetId = 265;
+pub const ID_SEG_LNCH_MODE: WidgetId = 270;
+pub const ID_SEG_LNCH_VIEW: WidgetId = 275;
+pub const ID_SEG_TIMEFMT: WidgetId = 280;
+pub const ID_SEG_DATEFMT: WidgetId = 285;
+
+pub const TAG_WP_OPEN: u32 = 101;
 
 // ── Desktop & Panel ────────────────────────────────────────────────────────
 pub const ID_FLOAT_TOG: WidgetId = 25;
@@ -50,15 +65,10 @@ pub const ID_NIGHT_TOG: WidgetId = 84;
 pub const ID_SEG_DISP_LAYOUT: WidgetId = 180;
 
 // ── Sound ──────────────────────────────────────────────────────────────────
-pub const ID_AUD_VOLDN: WidgetId = 88;
-pub const ID_AUD_VOLUP: WidgetId = 89;
-pub const ID_AUD_MUTE: WidgetId = 90;
 pub const ID_AUD_CHIME: WidgetId = 91;
 
 // ── Language / Keyboard / Fonts / Session ─────────────────────────────────
 pub const ID_LANG_BASE: WidgetId = 60;
-pub const ID_FONT_PREV: WidgetId = 49;
-pub const ID_FONT_NEXT: WidgetId = 43;
 pub const ID_LOCK_NOW: WidgetId = 44;
 pub const ID_RECOVERY_OPEN: WidgetId = 45;
 pub const ID_SWITCH_USER: WidgetId = 46;
@@ -67,16 +77,49 @@ pub const ID_BOOT_LOGIN_TOG: WidgetId = 48;
 
 // ── System / service pages ─────────────────────────────────────────────────
 pub const ID_REFRESH_HW: WidgetId = 120;
-pub const ID_POWER_REFRESH: WidgetId = 121;
-pub const ID_POWER_PERF: WidgetId = 123;
-pub const ID_POWER_BAL: WidgetId = 124;
-pub const ID_POWER_SAVE: WidgetId = 125;
 pub const ID_BT_ON: WidgetId = 126;
-pub const ID_BT_OFF: WidgetId = 127;
+pub const ID_BT_DISC_TOG: WidgetId = 127;
+pub const ID_BT_PAIR1: WidgetId = 128;
+pub const ID_BT_PAIR2: WidgetId = 129;
+pub const ID_BT_PAIR3: WidgetId = 134;
 pub const ID_QUICK_TOGGLE: WidgetId = 130;
 pub const ID_QUICK_NOTIF: WidgetId = 131;
 pub const ID_QUICK_DND: WidgetId = 132;
 pub const ID_QUICK_CLEAR: WidgetId = 133;
+pub const ID_WIFI_TOG: WidgetId = 135;
+pub const ID_WIFI_P1: WidgetId = 136;
+pub const ID_WIFI_P2: WidgetId = 137;
+pub const ID_WIFI_P3: WidgetId = 138;
+pub const ID_NET_DHCP: WidgetId = 139;
+pub const ID_NET_PING: WidgetId = 140;
+pub const ID_NET_NTP: WidgetId = 141;
+pub const ID_AUD_MUTE_TOG: WidgetId = 142;
+pub const ID_AUD_DND_TOG: WidgetId = 143;
+pub const ID_AUD_BELL: WidgetId = 144;
+pub const ID_AUD_BASS: WidgetId = 145;
+pub const ID_PWR_LOCK: WidgetId = 195;
+pub const ID_PWR_REBOOT: WidgetId = 196;
+pub const ID_PWR_SHUTDOWN: WidgetId = 197;
+pub const ID_STOR_TRASH: WidgetId = 198;
+pub const ID_STOR_SYNC: WidgetId = 199;
+pub const ID_STOR_FSCK: WidgetId = 260;
+pub const ID_STOR_OPEN_FM: WidgetId = 261;
+pub const ID_REC_VERIFY: WidgetId = 290;
+pub const ID_REC_SAFE: WidgetId = 291;
+pub const ID_REC_NORMAL: WidgetId = 292;
+pub const ID_REC_RESET_UI: WidgetId = 293;
+pub const ID_SUB_BACK: WidgetId = 294;
+pub const ID_ABOUT_HW_SUB: WidgetId = 295;
+pub const ID_ABOUT_GEN_REPORT: WidgetId = 296;
+pub const ID_QS_FULLSCREEN_TOG: WidgetId = 297;
+pub const ID_SUB_TOGGLE_SIDEBAR: WidgetId = 298;
+pub const ID_SEG_QS_COLS: WidgetId = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubScreen {
+    None,
+    HardwareSpecs,
+}
 
 pub const PAGE_NETWORK: usize = 0;
 pub const PAGE_BLUETOOTH: usize = 1;
@@ -315,6 +358,7 @@ pub fn is_live_page(page: usize) -> bool {
             | PAGE_MOUSE
             | PAGE_POWER
             | PAGE_STORAGE
+            | PAGE_RECOVERY
             | PAGE_ABOUT
     )
 }

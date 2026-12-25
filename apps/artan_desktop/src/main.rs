@@ -30,15 +30,17 @@ use alloc::vec::Vec;
 
 use libartan::artcut::{ArtCutKind, ArtCutRef, ARTCUT_EXT};
 use libartan::{
-    clipboard_mime, create_dir, cursor_kind, is_video_extension, list_dir_entries, notify,
-    notify_tone, read_file_vec, remove, shell_cmd, shell_get_active_user, shell_get_desktop_gen,
-    shell_get_work_area, shell_list_installed_apps, shell_open_desktop_menu, shell_open_path,
-    shell_register_desktop, translate_system, uptime_ms, write_file, InstalledAppInfo,
-    WorkAreaInfo,
+    clipboard_clear_if_cut, clipboard_get_files, clipboard_get_with_mime, clipboard_mime,
+    clipboard_set_files, copy_tree, create_dir, cursor_kind, is_video_extension, list_dir_entries,
+    move_tree, notify, notify_tone, path_exists, read_file_vec, remove_tree, rename_path,
+    shell_cmd, shell_get_active_user, shell_get_desktop_gen, shell_get_work_area,
+    shell_has_window_at, shell_list_installed_apps, shell_open_desktop_menu, shell_open_path,
+    shell_register_desktop, stat_path, sync, translate_system, unique_dest_path, uptime_ms,
+    write_file, InstalledAppInfo, WorkAreaInfo,
 };
 use libartan_ui::{
-    draw_icon, keys, AppHandler, ArtanApp, ArtanWindow, Canvas, Color, IconId, Rect, Theme,
-    WindowConfig,
+    draw_icon, keys, AppHandler, ArtanApp, ArtanWindow, Canvas, Color, IconId, PointerEvent, Rect,
+    TextInput, Theme, WindowConfig,
 };
 
 libartan::entry_point!(run);
@@ -77,7 +79,28 @@ enum DragState {
         my: i32,
         moved: bool,
         collapse_on_release: bool,
+        drop_folder_idx: Option<usize>,
     },
+}
+
+fn is_same_or_descendant(src: &str, target_dir: &str) -> bool {
+    let s = src.trim_end_matches('/');
+    let t = target_dir.trim_end_matches('/');
+    if s.is_empty() || t.is_empty() {
+        return false;
+    }
+    if t.eq_ignore_ascii_case(s) {
+        return true;
+    }
+    if t.len() > s.len() && t.as_bytes().get(s.len()) == Some(&b'/') {
+        return t[..s.len()].eq_ignore_ascii_case(s);
+    }
+    false
+}
+
+struct DesktopInlineRename {
+    idx: usize,
+    input: TextInput,
 }
 
 struct DesktopShell {
@@ -92,9 +115,12 @@ struct DesktopShell {
     shortcuts: Vec<ShortcutItem>,
     hovered: Option<usize>,
     drag: Option<DragState>,
+    inline_rename: Option<DesktopInlineRename>,
+    last_menu_pos: Option<(i32, i32)>,
     last_click: Option<(usize, u64)>,
     last_gens: (u64, u64, u64),
     last_poll_ms: u64,
+    dnd_refresh_at_ms: Option<u64>,
 }
 
 impl DesktopShell {
@@ -111,9 +137,12 @@ impl DesktopShell {
             shortcuts: Vec::new(),
             hovered: None,
             drag: None,
+            inline_rename: None,
+            last_menu_pos: None,
             last_click: None,
             last_gens: (u64::MAX, u64::MAX, u64::MAX),
             last_poll_ms: 0,
+            dnd_refresh_at_ms: None,
         }
     }
 
@@ -189,6 +218,105 @@ impl DesktopShell {
             }
         }
         None
+    }
+
+    /// Resolves a desktop shortcut at `idx` to `(target_dir, is_trash)` if items can be dropped into it.
+    fn folder_target_dir(&self, idx: usize) -> Option<(String, bool)> {
+        let sc = self.shortcuts.get(idx)?;
+        if sc.id == "sys:trash" {
+            return Some((sc.target_path.clone(), true));
+        }
+        if sc.source_file.to_ascii_lowercase().ends_with(ARTCUT_EXT) {
+            if let Some(bytes) = read_file_vec(&sc.source_file) {
+                if let Ok(txt) = core::str::from_utf8(&bytes) {
+                    if let Some(cut) = ArtCutRef::parse(txt) {
+                        if cut.kind == ArtCutKind::Folder
+                            && stat_path(cut.target).map(|s| s.is_dir).unwrap_or(false)
+                        {
+                            return Some((String::from(cut.target), false));
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+        if stat_path(&sc.source_file).map(|s| s.is_dir).unwrap_or(false) {
+            return Some((sc.source_file.clone(), false));
+        }
+        None
+    }
+
+    fn move_item_to_trash(&self, src: &str) -> bool {
+        let trash_dir = format!("/Artan/Users/{}/.Trash", self.username);
+        let _ = create_dir(&trash_dir);
+        let name = src.rsplit('/').next().unwrap_or("item");
+        let is_dir = stat_path(src).map(|s| s.is_dir).unwrap_or(false);
+        let dst = unique_dest_path(&trash_dir, name, is_dir);
+        let dst_name = dst.rsplit('/').next().unwrap_or(name);
+        let info = format!("{}/{}.trashinfo", trash_dir, dst_name);
+        let meta = format!("orig={}\n", src);
+        if move_tree(src, &dst) {
+            let _ = write_file(&info, meta.as_bytes());
+            return true;
+        }
+        false
+    }
+
+    fn move_icons_into_folder(&mut self, indices: &[usize], target_idx: usize) -> bool {
+        let Some((target_dir, is_trash)) = self.folder_target_dir(target_idx) else {
+            return false;
+        };
+        let target_label = self
+            .shortcuts
+            .get(target_idx)
+            .map(|sc| self.display_label(sc))
+            .unwrap_or_else(|| String::from("Folder"));
+        let mut moved_count = 0usize;
+        for &idx in indices {
+            let Some(sc) = self.shortcuts.get(idx) else {
+                continue;
+            };
+            if sc.id == "sys:trash" || sc.source_file.is_empty() {
+                continue;
+            }
+            if is_same_or_descendant(&sc.source_file, &target_dir) {
+                continue;
+            }
+            if is_trash {
+                if self.move_item_to_trash(&sc.source_file) {
+                    moved_count += 1;
+                }
+                continue;
+            }
+            let Some(st) = stat_path(&sc.source_file) else {
+                continue;
+            };
+            let leaf = sc.source_file.rsplit('/').next().unwrap_or("item");
+            let direct = format!("{}/{}", target_dir.trim_end_matches('/'), leaf);
+            let dst = if path_exists(&direct) {
+                unique_dest_path(&target_dir, leaf, st.is_dir)
+            } else {
+                direct
+            };
+            if move_tree(&sc.source_file, &dst) {
+                moved_count += 1;
+            }
+        }
+        if moved_count > 0 {
+            let _ = sync();
+            self.sync_from_desktop_dir(false);
+            self.save_positions();
+            if let Some(g) = shell_get_desktop_gen() {
+                self.last_gens = g;
+            }
+            notify(
+                &target_label,
+                &format!("Moved {} item(s)", moved_count),
+                notify_tone::SUCCESS,
+            );
+            return true;
+        }
+        false
     }
 
     fn marquee_rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
@@ -735,6 +863,333 @@ impl DesktopShell {
         }
         self.save_positions();
     }
+
+    fn inline_rename_rect(&self, idx: usize) -> Option<Rect> {
+        let sc = self.shortcuts.get(idx)?;
+        let cell = self.cell_rect(sc.col, sc.row).inset(2, 4);
+        let icon_sz = self.icon_px();
+        let w = (cell.w + 24).max(112);
+        let x = (cell.x + (cell.w - w) / 2).clamp(4, (self.width - w - 4).max(4));
+        let y = (cell.y + icon_sz + 10).clamp(4, (self.height - 30).max(4));
+        Some(Rect::new(x, y, w, 26))
+    }
+
+    fn begin_inline_rename_selected(&mut self) -> bool {
+        let Some(idx) = self.shortcuts.iter().position(|s| s.selected) else {
+            return false;
+        };
+        let is_artcut = self.shortcuts[idx]
+            .source_file
+            .to_ascii_lowercase()
+            .ends_with(ARTCUT_EXT);
+        let is_dir = stat_path(&self.shortcuts[idx].source_file)
+            .map(|s| s.is_dir)
+            .unwrap_or(false);
+        let initial = if is_artcut {
+            self.display_label(&self.shortcuts[idx])
+        } else {
+            self.shortcuts[idx].label.clone()
+        };
+        let mut input = TextInput::new("").with_max_len(180).with_value(&initial);
+        input.select_filename_stem(is_artcut || is_dir);
+        self.drag = None;
+        self.inline_rename = Some(DesktopInlineRename { idx, input });
+        true
+    }
+
+    fn commit_inline_rename(&mut self) -> bool {
+        let Some(st) = self.inline_rename.take() else {
+            return false;
+        };
+        let clean = st.input.text.trim().trim_matches('/');
+        if clean.is_empty() || clean.contains('/') || clean == "." || clean == ".." {
+            return true;
+        }
+        let Some(sc_clone) = self.shortcuts.get(st.idx).cloned() else {
+            return true;
+        };
+        let col = sc_clone.col;
+        let row = sc_clone.row;
+
+        if sc_clone.source_file.to_ascii_lowercase().ends_with(ARTCUT_EXT) {
+            if let Some(bytes) = read_file_vec(&sc_clone.source_file) {
+                if let Ok(txt) = core::str::from_utf8(&bytes) {
+                    if let Some(parsed) = ArtCutRef::parse(txt) {
+                        let updated = ArtCutRef {
+                            version: parsed.version,
+                            name: clean,
+                            name_key: None,
+                            kind: parsed.kind,
+                            target: parsed.target,
+                            icon: parsed.icon,
+                            args: parsed.args,
+                            col: Some(col),
+                            row: Some(row),
+                        };
+                        let mut body = String::new();
+                        if updated.write_to(&mut body).is_ok()
+                            && write_file(&sc_clone.source_file, body.as_bytes()).is_some()
+                        {
+                            let _ = sync();
+                            if let Some(sc) = self.shortcuts.get_mut(st.idx) {
+                                sc.label = String::from(clean);
+                                sc.label_key = None;
+                            }
+                            self.save_positions();
+                            if let Some(g) = shell_get_desktop_gen() {
+                                self.last_gens = g;
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        let new_path = format!("{}/{}", self.desktop_dir, clean);
+        if new_path == sc_clone.source_file {
+            return true;
+        }
+        let case_only = new_path.eq_ignore_ascii_case(&sc_clone.source_file);
+        if !case_only && path_exists(&new_path) {
+            let ttl = translate_system("common.rename").unwrap_or_else(|| String::from("Rename"));
+            notify(&ttl, &format!("'{}' already exists", clean), notify_tone::WARNING);
+            return true;
+        }
+        if rename_path(&sc_clone.source_file, &new_path) {
+            let _ = sync();
+            if let Some(sc) = self.shortcuts.get_mut(st.idx) {
+                sc.id = format!("desk:{}", clean.to_ascii_lowercase());
+                sc.label = String::from(clean);
+                sc.label_key = None;
+                sc.source_file = new_path.clone();
+                sc.target_path = new_path;
+                sc.col = col;
+                sc.row = row;
+            }
+            self.save_positions();
+            if let Some(g) = shell_get_desktop_gen() {
+                self.last_gens = g;
+            }
+        }
+        true
+    }
+
+    fn copy_selected_to_clipboard(&mut self, is_cut: bool) -> bool {
+        let paths: Vec<String> = self
+            .shortcuts
+            .iter()
+            .filter(|s| s.selected && !s.source_file.is_empty())
+            .map(|s| s.source_file.clone())
+            .collect();
+        if paths.is_empty() {
+            return false;
+        }
+        if clipboard_set_files(&paths, is_cut) {
+            let ttl = if is_cut {
+                translate_system("common.cut").unwrap_or_else(|| String::from("Cut"))
+            } else {
+                translate_system("common.copy").unwrap_or_else(|| String::from("Copy"))
+            };
+            notify(&ttl, &format!("{} item(s)", paths.len()), notify_tone::INFO);
+            return true;
+        }
+        false
+    }
+
+    fn paste_clipboard_to_desktop(&mut self, win: &mut ArtanWindow, at_pos: Option<(i32, i32)>) -> bool {
+        let _ = create_dir(&self.desktop_dir);
+        let (pref_c, pref_r) = at_pos
+            .map(|(x, y)| self.point_to_cell(x, y))
+            .unwrap_or((0, 0));
+
+        if let Some((paths, is_cut)) = clipboard_get_files() {
+            win.setCursor(cursor_kind::WAIT);
+            let mut placed: Vec<(String, (usize, usize))> = Vec::new();
+            let mut extra_occ: Vec<(usize, usize)> = self.shortcuts.iter().map(|s| (s.col, s.row)).collect();
+            let (cols, rows) = self.grid_dims();
+
+            for src in &paths {
+                let Some(st) = stat_path(src) else {
+                    continue;
+                };
+                let base = src.rsplit('/').next().unwrap_or("item");
+                let dst = if is_cut {
+                    let direct = format!("{}/{}", self.desktop_dir, base);
+                    if direct.eq_ignore_ascii_case(src) {
+                        continue;
+                    }
+                    if path_exists(&direct) {
+                        unique_dest_path(&self.desktop_dir, base, st.is_dir)
+                    } else {
+                        direct
+                    }
+                } else {
+                    unique_dest_path(&self.desktop_dir, base, st.is_dir)
+                };
+                let ok = if is_cut {
+                    move_tree(src, &dst)
+                } else {
+                    copy_tree(src, &dst)
+                };
+                if ok {
+                    // Pick nearest free grid cell to preferred drop/right-click location
+                    let mut chosen = (pref_c, pref_r);
+                    let mut best_dist = i32::MAX;
+                    for c in 0..cols {
+                        for r in 0..rows {
+                            if extra_occ.contains(&(c, r)) {
+                                continue;
+                            }
+                            let d = (c as i32 - pref_c as i32).abs() + (r as i32 - pref_r as i32).abs();
+                            if d < best_dist {
+                                best_dist = d;
+                                chosen = (c, r);
+                            }
+                        }
+                    }
+                    extra_occ.push(chosen);
+                    let leaf_low = dst
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(base)
+                        .to_ascii_lowercase();
+                    placed.push((format!("desk:{}", leaf_low), chosen));
+                }
+            }
+
+            if is_cut && !placed.is_empty() {
+                clipboard_clear_if_cut();
+            }
+            let _ = sync();
+            win.setCursor(cursor_kind::ARROW);
+
+            if !placed.is_empty() {
+                self.sync_from_desktop_dir(false);
+                for sc in &mut self.shortcuts {
+                    sc.selected = false;
+                }
+                for (id, (c, r)) in &placed {
+                    if let Some(sc) = self.shortcuts.iter_mut().find(|s| s.id == *id) {
+                        sc.col = *c;
+                        sc.row = *r;
+                        sc.selected = true;
+                    }
+                }
+                self.save_positions();
+                if let Some(g) = shell_get_desktop_gen() {
+                    self.last_gens = g;
+                }
+                let ttl = translate_system("common.paste").unwrap_or_else(|| String::from("Paste"));
+                notify(&ttl, &format!("{} item(s)", placed.len()), notify_tone::SUCCESS);
+                return true;
+            }
+            return false;
+        }
+
+        // Plain UTF-8 text clipboard -> create Clipboard.txt on Desktop
+        let (clip_text, _) = clipboard_get_with_mime();
+        if !clip_text.is_empty() {
+            let dst = unique_dest_path(&self.desktop_dir, "Clipboard.txt", false);
+            if write_file(&dst, clip_text.as_bytes()).is_some() {
+                let _ = sync();
+                let cell = self.find_nearest_free_cell(pref_c, pref_r, None);
+                self.sync_from_desktop_dir(false);
+                let leaf_low = dst.rsplit('/').next().unwrap_or("clipboard.txt").to_ascii_lowercase();
+                let new_id = format!("desk:{}", leaf_low);
+                for sc in &mut self.shortcuts {
+                    sc.selected = sc.id == new_id;
+                    if sc.selected {
+                        sc.col = cell.0;
+                        sc.row = cell.1;
+                    }
+                }
+                self.save_positions();
+                if let Some(g) = shell_get_desktop_gen() {
+                    self.last_gens = g;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn create_new_item_inline(&mut self, is_folder: bool) -> bool {
+        let _ = create_dir(&self.desktop_dir);
+        let (pref_c, pref_r) = self
+            .last_menu_pos
+            .take()
+            .map(|(x, y)| self.point_to_cell(x, y))
+            .unwrap_or((0, 0));
+        let cell = self.find_nearest_free_cell(pref_c, pref_r, None);
+        let base = if is_folder {
+            translate_system("filemanager.new_folder_default")
+                .unwrap_or_else(|| String::from("New Folder"))
+        } else {
+            translate_system("desktop.ctx.new_text_default")
+                .unwrap_or_else(|| String::from("New Text Document.txt"))
+        };
+        let mut fname = base.clone();
+        let mut full = format!("{}/{}", self.desktop_dir, fname);
+        if path_exists(&full) {
+            let (stem, ext) = if !is_folder {
+                match base.rfind('.') {
+                    Some(dot) if dot > 0 => (&base[..dot], &base[dot..]),
+                    _ => (base.as_str(), ""),
+                }
+            } else {
+                (base.as_str(), "")
+            };
+            for n in 2..=999u32 {
+                fname = format!("{} ({}){}", stem, n, ext);
+                full = format!("{}/{}", self.desktop_dir, fname);
+                if !path_exists(&full) {
+                    break;
+                }
+            }
+        }
+        let created = if is_folder {
+            create_dir(&full)
+        } else {
+            write_file(&full, b"").is_some()
+        };
+        if !created {
+            return false;
+        }
+        let _ = sync();
+        self.sync_from_desktop_dir(false);
+        let new_id = format!("desk:{}", fname.to_ascii_lowercase());
+        for sc in &mut self.shortcuts {
+            sc.selected = sc.id == new_id;
+            if sc.selected {
+                sc.col = cell.0;
+                sc.row = cell.1;
+            }
+        }
+        self.save_positions();
+        if let Some(g) = shell_get_desktop_gen() {
+            self.last_gens = g;
+        }
+        self.begin_inline_rename_selected()
+    }
+
+    fn delete_selected_items(&mut self) -> bool {
+        let mut removed_any = false;
+        for sc in &self.shortcuts {
+            if sc.selected && remove_tree(&sc.source_file) {
+                removed_any = true;
+            }
+        }
+        if removed_any {
+            let _ = sync();
+            self.shortcuts.retain(|s| !s.selected);
+            self.save_positions();
+            if let Some(g) = shell_get_desktop_gen() {
+                self.last_gens = g;
+            }
+        }
+        removed_any
+    }
 }
 
 impl AppHandler for DesktopShell {
@@ -769,12 +1224,22 @@ impl AppHandler for DesktopShell {
         self.installed_apps = shell_list_installed_apps();
     }
 
-    fn onShellCommand(&mut self, _win: &mut ArtanWindow, cmd: i32) -> bool {
+    fn onShellCommand(&mut self, win: &mut ArtanWindow, cmd: i32) -> bool {
         match cmd {
             shell_cmd::OPEN_SELECTED => {
                 self.launch_selected();
                 false
             }
+            shell_cmd::COPY_SELECTED => self.copy_selected_to_clipboard(false),
+            shell_cmd::CUT_SELECTED => self.copy_selected_to_clipboard(true),
+            shell_cmd::PASTE_AT_DESKTOP => {
+                let pos = self.last_menu_pos.take();
+                self.paste_clipboard_to_desktop(win, pos)
+            }
+            shell_cmd::RENAME_SELECTED => self.begin_inline_rename_selected(),
+            shell_cmd::DELETE_SELECTED => self.delete_selected_items(),
+            shell_cmd::NEW_FOLDER_INLINE => self.create_new_item_inline(true),
+            shell_cmd::NEW_TEXT_INLINE => self.create_new_item_inline(false),
             shell_cmd::RESET_SHORTCUTS => {
                 self.seed_default_artcuts();
                 self.sync_from_desktop_dir(false);
@@ -784,6 +1249,10 @@ impl AppHandler for DesktopShell {
                 self.refresh_user_and_apps();
                 self.sync_from_desktop_dir(true);
                 true
+            }
+            shell_cmd::DND_SOURCE_REFRESH => {
+                self.dnd_refresh_at_ms = Some(uptime_ms().saturating_add(220));
+                false
             }
             shell_cmd::SIMULATE_CRASH => {
                 // Deliberate Ring 3 page fault to verify kernel Shell Watchdog auto-recovery live.
@@ -797,6 +1266,13 @@ impl AppHandler for DesktopShell {
     }
 
     fn onTick(&mut self, _win: &mut ArtanWindow, now_ms: u64) -> bool {
+        if let Some(at) = self.dnd_refresh_at_ms {
+            if now_ms >= at {
+                self.dnd_refresh_at_ms = None;
+                self.sync_from_desktop_dir(false);
+                return true;
+            }
+        }
         if now_ms.saturating_sub(self.last_poll_ms) < 220 {
             return false;
         }
@@ -828,49 +1304,101 @@ impl AppHandler for DesktopShell {
             return false;
         }
 
-        if let Some(ref mut drag) = self.drag {
-            if left_held {
-                match drag {
+        if let Some(edit_r) = self
+            .inline_rename
+            .as_ref()
+            .and_then(|st| self.inline_rename_rect(st.idx))
+        {
+            if let Some(ref mut st) = self.inline_rename {
+                let (dirty, _) = st.input.interact(edit_r, PointerEvent::Move { x, y });
+                if edit_r.contains(x, y) {
+                    win.setCursor(cursor_kind::IBEAM);
+                    return dirty;
+                }
+                if dirty {
+                    return true;
+                }
+            }
+        }
+
+        if left_held {
+            if let Some(mut drag) = self.drag.take() {
+                let dirty = match &mut drag {
                     DragState::Marquee { x0, y0, x1, y1 } => {
                         if *x1 != x || *y1 != y {
                             *x1 = x;
                             *y1 = y;
                             let mbox = Self::marquee_rect(*x0, *y0, *x1, *y1);
-                            let mut changed = false;
                             for i in 0..self.shortcuts.len() {
                                 let cr = self
                                     .cell_rect(self.shortcuts[i].col, self.shortcuts[i].row)
                                     .inset(6, 6);
-                                let sel = Self::rects_intersect(mbox, cr);
-                                if self.shortcuts[i].selected != sel {
-                                    self.shortcuts[i].selected = sel;
-                                    changed = true;
-                                }
+                                self.shortcuts[i].selected = Self::rects_intersect(mbox, cr);
                             }
-                            let _ = changed;
-                            return true;
+                            true
+                        } else {
+                            false
                         }
-                        return false;
                     }
                     DragState::MoveIcons {
+                        indices,
                         start_mx,
                         start_my,
                         mx,
                         my,
                         moved,
+                        drop_folder_idx,
                         ..
                     } => {
                         if (*start_mx - x).abs() > 4 || (*start_my - y).abs() > 4 {
                             *moved = true;
                         }
-                        if *mx != x || *my != y {
-                            *mx = x;
-                            *my = y;
-                            return true;
+                        let mut changed = *mx != x || *my != y;
+                        *mx = x;
+                        *my = y;
+                        if *moved && shell_has_window_at(self.wa_x + x, self.wa_y + y) {
+                            let paths: Vec<String> = indices
+                                .iter()
+                                .filter_map(|&di| self.shortcuts.get(di))
+                                .filter(|s| s.id != "sys:trash" && !s.source_file.is_empty())
+                                .map(|s| s.source_file.clone())
+                                .collect();
+                            if !paths.is_empty() {
+                                let joined = paths.join("\n");
+                                let _ = win.beginDrag(&joined, clipboard_mime::FILE_CUT);
+                                self.hovered = None;
+                                return true;
+                            }
                         }
-                        return false;
+                        let next_drop = if *moved {
+                            self.hit_test(x, y)
+                                .filter(|ti| !indices.contains(ti))
+                                .and_then(|ti| {
+                                    let (target_dir, _) = self.folder_target_dir(ti)?;
+                                    let any_valid = indices.iter().any(|&di| {
+                                        self.shortcuts
+                                            .get(di)
+                                            .map(|s| {
+                                                s.id != "sys:trash"
+                                                    && !s.source_file.is_empty()
+                                                    && !is_same_or_descendant(&s.source_file, &target_dir)
+                                            })
+                                            .unwrap_or(false)
+                                    });
+                                    if any_valid { Some(ti) } else { None }
+                                })
+                        } else {
+                            None
+                        };
+                        if *drop_folder_idx != next_drop {
+                            *drop_folder_idx = next_drop;
+                            changed = true;
+                        }
+                        changed
                     }
-                }
+                };
+                self.drag = Some(drag);
+                return dirty;
             }
         }
 
@@ -887,10 +1415,27 @@ impl AppHandler for DesktopShell {
         false
     }
 
-    fn onMouseDown(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+    fn onMouseDown(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        if let Some(edit_r) = self
+            .inline_rename
+            .as_ref()
+            .and_then(|st| self.inline_rename_rect(st.idx))
+        {
+            if button == 1 && edit_r.contains(x, y) {
+                if let Some(ref mut st) = self.inline_rename {
+                    let _ = st.input.interact(edit_r, PointerEvent::Down { x, y, button });
+                    win.setCursor(cursor_kind::IBEAM);
+                    return true;
+                }
+            } else {
+                let _ = self.commit_inline_rename();
+            }
+        }
+
         let hit = self.hit_test(x, y);
 
         if button == 2 {
+            self.last_menu_pos = Some((x, y));
             let mut dirty = false;
             let on_sc = if let Some(idx) = hit {
                 if !self.shortcuts[idx].selected {
@@ -901,10 +1446,15 @@ impl AppHandler for DesktopShell {
                 }
                 true
             } else {
+                for sc in &mut self.shortcuts {
+                    if sc.selected {
+                        sc.selected = false;
+                        dirty = true;
+                    }
+                }
                 false
             };
-            let any_sel = on_sc || self.shortcuts.iter().any(|s| s.selected);
-            let _ = shell_open_desktop_menu(self.wa_x + x, self.wa_y + y, any_sel);
+            let _ = shell_open_desktop_menu(self.wa_x + x, self.wa_y + y, on_sc);
             return dirty;
         }
 
@@ -948,6 +1498,7 @@ impl AppHandler for DesktopShell {
                 my: y,
                 moved: false,
                 collapse_on_release,
+                drop_folder_idx: None,
             });
             true
         } else {
@@ -965,7 +1516,19 @@ impl AppHandler for DesktopShell {
         }
     }
 
-    fn onMouseUp(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, _button: u8) -> bool {
+    fn onMouseUp(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        if let Some(edit_r) = self
+            .inline_rename
+            .as_ref()
+            .and_then(|st| self.inline_rename_rect(st.idx))
+        {
+            if let Some(ref mut st) = self.inline_rename {
+                let (dirty, _) = st.input.interact(edit_r, PointerEvent::Up { x, y, button });
+                if dirty {
+                    return true;
+                }
+            }
+        }
         let Some(drag) = self.drag.take() else {
             return false;
         };
@@ -976,10 +1539,17 @@ impl AppHandler for DesktopShell {
                 indices,
                 moved,
                 collapse_on_release,
+                drop_folder_idx,
                 ..
             } => {
                 if moved {
-                    self.commit_icon_move(anchor_idx, &indices, x, y);
+                    if let Some(target_idx) = drop_folder_idx {
+                        if !self.move_icons_into_folder(&indices, target_idx) {
+                            self.commit_icon_move(anchor_idx, &indices, x, y);
+                        }
+                    } else {
+                        self.commit_icon_move(anchor_idx, &indices, x, y);
+                    }
                 } else if collapse_on_release {
                     for (i, sc) in self.shortcuts.iter_mut().enumerate() {
                         sc.selected = i == anchor_idx;
@@ -990,7 +1560,7 @@ impl AppHandler for DesktopShell {
         }
     }
 
-    fn onDrop(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, mime: u32, payload: &str) -> bool {
+    fn onDrop(&mut self, win: &mut ArtanWindow, x: i32, y: i32, mime: u32, payload: &str) -> bool {
         if mime == clipboard_mime::APP_SHORTCUT {
             let line = payload.lines().next().unwrap_or(payload).trim();
             let mut parts = line.split('|');
@@ -999,29 +1569,195 @@ impl AppHandler for DesktopShell {
             let icon = parts.next().unwrap_or("").trim();
             return self.create_or_move_app_shortcut(x, y, path, name, icon);
         }
-        if mime == clipboard_mime::FILE_PATHS {
-            let line = payload.lines().next().unwrap_or(payload).trim();
-            if line.to_ascii_lowercase().ends_with(".artapp") {
-                let stem = line
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("App")
-                    .trim_end_matches(".artapp")
-                    .trim_end_matches(".ARTAPP");
-                return self.create_or_move_app_shortcut(x, y, line, stem, stem);
+        if mime == clipboard_mime::FILE_PATHS || mime == clipboard_mime::FILE_CUT {
+            let lines: Vec<&str> = payload
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| l.starts_with('/'))
+                .collect();
+            if lines.is_empty() {
+                return false;
+            }
+            let drop_folder = self
+                .hit_test(x, y)
+                .and_then(|ti| {
+                    let (dir, is_tr) = self.folder_target_dir(ti)?;
+                    let lbl = self.display_label(&self.shortcuts[ti]);
+                    Some((dir, lbl, is_tr))
+                });
+
+            if drop_folder.is_none() && lines.len() == 1 {
+                let line = lines[0];
+                let low = line.to_ascii_lowercase();
+                if low.ends_with(".artapp")
+                    && (low.starts_with("/system/apps/") || low.starts_with("/artan/apps/"))
+                {
+                    let stem = line
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("App")
+                        .trim_end_matches(".artapp")
+                        .trim_end_matches(".ARTAPP");
+                    return self.create_or_move_app_shortcut(x, y, line, stem, stem);
+                }
+            }
+
+            win.setCursor(cursor_kind::WAIT);
+            if let Some((target_dir, target_label, is_trash)) = drop_folder {
+                let mut count = 0usize;
+                for src in &lines {
+                    if is_same_or_descendant(src, &target_dir) {
+                        continue;
+                    }
+                    if is_trash {
+                        if self.move_item_to_trash(src) {
+                            count += 1;
+                        }
+                        continue;
+                    }
+                    let Some(st) = stat_path(src) else {
+                        continue;
+                    };
+                    let base = src.rsplit('/').next().unwrap_or("item");
+                    let direct = format!("{}/{}", target_dir.trim_end_matches('/'), base);
+                    let dst = if path_exists(&direct) {
+                        unique_dest_path(&target_dir, base, st.is_dir)
+                    } else {
+                        direct
+                    };
+                    let is_sys = src.to_ascii_lowercase().starts_with("/system/");
+                    let ok = if mime == clipboard_mime::FILE_CUT && !is_sys {
+                        move_tree(src, &dst)
+                    } else {
+                        copy_tree(src, &dst)
+                    };
+                    if ok {
+                        count += 1;
+                    }
+                }
+                let _ = sync();
+                win.setCursor(cursor_kind::ARROW);
+                if count > 0 {
+                    self.sync_from_desktop_dir(false);
+                    if let Some(g) = shell_get_desktop_gen() {
+                        self.last_gens = g;
+                    }
+                    notify(
+                        &target_label,
+                        &format!("Dropped {} item(s)", count),
+                        notify_tone::SUCCESS,
+                    );
+                    return true;
+                }
+                return false;
+            }
+
+            // Drop onto empty Desktop area (supports single or multi-file drag from File Manager)
+            let (pc, pr) = self.point_to_cell(x, y);
+            let mut placed: Vec<(String, (usize, usize))> = Vec::new();
+            let mut occ: Vec<(usize, usize)> = self.shortcuts.iter().map(|s| (s.col, s.row)).collect();
+            let (cols, rows) = self.grid_dims();
+            for src in &lines {
+                let Some(st) = stat_path(src) else {
+                    continue;
+                };
+                let is_sys = src.to_ascii_lowercase().starts_with("/system/");
+                let do_move = mime == clipboard_mime::FILE_CUT && !is_sys;
+                let base = src.rsplit('/').next().unwrap_or("item");
+                let direct = format!("{}/{}", self.desktop_dir.trim_end_matches('/'), base);
+                if do_move && direct.eq_ignore_ascii_case(src) {
+                    continue;
+                }
+                let dst = if do_move && !path_exists(&direct) {
+                    direct
+                } else {
+                    unique_dest_path(&self.desktop_dir, base, st.is_dir)
+                };
+                let ok = if do_move {
+                    move_tree(src, &dst)
+                } else {
+                    copy_tree(src, &dst)
+                };
+                if ok {
+                    let mut chosen = (pc, pr);
+                    let mut best_d = i32::MAX;
+                    for c in 0..cols {
+                        for r in 0..rows {
+                            if occ.contains(&(c, r)) {
+                                continue;
+                            }
+                            let d = (c as i32 - pc as i32).abs() + (r as i32 - pr as i32).abs();
+                            if d < best_d {
+                                best_d = d;
+                                chosen = (c, r);
+                            }
+                        }
+                    }
+                    occ.push(chosen);
+                    let leaf_low = dst.rsplit('/').next().unwrap_or(base).to_ascii_lowercase();
+                    placed.push((format!("desk:{}", leaf_low), chosen));
+                }
+            }
+            let _ = sync();
+            win.setCursor(cursor_kind::ARROW);
+            if !placed.is_empty() {
+                self.sync_from_desktop_dir(false);
+                for sc in &mut self.shortcuts {
+                    sc.selected = false;
+                }
+                for (id, (c, r)) in &placed {
+                    if let Some(sc) = self.shortcuts.iter_mut().find(|s| s.id == *id) {
+                        sc.col = *c;
+                        sc.row = *r;
+                        sc.selected = true;
+                    }
+                }
+                self.save_positions();
+                if let Some(g) = shell_get_desktop_gen() {
+                    self.last_gens = g;
+                }
+                return true;
             }
         }
         false
     }
 
-    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+    fn onKey(&mut self, win: &mut ArtanWindow, ch: char) -> bool {
+        if self.inline_rename.is_some() {
+            if ch == keys::ESC {
+                self.inline_rename = None;
+                return true;
+            }
+            if ch == keys::ENTER || ch == '\r' {
+                return self.commit_inline_rename();
+            }
+            let edit_r = self
+                .inline_rename
+                .as_ref()
+                .and_then(|st| self.inline_rename_rect(st.idx));
+            if let Some(ref mut st) = self.inline_rename {
+                let _ = st.input.handle_key_ex(edit_r, ch);
+                return true;
+            }
+            return true;
+        }
+
         match ch {
             '\n' | '\r' => {
                 self.launch_selected();
                 false
             }
+            keys::F2 => self.begin_inline_rename_selected(),
+            keys::F5 => {
+                self.sync_from_desktop_dir(false);
+                true
+            }
+            keys::CTRL_C => self.copy_selected_to_clipboard(false),
+            keys::CTRL_X => self.copy_selected_to_clipboard(true),
+            keys::CTRL_V => self.paste_clipboard_to_desktop(win, self.last_menu_pos),
             '\x1b' => {
                 let mut changed = self.drag.take().is_some();
+                clipboard_clear_if_cut();
                 for sc in &mut self.shortcuts {
                     if sc.selected {
                         sc.selected = false;
@@ -1036,22 +1772,7 @@ impl AppHandler for DesktopShell {
                 }
                 !self.shortcuts.is_empty()
             }
-            keys::DELETE => {
-                let mut removed_any = false;
-                for sc in &self.shortcuts {
-                    if sc.selected && remove(&sc.source_file) {
-                        removed_any = true;
-                    }
-                }
-                if removed_any {
-                    self.shortcuts.retain(|s| !s.selected);
-                    self.save_positions();
-                    if let Some(g) = shell_get_desktop_gen() {
-                        self.last_gens = g;
-                    }
-                }
-                removed_any
-            }
+            keys::DELETE => self.delete_selected_items(),
             _ => false,
         }
     }
@@ -1059,16 +1780,45 @@ impl AppHandler for DesktopShell {
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         canvas.clear(Color::TRANSPARENT);
 
+        let cut_paths: Vec<String> = match clipboard_get_files() {
+            Some((paths, true)) => paths,
+            _ => Vec::new(),
+        };
+        let renaming_idx = self.inline_rename.as_ref().map(|r| r.idx);
+
+        let drop_target_idx = match &self.drag {
+            Some(DragState::MoveIcons {
+                moved: true,
+                drop_folder_idx,
+                ..
+            }) => *drop_folder_idx,
+            _ => None,
+        };
+
         for (i, sc) in self.shortcuts.iter().enumerate() {
             let cell = self.cell_rect(sc.col, sc.row).inset(4, 4);
             let being_dragged = matches!(
                 &self.drag,
                 Some(DragState::MoveIcons { indices, moved: true, .. }) if indices.contains(&i)
             );
-            let alpha: u8 = if being_dragged { 110 } else { 255 };
+            let is_cut = cut_paths
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&sc.source_file));
+            let alpha: u8 = if being_dragged {
+                110
+            } else if is_cut {
+                122
+            } else {
+                255
+            };
+            let is_drop = drop_target_idx == Some(i);
             let is_hov = !being_dragged && self.hovered == Some(i);
 
-            if sc.selected {
+            if is_drop {
+                canvas.fill_rounded_rect(cell, 12, theme.accent.with_alpha(96));
+                canvas.stroke_rounded_rect(cell, 12, theme.border_focus.with_alpha(245));
+                canvas.stroke_rounded_rect(cell.inset(1, 1), 11, theme.accent.with_alpha(220));
+            } else if sc.selected {
                 canvas.fill_rounded_rect(cell, 12, theme.accent.with_alpha(68));
             } else if is_hov {
                 let bg = if theme.is_light {
@@ -1085,15 +1835,34 @@ impl AppHandler for DesktopShell {
             let iy = cell.y + 8 - lift;
             draw_icon(canvas, theme, sc.icon, ix, iy, icon_sz, alpha);
 
-            let label = self.display_label(sc);
-            let tw = Canvas::measure_text(&label, 1);
-            let tx = cell.x + ((cell.w - tw) / 2).max(4);
-            let ty = cell.y + icon_sz + 16;
-            let shadow = Color::rgb(4, 6, 12);
-            let fg = Color::rgb(250, 252, 255);
-            canvas.draw_text(tx, ty + 1, &label, shadow, cell.w - 8);
-            canvas.draw_text(tx + 1, ty + 1, &label, shadow, cell.w - 8);
-            canvas.draw_text(tx, ty, &label, fg, cell.w - 8);
+            if renaming_idx != Some(i) {
+                let label = self.display_label(sc);
+                let tw = Canvas::measure_text(&label, 1);
+                let tx = cell.x + ((cell.w - tw) / 2).max(4);
+                let ty = cell.y + icon_sz + 16;
+                let shadow = Color::rgb(4, 6, 12);
+                let fg = if is_cut {
+                    Color::rgba(235, 240, 248, 168)
+                } else {
+                    Color::rgb(250, 252, 255)
+                };
+                canvas.draw_text(tx, ty + 1, &label, shadow, cell.w - 8);
+                canvas.draw_text(tx + 1, ty + 1, &label, shadow, cell.w - 8);
+                canvas.draw_text(tx, ty, &label, fg, cell.w - 8);
+            }
+        }
+
+        // Windows-style inline rename box rendered directly on top of the icon's label pill
+        if let Some(ref st) = self.inline_rename {
+            if let Some(edit_r) = self.inline_rename_rect(st.idx) {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255)
+                } else {
+                    theme.surface.with_alpha(250)
+                };
+                canvas.fill_rounded_rect(edit_r, 7, bg);
+                st.input.draw(canvas, theme, edit_r);
+            }
         }
 
         match &self.drag {
@@ -1104,6 +1873,7 @@ impl AppHandler for DesktopShell {
                 mx,
                 my,
                 moved: true,
+                drop_folder_idx,
                 ..
             }) => {
                 let dx = *mx - *start_mx;
@@ -1128,6 +1898,18 @@ impl AppHandler for DesktopShell {
                         let tw = Canvas::measure_text(&label, 1);
                         let tx = gr.x + ((gr.w - tw) / 2).max(4);
                         canvas.draw_text(tx, gr.y + 52, &label, Color::rgb(255, 255, 255), gr.w - 8);
+                    }
+                }
+                if let Some(ti) = *drop_folder_idx {
+                    if let Some(target_sc) = self.shortcuts.get(ti) {
+                        let badge = format!("-> {}", self.display_label(target_sc));
+                        let bw = (Canvas::measure_text(&badge, 1) + 22).clamp(72, 220);
+                        let bx = (*mx + 14).clamp(6, (self.width - bw - 6).max(6));
+                        let by = (*my + 14).clamp(6, (self.height - 32).max(6));
+                        let br = Rect::new(bx, by, bw, 26);
+                        canvas.fill_rounded_rect(br, 8, theme.surface.with_alpha(236));
+                        canvas.stroke_rounded_rect(br, 8, theme.accent.with_alpha(235));
+                        canvas.draw_text_centered(br, &badge, theme.text_primary, 1);
                     }
                 }
             }

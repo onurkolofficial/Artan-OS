@@ -176,7 +176,7 @@ impl<'a> Canvas<'a> {
         self.height
     }
 
-    /// Fills the entire surface with `color` (pass `Color::TRANSPARENT` to show Artan 1.0 frosted glass behind).
+    /// Fills the entire surface with `color` (pass `Color::TRANSPARENT` to show Artan frosted glass behind).
     pub fn clear(&mut self, color: Color) {
         self.pixels.fill(color.0);
     }

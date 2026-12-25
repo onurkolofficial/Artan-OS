@@ -32,7 +32,7 @@ Artan OS spans the entire stack from firmware handoff to daily desktop applicati
 - **Recovery & Safety:** Multi-user authentication, **Run as Administrator (UAC)** password verification, Safe Mode (`F8`) and Recovery Environment (`F9`), animated Boot/Welcome/Power screens, and crash-log persistence (`/Data/Logs/System/`).
 
 ### Storage, Networking & Cryptography
-- **Multi-Filesystem VFS:** Native journaled **AFS v1** (WAL replay, CRC32 superblocks/inodes, extents, POSIX permissions, `mkfs`/`fsck`), R/W **FAT12/16/32** (VFAT LFN), R/W **ext4**, R/O **NTFS 3.x**, ephemeral **RamFS**, and per-user `.Trash`.
+- **Multi-Filesystem VFS:** Native journaled **AFS** (WAL replay, CRC32 superblocks/inodes, extents, POSIX permissions, `mkfs`/`fsck`), R/W **FAT12/16/32** (VFAT LFN), R/W **ext4**, R/O **NTFS 3.x**, ephemeral **RamFS**, and per-user `.Trash`.
 - **Storage Controllers:** AHCI SATA (LBA48), PCIe NVMe, and Legacy ATA/IDE with automatic `/Volumes/<label>` discovery.
 - **TCP/IP & Pure-Rust Crypto:** IPv4, ARP, ICMP, DHCP, DNS, stateful TCP, SNTP, SHA-256/512, ChaCha20-Poly1305, AES-128-GCM, X25519, **TLS 1.3 HTTPS**, and **Ed25519** package/driver signing.
 
@@ -50,7 +50,7 @@ Artan OS spans the entire stack from firmware handoff to daily desktop applicati
 | Category | Applications |
 | :--- | :--- |
 | **Shell & System Services** | `desktop.artapp` (Layer 1 workspace), `shell.artapp` (Panel, Dock, Launcher & Popups), `installer.artapp` (Package Installer) |
-| **System Management** | `settings.artapp` (Settings 2.0), `monitor.artapp` (System Monitor & `[SVC]` Manager), `devices.artapp` (Hardware Manager), `terminal.artapp` (Pipes `\|`, `>`, `>>`, Tab completion, history) |
+| **System Management** | `settings.artapp` (Settings), `monitor.artapp` (System Monitor & `[SVC]` Manager), `devices.artapp` (Hardware Manager), `terminal.artapp` (Pipes `\|`, `>`, `>>`, Tab completion, history) |
 | **Productivity** | `filemanager.artapp` (Search, GridView thumbnails, Trash), `notepad.artapp`, `calculator.artapp`, `clock.artapp`, `archive.artapp` |
 | **Media & Capture** | `capture.artapp` (Screenshot & Screen Video Recorder), `photos.artapp`, `video.artapp`, `media.artapp` |
 | **UI Showcase & CLI Tools** | `uikit.artapp`, `sysinfo.artapp`, `listdir.artapp`, `crashtest.artapp` (Crash Isolation test in `/Artan/Apps/`) |

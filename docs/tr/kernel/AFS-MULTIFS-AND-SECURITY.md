@@ -1,6 +1,6 @@
-# Faz 20 — Çoklu Dosya Sistemi (`AFS v1`, `FAT32`, `NTFS`, `ext4`), Güvenlik Sertleştirme ve Sürüm `1.0.0.2701`
+# Faz 20 — Çoklu Dosya Sistemi (`AFS`, `FAT32`, `NTFS`, `ext4`), Güvenlik Sertleştirme ve Sürüm `1.0.0.2701`
 
-Bu belge, **Artan OS 1.0.0.2701** ile eklenen Artan'a özel günlüklü **`AFS` (Artan File System v1)** dosya sistemini, birleşik **`FAT32` / `NTFS` / `ext4`** desteğini ve **Faz 20B** bellek/yetki sertleştirmesini özetler.
+Bu belge, **Artan OS 1.0.0.2701** ile eklenen Artan'a özel günlüklü **`AFS` (Artan File System)** dosya sistemini, birleşik **`FAT32` / `NTFS` / `ext4`** desteğini ve **Faz 20B** bellek/yetki sertleştirmesini özetler.
 
 ---
 
@@ -11,14 +11,14 @@ Bu belge, **Artan OS 1.0.0.2701** ile eklenen Artan'a özel günlüklü **`AFS` 
 
 | Dosya Sistemi | İmza / Konum | Erişim | Öne Çıkan Özellikler |
 | --- | --- | --- | --- |
-| **`AFS v1`** (`afs.rs`) | `"ARTANFS1"` @ `0x00` | **R/W (WAL Günlüklü)** | 4 KiB blok, birincil+yedek CRC32 süperblok, WAL `AFSJRNL1` çökme kurtarma, extent + 128 B satır içi dosya/symlink, POSIX izinleri, `mkfs`/`fsck` |
+| **`AFS`** (`afs.rs`) | `"ARTANFS1"` @ `0x00` | **R/W (WAL Günlüklü)** | 4 KiB blok, birincil+yedek CRC32 süperblok, WAL `AFSJRNL1` çökme kurtarma, extent + 128 B satır içi dosya/symlink, POSIX izinleri, `mkfs`/`fsck` |
 | **`FAT12/16/32`** (`fat.rs`, `fat_vol.rs`) | `0x55AA` + BPB | **R/W** (FAT16/32) | VFAT UTF-16 LFN, ikiz FAT tablo güncellemesi, FAT32 `FSInfo`, UEFI ESP kök desteği |
 | **`NTFS 3.x`** (`ntfs.rs`) | `"NTFS    "` @ `0x03` | **R/O (Güvenli)** | `$MFT` çoklu-run, USA sektör onarımı, `$VOLUME_NAME`, `$STANDARD_INFORMATION`, `$FILE_NAME` UTF-16LE, `$INDEX_ROOT` & `$INDEX_ALLOCATION` B-ağacı, resident/non-resident `$DATA` |
 | **`ext4`** (`ext4.rs`) | `0xEF53` @ `0x438` | **R/W** (`metadata_csum` yoksa) | 1/2/4 KiB blok, 32/64-bit BGDT, **Extent Tree (`0xF30A`)** + klasik dolaylı bloklar, hızlı/blok sembolik bağlantılar, POSIX `mode`/`uid`/`gid` |
 
 ---
 
-## 2. Artan File System v1 (`AFS`) Disk Yapısı
+## 2. Artan File System (`AFS`) Disk Yapısı
 
 ```text
 [ Block 0: Primary Superblock (CRC32) ]

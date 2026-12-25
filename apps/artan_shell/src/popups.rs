@@ -14,8 +14,7 @@ use libartan_ui::{
 use crate::panel_bar::{BOTTOM_BAR_H, DUAL_TOP_BAR_H, FLOAT_MX, FLOAT_MY, TOP_ONLY_BAR_H};
 use crate::state::{tr, PanelMode, ShellState};
 
-const QS_W: i32 = 332;
-const QS_H: i32 = 336;
+const QS_TILE_COUNT: usize = 10;
 const CAL_W: i32 = 292;
 const CAL_H: i32 = 308;
 const NOTIF_W: i32 = 368;
@@ -96,11 +95,50 @@ impl QuickSettingsOverlay {
         now_ms.saturating_sub(start_ms) >= 90
     }
 
+    fn qs_metrics(st: &ShellState) -> (i32, i32, i32, i32, i32) {
+        // Returns (panel_w, cols, rows, tile_h, gap)
+        let cols = (st.qs_columns.clamp(1, 3)) as i32;
+        let rows = ((QS_TILE_COUNT as i32) + cols - 1) / cols;
+        match cols {
+            1 => (316, 1, rows, 44, 6),
+            3 => (396, 3, rows, 78, 8),
+            _ => (368, 2, rows, 54, 8),
+        }
+    }
+
     pub fn bounds(&self, sw: i32, sh: i32, tray_rect: Rect, st: &ShellState) -> Rect {
         let fx = if st.floating { FLOAT_MX } else { 0 };
+        let fy = if st.floating { FLOAT_MY } else { 0 };
+        let (pw, _cols, rows, tile_h, gap) = Self::qs_metrics(st);
+        let grid_h = rows * tile_h + (rows - 1).max(0) * gap;
+        let footer_block_h = 136; // sliders + footer buttons + padding
+        let content_h = (14 + grid_h + 14 + footer_block_h).max(320);
+
+        let top_limit = match st.panel_mode {
+            PanelMode::TopOnly => TOP_ONLY_BAR_H + fy + 8,
+            PanelMode::TopAndBottom => DUAL_TOP_BAR_H + fy + 8,
+            PanelMode::BottomOnly => 10,
+        };
+        let bottom_limit = match st.panel_mode {
+            PanelMode::BottomOnly | PanelMode::TopAndBottom => (sh - BOTTOM_BAR_H - fy - 8).max(top_limit + 220),
+            PanelMode::TopOnly => (sh - 10).max(top_limit + 220),
+        };
+        let max_avail_h = (bottom_limit - top_limit).max(220);
+
+        let (y, h) = if st.qs_fullscreen {
+            (top_limit, max_avail_h)
+        } else {
+            let h = content_h.min(max_avail_h);
+            let y = match st.panel_mode {
+                PanelMode::BottomOnly => (bottom_limit - h).max(top_limit),
+                PanelMode::TopOnly | PanelMode::TopAndBottom => top_limit,
+            };
+            (y, h)
+        };
+
         let cx = tray_rect.x + tray_rect.w / 2;
-        let x = (cx - QS_W / 2).clamp(fx + 8, (sw - QS_W - fx - 8).max(8));
-        Rect::new(x, popup_y(sh, QS_H, st), QS_W, QS_H)
+        let x = (cx - pw / 2).clamp(fx + 8, (sw - pw - fx - 8).max(8));
+        Rect::new(x, y, pw, h)
     }
 
     pub fn push_region(&self, out: &mut Vec<ShellRegion>, sw: i32, sh: i32, tray_rect: Rect, st: &ShellState) {
@@ -120,19 +158,25 @@ impl QuickSettingsOverlay {
         });
     }
 
-    fn tile_rect(r: Rect, idx: usize) -> Rect {
-        let col = (idx % 2) as i32;
-        let row = (idx / 2) as i32;
-        let tw = (r.w - 36) / 2;
-        Rect::new(r.x + 14 + col * (tw + 8), r.y + 14 + row * 56, tw, 48)
+    fn tile_rect(r: Rect, idx: usize, st: &ShellState) -> Rect {
+        let (_pw, cols, rows, base_tile_h, gap) = Self::qs_metrics(st);
+        let pad = 14;
+        let inner_w = (r.w - pad * 2).max(100);
+        let avail_grid_h = (r.h - 158).max(160);
+        let max_tile_h = ((avail_grid_h - (rows - 1).max(0) * gap) / rows.max(1)).max(28);
+        let tile_h = base_tile_h.min(max_tile_h);
+        let col = (idx as i32) % cols;
+        let row = (idx as i32) / cols;
+        let tw = (inner_w - (cols - 1) * gap) / cols;
+        Rect::new(r.x + pad + col * (tw + gap), r.y + pad + row * (tile_h + gap), tw, tile_h)
     }
 
     fn vol_track(r: Rect) -> Rect {
-        Rect::new(r.x + 42, r.y + 196, r.w - 94, 18)
+        Rect::new(r.x + 42, r.bottom() - 128, r.w - 94, 18)
     }
 
     fn bright_track(r: Rect) -> Rect {
-        Rect::new(r.x + 42, r.y + 236, r.w - 94, 18)
+        Rect::new(r.x + 42, r.bottom() - 90, r.w - 94, 18)
     }
 
     fn foot_btn(r: Rect, idx: usize) -> Rect {
@@ -182,8 +226,8 @@ impl QuickSettingsOverlay {
         let mut nt = None;
         let mut nf = None;
         if self.submenu == QsSubmenu::None {
-            for i in 0..6 {
-                if Self::tile_rect(r, i).contains(mx, my) {
+            for i in 0..QS_TILE_COUNT {
+                if Self::tile_rect(r, i, st).contains(mx, my) {
                     nt = Some(i);
                     break;
                 }
@@ -274,19 +318,31 @@ impl QuickSettingsOverlay {
             return true;
         }
 
-        // Tiles with submenus (0=Wi-Fi, 1=BT, 4=Power): short-click opens submenu, long-press toggles ON/OFF!
+        // Tiles with submenus (0=Wi-Fi, 1=BT, 4=Power Saver): short-click opens submenu, long-press toggles ON/OFF!
         for i in [0usize, 1, 4] {
-            if Self::tile_rect(r, i).contains(mx, my) {
+            if Self::tile_rect(r, i, st).contains(mx, my) {
                 self.tile_press = Some((i, libartan::uptime_ms()));
                 return true;
             }
         }
-        // Instant toggle tiles
-        for (i, cmd) in [(2usize, "qs night"), (3, "qs theme"), (5, "qs float")] {
-            if Self::tile_rect(r, i).contains(mx, my) {
+        // Instant toggle tiles matching exact 10-tile Quick Settings order
+        for (i, cmd) in [
+            (2usize, "qs airplane"),
+            (3, "qs night"),
+            (5, "qs theme"),
+            (6, "qs hotspot"),
+            (7, "qs mirror"),
+            (8, "qs record"),
+        ] {
+            if Self::tile_rect(r, i, st).contains(mx, my) {
                 let _ = shell_mutate(cmd);
                 return true;
             }
+        }
+        if Self::tile_rect(r, 9, st).contains(mx, my) {
+            self.close();
+            let _ = shell_mutate("screenshot");
+            return true;
         }
         let vt = Self::vol_track(r);
         if Rect::new(r.x + 12, vt.y - 4, 28, 26).contains(mx, my) {
@@ -449,32 +505,183 @@ impl QuickSettingsOverlay {
             return;
         }
 
-        let tiles = [
-            (IconId::Wifi, tr("quicksettings.wifi", "Wi-Fi"), st.wifi_on, true),
-            (IconId::Bluetooth, tr("quicksettings.bluetooth", "Bluetooth"), st.bt_on, true),
-            (IconId::Sun, tr("quicksettings.night_light", "Night Light"), st.night_light, false),
-            (IconId::Moon, tr("quicksettings.dark_theme", "Dark Theme"), !st.is_light, false),
-            (IconId::Battery, tr("quicksettings.power_saver", "Power Saver"), st.power_saver, true),
-            (IconId::UiKit, tr("quicksettings.floating_bar", "Floating Bar"), st.floating, false),
+        let lbl_on = tr("quicksettings.state_on", "On");
+        let lbl_off = tr("quicksettings.state_off", "Off");
+        let wifi_state = if st.wifi_on { st.wifi_ssid.clone() } else { lbl_off.clone() };
+        let dark_state = if !st.is_light {
+            tr("quicksettings.state_dark", "Dark")
+        } else {
+            tr("quicksettings.state_light", "Light")
+        };
+        let rec_state = if st.recording {
+            tr("quicksettings.state_recording", "Recording")
+        } else {
+            lbl_off.clone()
+        };
+        let cap_state = tr("quicksettings.state_capture", "Capture");
+
+        let tiles: [(IconId, String, String, bool, bool); QS_TILE_COUNT] = [
+            (
+                if st.wifi_on { IconId::Wifi } else { IconId::WifiOff },
+                tr("quicksettings.wifi", "Wi-Fi"),
+                wifi_state,
+                st.wifi_on,
+                true,
+            ),
+            (
+                if st.bt_on { IconId::Bluetooth } else { IconId::BluetoothOff },
+                tr("quicksettings.bluetooth", "Bluetooth"),
+                if st.bt_on { lbl_on.clone() } else { lbl_off.clone() },
+                st.bt_on,
+                true,
+            ),
+            (
+                IconId::Airplane,
+                tr("quicksettings.airplane", "Airplane Mode"),
+                if st.airplane_on { lbl_on.clone() } else { lbl_off.clone() },
+                st.airplane_on,
+                false,
+            ),
+            (
+                IconId::Moon,
+                tr("quicksettings.night_light", "Night Light"),
+                if st.night_light { lbl_on.clone() } else { lbl_off.clone() },
+                st.night_light,
+                false,
+            ),
+            (
+                IconId::Battery,
+                tr("quicksettings.power_saver", "Power Saver"),
+                if st.power_saver { lbl_on.clone() } else { lbl_off.clone() },
+                st.power_saver,
+                true,
+            ),
+            (
+                if st.is_light { IconId::Sun } else { IconId::Moon },
+                tr("quicksettings.dark_mode", "Dark Mode"),
+                dark_state,
+                !st.is_light,
+                false,
+            ),
+            (
+                IconId::Hotspot,
+                tr("quicksettings.hotspot", "Hotspot"),
+                if st.hotspot_on { lbl_on.clone() } else { lbl_off.clone() },
+                st.hotspot_on,
+                false,
+            ),
+            (
+                IconId::Display,
+                tr("quicksettings.mirroring", "Screen Mirroring"),
+                if st.mirror_on { lbl_on.clone() } else { lbl_off.clone() },
+                st.mirror_on,
+                false,
+            ),
+            (
+                IconId::FileVideo,
+                tr("quicksettings.recording", "Screen Recording"),
+                rec_state,
+                st.recording,
+                false,
+            ),
+            (
+                IconId::Capture,
+                tr("quicksettings.screenshot", "Screenshot"),
+                cap_state,
+                false,
+                false,
+            ),
         ];
+
+        let cols = st.qs_columns.clamp(1, 3);
         let now_ms = libartan::uptime_ms();
-        for (i, (ic, lbl, on, has_sub)) in tiles.iter().enumerate() {
-            let tr_r = Self::tile_rect(r, i);
+        let tile_border = if theme.is_light {
+            theme.border.with_alpha(64)
+        } else {
+            Color::rgba(255, 255, 255, 24)
+        };
+        for (i, (ic, lbl, state_lbl, on, has_sub)) in tiles.iter().enumerate() {
+            let tr_r = Self::tile_rect(r, i, st);
             let bg = if *on {
-                theme.accent.with_alpha(if self.hover_tile == Some(i) { 230 } else { 195 })
+                theme.accent.with_alpha(if self.hover_tile == Some(i) { 242 } else { 218 })
             } else if self.hover_tile == Some(i) {
                 hov
             } else {
                 pill
             };
-            canvas.fill_rounded_rect(tr_r, 12, bg);
-            draw_icon(canvas, theme, *ic, tr_r.x + 12, tr_r.y + 15, 18, 255);
-            let fg = if *on { Color::rgb(8, 16, 28) } else { theme.text_primary };
-            let sub_pad = if *has_sub { 18 } else { 0 };
-            canvas.draw_text(tr_r.x + 36, tr_r.y + 16, lbl, fg, tr_r.w - 42 - sub_pad);
-            if *has_sub {
-                canvas.draw_text(tr_r.right() - 18, tr_r.y + 16, ">", fg.with_alpha(180), 14);
+            canvas.fill_rounded_rect(tr_r, 13, bg);
+            if !*on {
+                canvas.stroke_rounded_rect(tr_r, 13, tile_border);
             }
+            let fg = if *on { Color::rgb(255, 255, 255) } else { theme.text_primary };
+            let sub_fg = if *on {
+                Color::rgba(255, 255, 255, 215)
+            } else {
+                theme.text_muted
+            };
+            let mut icon_theme = *theme;
+            if *on {
+                icon_theme.text_primary = Color::rgb(255, 255, 255);
+                icon_theme.text_muted = Color::rgb(255, 255, 255);
+                icon_theme.accent = Color::rgb(255, 255, 255);
+                icon_theme.ok_green = Color::rgb(255, 255, 255);
+                icon_theme.warn_amber = Color::rgb(255, 255, 255);
+            }
+
+            if cols == 3 {
+                // Vertical centered card tile (3-column mode)
+                let ic_sz = if tr_r.h >= 68 { 20 } else { 16 };
+                let ic_y = tr_r.y + if tr_r.h >= 68 { 12 } else { 6 };
+                draw_icon(canvas, &icon_theme, *ic, tr_r.x + (tr_r.w - ic_sz) / 2, ic_y, ic_sz, 255);
+                let title_y = ic_y + ic_sz + 5;
+                let max_w = (tr_r.w - 10).max(20);
+                let tw = Canvas::measure_text_px(lbl, 13).min(max_w);
+                canvas.draw_text_px(tr_r.x + (tr_r.w - tw) / 2, title_y, lbl, fg, 13, max_w);
+                if tr_r.h >= 62 {
+                    let sw_px = Canvas::measure_text_px(state_lbl, 12).min(max_w);
+                    canvas.draw_text_px(
+                        tr_r.x + (tr_r.w - sw_px) / 2,
+                        title_y + 17,
+                        state_lbl,
+                        sub_fg,
+                        12,
+                        max_w,
+                    );
+                }
+            } else {
+                // Horizontal two-line card tile (1- or 2-column mode)
+                let ic_sz = if tr_r.h >= 46 { 20 } else { 16 };
+                draw_icon(
+                    canvas,
+                    &icon_theme,
+                    *ic,
+                    tr_r.x + 12,
+                    tr_r.y + (tr_r.h - ic_sz) / 2,
+                    ic_sz,
+                    255,
+                );
+                let tx = tr_r.x + 12 + ic_sz + 10;
+                let sub_pad = if *has_sub { 14 } else { 0 };
+                let max_w = (tr_r.right() - 10 - sub_pad - tx).max(24);
+                if tr_r.h >= 46 {
+                    let top_y = tr_r.y + (tr_r.h - 32) / 2;
+                    canvas.draw_text_px(tx, top_y, lbl, fg, 14, max_w);
+                    canvas.draw_text_px(tx, top_y + 17, state_lbl, sub_fg, 12, max_w);
+                } else {
+                    canvas.draw_text_px(tx, tr_r.y + (tr_r.h - 14) / 2, lbl, fg, 13, max_w);
+                }
+                if *has_sub {
+                    canvas.draw_text_px(
+                        tr_r.right() - 16,
+                        tr_r.y + (tr_r.h - 14) / 2,
+                        ">",
+                        sub_fg,
+                        13,
+                        12,
+                    );
+                }
+            }
+
             if let Some((pi, start_ms)) = self.tile_press {
                 if pi == i {
                     let pct = ((now_ms.saturating_sub(start_ms) * 100) / LONG_PRESS_MS).min(100) as i32;

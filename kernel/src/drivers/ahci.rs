@@ -77,8 +77,11 @@ pub fn active_backend_label() -> &'static str {
 /// Standard ATA logical sector size in bytes.
 pub const SECTOR_SIZE: usize = 512;
 
-/// Maximum sectors transferred in one 4 KiB DMA bounce-buffer operation (`8 * 512 = 4096`).
-const MAX_SECTORS_PER_DMA: usize = 8;
+/// Number of 4 KiB PRDT scatter-gather DMA frames per AHCI command (`16 * 4 KiB = 64 KiB`).
+pub const DMA_PRDT_ENTRIES: usize = 16;
+
+/// Maximum sectors transferred in one 64 KiB scatter-gather DMA operation (`128 * 512 = 65536`).
+pub const MAX_SECTORS_PER_DMA: usize = DMA_PRDT_ENTRIES * 8;
 
 /// AHCI HBA `GHC` bit 31: AHCI Enable (`AE`).
 const GHC_AHCI_ENABLE: u32 = 1 << 31;
@@ -134,13 +137,13 @@ struct HbaPrdtEntry {
     dbc_interrupt: u32,
 }
 
-/// Architectural AHCI Command Table (`HBA_CMD_TBL`) with 1 PRDT slot.
+/// Architectural AHCI Command Table (`HBA_CMD_TBL`) with 16 PRDT scatter-gather slots (`64 KiB`).
 #[repr(C)]
 struct HbaCmdTable {
     cfis: [u8; 64],
     acmd: [u8; 16],
     reserved: [u8; 48],
-    prdt: [HbaPrdtEntry; 1],
+    prdt: [HbaPrdtEntry; DMA_PRDT_ENTRIES],
 }
 
 /// Public summary of the discovered AHCI SATA block device.
@@ -167,8 +170,8 @@ struct AhciPortDriver {
     port_mmio_virt: u64,
     cmd_header_virt: u64,
     cmd_table_virt: u64,
-    dma_bounce_phys: u64,
-    dma_bounce_virt: u64,
+    dma_frames_phys: [u64; DMA_PRDT_ENTRIES],
+    dma_frames_virt: [u64; DMA_PRDT_ENTRIES],
     ram_disk_virt: u64,
     ram_disk_sectors: u64,
     ram_disk_active: bool,
@@ -185,8 +188,8 @@ impl AhciPortDriver {
             port_mmio_virt: 0,
             cmd_header_virt: 0,
             cmd_table_virt: 0,
-            dma_bounce_phys: 0,
-            dma_bounce_virt: 0,
+            dma_frames_phys: [0; DMA_PRDT_ENTRIES],
+            dma_frames_virt: [0; DMA_PRDT_ENTRIES],
             ram_disk_virt: 0,
             ram_disk_sectors: 0,
             ram_disk_active: false,
@@ -276,21 +279,32 @@ impl AhciPortDriver {
         self.write_port_u32(0x30, u32::MAX);
 
         // 3. Populate Command Header 0 (`cfl = 5` dwords = 20 bytes, optional `W` bit, `prdtl`).
+        let prdt_count = if byte_len > 0 {
+            byte_len.div_ceil(4096).min(DMA_PRDT_ENTRIES)
+        } else {
+            0
+        };
         let hdr = &mut *(self.cmd_header_virt as *mut HbaCmdHeader);
         hdr.flags = 5 | if is_write { HBA_CMD_HDR_WRITE } else { 0 };
-        hdr.prdtl = if byte_len > 0 { 1 } else { 0 };
+        hdr.prdtl = prdt_count as u16;
         hdr.prdbc = 0;
 
-        // 4. Populate Command Table 0 PRDT (when transferring data) and 20-byte Register H2D FIS.
+        // 4. Populate Command Table 0 PRDT scatter-gather entries and 20-byte Register H2D FIS.
         let tbl = &mut *(self.cmd_table_virt as *mut HbaCmdTable);
         tbl.cfis.fill(0);
-        if byte_len > 0 {
-            tbl.prdt[0] = HbaPrdtEntry {
-                dba: self.dma_bounce_phys as u32,
-                dbau: (self.dma_bounce_phys >> 32) as u32,
-                reserved: 0,
-                dbc_interrupt: (byte_len as u32).saturating_sub(1),
-            };
+        if prdt_count > 0 {
+            let mut rem = byte_len;
+            for i in 0..prdt_count {
+                let seg_bytes = rem.min(4096);
+                let phys = self.dma_frames_phys[i];
+                tbl.prdt[i] = HbaPrdtEntry {
+                    dba: phys as u32,
+                    dbau: (phys >> 32) as u32,
+                    reserved: 0,
+                    dbc_interrupt: (seg_bytes as u32).saturating_sub(1),
+                };
+                rem -= seg_bytes;
+            }
         }
 
         tbl.cfis[0] = FIS_TYPE_REG_H2D;
@@ -391,8 +405,18 @@ impl AhciPortDriver {
                 )?;
             }
 
-            let src = core::slice::from_raw_parts(self.dma_bounce_virt as *const u8, byte_len);
-            out_buf[dst_offset..dst_offset + byte_len].copy_from_slice(src);
+            let mut copied = 0usize;
+            let mut frame_idx = 0usize;
+            while copied < byte_len {
+                let seg = (byte_len - copied).min(4096);
+                let src = core::slice::from_raw_parts(
+                    self.dma_frames_virt[frame_idx] as *const u8,
+                    seg,
+                );
+                out_buf[dst_offset + copied..dst_offset + copied + seg].copy_from_slice(src);
+                copied += seg;
+                frame_idx += 1;
+            }
 
             self.sectors_read += chunk as u64;
             start_lba += chunk as u64;
@@ -446,8 +470,18 @@ impl AhciPortDriver {
             let chunk = remaining_sectors.min(MAX_SECTORS_PER_DMA);
             let byte_len = chunk * SECTOR_SIZE;
 
-            let dst = core::slice::from_raw_parts_mut(self.dma_bounce_virt as *mut u8, byte_len);
-            dst.copy_from_slice(&in_buf[src_offset..src_offset + byte_len]);
+            let mut copied = 0usize;
+            let mut frame_idx = 0usize;
+            while copied < byte_len {
+                let seg = (byte_len - copied).min(4096);
+                let dst = core::slice::from_raw_parts_mut(
+                    self.dma_frames_virt[frame_idx] as *mut u8,
+                    seg,
+                );
+                dst.copy_from_slice(&in_buf[src_offset + copied..src_offset + copied + seg]);
+                copied += seg;
+                frame_idx += 1;
+            }
             core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
 
             if lba48 {
@@ -689,25 +723,30 @@ pub fn init() -> Result<AhciDiskInfo, &'static str> {
                 continue;
             }
 
-            // Found an active SATA disk! Allocate DMA structures from PMM.
+            // Found an active SATA disk! Allocate DMA structures + 16 scatter-gather bounce frames (64 KiB).
             let clb_fb_phys =
                 pmm::alloc_frame_zeroed().ok_or("AHCI: Out of frames for CLB/FB")?;
             let ctba_phys =
                 pmm::alloc_frame_zeroed().ok_or("AHCI: Out of frames for Command Table")?;
-            let bounce_phys =
-                pmm::alloc_frame_zeroed().ok_or("AHCI: Out of frames for DMA bounce buffer")?;
+            let mut dma_frames_phys = [0u64; DMA_PRDT_ENTRIES];
+            let mut dma_frames_virt = [0u64; DMA_PRDT_ENTRIES];
+            for i in 0..DMA_PRDT_ENTRIES {
+                let p = pmm::alloc_frame_zeroed()
+                    .ok_or("AHCI: Out of frames for 64 KiB DMA scatter-gather pool")?;
+                dma_frames_phys[i] = p;
+                dma_frames_virt[i] = HHDM_OFFSET + p;
+            }
 
             let fb_phys = clb_fb_phys + 0x400;
             let clb_virt = HHDM_OFFSET + clb_fb_phys;
             let ctba_virt = HHDM_OFFSET + ctba_phys;
-            let bounce_virt = HHDM_OFFSET + bounce_phys;
 
             let mut drv = AHCI_DRIVE.lock();
             drv.port_mmio_virt = port_virt;
             drv.cmd_header_virt = clb_virt;
             drv.cmd_table_virt = ctba_virt;
-            drv.dma_bounce_phys = bounce_phys;
-            drv.dma_bounce_virt = bounce_virt;
+            drv.dma_frames_phys = dma_frames_phys;
+            drv.dma_frames_virt = dma_frames_virt;
 
             drv.stop_engine()?;
 
@@ -728,7 +767,7 @@ pub fn init() -> Result<AhciDiskInfo, &'static str> {
 
             // Issue ATA IDENTIFY DEVICE (`0xEC`) to inspect model & geometry.
             drv.exec_ata_command(ATA_CMD_IDENTIFY, 0, 1, SECTOR_SIZE, 0, false)?;
-            let id_words = core::slice::from_raw_parts(bounce_virt as *const u16, 256);
+            let id_words = core::slice::from_raw_parts(dma_frames_virt[0] as *const u16, 256);
 
             let model = decode_ata_string(&id_words[27..47]);
             let lba48 = (id_words[83] & (1 << 10)) != 0;

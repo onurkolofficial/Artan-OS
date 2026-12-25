@@ -12,7 +12,7 @@ All Artan OS user and system applications run as **isolated Ring 3 (`CPL = 3`) p
    - Any hardware fault (`#PF`, `#GP`, `#DE`, `#UD`, etc.) or Rust `panic!` (`SYS_REPORT_CRASH`) in a Ring 3 `.artapp` terminates **only** that process.
    - Its `CR3`, heap pages, SHM framebuffer, and desktop window are automatically reclaimed with zero leaks.
    - A structured crash report is persisted to `/Data/Logs/System/crash_pid<N>_<ticks>.log` and mirrored into `/Data/Logs/{app.id}/log.txt`.
-   - The Artan 1.0 **Crash Feedback Dialog** presents the cause, faulting address/message, log path, and one-click **Restart** or **Close**.
+   - The Artan **Crash Feedback Dialog** presents the cause, faulting address/message, log path, and one-click **Restart** or **Close**.
 
 Verify crash isolation live anytime with:
 ```text
@@ -58,10 +58,10 @@ Ring 3 App (.artapp)                   Kernel Window Server (PID 0)
 ────────────────────                   ────────────────────────────
 SYS_SHM_CREATE(w*h*4)  ──────────────► Allocates 4 KiB frames in SHM_TABLE
 SYS_SHM_MAP(shm_id)    ──────────────► Maps into app's private CR3
-SYS_WIN_CREATE(&desc)  ──────────────► Spawns RemoteWindowApp (Artan 1.0 chrome)
+SYS_WIN_CREATE(&desc)  ──────────────► Spawns RemoteWindowApp (Artan chrome)
 Canvas draws ARGB32
 SYS_WIN_PRESENT(...)   ──────────────► Copies via HHDM & alpha-blends over frosted glass
 SYS_WIN_POLL_EVENT()   ◄────────────── Delivers Mouse, Key, Resize, Theme & Close events
 ```
 
-Leaving pixels `Color::TRANSPARENT` (`alpha == 0`) lets Artan 1.0's live frosted-glass window blur shine directly behind Ring 3 application widgets.
+Leaving pixels `Color::TRANSPARENT` (`alpha == 0`) lets Artan's live frosted-glass window blur shine directly behind Ring 3 application widgets.

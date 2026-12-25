@@ -4,7 +4,7 @@
 //! `IA32_STAR`, `IA32_LSTAR`, `IA32_FMASK`) and implements the low-level
 //! Ring 3 -> Ring 0 entry trampoline (`syscall_entry`) and Rust dispatcher.
 //!
-//! ## Artan OS Syscall ABI v1 (`extern "sysv64"` register convention)
+//! ## Artan OS Syscall ABI (`extern "sysv64"` register convention)
 //! - `rax`: System call number (`SYS_*`); return value placed in `rax`.
 //! - `rdi`: Argument 0
 //! - `rsi`: Argument 1
@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 pub use artan_shared::syscall::{
     SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
     SYS_CLIPBOARD_SET,
-    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_GETPID,
+    SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_FS_OP, SYS_GETPID,
     SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
     SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
     SYS_LIST_TASKS, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
@@ -30,11 +30,11 @@ pub use artan_shared::syscall::{
     SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    audio_op, capture_cmd, dialog_kind, dialog_op, drv_op, image_op, net_op, shell_op, video_op,
-    win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice,
-    ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics,
-    SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc,
-    WinCreateDesc, WinEvent,
+    audio_op, capture_cmd, dialog_kind, dialog_op, drv_op, fs_op, image_op, net_op, shell_op,
+    video_op, win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc, DrvOpDesc,
+    DrvPciDevice, FsOpDesc, ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState, RtcDateTime,
+    SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
+    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
 use crate::arch::gdt::KERNEL_CODE_SELECTOR;
@@ -311,7 +311,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
         }
         SYS_READ_FILE => {
             let path_len = (arg1 as usize).min(256);
-            let out_cap = (arg3 as usize).min(1024 * 1024);
+            let out_cap = (arg3 as usize).min(32 * 1024 * 1024);
             if !vmm::is_user_range_accessible(arg0, path_len, false)
                 || !vmm::is_user_range_accessible(arg2, out_cap, true)
             {
@@ -340,7 +340,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
         }
         SYS_WRITE_FILE => {
             let path_len = (arg1 as usize).min(256);
-            let data_len = (arg3 as usize).min(1024 * 1024);
+            let data_len = (arg3 as usize).min(32 * 1024 * 1024);
             if !vmm::is_user_range_accessible(arg0, path_len, false)
                 || !vmm::is_user_range_accessible(arg2, data_len, false)
             {
@@ -938,12 +938,24 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let dalign = crate::ui::panel::current_dock_align();
             let user = crate::security::active_user();
             let pwr = crate::drivers::battery::snapshot();
+            let net_snap = crate::drivers::net::snapshot();
+            let bt_snap = crate::drivers::bluetooth::snapshot();
+            let disp_snap = crate::drivers::display::snapshot();
             let accent = crate::ui::ipc::current_shared_theme().accent & 0x00FF_FFFF;
-            let wp_cur = crate::ui::theme::DesktopConfig::load()
-                .wallpaper_path
+            let wp_cur = crate::ui::pending_wallpaper_override()
+                .unwrap_or_else(|| crate::ui::theme::DesktopConfig::load().wallpaper_path)
                 .unwrap_or_else(|| String::from("procedural"));
+            let desk_icon_sz = {
+                let p = format!("{}/Data/desktop_icon_size.cfg", user.home_dir);
+                crate::fs::read_file(&p)
+                    .ok()
+                    .and_then(|b| core::str::from_utf8(&b).ok().map(|s| String::from(s.trim())))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| String::from("medium"))
+            };
+            let (qs_fs, qs_cols) = crate::ui::shell_svc::quick_settings_config();
             let out = format!(
-                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\npower_profile={}\npower_saver={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\nbrightness={}\ncwd={}\n",
+                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\nairplane={}\nhotspot={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\naudio_muted={}\nbrightness={}\nnight_light={}\ndnd={}\nwifi={}\nwifi_ssid={}\nbt={}\nbt_disc={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\ndesktop_icon_size={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 accent,
                 wp_cur,
@@ -952,6 +964,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 dmode.as_cfg_str(),
                 dwidth.as_cfg_str(),
                 dalign.as_cfg_str(),
+                qs_fs,
+                qs_cols,
+                crate::drivers::net::airplane_mode(),
+                crate::drivers::net::hotspot_enabled(),
                 fx.window_blur,
                 fx.window_alpha,
                 fx.panel_blur,
@@ -962,19 +978,37 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 fx.launcher_alpha,
                 fx.shadow_spread,
                 fx.corner_radius,
+                crate::ui::animation::is_enabled(),
                 pwr.profile.slug(),
                 pwr.profile == crate::drivers::battery::PowerProfile::PowerSaver,
+                pwr.percent,
+                pwr.ac_online,
                 crate::i18n::active_code(),
                 crate::i18n::active_name(),
                 crate::drivers::keyboard::layout().display_name(),
                 crate::font::active_font_name(),
+                crate::font::active_font_id(),
                 crate::font::active_font_size().slug(),
                 user.username,
                 user.role.label(),
                 crate::security::require_login_on_boot(),
                 crate::security::session_state().as_str(),
                 crate::drivers::audio::volume(),
-                crate::drivers::display::snapshot().brightness,
+                crate::drivers::audio::is_muted(),
+                disp_snap.brightness,
+                disp_snap.night_light,
+                crate::ui::notifications::is_dnd(),
+                net_snap.wifi_enabled,
+                net_snap.wifi_ssid,
+                bt_snap.powered,
+                bt_snap.discoverable,
+                crate::drivers::mouse::sensitivity_percent(),
+                crate::drivers::mouse::left_handed(),
+                crate::drivers::mouse::natural_scroll(),
+                rtc::timezone_offset_mins(),
+                rtc::date_format().slug(),
+                rtc::time_format().slug(),
+                desk_icon_sz,
                 crate::shell::current_dir(),
             );
             let b = out.as_bytes();
@@ -2719,6 +2753,14 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     crate::ui::shell_svc::unregister_tray_icon(pid, desc.aux0);
                     true
                 }
+                shell_op::HIT_TEST_WINDOW => {
+                    desc.a = if crate::ui::shell_svc::has_visible_window_at(desc.a, desc.b) {
+                        1
+                    } else {
+                        0
+                    };
+                    true
+                }
                 _ => false,
             };
 
@@ -2915,6 +2957,129 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 core::ptr::write_unaligned(arg1 as *mut RawInputState, state);
             }
             f.rax = 0;
+            frame
+        }
+        SYS_FS_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<FsOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const FsOpDesc) };
+            let p1_len = (desc.path_len as usize).min(256);
+            if p1_len == 0 || !vmm::is_user_range_accessible(desc.path_ptr, p1_len, false) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let p1_bytes = unsafe { core::slice::from_raw_parts(desc.path_ptr as *const u8, p1_len) };
+            let Ok(path1) = core::str::from_utf8(p1_bytes) else {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            };
+
+            match arg0 {
+                fs_op::STAT => match crate::fs::stat(path1, false) {
+                    Ok(meta) => {
+                        desc.total_size = meta.size;
+                        desc.node_kind = match meta.kind {
+                            VfsNodeKind::File => 1,
+                            VfsNodeKind::Directory => 2,
+                            VfsNodeKind::Symlink => 3,
+                        };
+                        desc.mode = meta.mode as u32;
+                        desc.offset = match crate::fs::modified_timestamp(path1) {
+                            Some((yr, mo, da, hr, mi, _sc)) => {
+                                ((yr as u64) << 32)
+                                    | ((mo as u64) << 24)
+                                    | ((da as u64) << 16)
+                                    | ((hr as u64) << 8)
+                                    | (mi as u64)
+                            }
+                            None => 0,
+                        };
+                        unsafe {
+                            core::ptr::write_unaligned(arg1 as *mut FsOpDesc, desc);
+                        }
+                        f.rax = 0;
+                    }
+                    Err(_) => f.rax = SYSCALL_ERR,
+                },
+                fs_op::RENAME => {
+                    let p2_len = (desc.path2_len as usize).min(256);
+                    if p2_len == 0
+                        || !vmm::is_user_range_accessible(desc.path2_ptr, p2_len, false)
+                    {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    let p2_bytes = unsafe {
+                        core::slice::from_raw_parts(desc.path2_ptr as *const u8, p2_len)
+                    };
+                    let Ok(path2) = core::str::from_utf8(p2_bytes) else {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    };
+                    if !require_write_path(path1, "SYS_FS_OP::RENAME")
+                        || !require_write_path(path2, "SYS_FS_OP::RENAME")
+                    {
+                        f.rax = SYSCALL_ERR;
+                    } else if crate::fs::rename(path1, path2).is_ok() {
+                        f.rax = 0;
+                    } else {
+                        f.rax = SYSCALL_ERR;
+                    }
+                }
+                fs_op::READ_RANGE => {
+                    let cap = (desc.buf_len as usize).min(4 * 1024 * 1024);
+                    if cap > 0 && !vmm::is_user_range_accessible(desc.buf_ptr, cap, true) {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    let out_slice = if cap > 0 {
+                        unsafe { core::slice::from_raw_parts_mut(desc.buf_ptr as *mut u8, cap) }
+                    } else {
+                        &mut []
+                    };
+                    match crate::fs::read_file_range(path1, desc.offset as usize, out_slice) {
+                        Ok((n, total)) => {
+                            desc.buf_len = n as u64;
+                            desc.total_size = total as u64;
+                            unsafe {
+                                core::ptr::write_unaligned(arg1 as *mut FsOpDesc, desc);
+                            }
+                            f.rax = n as u64;
+                        }
+                        Err(_) => f.rax = SYSCALL_ERR,
+                    }
+                }
+                fs_op::WRITE_CHUNK => {
+                    let len = (desc.buf_len as usize).min(4 * 1024 * 1024);
+                    if len > 0 && !vmm::is_user_range_accessible(desc.buf_ptr, len, false) {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    if !require_write_path(path1, "SYS_FS_OP::WRITE_CHUNK") {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    let in_slice = if len > 0 {
+                        unsafe { core::slice::from_raw_parts(desc.buf_ptr as *const u8, len) }
+                    } else {
+                        &[]
+                    };
+                    let trunc = (desc.flags & 1) != 0;
+                    match crate::fs::write_file_chunk(
+                        path1,
+                        desc.offset as usize,
+                        in_slice,
+                        desc.total_size as usize,
+                        trunc,
+                    ) {
+                        Ok(()) => f.rax = len as u64,
+                        Err(_) => f.rax = SYSCALL_ERR,
+                    }
+                }
+                _ => f.rax = SYSCALL_ERR,
+            }
             frame
         }
         SYS_EXIT => {

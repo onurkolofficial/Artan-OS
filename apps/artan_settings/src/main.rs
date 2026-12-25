@@ -1,4 +1,4 @@
-//! # Artan Appearance & Settings (`settings.artapp` — Artan UI CSD)
+//! # Artan System Settings (`settings.artapp` — Artan UI CSD)
 //!
 //! Modern Settings home + category app built on the shared `artan-ui` kit:
 //! - Home Page: hero control-center banner, centered search and grouped 2-column category cards

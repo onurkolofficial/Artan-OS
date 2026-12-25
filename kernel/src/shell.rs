@@ -539,7 +539,7 @@ fn execute_single_command(
                     "  stat <path>                - Show FS type, inode, mode & symlink info",
                     "  mount [img <mp>|list]      - List or mount AFS/FAT32/NTFS/ext4 volumes",
                     "  unmount <mountpoint>       - Unmount & sync a mounted volume",
-                    "  mkfs afs <img_path> [kib] [label] - Format a journaled AFS v1 image",
+                    "  mkfs afs <img_path> [kib] [label] - Format a journaled AFS image",
                     "  chmod <octal> <path>       - Set POSIX permissions (AFS/ext4)",
                     "  chown <user> <path>        - Set file owner (AFS/ext4, Admin)",
                     "  ln -s <target> <link>      - Create a symbolic link (AFS/ext4)",
@@ -608,7 +608,7 @@ fn execute_single_command(
                     "  date | tz <offset> | datefmt - Clock, timezone & date format",
                     "  kbd [trq|trf|us]           - Switch keyboard layout",
                     "  lang [list|next|set|tr]    - Manage .artloc system languages",
-                    "  fsck [repair | afs <mp|img>] - Audit/repair FAT16/32 & AFS v1 volumes",
+                    "  fsck [repair | afs <mp|img>] - Audit/repair FAT16/32 & AFS volumes",
                     "  secinfo | caps [pid]       - ASLR, W^X, guard pages & app capabilities",
                     "  ver | uname                - Show Artan OS & kernel version",
                     "  recovery [enter|status|verify|safe-once|boot-once|normal]",
@@ -1200,9 +1200,53 @@ fn execute_single_command(
             let _ = writeln!(SinkWriter(sink), "Toggled Artan Calendar Popup.");
         }
         "quick" | "hizli" => {
-            ui::request_toggle_quick_settings();
-            sink.set_color(ok_green);
-            let _ = writeln!(SinkWriter(sink), "Toggled Artan Quick Settings.");
+            let trimmed = rest.trim();
+            if trimmed.is_empty() {
+                ui::request_toggle_quick_settings();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Toggled Artan Quick Settings.");
+            } else if let Some(arg) = trimmed.strip_prefix("fullscreen").map(str::trim) {
+                if let Some(en) = ui::constants::parse_bool_flag(arg) {
+                    ui::request_quick_config(Some(en), None);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Quick Settings fullscreen panel -> {}",
+                        if en { "ON" } else { "OFF" }
+                    );
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: quick fullscreen <on|off>");
+                }
+            } else if let Some(arg) = trimmed
+                .strip_prefix("cols")
+                .or_else(|| trimmed.strip_prefix("columns"))
+                .map(str::trim)
+            {
+                if let Ok(n) = arg.parse::<u8>() {
+                    if (1..=3).contains(&n) {
+                        ui::request_quick_config(None, Some(n));
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Quick Settings button column count -> {}",
+                            n
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: quick cols <1|2|3>");
+                    }
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: quick cols <1|2|3>");
+                }
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: quick [fullscreen <on|off> | cols <1|2|3>]"
+                );
+            }
         }
         "notify" | "bildirim" => {
             let arg = rest.trim();
@@ -2399,7 +2443,7 @@ fn execute_single_command(
             sink.set_color(text_primary);
             let _ = writeln!(
                 SinkWriter(sink),
-                "Filesystems: AFS v1 (WAL Journal), FAT12/16/32, NTFS 3.x, ext4, RamFS"
+                "Filesystems: AFS (WAL Journal), FAT12/16/32, NTFS 3.x, ext4, RamFS"
             );
             serial_println!(
                 "[VER] Artan OS {} (Kernel {})",
@@ -2702,7 +2746,9 @@ fn execute_single_command(
                     let _ = writeln!(SinkWriter(sink), "Restored default Artan UI FX settings.");
                 }
                 "wp" => {
-                    if val_str.eq_ignore_ascii_case("default") {
+                    if val_str.eq_ignore_ascii_case("default")
+                        || val_str.eq_ignore_ascii_case("procedural")
+                    {
                         ui::request_wallpaper_change(None);
                         sink.set_color(ok_green);
                         let _ = writeln!(SinkWriter(sink), "Restored procedural Artan UI backdrop.");
@@ -2712,13 +2758,20 @@ fn execute_single_command(
                         } else {
                             resolve_path(val_str)
                         };
-                        if fs::read_file(&wp).is_ok() {
-                            ui::request_wallpaper_change(Some(&wp));
-                            sink.set_color(ok_green);
-                            let _ = writeln!(SinkWriter(sink), "Loading wallpaper '{}'...", wp);
-                        } else {
-                            sink.set_color(warn_amber);
-                            let _ = writeln!(SinkWriter(sink), "Wallpaper file not found: {}", wp);
+                        match fs::read_file(&wp) {
+                            Ok(bytes) if crate::image::ImageFormat::detect(&bytes).is_some() => {
+                                ui::request_wallpaper_change(Some(&wp));
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "Wallpaper updated: {}", wp);
+                            }
+                            Ok(_) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Unsupported image format: {}", wp);
+                            }
+                            Err(_) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Wallpaper file not found: {}", wp);
+                            }
                         }
                     }
                 }
@@ -2729,6 +2782,196 @@ fn execute_single_command(
                         "Unknown fx option '{}'. Try: panel, window, launcher, blur, alpha, shadow, radius, reset, wp",
                         sub
                     );
+                }
+            }
+        }
+        "wallpaper" | "wp" => {
+            let trimmed = rest.trim();
+            if trimmed.is_empty() {
+                let cur = ui::pending_wallpaper_override()
+                    .unwrap_or_else(|| ui::theme::DesktopConfig::load().wallpaper_path)
+                    .unwrap_or_else(|| String::from("procedural"));
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Active Wallpaper: {} (Usage: wallpaper <default | path>)",
+                    cur
+                );
+            } else {
+                let target = trimmed
+                    .strip_prefix("set ")
+                    .unwrap_or(trimmed)
+                    .trim()
+                    .trim_matches('"');
+                if target.eq_ignore_ascii_case("default")
+                    || target.eq_ignore_ascii_case("procedural")
+                    || target.eq_ignore_ascii_case("reset")
+                {
+                    ui::request_wallpaper_change(None);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Restored procedural Artan UI backdrop.");
+                } else {
+                    let wp = resolve_path(target);
+                    match fs::read_file(&wp) {
+                        Ok(bytes) if crate::image::ImageFormat::detect(&bytes).is_some() => {
+                            ui::request_wallpaper_change(Some(&wp));
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Wallpaper updated: {}", wp);
+                        }
+                        Ok(_) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Unsupported image format: {}", wp);
+                        }
+                        Err(_) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Wallpaper file not found: {}", wp);
+                        }
+                    }
+                }
+            }
+        }
+        "wifi" => {
+            let mut it = rest.split_whitespace();
+            match it.next() {
+                None => {
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Wi-Fi: {} (SSID: {}) | Usage: wifi <on|off|toggle|connect <ssid>>",
+                        if s.wifi_enabled { "On" } else { "Off" },
+                        s.wifi_ssid
+                    );
+                }
+                Some("on") | Some("enable") => {
+                    crate::drivers::net::set_wifi_enabled(true);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Wi-Fi adapter enabled.");
+                }
+                Some("off") | Some("disable") => {
+                    crate::drivers::net::set_wifi_enabled(false);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Wi-Fi adapter disabled.");
+                }
+                Some("toggle") => {
+                    let next = !crate::drivers::net::snapshot().wifi_enabled;
+                    crate::drivers::net::set_wifi_enabled(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Wi-Fi adapter: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("connect") => {
+                    let ssid = rest.trim().strip_prefix("connect").unwrap_or("").trim();
+                    let ssid = if ssid.is_empty() { "Artan-5G" } else { ssid };
+                    crate::drivers::net::connect_wifi_profile(ssid);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Connected to Wi-Fi network '{}'.", ssid);
+                }
+                Some(other) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Unknown wifi option '{}'. Usage: wifi <on|off|toggle|connect <ssid>>",
+                        other
+                    );
+                }
+            }
+        }
+        "mouse" => {
+            let mut it = rest.split_whitespace();
+            match it.next() {
+                None => {
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Mouse: speed={}% | primary={} | natural_scroll={} | wheel={} | packets={}",
+                        crate::drivers::mouse::sensitivity_percent(),
+                        if crate::drivers::mouse::left_handed() { "Right" } else { "Left" },
+                        crate::drivers::mouse::natural_scroll(),
+                        crate::drivers::mouse::has_scroll_wheel(),
+                        crate::drivers::mouse::packet_count()
+                    );
+                }
+                Some("speed") | Some("sensitivity") => {
+                    if let Some(v) = it.next().and_then(|s| s.parse::<u16>().ok()) {
+                        crate::drivers::mouse::set_sensitivity_percent(v);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Pointer speed: {}%",
+                            crate::drivers::mouse::sensitivity_percent()
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: mouse speed <50..200>");
+                    }
+                }
+                Some("button") | Some("primary") => {
+                    let side = it.next().unwrap_or("");
+                    if side.eq_ignore_ascii_case("right") {
+                        crate::drivers::mouse::set_left_handed(true);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Primary mouse button: Right (Left-Handed)");
+                    } else if side.eq_ignore_ascii_case("left") {
+                        crate::drivers::mouse::set_left_handed(false);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Primary mouse button: Left (Standard)");
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: mouse button <left|right>");
+                    }
+                }
+                Some("natural") => {
+                    let cur = crate::drivers::mouse::natural_scroll();
+                    let next = match it.next() {
+                        Some(v) => crate::constants::parse_bool_flag(v).unwrap_or(!cur),
+                        None => !cur,
+                    };
+                    crate::drivers::mouse::set_natural_scroll(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Natural scrolling: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some(other) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Unknown mouse option '{}'. Usage: mouse [speed <50..200> | button <left|right> | natural <on|off>]",
+                        other
+                    );
+                }
+            }
+        }
+        "desktop" => {
+            let mut it = rest.split_whitespace();
+            match it.next() {
+                Some("iconsize") | Some("icon_size") => {
+                    let sz = it.next().unwrap_or("medium").to_ascii_lowercase();
+                    let canon = if sz == "small" || sz == "0" {
+                        "small"
+                    } else if sz == "large" || sz == "2" {
+                        "large"
+                    } else {
+                        "medium"
+                    };
+                    let home = crate::security::active_user().home_dir;
+                    let data_dir = alloc::format!("{}/Data", home);
+                    let _ = fs::create_dir(&data_dir);
+                    let cfg_path = alloc::format!("{}/desktop_icon_size.cfg", data_dir);
+                    let _ = fs::write_file(&cfg_path, canon.as_bytes());
+                    crate::ui::shell_svc::bump_user_gen();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Desktop icon size: {}", canon);
+                }
+                _ => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: desktop iconsize <small|medium|large>");
                 }
             }
         }
@@ -3567,13 +3810,32 @@ fn execute_single_command(
                     );
                 }
                 Some("mute") => {
-                    crate::drivers::audio::set_muted(!crate::drivers::audio::is_muted());
+                    let cur = crate::drivers::audio::is_muted();
+                    let next = match it.next() {
+                        Some(arg) => crate::constants::parse_bool_flag(arg).unwrap_or(!cur),
+                        None => !cur,
+                    };
+                    crate::drivers::audio::set_muted(next);
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
                         "Audio muted: {}",
                         crate::drivers::audio::is_muted()
                     );
+                }
+                Some("volume") | Some("vol") => {
+                    if let Some(v) = it.next().and_then(|s| s.parse::<u8>().ok()) {
+                        crate::drivers::audio::set_volume(v);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Audio volume: {}%",
+                            crate::drivers::audio::volume()
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: audio volume <0..100>");
+                    }
                 }
                 Some("beep") | Some("chime") => {
                     crate::drivers::audio::play_chime();
@@ -3716,6 +3978,20 @@ fn execute_single_command(
                     crate::drivers::bluetooth::set_powered(false);
                     sink.set_color(ok_green);
                     let _ = writeln!(SinkWriter(sink), "Bluetooth kapatildi.");
+                }
+                Some("discoverable") | Some("disc") => {
+                    let cur = crate::drivers::bluetooth::snapshot().discoverable;
+                    let next = match it.next() {
+                        Some(arg) => crate::constants::parse_bool_flag(arg).unwrap_or(!cur),
+                        None => !cur,
+                    };
+                    crate::drivers::bluetooth::set_discoverable(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Bluetooth discoverable: {}",
+                        if next { "On" } else { "Off" }
+                    );
                 }
                 Some("pair") => {
                     let name = it.next().unwrap_or("Artan-Headset");

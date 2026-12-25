@@ -4,7 +4,7 @@
 Compiles a standalone Ring 3 driver crate (using ``sdk/libartan-drv``) against
 ``x86_64-unknown-none`` and packs its ``driver.manifest``, static ELF64 binary,
 optional firmware blob, and optional config into a CRC32 + RFC 8032 Ed25519
-signed ``*.artdrv`` v1 container.
+signed ``*.artdrv`` container.
 """
 
 from __future__ import annotations

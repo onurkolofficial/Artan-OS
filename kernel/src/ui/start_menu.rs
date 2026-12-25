@@ -1,4 +1,4 @@
-//! # Artan UI 1.0 Start Menu / Application Launcher (`kernel/src/ui/start_menu.rs`)
+//! # Artan UI Start Menu / Application Launcher (`kernel/src/ui/start_menu.rs`)
 //!
 //! Two-mode frosted-glass application launcher featuring:
 //! - **Display Mode:** Floating **Panel Mode** anchored to the Artan button OR **Full Screen Mode**
@@ -1915,7 +1915,7 @@ impl StartMenu {
                             let lstr = letter.encode_utf8(&mut lbuf);
                             comp.draw_text_clipped(sx + 8, sy + 2, lstr, theme.accent, 24);
                         }
-                        // Crisp 1px horizontal divider spanning the group header (matching Artan 1.0 reference)
+                        // Crisp 1px horizontal divider spanning the group header (matching Artan reference)
                         comp.fill_rect_alpha(
                             sx + 4,
                             sy + rect.h - 2,

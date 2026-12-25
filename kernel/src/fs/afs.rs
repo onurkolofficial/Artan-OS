@@ -1,4 +1,4 @@
-//! # Artan File System v1 (`AFS` — `kernel/src/fs/afs.rs`)
+//! # Artan File System (`AFS` — `kernel/src/fs/afs.rs`)
 //!
 //! Phase 20A native journaled filesystem designed specifically for **Artan OS**:
 //! - **4 KiB blocks** with 64-bit block addressing & redundant primary + backup superblocks
@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use artan_shared::artapp::crc32;
 
@@ -326,15 +327,19 @@ pub struct AfsFsckReport {
     pub ok: bool,
 }
 
-/// Active mounted Artan File System v1 volume with WAL journaling.
+/// Active mounted Artan File System volume with WAL journaling & RAM metadata caches.
 pub struct AfsVolume {
     pub dev: BlockDevice,
     pub sb: AfsSuperblock,
     pub journal_replayed_on_mount: bool,
+    bitmap_cache: Vec<u8>,
+    inode_block_cache: RefCell<Vec<Option<Vec<u8>>>>,
+    next_free_inode_hint: u32,
+    next_free_block_hint: u64,
 }
 
 impl AfsVolume {
-    /// Formats `dev` with a clean `AFS v1` journaled filesystem and root directory `/`.
+    /// Formats `dev` with a clean `AFS` journaled filesystem and root directory `/`.
     pub fn format(mut dev: BlockDevice, label: &str) -> Result<Self, &'static str> {
         let total_blocks = dev.byte_len() / (AFS_BLOCK_SIZE as u64);
         if total_blocks < 32 {
@@ -348,8 +353,8 @@ impl AfsVolume {
         let bitmap_blocks = total_blocks.div_ceil(bits_per_blk).max(1) as u32;
         let inode_table_start = bitmap_start + bitmap_blocks as u64;
 
-        // Allocate ~1 inode per 4 blocks (clamped to 64..4096, aligned to 16 inodes/block).
-        let desired_inodes = ((total_blocks / 4) as u32).clamp(64, 4096);
+        // Allocate ~1 inode per 4 blocks (clamped to 64..16384, aligned to 16 inodes/block).
+        let desired_inodes = ((total_blocks / 4) as u32).clamp(64, 16384);
         let inode_blocks = desired_inodes.div_ceil(AFS_INODES_PER_BLOCK as u32);
         let inode_count = inode_blocks * (AFS_INODES_PER_BLOCK as u32);
         let data_start = inode_table_start + inode_blocks as u64;
@@ -456,14 +461,21 @@ impl AfsVolume {
         Self::write_block_raw(&mut dev, total_blocks - 1, &sb_bytes)?;
         dev.flush()?;
 
+        let mut it_cache = vec![None; inode_blocks as usize];
+        it_cache[0] = Some(it0);
+
         Ok(Self {
             dev,
             sb,
             journal_replayed_on_mount: false,
+            bitmap_cache: bm,
+            inode_block_cache: RefCell::new(it_cache),
+            next_free_inode_hint: 2,
+            next_free_block_hint: root_dir_block + 1,
         })
     }
 
-    /// Mounts an existing `AFS v1` volume, falling back to the backup superblock if needed
+    /// Mounts an existing `AFS` volume, falling back to the backup superblock if needed
     /// and automatically replaying any committed WAL journal transaction after an unclean shutdown.
     pub fn mount(mut dev: BlockDevice) -> Result<Self, &'static str> {
         let mut blk0 = vec![0u8; AFS_BLOCK_SIZE];
@@ -501,10 +513,21 @@ impl AfsVolume {
         }
 
         sb.mounted_utc = rtc::now_utc_epoch_secs();
+        let mut bitmap_cache = vec![0u8; (sb.bitmap_blocks as usize) * AFS_BLOCK_SIZE];
+        for i in 0..sb.bitmap_blocks as u64 {
+            let off = (i as usize) * AFS_BLOCK_SIZE;
+            Self::read_block_raw(&dev, sb.bitmap_start + i, &mut bitmap_cache[off..off + AFS_BLOCK_SIZE])?;
+        }
+        let inode_blocks = sb.inode_count.div_ceil(AFS_INODES_PER_BLOCK as u32) as usize;
+        let data_start = sb.data_start;
         Ok(Self {
             dev,
             sb,
             journal_replayed_on_mount: replayed,
+            bitmap_cache,
+            inode_block_cache: RefCell::new(vec![None; inode_blocks]),
+            next_free_inode_hint: 2,
+            next_free_block_hint: data_start,
         })
     }
 
@@ -640,19 +663,36 @@ impl AfsVolume {
             Self::write_block_raw(&mut self.dev, self.sb.journal_start, &jhdr)?;
             self.dev.flush()?;
 
-            // 3. Checkpoint to final home blocks
+            // 3. Checkpoint to final home blocks & synchronize in-RAM metadata caches
+            let bm_start = self.sb.bitmap_start;
+            let bm_end = bm_start + self.sb.bitmap_blocks as u64;
+            let it_start = self.sb.inode_table_start;
+            let it_blocks = self.sb.inode_count.div_ceil(AFS_INODES_PER_BLOCK as u32) as u64;
+            let it_end = it_start + it_blocks;
             for (tgt, data) in chunk {
                 Self::write_block_raw(&mut self.dev, *tgt, data)?;
+                if *tgt >= bm_start && *tgt < bm_end {
+                    let off = ((*tgt - bm_start) as usize) * AFS_BLOCK_SIZE;
+                    if off + AFS_BLOCK_SIZE <= self.bitmap_cache.len() {
+                        self.bitmap_cache[off..off + AFS_BLOCK_SIZE]
+                            .copy_from_slice(&data[..AFS_BLOCK_SIZE]);
+                    }
+                } else if *tgt >= it_start && *tgt < it_end {
+                    let idx = (*tgt - it_start) as usize;
+                    let mut cache = self.inode_block_cache.borrow_mut();
+                    if idx < cache.len() {
+                        cache[idx] = Some(data[..AFS_BLOCK_SIZE].to_vec());
+                    }
+                }
             }
             self.dev.flush()?;
 
-            // 4. Mark WAL EMPTY
+            // 4. Mark WAL EMPTY (idempotent home blocks already flushed, so skip redundant 3rd host fsync)
             put_u32(&mut jhdr, 16, JOURNAL_STATE_EMPTY);
             put_u32(&mut jhdr, 20, 0);
             let h_crc2 = crc32(&jhdr[0..148]);
             put_u32(&mut jhdr, 148, h_crc2);
             Self::write_block_raw(&mut self.dev, self.sb.journal_start, &jhdr)?;
-            self.dev.flush()?;
         }
         Ok(())
     }
@@ -678,22 +718,35 @@ impl AfsVolume {
     }
 
     fn load_bitmap(&self) -> Result<Vec<u8>, &'static str> {
-        let mut bm = vec![0u8; (self.sb.bitmap_blocks as usize) * AFS_BLOCK_SIZE];
-        for i in 0..self.sb.bitmap_blocks as u64 {
-            let off = (i as usize) * AFS_BLOCK_SIZE;
-            Self::read_block_raw(&self.dev, self.sb.bitmap_start + i, &mut bm[off..off + AFS_BLOCK_SIZE])?;
+        Ok(self.bitmap_cache.clone())
+    }
+
+    fn ensure_inode_block_cached(&self, it_blk_off: usize) -> Result<(), &'static str> {
+        let needs_load = {
+            let cache = self.inode_block_cache.borrow();
+            it_blk_off >= cache.len() || cache[it_blk_off].is_none()
+        };
+        if needs_load {
+            let mut blk = vec![0u8; AFS_BLOCK_SIZE];
+            Self::read_block_raw(&self.dev, self.sb.inode_table_start + it_blk_off as u64, &mut blk)?;
+            let mut cache = self.inode_block_cache.borrow_mut();
+            if it_blk_off >= cache.len() {
+                cache.resize(it_blk_off + 1, None);
+            }
+            cache[it_blk_off] = Some(blk);
         }
-        Ok(bm)
+        Ok(())
     }
 
     fn read_inode(&self, inode_no: u32) -> Result<AfsInode, &'static str> {
         if inode_no == 0 || inode_no >= self.sb.inode_count {
             return Err("AFS: Inode number out of range");
         }
-        let blk_idx = self.sb.inode_table_start + (inode_no as u64) / (AFS_INODES_PER_BLOCK as u64);
+        let it_blk_off = (inode_no as usize) / AFS_INODES_PER_BLOCK;
         let slot = (inode_no as usize) % AFS_INODES_PER_BLOCK;
-        let mut blk = vec![0u8; AFS_BLOCK_SIZE];
-        Self::read_block_raw(&self.dev, blk_idx, &mut blk)?;
+        self.ensure_inode_block_cached(it_blk_off)?;
+        let cache = self.inode_block_cache.borrow();
+        let blk = cache[it_blk_off].as_ref().ok_or("AFS: Missing inode block cache")?;
         AfsInode::decode(&blk[slot * AFS_INODE_SIZE..(slot + 1) * AFS_INODE_SIZE])
     }
 
@@ -702,33 +755,49 @@ impl AfsVolume {
         inode: &AfsInode,
         tx: &mut Vec<(u64, Vec<u8>)>,
     ) -> Result<(), &'static str> {
-        let blk_idx = self.sb.inode_table_start + (inode.inode_no as u64) / (AFS_INODES_PER_BLOCK as u64);
+        let it_blk_off = (inode.inode_no as usize) / AFS_INODES_PER_BLOCK;
+        let blk_idx = self.sb.inode_table_start + it_blk_off as u64;
         let slot = (inode.inode_no as usize) % AFS_INODES_PER_BLOCK;
         let mut blk = if let Some((_, existing)) = tx.iter().rev().find(|(b, _)| *b == blk_idx) {
             existing.clone()
         } else {
-            let mut b = vec![0u8; AFS_BLOCK_SIZE];
-            Self::read_block_raw(&self.dev, blk_idx, &mut b)?;
-            b
+            self.ensure_inode_block_cached(it_blk_off)?;
+            self.inode_block_cache.borrow()[it_blk_off]
+                .as_ref()
+                .ok_or("AFS: Missing inode block cache")?
+                .clone()
         };
         blk[slot * AFS_INODE_SIZE..(slot + 1) * AFS_INODE_SIZE].copy_from_slice(&inode.encode());
         tx.push((blk_idx, blk));
         Ok(())
     }
 
-    fn alloc_free_inode(&self) -> Result<u32, &'static str> {
-        let mut blk = vec![0u8; AFS_BLOCK_SIZE];
-        let inode_blocks = self.sb.inode_count.div_ceil(AFS_INODES_PER_BLOCK as u32);
-        for b in 0..inode_blocks {
-            Self::read_block_raw(&self.dev, self.sb.inode_table_start + b as u64, &mut blk)?;
-            for s in 0..AFS_INODES_PER_BLOCK {
-                let ino = b * (AFS_INODES_PER_BLOCK as u32) + (s as u32);
-                if ino <= self.sb.root_inode || ino >= self.sb.inode_count {
+    fn alloc_free_inode(&mut self) -> Result<u32, &'static str> {
+        let inode_blocks = self.sb.inode_count.div_ceil(AFS_INODES_PER_BLOCK as u32) as usize;
+        let start_b = ((self.next_free_inode_hint as usize) / AFS_INODES_PER_BLOCK)
+            .min(inode_blocks.saturating_sub(1));
+        for pass in 0..2 {
+            let range = if pass == 0 {
+                start_b..inode_blocks
+            } else {
+                0..start_b
+            };
+            for b in range {
+                self.ensure_inode_block_cached(b)?;
+                let cache = self.inode_block_cache.borrow();
+                let Some(blk) = cache[b].as_ref() else {
                     continue;
-                }
-                let kind = le_u16(&blk, s * AFS_INODE_SIZE + 4);
-                if kind == INODE_KIND_FREE {
-                    return Ok(ino);
+                };
+                for s in 0..AFS_INODES_PER_BLOCK {
+                    let ino = (b as u32) * (AFS_INODES_PER_BLOCK as u32) + (s as u32);
+                    if ino <= self.sb.root_inode || ino >= self.sb.inode_count {
+                        continue;
+                    }
+                    let kind = le_u16(blk, s * AFS_INODE_SIZE + 4);
+                    if kind == INODE_KIND_FREE {
+                        self.next_free_inode_hint = ino + 1;
+                        return Ok(ino);
+                    }
                 }
             }
         }
@@ -747,26 +816,37 @@ impl AfsVolume {
         let mut extents: Vec<AfsExtent> = Vec::new();
         let mut remaining = count;
         let mut logical = 0u32;
-        let mut cur = self.sb.data_start;
+        let hint = self.next_free_block_hint.clamp(self.sb.data_start, usable_end);
 
-        while remaining > 0 && cur < usable_end {
-            if !Self::bitmap_get(bm, cur) {
-                let run_start = cur;
-                let mut run_len = 0u32;
-                while remaining > 0 && cur < usable_end && !Self::bitmap_get(bm, cur) {
-                    Self::bitmap_set(bm, cur, true);
-                    cur += 1;
-                    run_len += 1;
-                    remaining -= 1;
-                }
-                extents.push(AfsExtent {
-                    logical_block: logical,
-                    block_count: run_len,
-                    phys_block: run_start,
-                });
-                logical += run_len;
+        for pass in 0..2 {
+            let (mut cur, end_limit) = if pass == 0 {
+                (hint, usable_end)
             } else {
-                cur += 1;
+                (self.sb.data_start, hint)
+            };
+            while remaining > 0 && cur < end_limit {
+                if !Self::bitmap_get(bm, cur) {
+                    let run_start = cur;
+                    let mut run_len = 0u32;
+                    while remaining > 0 && cur < end_limit && !Self::bitmap_get(bm, cur) {
+                        Self::bitmap_set(bm, cur, true);
+                        cur += 1;
+                        run_len += 1;
+                        remaining -= 1;
+                    }
+                    extents.push(AfsExtent {
+                        logical_block: logical,
+                        block_count: run_len,
+                        phys_block: run_start,
+                    });
+                    logical += run_len;
+                    self.next_free_block_hint = cur;
+                } else {
+                    cur += 1;
+                }
+            }
+            if remaining == 0 {
+                break;
             }
         }
 
@@ -814,6 +894,9 @@ impl AfsVolume {
                 {
                     Self::bitmap_set(bm, b, false);
                     self.sb.free_blocks = self.sb.free_blocks.saturating_add(1);
+                    if b < self.next_free_block_hint {
+                        self.next_free_block_hint = b;
+                    }
                 }
             }
         }
@@ -822,6 +905,9 @@ impl AfsVolume {
             if Self::bitmap_get(bm, b) {
                 Self::bitmap_set(bm, b, false);
                 self.sb.free_blocks = self.sb.free_blocks.saturating_add(1);
+                if b < self.next_free_block_hint {
+                    self.next_free_block_hint = b;
+                }
             }
         }
         Ok(())
@@ -838,17 +924,27 @@ impl AfsVolume {
         }
         let exts = self.all_extents(inode)?;
         let mut out = vec![0u8; sz];
-        let mut blk_buf = vec![0u8; AFS_BLOCK_SIZE];
+        let mut blk_buf = [0u8; AFS_BLOCK_SIZE];
         for e in exts {
-            for k in 0..e.block_count {
-                let log_blk = (e.logical_block + k) as usize;
-                let dst_off = log_blk * AFS_BLOCK_SIZE;
-                if dst_off >= sz {
-                    break;
-                }
-                Self::read_block_raw(&self.dev, e.phys_block + k as u64, &mut blk_buf)?;
-                let take = (sz - dst_off).min(AFS_BLOCK_SIZE);
-                out[dst_off..dst_off + take].copy_from_slice(&blk_buf[..take]);
+            let dst_off = (e.logical_block as usize) * AFS_BLOCK_SIZE;
+            if dst_off >= sz {
+                continue;
+            }
+            let avail = sz - dst_off;
+            let ext_bytes = (e.block_count as usize) * AFS_BLOCK_SIZE;
+            let to_read = avail.min(ext_bytes);
+            let full_bytes = to_read & !(AFS_BLOCK_SIZE - 1);
+            if full_bytes > 0 {
+                let phys_off = e.phys_block * (AFS_BLOCK_SIZE as u64);
+                self.dev
+                    .read_bytes(phys_off, &mut out[dst_off..dst_off + full_bytes])?;
+            }
+            let rem = to_read - full_bytes;
+            if rem > 0 {
+                let tail_blk = e.phys_block + (full_bytes / AFS_BLOCK_SIZE) as u64;
+                Self::read_block_raw(&self.dev, tail_blk, &mut blk_buf)?;
+                out[dst_off + full_bytes..dst_off + full_bytes + rem]
+                    .copy_from_slice(&blk_buf[..rem]);
             }
         }
         Ok(out)
@@ -905,7 +1001,11 @@ impl AfsVolume {
                 continue;
             }
             let list = self.list_dir_inode(cur_ino)?;
-            let Some((child_ino, _, _)) = list.into_iter().find(|(_, _, n)| n == part) else {
+            let found = list
+                .iter()
+                .find(|(_, _, n)| n == part)
+                .or_else(|| list.iter().find(|(_, _, n)| n.eq_ignore_ascii_case(part)));
+            let Some(&(child_ino, _, _)) = found else {
                 return Err("AFS: Path not found");
             };
             let child = self.read_inode(child_ino)?;
@@ -953,6 +1053,19 @@ impl AfsVolume {
         }
     }
 
+    fn dir_read_block(
+        &self,
+        pblk: u64,
+        tx: &[(u64, Vec<u8>)],
+    ) -> Result<Vec<u8>, &'static str> {
+        if let Some((_, existing)) = tx.iter().rev().find(|(b, _)| *b == pblk) {
+            return Ok(existing.clone());
+        }
+        let mut blk = vec![0u8; AFS_BLOCK_SIZE];
+        Self::read_block_raw(&self.dev, pblk, &mut blk)?;
+        Ok(blk)
+    }
+
     fn dir_add_entry(
         &mut self,
         parent: &mut AfsInode,
@@ -973,8 +1086,7 @@ impl AfsVolume {
         for e in &exts {
             for k in 0..e.block_count {
                 let pblk = e.phys_block + k as u64;
-                let mut blk = vec![0u8; AFS_BLOCK_SIZE];
-                Self::read_block_raw(&self.dev, pblk, &mut blk)?;
+                let mut blk = self.dir_read_block(pblk, tx)?;
                 let mut pos = 0usize;
                 while pos + 8 <= AFS_BLOCK_SIZE {
                     let ino = le_u32(&blk, pos);
@@ -1053,8 +1165,7 @@ impl AfsVolume {
         for e in exts {
             for k in 0..e.block_count {
                 let pblk = e.phys_block + k as u64;
-                let mut blk = vec![0u8; AFS_BLOCK_SIZE];
-                Self::read_block_raw(&self.dev, pblk, &mut blk)?;
+                let mut blk = self.dir_read_block(pblk, tx)?;
                 let mut pos = 0usize;
                 while pos + 8 <= AFS_BLOCK_SIZE {
                     let ino = le_u32(&blk, pos);
@@ -1065,7 +1176,7 @@ impl AfsVolume {
                     }
                     if ino != 0 && 8 + nlen <= rec_len {
                         if let Ok(en) = core::str::from_utf8(&blk[pos + 8..pos + 8 + nlen]) {
-                            if en == name {
+                            if en == name || en.eq_ignore_ascii_case(name) {
                                 put_u32(&mut blk, pos, 0);
                                 blk[pos + 6] = 0;
                                 blk[pos + 7] = 0;
@@ -1156,11 +1267,13 @@ impl AfsVolume {
             return Err("AFS: Parent is not a directory");
         }
 
-        let existing = self
-            .list_dir_inode(parent.inode_no)?
-            .into_iter()
-            .find(|(_, _, n)| n == leaf)
-            .map(|(ino, _, _)| ino);
+        let existing = {
+            let list = self.list_dir_inode(parent.inode_no)?;
+            list.iter()
+                .find(|(_, _, n)| n == leaf)
+                .or_else(|| list.iter().find(|(_, _, n)| n.eq_ignore_ascii_case(leaf)))
+                .map(|&(ino, _, _)| ino)
+        };
 
         let mut bm = self.load_bitmap()?;
         let mut tx: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -1199,16 +1312,29 @@ impl AfsVolume {
         } else {
             let blocks_needed = data.len().div_ceil(AFS_BLOCK_SIZE) as u32;
             let exts = self.alloc_blocks_from_bitmap(&mut bm, blocks_needed)?;
-            // Write data payload blocks directly to newly allocated free data blocks before WAL commit
+            // Write data payload blocks in bulk contiguous runs directly to newly allocated blocks
             let mut src_off = 0usize;
-            let mut blk_buf = vec![0u8; AFS_BLOCK_SIZE];
+            let mut blk_buf = [0u8; AFS_BLOCK_SIZE];
             for e in &exts {
-                for k in 0..e.block_count {
+                if src_off >= data.len() {
+                    break;
+                }
+                let ext_bytes = (e.block_count as usize) * AFS_BLOCK_SIZE;
+                let avail = (data.len() - src_off).min(ext_bytes);
+                let full_bytes = avail & !(AFS_BLOCK_SIZE - 1);
+                if full_bytes > 0 {
+                    let phys_off = e.phys_block * (AFS_BLOCK_SIZE as u64);
+                    self.dev
+                        .write_bytes(phys_off, &data[src_off..src_off + full_bytes])?;
+                    src_off += full_bytes;
+                }
+                let rem = avail - full_bytes;
+                if rem > 0 {
                     blk_buf.fill(0);
-                    let take = (data.len() - src_off).min(AFS_BLOCK_SIZE);
-                    blk_buf[..take].copy_from_slice(&data[src_off..src_off + take]);
-                    Self::write_block_raw(&mut self.dev, e.phys_block + k as u64, &blk_buf)?;
-                    src_off += take;
+                    blk_buf[..rem].copy_from_slice(&data[src_off..src_off + rem]);
+                    let tail_blk = e.phys_block + (full_bytes / AFS_BLOCK_SIZE) as u64;
+                    Self::write_block_raw(&mut self.dev, tail_blk, &blk_buf)?;
+                    src_off += rem;
                 }
             }
             if exts.len() <= 8 {
@@ -1243,6 +1369,381 @@ impl AfsVolume {
         }
         self.stage_inode_write(&inode, &mut tx)?;
         self.stage_bitmap_and_sb(&bm, &mut tx);
+        self.commit_journal_tx(tx)
+    }
+
+    /// Reads up to `out.len()` bytes of `rel` starting at byte `offset` without loading the entire file.
+    /// Returns `(bytes_read, total_file_size)`.
+    pub fn read_file_range(
+        &self,
+        rel: &str,
+        offset: usize,
+        out: &mut [u8],
+    ) -> Result<(usize, usize), &'static str> {
+        let inode = self.resolve_path_inode(rel, true)?;
+        if inode.kind == INODE_KIND_DIR {
+            return Err("AFS: Cannot read directory as file");
+        }
+        let total_sz = (inode.size as usize).min(AFS_MAX_FILE_BYTES);
+        if offset >= total_sz || out.is_empty() {
+            return Ok((0, total_sz));
+        }
+        let want = (total_sz - offset).min(out.len());
+        if (inode.flags & INODE_FLAG_INLINE) != 0 {
+            let end = (offset + want).min(AFS_INLINE_CAP);
+            let n = end.saturating_sub(offset);
+            out[..n].copy_from_slice(&inode.inline_or_extents[offset..offset + n]);
+            return Ok((n, total_sz));
+        }
+        let exts = self.all_extents(&inode)?;
+        let req_end = offset + want;
+        let mut blk_buf = [0u8; AFS_BLOCK_SIZE];
+        for e in exts {
+            let ext_start = (e.logical_block as usize) * AFS_BLOCK_SIZE;
+            let ext_end = ext_start + (e.block_count as usize) * AFS_BLOCK_SIZE;
+            if ext_end <= offset || ext_start >= req_end {
+                continue;
+            }
+            let ov_start = offset.max(ext_start);
+            let ov_end = req_end.min(ext_end);
+            let rel_in_ext = ov_start - ext_start;
+            let copy_len = ov_end - ov_start;
+            let dst_off = ov_start - offset;
+
+            if (rel_in_ext % AFS_BLOCK_SIZE) == 0 && (copy_len % AFS_BLOCK_SIZE) == 0 {
+                let phys_off = e.phys_block * (AFS_BLOCK_SIZE as u64) + rel_in_ext as u64;
+                self.dev
+                    .read_bytes(phys_off, &mut out[dst_off..dst_off + copy_len])?;
+            } else {
+                let mut cur = ov_start;
+                while cur < ov_end {
+                    let blk_off = (cur - ext_start) / AFS_BLOCK_SIZE;
+                    let in_blk = (cur - ext_start) % AFS_BLOCK_SIZE;
+                    let rem = ov_end - cur;
+                    if in_blk == 0 && rem >= AFS_BLOCK_SIZE {
+                        let full = rem & !(AFS_BLOCK_SIZE - 1);
+                        let phys_off =
+                            (e.phys_block + blk_off as u64) * (AFS_BLOCK_SIZE as u64);
+                        let d = cur - offset;
+                        self.dev.read_bytes(phys_off, &mut out[d..d + full])?;
+                        cur += full;
+                    } else {
+                        Self::read_block_raw(&self.dev, e.phys_block + blk_off as u64, &mut blk_buf)?;
+                        let take = (AFS_BLOCK_SIZE - in_blk).min(rem);
+                        let d = cur - offset;
+                        out[d..d + take].copy_from_slice(&blk_buf[in_blk..in_blk + take]);
+                        cur += take;
+                    }
+                }
+            }
+        }
+        Ok((want, total_sz))
+    }
+
+    /// Streams a chunk of a large file into pre-allocated extents so Ring 3 can yield between chunks
+    /// without stalling hardware IRQs or allocating multi-megabyte buffers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_file_chunk(
+        &mut self,
+        rel: &str,
+        offset: usize,
+        chunk: &[u8],
+        total_size_hint: usize,
+        truncate_first: bool,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), &'static str> {
+        if total_size_hint > AFS_MAX_FILE_BYTES
+            || offset.saturating_add(chunk.len()) > AFS_MAX_FILE_BYTES
+        {
+            return Err("AFS: File exceeds 32 MiB limit");
+        }
+        if truncate_first && (total_size_hint <= AFS_INLINE_CAP || total_size_hint <= chunk.len()) {
+            return self.write_file(rel, chunk, uid, gid);
+        }
+
+        if truncate_first {
+            let (parent_rel, leaf) = Self::split_parent_leaf(rel)?;
+            let mut parent = self.resolve_path_inode(parent_rel, true)?;
+            if parent.kind != INODE_KIND_DIR {
+                return Err("AFS: Parent is not a directory");
+            }
+            let existing = {
+                let list = self.list_dir_inode(parent.inode_no)?;
+                list.iter()
+                    .find(|(_, _, n)| n == leaf)
+                    .or_else(|| list.iter().find(|(_, _, n)| n.eq_ignore_ascii_case(leaf)))
+                    .map(|&(ino, _, _)| ino)
+            };
+
+            let mut bm = self.load_bitmap()?;
+            let mut tx: Vec<(u64, Vec<u8>)> = Vec::new();
+            let now = rtc::now_utc_epoch_secs();
+
+            let (mut inode, is_new) = if let Some(ino_num) = existing {
+                let mut old = self.read_inode(ino_num)?;
+                if old.kind == INODE_KIND_DIR {
+                    return Err("AFS: Cannot overwrite directory with file");
+                }
+                self.free_inode_blocks(&old, &mut bm)?;
+                old.indirect_extent_block = 0;
+                old.mtime_utc = now;
+                old.atime_utc = now;
+                (old, false)
+            } else {
+                let ino_num = self.alloc_free_inode()?;
+                self.sb.free_inodes = self.sb.free_inodes.saturating_sub(1);
+                let mut fresh = AfsInode::empty(ino_num);
+                fresh.kind = INODE_KIND_FILE;
+                fresh.mode = 0o644;
+                fresh.uid = uid;
+                fresh.gid = gid;
+                fresh.links_count = 1;
+                fresh.ctime_utc = now;
+                fresh.mtime_utc = now;
+                fresh.atime_utc = now;
+                (fresh, true)
+            };
+
+            let alloc_sz = total_size_hint.max(offset + chunk.len());
+            inode.size = alloc_sz as u64;
+            let blocks_needed = alloc_sz.div_ceil(AFS_BLOCK_SIZE) as u32;
+            let exts = self.alloc_blocks_from_bitmap(&mut bm, blocks_needed)?;
+
+            if exts.len() <= 8 {
+                inode.set_direct_extents(&exts);
+            } else {
+                inode.set_direct_extents(&exts[..8]);
+                let ind_ext = self.alloc_blocks_from_bitmap(&mut bm, 1)?;
+                let ind_blk = ind_ext[0].phys_block;
+                let rest = &exts[8..];
+                if rest.len() > 255 {
+                    return Err("AFS: File too fragmented (>263 extents)");
+                }
+                let mut ibuf = vec![0u8; AFS_BLOCK_SIZE];
+                put_u32(&mut ibuf, 0, rest.len() as u32);
+                for (i, e) in rest.iter().enumerate() {
+                    let o = 16 + i * 16;
+                    put_u32(&mut ibuf, o, e.logical_block);
+                    put_u32(&mut ibuf, o + 4, e.block_count);
+                    put_u64(&mut ibuf, o + 8, e.phys_block);
+                }
+                let ic = crc32(&ibuf[16..16 + rest.len() * 16]);
+                put_u32(&mut ibuf, 4, ic);
+                Self::write_block_raw(&mut self.dev, ind_blk, &ibuf)?;
+                inode.indirect_extent_block = ind_blk;
+            }
+
+            if !chunk.is_empty() {
+                self.write_slice_to_extents(&exts, offset, chunk)?;
+            }
+
+            if is_new {
+                self.dir_add_entry(
+                    &mut parent,
+                    inode.inode_no,
+                    INODE_KIND_FILE as u8,
+                    leaf,
+                    &mut bm,
+                    &mut tx,
+                )?;
+                parent.mtime_utc = now;
+                self.stage_inode_write(&parent, &mut tx)?;
+            }
+            self.stage_inode_write(&inode, &mut tx)?;
+            self.stage_bitmap_and_sb(&bm, &mut tx);
+            return self.commit_journal_tx(tx);
+        }
+
+        // Subsequent chunk into pre-allocated extents (zero WAL metadata overhead!)
+        let inode = self.resolve_path_inode(rel, true)?;
+        if inode.kind == INODE_KIND_DIR {
+            return Err("AFS: Cannot write chunk to directory");
+        }
+        let exts = self.all_extents(&inode)?;
+        if !chunk.is_empty() {
+            self.write_slice_to_extents(&exts, offset, chunk)?;
+        }
+        if offset.saturating_add(chunk.len()) >= inode.size as usize {
+            self.dev.flush()?;
+        }
+        Ok(())
+    }
+
+    fn write_slice_to_extents(
+        &mut self,
+        exts: &[AfsExtent],
+        offset: usize,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
+        let req_end = offset + data.len();
+        let mut blk_buf = [0u8; AFS_BLOCK_SIZE];
+        for e in exts {
+            let ext_start = (e.logical_block as usize) * AFS_BLOCK_SIZE;
+            let ext_end = ext_start + (e.block_count as usize) * AFS_BLOCK_SIZE;
+            if ext_end <= offset || ext_start >= req_end {
+                continue;
+            }
+            let ov_start = offset.max(ext_start);
+            let ov_end = req_end.min(ext_end);
+            let mut cur = ov_start;
+            while cur < ov_end {
+                let blk_off = (cur - ext_start) / AFS_BLOCK_SIZE;
+                let in_blk = (cur - ext_start) % AFS_BLOCK_SIZE;
+                let rem = ov_end - cur;
+                let s = cur - offset;
+                if in_blk == 0 && rem >= AFS_BLOCK_SIZE {
+                    let full = rem & !(AFS_BLOCK_SIZE - 1);
+                    let phys_off = (e.phys_block + blk_off as u64) * (AFS_BLOCK_SIZE as u64);
+                    self.dev.write_bytes(phys_off, &data[s..s + full])?;
+                    cur += full;
+                } else {
+                    let pblk = e.phys_block + blk_off as u64;
+                    if in_blk > 0 {
+                        Self::read_block_raw(&self.dev, pblk, &mut blk_buf)?;
+                    } else {
+                        blk_buf.fill(0);
+                    }
+                    let take = (AFS_BLOCK_SIZE - in_blk).min(rem);
+                    blk_buf[in_blk..in_blk + take].copy_from_slice(&data[s..s + take]);
+                    Self::write_block_raw(&mut self.dev, pblk, &blk_buf)?;
+                    cur += take;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Atomically renames or moves a file, directory, or symlink in O(1) metadata time (single WAL tx).
+    pub fn rename(&mut self, old_rel: &str, new_rel: &str) -> Result<(), &'static str> {
+        let old_clean = old_rel.trim().trim_matches('/');
+        let new_clean = new_rel.trim().trim_matches('/');
+        if old_clean.is_empty() || new_clean.is_empty() {
+            return Err("AFS: Cannot rename root or empty path");
+        }
+        if old_clean == new_clean {
+            return Ok(());
+        }
+
+        let (old_parent_rel, old_leaf) = Self::split_parent_leaf(old_clean)?;
+        let (new_parent_rel, new_leaf) = Self::split_parent_leaf(new_clean)?;
+        if new_leaf.is_empty() || new_leaf.len() > 255 || new_leaf.contains('/') {
+            return Err("AFS: Invalid destination filename");
+        }
+
+        let mut old_parent = self.resolve_path_inode(old_parent_rel, true)?;
+        if old_parent.kind != INODE_KIND_DIR {
+            return Err("AFS: Source parent is not a directory");
+        }
+        let old_list = self.list_dir_inode(old_parent.inode_no)?;
+        let Some((target_ino_no, _, actual_old_leaf)) = old_list
+            .iter()
+            .find(|(_, _, n)| n == old_leaf)
+            .or_else(|| old_list.iter().find(|(_, _, n)| n.eq_ignore_ascii_case(old_leaf)))
+            .cloned()
+        else {
+            return Err("AFS: Source path not found");
+        };
+
+        let mut target = self.read_inode(target_ino_no)?;
+        if target.inode_no == self.sb.root_inode {
+            return Err("AFS: Cannot rename root directory");
+        }
+
+        // Prevent moving a directory into itself or any of its own descendants
+        if target.kind == INODE_KIND_DIR
+            && new_clean.len() > old_clean.len()
+            && new_clean[..old_clean.len()].eq_ignore_ascii_case(old_clean)
+            && new_clean.as_bytes()[old_clean.len()] == b'/'
+        {
+            return Err("AFS: Cannot move directory into itself");
+        }
+
+        let same_parent = old_parent_rel.eq_ignore_ascii_case(new_parent_rel);
+        let mut new_parent = if same_parent {
+            old_parent.clone()
+        } else {
+            let np = self.resolve_path_inode(new_parent_rel, true)?;
+            if np.kind != INODE_KIND_DIR {
+                return Err("AFS: Destination parent is not a directory");
+            }
+            np
+        };
+
+        let mut bm = self.load_bitmap()?;
+        let mut tx: Vec<(u64, Vec<u8>)> = Vec::new();
+        let now = rtc::now_utc_epoch_secs();
+        let mut bitmap_dirty = false;
+
+        // Check if destination name already exists (allow case-only rename of the exact same inode!)
+        let new_list = self.list_dir_inode(new_parent.inode_no)?;
+        if let Some((exist_ino_no, _, exist_name)) = new_list
+            .iter()
+            .find(|(_, _, n)| n == new_leaf)
+            .cloned()
+        {
+            if exist_ino_no != target.inode_no {
+                let exist_ino = self.read_inode(exist_ino_no)?;
+                if exist_ino.kind == INODE_KIND_DIR || target.kind == INODE_KIND_DIR {
+                    return Err("AFS: Destination already exists");
+                }
+                let _ = self.dir_remove_entry(&new_parent, &exist_name, &mut tx)?;
+                self.free_inode_blocks(&exist_ino, &mut bm)?;
+                let cleared = AfsInode::empty(exist_ino.inode_no);
+                self.sb.free_inodes = self.sb.free_inodes.saturating_add(1);
+                if exist_ino.inode_no < self.next_free_inode_hint {
+                    self.next_free_inode_hint = exist_ino.inode_no;
+                }
+                self.stage_inode_write(&cleared, &mut tx)?;
+                bitmap_dirty = true;
+            }
+        }
+
+        if same_parent {
+            let _ = self.dir_remove_entry(&old_parent, &actual_old_leaf, &mut tx)?;
+            let prev_free = self.sb.free_blocks;
+            self.dir_add_entry(
+                &mut old_parent,
+                target.inode_no,
+                target.kind as u8,
+                new_leaf,
+                &mut bm,
+                &mut tx,
+            )?;
+            if self.sb.free_blocks != prev_free {
+                bitmap_dirty = true;
+            }
+            old_parent.mtime_utc = now;
+            self.stage_inode_write(&old_parent, &mut tx)?;
+        } else {
+            let _ = self.dir_remove_entry(&old_parent, &actual_old_leaf, &mut tx)?;
+            let prev_free = self.sb.free_blocks;
+            self.dir_add_entry(
+                &mut new_parent,
+                target.inode_no,
+                target.kind as u8,
+                new_leaf,
+                &mut bm,
+                &mut tx,
+            )?;
+            if self.sb.free_blocks != prev_free {
+                bitmap_dirty = true;
+            }
+            if target.kind == INODE_KIND_DIR {
+                old_parent.links_count = old_parent.links_count.saturating_sub(1);
+                new_parent.links_count = new_parent.links_count.saturating_add(1);
+            }
+            old_parent.mtime_utc = now;
+            new_parent.mtime_utc = now;
+            self.stage_inode_write(&old_parent, &mut tx)?;
+            self.stage_inode_write(&new_parent, &mut tx)?;
+        }
+
+        target.ctime_utc = now;
+        self.stage_inode_write(&target, &mut tx)?;
+        if bitmap_dirty {
+            self.stage_bitmap_and_sb(&bm, &mut tx);
+        }
         self.commit_journal_tx(tx)
     }
 
@@ -1374,6 +1875,9 @@ impl AfsVolume {
 
         let cleared = AfsInode::empty(target.inode_no);
         self.sb.free_inodes = self.sb.free_inodes.saturating_add(1);
+        if target.inode_no < self.next_free_inode_hint {
+            self.next_free_inode_hint = target.inode_no;
+        }
         if target.kind == INODE_KIND_DIR {
             parent.links_count = parent.links_count.saturating_sub(1);
         }
@@ -1460,7 +1964,7 @@ impl AfsVolume {
         let total_kib = (self.sb.total_blocks * (AFS_BLOCK_SIZE as u64)) / 1024;
         let free_kib = (self.sb.free_blocks * (AFS_BLOCK_SIZE as u64)) / 1024;
         format!(
-            "AFS v1 '{}' | {} KiB total ({} KiB free) | inodes={}/{} | wal_seq={}",
+            "AFS '{}' | {} KiB total ({} KiB free) | inodes={}/{} | wal_seq={}",
             self.sb.label,
             total_kib,
             free_kib,
@@ -1471,7 +1975,7 @@ impl AfsVolume {
     }
 }
 
-/// Runs an in-memory AFS v1 + WAL crash-recovery self-test during kernel boot.
+/// Runs an in-memory AFS + WAL crash-recovery self-test during kernel boot.
 pub fn self_test() -> bool {
     let mem = vec![0u8; 512 * 1024]; // 512 KiB test volume (128 blocks)
     let dev = BlockDevice::from_mem(mem, None);
@@ -1483,7 +1987,7 @@ pub fn self_test() -> bool {
     if vol.create_dir("docs", 1000, 1000).is_err() {
         return false;
     }
-    if vol.write_file("docs/hello.txt", b"Artan AFS v1 Journaled!", 1000, 1000).is_err() {
+    if vol.write_file("docs/hello.txt", b"Artan AFS Journaled!", 1000, 1000).is_err() {
         return false;
     }
     if vol.chmod("docs/hello.txt", 0o600).is_err() {
@@ -1492,7 +1996,17 @@ pub fn self_test() -> bool {
     if vol.create_symlink("latest", "docs/hello.txt", 1000, 1000).is_err() {
         return false;
     }
-    if vol.read_file("latest").as_deref() != Ok(b"Artan AFS v1 Journaled!".as_slice()) {
+    if vol.read_file("latest").as_deref() != Ok(b"Artan AFS Journaled!".as_slice()) {
+        return false;
+    }
+    // Verify O(1) metadata rename + rename back
+    if vol.rename("docs/hello.txt", "docs/moved.txt").is_err() {
+        return false;
+    }
+    if vol.read_file("docs/moved.txt").as_deref() != Ok(b"Artan AFS Journaled!".as_slice()) {
+        return false;
+    }
+    if vol.rename("docs/moved.txt", "docs/hello.txt").is_err() {
         return false;
     }
 

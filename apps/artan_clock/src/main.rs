@@ -19,10 +19,10 @@ use libartan::{
     uptime_ms, write_file, RtcDateTime,
 };
 use libartan_ui::{
-    draw_button, draw_card, draw_progress_bar, draw_table_header, draw_table_row, draw_toggle,
-    AppHandler, ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color, CsdAction, CsdState,
-    DragRegionState, PointerEvent, Rect, ScrollState, TableColumn, Theme, UiState, WidgetId,
-    WindowConfig, BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT, CSD_HEADER_H, TOGGLE_HEIGHT,
+    draw_button, draw_card, draw_icon, draw_progress_bar, draw_toggle, AppHandler, ArtanApp,
+    ArtanWindow, ButtonVariant, Canvas, Color, CsdAction, CsdState, DragRegionState, IconId,
+    ListAction, ListItem, ListView, PointerEvent, Rect, Theme, UiState, WidgetId, WindowConfig,
+    BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT, CSD_HEADER_H, TOGGLE_HEIGHT,
 };
 
 libartan::entry_point!(main);
@@ -41,12 +41,14 @@ const ID_TM_P5: WidgetId = 204;
 const ID_TM_P10: WidgetId = 205;
 const ID_TM_ADD10S: WidgetId = 206;
 const ID_TM_ADD1M: WidgetId = 207;
+const ID_TM_SUB10S: WidgetId = 208;
 
 const ID_AL_H_DEC: WidgetId = 300;
 const ID_AL_H_INC: WidgetId = 301;
 const ID_AL_M_DEC: WidgetId = 302;
 const ID_AL_M_INC: WidgetId = 303;
 const ID_AL_ADD: WidgetId = 304;
+const ID_AL_TEST: WidgetId = 305;
 const ID_AL_TOGGLE_BASE: WidgetId = 320;
 const ID_AL_DEL_BASE: WidgetId = 360;
 
@@ -93,7 +95,7 @@ struct ClockApp {
     sw_accum_ms: u64,
     sw_start_ms: u64,
     sw_laps: Vec<(u64, u64)>,
-    sw_scroll: ScrollState,
+    sw_list: ListView,
     // Timer
     tm_total_ms: u64,
     tm_remain_ms: u64,
@@ -131,7 +133,7 @@ impl ClockApp {
             sw_accum_ms: 0,
             sw_start_ms: 0,
             sw_laps: Vec::new(),
-            sw_scroll: ScrollState::new(),
+            sw_list: ListView::new().with_empty_text("Press Lap while running to record split times"),
             tm_total_ms: 60_000,
             tm_remain_ms: 60_000,
             tm_running: false,
@@ -196,6 +198,24 @@ impl ClockApp {
         format!("{:02}:{:02}.{:02}", mins, secs, cs)
     }
 
+    fn sync_sw_list(&mut self) {
+        let best_split = self.sw_laps.iter().map(|&(_, sp)| sp).min();
+        let mut items = Vec::with_capacity(self.sw_laps.len());
+        for (idx, &(tot, split)) in self.sw_laps.iter().enumerate().rev() {
+            let mut item = ListItem::new(
+                format!("Lap {:02}", idx + 1),
+                format!("+{}", Self::fmt_ms(split)),
+            )
+            .with_subtitle(format!("Total: {}", Self::fmt_ms(tot)))
+            .with_icon(IconId::Clock);
+            if Some(split) == best_split && self.sw_laps.len() > 1 {
+                item = item.accented();
+            }
+            items.push(item);
+        }
+        self.sw_list.set_items(items);
+    }
+
     fn play_chime() {
         let _ = audio_play_tone(880, 140);
         let _ = audio_play_tone(1174, 180);
@@ -239,13 +259,19 @@ impl ClockApp {
                     let tot = self.sw_elapsed_ms();
                     let prev = self.sw_laps.last().map(|x| x.0).unwrap_or(0);
                     self.sw_laps.push((tot, tot.saturating_sub(prev)));
+                    self.sync_sw_list();
                     dirty = true;
                 }
                 if self.ui.interact(ID_SW_RESET, r_rst, ev) {
                     self.sw_running = false;
                     self.sw_accum_ms = 0;
                     self.sw_laps.clear();
-                    self.sw_scroll.offset = 0;
+                    self.sync_sw_list();
+                    dirty = true;
+                }
+                let list_r = Rect::new(body.x + 14, b_y + 46, body.w - 28, (body.bottom() - b_y - 58).max(80));
+                active_rects.push(list_r);
+                if self.sw_list.interact(list_r, ev) != ListAction::None {
                     dirty = true;
                 }
             }
@@ -254,17 +280,21 @@ impl ClockApp {
                 let py = body.y + 132;
                 let cx = body.x + body.w / 2;
                 let presets = [
-                    (ID_TM_P1, 60_000u64, Rect::new(cx - 216, py, 64, BUTTON_HEIGHT_COMPACT)),
-                    (ID_TM_P3, 180_000, Rect::new(cx - 144, py, 64, BUTTON_HEIGHT_COMPACT)),
-                    (ID_TM_P5, 300_000, Rect::new(cx - 72, py, 64, BUTTON_HEIGHT_COMPACT)),
-                    (ID_TM_P10, 600_000, Rect::new(cx, py, 64, BUTTON_HEIGHT_COMPACT)),
-                    (ID_TM_ADD10S, 10_000, Rect::new(cx + 76, py, 66, BUTTON_HEIGHT_COMPACT)),
-                    (ID_TM_ADD1M, 60_000, Rect::new(cx + 150, py, 66, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_P1, 60_000u64, Rect::new(cx - 248, py, 58, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_P3, 180_000, Rect::new(cx - 184, py, 58, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_P5, 300_000, Rect::new(cx - 120, py, 58, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_P10, 600_000, Rect::new(cx - 56, py, 58, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_SUB10S, 10_000, Rect::new(cx + 12, py, 60, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_ADD10S, 10_000, Rect::new(cx + 78, py, 60, BUTTON_HEIGHT_COMPACT)),
+                    (ID_TM_ADD1M, 60_000, Rect::new(cx + 144, py, 60, BUTTON_HEIGHT_COMPACT)),
                 ];
                 for &(id, val, r) in &presets {
                     active_rects.push(r);
                     if self.ui.interact(id, r, ev) {
-                        if id == ID_TM_ADD10S || id == ID_TM_ADD1M {
+                        if id == ID_TM_SUB10S {
+                            self.tm_remain_ms = self.tm_remain_ms.saturating_sub(val);
+                            self.tm_total_ms = self.tm_total_ms.max(self.tm_remain_ms);
+                        } else if id == ID_TM_ADD10S || id == ID_TM_ADD1M {
                             self.tm_remain_ms = self.tm_remain_ms.saturating_add(val);
                             self.tm_total_ms = self.tm_total_ms.max(self.tm_remain_ms);
                         } else {
@@ -299,8 +329,13 @@ impl ClockApp {
                 let r_hi = Rect::new(top.x + 78, top.y + 12, 30, BUTTON_HEIGHT_COMPACT);
                 let r_md = Rect::new(top.x + 124, top.y + 12, 30, BUTTON_HEIGHT_COMPACT);
                 let r_mi = Rect::new(top.x + 190, top.y + 12, 30, BUTTON_HEIGHT_COMPACT);
+                let r_test = Rect::new(top.right() - 188, top.y + 12, 66, BUTTON_HEIGHT_COMPACT);
                 let r_add = Rect::new(top.right() - 114, top.y + 11, 102, BUTTON_HEIGHT);
-                active_rects.extend_from_slice(&[r_hd, r_hi, r_md, r_mi, r_add]);
+                active_rects.extend_from_slice(&[r_hd, r_hi, r_md, r_mi, r_test, r_add]);
+                if self.ui.interact(ID_AL_TEST, r_test, ev) {
+                    Self::play_chime();
+                    dirty = true;
+                }
                 if self.ui.interact(ID_AL_H_DEC, r_hd, ev) {
                     self.new_hour = (self.new_hour + 23) % 24;
                     dirty = true;
@@ -470,7 +505,9 @@ impl AppHandler for ClockApp {
 
     fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
         if self.tab == 1 {
-            return self.sw_scroll.scroll_wheel(delta_y, 26);
+            let body = Rect::new(14, CSD_HEADER_H + 12, self.win_w - 28, self.win_h - CSD_HEADER_H - 24);
+            let list_r = Rect::new(body.x + 14, body.y + 138, body.w - 28, (body.h - 150).max(80));
+            return self.sw_list.on_scroll(list_r, delta_y);
         }
         false
     }
@@ -586,9 +623,24 @@ impl AppHandler for ClockApp {
                     let cm = (utc_mins + off_m).rem_euclid(1440);
                     let chour = cm / 60;
                     let cmin = cm % 60;
-                    canvas.draw_text(card.x + 12, card.y + 12, city, theme.text_primary, card.w - 24);
-                    let off_lbl = format!("UTC{:+}", off_m / 60);
-                    canvas.draw_text(card.x + 12, card.y + 32, &off_lbl, theme.text_muted, card.w - 24);
+                    let is_day = (6..18).contains(&chour);
+                    draw_icon(
+                        canvas,
+                        theme,
+                        if is_day { IconId::Sun } else { IconId::Moon },
+                        card.x + 12,
+                        card.y + 11,
+                        16,
+                        245,
+                    );
+                    canvas.draw_text(card.x + 34, card.y + 11, city, theme.text_primary, card.w - 44);
+                    let diff_h = (off_m - (self.now_dt.tz_offset_mins as i32)) / 60;
+                    let off_lbl = if diff_h == 0 {
+                        format!("UTC{:+} · Local", off_m / 60)
+                    } else {
+                        format!("UTC{:+} · {:+}h", off_m / 60, diff_h)
+                    };
+                    canvas.draw_text_px(card.x + 12, card.y + 34, &off_lbl, theme.text_muted, 13, card.w - 24);
                     let ct = format!("{:02}:{:02}", chour, cmin);
                     canvas.draw_text_right(
                         Rect::new(card.x, card.y + card.h - 38, card.w, 32),
@@ -624,38 +676,8 @@ impl AppHandler for ClockApp {
                 draw_button(canvas, theme, &self.ui, ID_SW_LAP, Rect::new(cx - 46, b_y, 92, 32), &l_lap, ButtonVariant::Operator, 1);
                 draw_button(canvas, theme, &self.ui, ID_SW_RESET, Rect::new(cx + 54, b_y, 92, 32), &l_rst, ButtonVariant::Standard, 1);
 
-                let list_r = Rect::new(body.x + 14, b_y + 48, body.w - 28, body.bottom() - b_y - 60);
-                let cols = [
-                    TableColumn { label: "#", width: 70, right_align: false },
-                    TableColumn { label: "Split", width: 180, right_align: false },
-                    TableColumn { label: "Total", width: 180, right_align: true },
-                ];
-                draw_table_header(canvas, theme, Rect::new(list_r.x, list_r.y, list_r.w, 26), &cols);
-                if self.sw_laps.is_empty() {
-                    let msg = self.loc.tr("clock.no_laps", "Press Lap while running to record split times.");
-                    canvas.draw_text_centered(list_r, &msg, theme.text_muted, 1);
-                } else {
-                    let mut y = list_r.y + 32;
-                    for (idx, &(tot, split)) in self.sw_laps.iter().enumerate().rev().take(8) {
-                        if y + 24 > list_r.bottom() {
-                            break;
-                        }
-                        let c0 = format!("Lap {}", idx + 1);
-                        let c1 = format!("+{}", Self::fmt_ms(split));
-                        let c2 = Self::fmt_ms(tot);
-                        draw_table_row(
-                            canvas,
-                            theme,
-                            Rect::new(list_r.x, y, list_r.w, 24),
-                            &cols,
-                            &[&c0, &c1, &c2],
-                            false,
-                            false,
-                            Some(theme.accent),
-                        );
-                        y += 26;
-                    }
-                }
+                let list_r = Rect::new(body.x + 14, b_y + 46, body.w - 28, (body.bottom() - b_y - 58).max(80));
+                self.sw_list.draw(canvas, theme, list_r, true);
             }
             2 => {
                 // Countdown Timer
@@ -684,12 +706,13 @@ impl AppHandler for ClockApp {
                 );
                 let py = body.y + 132;
                 let cx = body.x + body.w / 2;
-                draw_button(canvas, theme, &self.ui, ID_TM_P1, Rect::new(cx - 216, py, 64, BUTTON_HEIGHT_COMPACT), "1m", ButtonVariant::Subtle, 1);
-                draw_button(canvas, theme, &self.ui, ID_TM_P3, Rect::new(cx - 144, py, 64, BUTTON_HEIGHT_COMPACT), "3m", ButtonVariant::Subtle, 1);
-                draw_button(canvas, theme, &self.ui, ID_TM_P5, Rect::new(cx - 72, py, 64, BUTTON_HEIGHT_COMPACT), "5m", ButtonVariant::Subtle, 1);
-                draw_button(canvas, theme, &self.ui, ID_TM_P10, Rect::new(cx, py, 64, BUTTON_HEIGHT_COMPACT), "10m", ButtonVariant::Subtle, 1);
-                draw_button(canvas, theme, &self.ui, ID_TM_ADD10S, Rect::new(cx + 76, py, 66, BUTTON_HEIGHT_COMPACT), "+10s", ButtonVariant::Standard, 1);
-                draw_button(canvas, theme, &self.ui, ID_TM_ADD1M, Rect::new(cx + 150, py, 66, BUTTON_HEIGHT_COMPACT), "+1m", ButtonVariant::Standard, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_P1, Rect::new(cx - 248, py, 58, BUTTON_HEIGHT_COMPACT), "1m", ButtonVariant::Subtle, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_P3, Rect::new(cx - 184, py, 58, BUTTON_HEIGHT_COMPACT), "3m", ButtonVariant::Subtle, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_P5, Rect::new(cx - 120, py, 58, BUTTON_HEIGHT_COMPACT), "5m", ButtonVariant::Subtle, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_P10, Rect::new(cx - 56, py, 58, BUTTON_HEIGHT_COMPACT), "10m", ButtonVariant::Subtle, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_SUB10S, Rect::new(cx + 12, py, 60, BUTTON_HEIGHT_COMPACT), "-10s", ButtonVariant::Standard, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_ADD10S, Rect::new(cx + 78, py, 60, BUTTON_HEIGHT_COMPACT), "+10s", ButtonVariant::Standard, 1);
+                draw_button(canvas, theme, &self.ui, ID_TM_ADD1M, Rect::new(cx + 144, py, 60, BUTTON_HEIGHT_COMPACT), "+1m", ButtonVariant::Standard, 1);
 
                 let l_tog = if self.tm_running {
                     self.loc.tr("clock.pause", "Pause")
@@ -712,6 +735,8 @@ impl AppHandler for ClockApp {
                 draw_button(canvas, theme, &self.ui, ID_AL_M_DEC, Rect::new(top.x + 124, top.y + 12, 30, BUTTON_HEIGHT_COMPACT), "-", ButtonVariant::Standard, 1);
                 canvas.draw_text_centered(Rect::new(top.x + 154, top.y + 11, 34, 32), &format!("{:02}", self.new_min), theme.text_primary, 1);
                 draw_button(canvas, theme, &self.ui, ID_AL_M_INC, Rect::new(top.x + 190, top.y + 12, 30, BUTTON_HEIGHT_COMPACT), "+", ButtonVariant::Standard, 1);
+                let l_test = self.loc.tr("clock.test_chime", "Test");
+                draw_button(canvas, theme, &self.ui, ID_AL_TEST, Rect::new(top.right() - 188, top.y + 12, 66, BUTTON_HEIGHT_COMPACT), &l_test, ButtonVariant::Standard, 1);
                 let l_add = self.loc.tr("clock.add_alarm", "Add Alarm");
                 draw_button(canvas, theme, &self.ui, ID_AL_ADD, Rect::new(top.right() - 114, top.y + 11, 102, BUTTON_HEIGHT), &l_add, ButtonVariant::Primary, 1);
 

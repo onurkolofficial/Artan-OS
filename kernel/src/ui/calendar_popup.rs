@@ -1,7 +1,7 @@
 //! # Artan UI Calendar Widget Popup (`kernel/src/ui/calendar_popup.rs`)
 //!
 //! Frosted-glass calendar popup anchored to the Panel Clock pill (matching the
-//! Artan 1.0 design language): month switcher (`<` / `>`), crisp 7×6 calendar grid,
+//! Artan design language): month switcher (`<` / `>`), crisp 7×6 calendar grid,
 //! highlighted `#38BDF8` today badge, and `Bugün` reset button.
 
 use alloc::format;

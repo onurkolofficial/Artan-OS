@@ -1,4 +1,4 @@
-"""Zero-dependency Python packager for Artan OS single-file ``*.artapp`` v1 containers.
+"""Zero-dependency Python packager for Artan OS single-file ``*.artapp`` containers.
 
 Produces byte-for-byte identical binaries to ``scripts/dotnet/ArtAppPacker.cs``,
 including CRC32 integrity and RFC 8032 Ed25519 digital signatures verified by
@@ -172,7 +172,7 @@ def write_container(
     out_path: PathLike,
     signing_seed: Optional[bytes] = DEFAULT_SIGNING_SEED,
 ) -> int:
-    """Serializes sections into a CRC32 + Ed25519 verified ``*.artapp`` v1 binary file."""
+    """Serializes sections into a CRC32 + Ed25519 verified ``*.artapp`` binary file."""
     final_sections = list(sections)
     flags = header_flags
 
