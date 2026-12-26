@@ -166,6 +166,7 @@ if (-not $BootOnly) {
         "System\Drivers",
         "System\Fonts",
         "System\Languages",
+        "System\Security",
         "System\Logs"
     )
 
@@ -345,6 +346,15 @@ if (-not $BootOnly) {
             Copy-Item -Force $lf.FullName (Join-Path $EspRoot "System\Languages\$($lf.Name)")
         }
         Write-Host "[Artan OS] Staged $($langFiles.Count) system .artloc language packs into /System/Languages" -ForegroundColor Cyan
+    }
+    # Stage embedded Root CA trust store (`assets/Security/*` -> `/System/Security/*`).
+    $AssetsSecDir = Join-Path $RootDir "assets\Security"
+    if (Test-Path $AssetsSecDir) {
+        $secFiles = Get-ChildItem -Path $AssetsSecDir -File
+        foreach ($sf in $secFiles) {
+            Copy-Item -Force $sf.FullName (Join-Path $EspRoot "System\Security\$($sf.Name)")
+        }
+        Write-Host "[Artan OS] Staged $($secFiles.Count) security trust file(s) into /System/Security" -ForegroundColor Cyan
     }
 
     # Build UEFI Live ISO BEFORE preserving local disk state so the ISO is always 100% factory-clean
@@ -612,7 +622,7 @@ if ($Run -or $BootOnly) {
         -m $Memory `
         -rtc base=utc `
         -machine q35 `
-        -netdev user,id=net0 `
+        -netdev user,id=net0,ipv6=on `
         -device e1000,netdev=net0 `
         -device ich9-intel-hda `
         -device hda-duplex `

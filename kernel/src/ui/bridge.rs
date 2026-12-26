@@ -262,7 +262,12 @@ impl<'a> UiPainter for KernelPainter<'a> {
         pixels: &[u32],
         _has_alpha: bool,
     ) {
-        if dst.w <= 0 || dst.h <= 0 || src_w <= 0 || src_h <= 0 || pixels.is_empty() {
+        if dst.w <= 0
+            || dst.h <= 0
+            || src_w <= 0
+            || src_h <= 0
+            || pixels.len() < (src_w as usize) * (src_h as usize)
+        {
             return;
         }
         let x0 = dst.x.max(clip.x);
@@ -273,16 +278,17 @@ impl<'a> UiPainter for KernelPainter<'a> {
             return;
         }
         let sw = src_w as usize;
-        for py in y0..y1 {
-            let sy = (((py - dst.y) as i64 * src_h as i64) / dst.h as i64)
-                .clamp(0, src_h as i64 - 1) as usize;
-            let row = sy * sw;
-            for px in x0..x1 {
-                let sx = (((px - dst.x) as i64 * src_w as i64) / dst.w as i64)
-                    .clamp(0, src_w as i64 - 1) as usize;
-                let idx = row + sx;
-                if idx < pixels.len() {
-                    let argb = pixels[idx];
+        let sh = src_h as usize;
+        let dw = dst.w as usize;
+        let dh = dst.h as usize;
+
+        if dw == sw && dh == sh {
+            for py in y0..y1 {
+                let sy = (py - dst.y) as usize;
+                let row = sy * sw;
+                for px in x0..x1 {
+                    let sx = (px - dst.x) as usize;
+                    let argb = pixels[row + sx];
                     let a = ((argb >> 24) & 0xFF) as u8;
                     if a > 0 {
                         let col = RgbColor::new(
@@ -293,6 +299,120 @@ impl<'a> UiPainter for KernelPainter<'a> {
                         self.0.fill_rect_alpha(px, py, 1, 1, col, a);
                     }
                 }
+            }
+            return;
+        }
+
+        if dw < sw || dh < sh {
+            // Exact Q8 fractional area-integration downsampling (zero edge shimmer).
+            let sw_u = sw as u64;
+            let sh_u = sh as u64;
+            let dw_u = dw as u64;
+            let dh_u = dh as u64;
+            for py in y0..y1 {
+                let dy = (py - dst.y) as u64;
+                let y0_q8 = (dy * sh_u * 256) / dh_u;
+                let y1_q8 = (((dy + 1) * sh_u * 256) / dh_u).max(y0_q8 + 1);
+                let sy_start = (y0_q8 >> 8) as usize;
+                let sy_end = (((y1_q8 - 1) >> 8) as usize).min(sh - 1);
+                for px in x0..x1 {
+                    let dx = (px - dst.x) as u64;
+                    let x0_q8 = (dx * sw_u * 256) / dw_u;
+                    let x1_q8 = (((dx + 1) * sw_u * 256) / dw_u).max(x0_q8 + 1);
+                    let sx_start = (x0_q8 >> 8) as usize;
+                    let sx_end = (((x1_q8 - 1) >> 8) as usize).min(sw - 1);
+
+                    let mut sw_tot = 0u64;
+                    let mut sa = 0u64;
+                    let mut sr = 0u64;
+                    let mut sg = 0u64;
+                    let mut sb = 0u64;
+                    for sy in sy_start..=sy_end {
+                        let wy = y1_q8.min(((sy as u64) + 1) << 8) - y0_q8.max((sy as u64) << 8);
+                        if wy == 0 {
+                            continue;
+                        }
+                        let row = sy * sw;
+                        for sx in sx_start..=sx_end {
+                            let wx = x1_q8.min(((sx as u64) + 1) << 8) - x0_q8.max((sx as u64) << 8);
+                            if wx == 0 {
+                                continue;
+                            }
+                            let w = wx * wy;
+                            let p = pixels[row + sx];
+                            let a = ((p >> 24) & 0xFF) as u64;
+                            let aw = a * w;
+                            sw_tot += w;
+                            sa += aw;
+                            sr += (((p >> 16) & 0xFF) as u64) * aw;
+                            sg += (((p >> 8) & 0xFF) as u64) * aw;
+                            sb += ((p & 0xFF) as u64) * aw;
+                        }
+                    }
+                    let oa = ((sa + sw_tot / 2) / sw_tot.max(1)).min(255) as u8;
+                    if sa == 0 || oa == 0 {
+                        continue;
+                    }
+                    let col = RgbColor::new(
+                        ((sr + sa / 2) / sa).min(255) as u8,
+                        ((sg + sa / 2) / sa).min(255) as u8,
+                        ((sb + sa / 2) / sa).min(255) as u8,
+                    );
+                    self.0.fill_rect_alpha(px, py, 1, 1, col, oa);
+                }
+            }
+            return;
+        }
+
+        // Fixed-point Q8 premultiplied-alpha bilinear upsampling.
+        let sm1_x = sw.saturating_sub(1);
+        let sm1_y = sh.saturating_sub(1);
+        let dm1_x = dw.saturating_sub(1).max(1);
+        let dm1_y = dh.saturating_sub(1).max(1);
+        for py in y0..y1 {
+            let dy = (py - dst.y) as usize;
+            let fy = (dy * sm1_y * 256) / dm1_y;
+            let iy0 = (fy >> 8).min(sm1_y);
+            let iy1 = (iy0 + 1).min(sm1_y);
+            let wy = (fy & 0xFF) as u64;
+            let iwy = 256 - wy;
+            for px in x0..x1 {
+                let dx = (px - dst.x) as usize;
+                let fx = (dx * sm1_x * 256) / dm1_x;
+                let ix0 = (fx >> 8).min(sm1_x);
+                let ix1 = (ix0 + 1).min(sm1_x);
+                let wx = (fx & 0xFF) as u64;
+                let iwx = 256 - wx;
+
+                let p00 = pixels[iy0 * sw + ix0];
+                let p10 = pixels[iy0 * sw + ix1];
+                let p01 = pixels[iy1 * sw + ix0];
+                let p11 = pixels[iy1 * sw + ix1];
+
+                let w00 = iwx * iwy;
+                let w10 = wx * iwy;
+                let w01 = iwx * wy;
+                let w11 = wx * wy;
+
+                let a00 = ((p00 >> 24) & 0xFF) as u64;
+                let a10 = ((p10 >> 24) & 0xFF) as u64;
+                let a01 = ((p01 >> 24) & 0xFF) as u64;
+                let a11 = ((p11 >> 24) & 0xFF) as u64;
+                let sa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                let oa = ((sa + 32768) >> 16).min(255) as u8;
+                if sa == 0 || oa == 0 {
+                    continue;
+                }
+                let pr = |shift: u32| -> u8 {
+                    let c00 = ((p00 >> shift) & 0xFF) as u64 * a00;
+                    let c10 = ((p10 >> shift) & 0xFF) as u64 * a10;
+                    let c01 = ((p01 >> shift) & 0xFF) as u64 * a01;
+                    let c11 = ((p11 >> shift) & 0xFF) as u64 * a11;
+                    let num = c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
+                    ((num + sa / 2) / sa).min(255) as u8
+                };
+                self.0
+                    .fill_rect_alpha(px, py, 1, 1, RgbColor::new(pr(16), pr(8), pr(0)), oa);
             }
         }
     }

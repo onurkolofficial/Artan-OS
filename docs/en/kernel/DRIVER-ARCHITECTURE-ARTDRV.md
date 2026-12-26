@@ -22,12 +22,13 @@ In this phase, Artan OS introduces a crash-isolated, CRC32 + RFC 8032 Ed25519 si
 
 ## 4. Official Driver SDK (`sdk/libartan-drv`) & Official System / 3rd-Party `.artdrv` Drivers
 - **`sdk/libartan-drv`:** High-level `ArtanDriver` lifecycle trait (`on_probe`, `on_start`, `on_poll`, `on_stop`), `DriverContext`, `MmioRegion`, RAII `DmaBuffer`, `driver_main!`, `list_drivers()`, and kernel Class Bridge APIs (`PUBLISH_STATE`, `POLL_WORK`, `COMPLETE_WORK`, `GET_PCI_IO_BAR`).
-- **9 Migrated Hybrid-Model System Drivers + Telemetry (`/System/Drivers/`):**
+- **10 Hybrid-Model System Drivers + Platform Telemetry = 11 Official System Drivers (`/System/Drivers/`):**
   - `bluetooth.artdrv` (`artan.drv.bluetooth`): PCI Wireless HCI (`0D:11`) & virtual Bluetooth controller stack.
   - `battery.artdrv` (`artan.drv.battery`): ACPI Embedded Controller (`0x0062`/`0x0066`) power & battery telemetry.
   - `gpu.artdrv` (`artan.drv.gpu`): PCI class `0x03:*` display/GPU discovery & BAR0 VRAM inventory.
   - `display_modeset.artdrv` (`artan.drv.display_modeset`): Bochs VBE/BGA (`0x01CE`–`0x01D0`) & VMware SVGA II (`15AD:0405`, `pci_io_bars=0`) live resolution modesetting (UEFI GOP stays resident in Ring 0).
-  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Asynchronous 48 kHz 16-bit stereo Bus-Master DMA audio for Intel HDA (`04:03`) and AC'97 (`04:01`), cleanly falling back to PC Speaker if stopped.
+  - `audio_hda.artdrv` (`artan.drv.audio_hda`, `dma_max_kib=192`): Asynchronous 48 kHz 16-bit stereo Bus-Master DMA audio for Intel HDA (`04:03` with AFG DAC/ADC/Speaker/Headphone/Mic pin probing, `0xF0900` live jack sense polling, output routing, and Input Stream 0 16 kHz mic DMA capture) and AC'97 (`04:01`), bridged to the kernel's 8-channel per-app software PCM mixer (falls back to PC Speaker if stopped).
+  - `camera_uvc.artdrv` (`artan.drv.camera_uvc`, `drv_class::CAMERA = 12`): UVC / virtual camera capture driver streaming live RGB frames over the `64 KiB` (`65_536`-byte) `COMPLETE_WORK` class bridge into `/System/Apps/camera.artapp` (PNG photo & AVI video) and driving the panel camera privacy indicator.
   - `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`: Ring 3 DMA Ethernet NIC drivers for Intel `e1000`, VirtIO-Net Split Virtqueues, and Realtek `RTL8139`/`RTL8169`/`RTL8168` bridged to the kernel TCP/IP/TLS 1.3 stack.
   - `usb_xhci.artdrv` (`artan.drv.usb_xhci`): USB 3.x xHCI Host Controller & live HID Report Descriptor parser (Keyboard, Mouse, Seamless Absolute Tablet; PS/2 remains resident as fallback).
   - `sys_telemetry.artdrv` (`artan.drv.sys_telemetry`): PCI Host Bridge (`class:06:00`), `< 4 GiB` DMA allocation, and embedded `assets/telemetry.fw` firmware verification.

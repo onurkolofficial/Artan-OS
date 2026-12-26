@@ -81,6 +81,8 @@ pub struct ConfigPathConstants {
     pub AUTOSTART: &'static str,
     pub PENDING_UPDATE: &'static str,
     pub LAST_UPDATE_LOG: &'static str,
+    pub ROOTS_CA: &'static str,
+    pub CUSTOM_ROOTS_CA: &'static str,
 }
 
 pub struct DirPathConstants {
@@ -93,6 +95,7 @@ pub struct DirPathConstants {
     pub SYSTEM_WALLPAPERS: &'static str,
     pub SYSTEM_THEMES: &'static str,
     pub SYSTEM_DRIVERS: &'static str,
+    pub SYSTEM_SECURITY: &'static str,
     pub USER_DRIVERS: &'static str,
     pub DATA_ROOT: &'static str,
     pub DATA_APPS: &'static str,
@@ -146,6 +149,8 @@ pub const PATH: PathConstants = PathConstants {
         AUTOSTART: "/Data/System/autostart.cfg",
         PENDING_UPDATE: "/Data/System/pending_update.cfg",
         LAST_UPDATE_LOG: "/Data/Logs/System/last_update.log",
+        ROOTS_CA: "/System/Security/roots.ca",
+        CUSTOM_ROOTS_CA: "/Data/System/custom_roots.ca",
     },
     DIR: DirPathConstants {
         SYSTEM_APPS: "/System/Apps",
@@ -157,6 +162,7 @@ pub const PATH: PathConstants = PathConstants {
         SYSTEM_WALLPAPERS: "/System/ui/Wallpapers",
         SYSTEM_THEMES: "/System/ui/Themes",
         SYSTEM_DRIVERS: "/System/Drivers",
+        SYSTEM_SECURITY: "/System/Security",
         USER_DRIVERS: "/Artan/Drivers",
         DATA_ROOT: "/Data",
         DATA_APPS: "/Data/Apps",
@@ -294,6 +300,8 @@ pub struct DisplayDriverConstants {
 pub struct BluetoothKeyConstants {
     pub POWERED: &'static str,
     pub DISCOVERABLE: &'static str,
+    pub AUTO_RECONNECT: &'static str,
+    pub AUDIO_PROFILE: &'static str,
     pub DEVICE: &'static str,
 }
 
@@ -308,6 +316,20 @@ pub struct NetKeyConstants {
     pub DNS: &'static str,
     pub WIFI_ENABLED: &'static str,
     pub WIFI_SSID: &'static str,
+    pub WIFI_AUTOCONNECT: &'static str,
+    pub WIFI_RAND_MAC: &'static str,
+    pub WIFI_BAND: &'static str,
+    pub ETH_METERED: &'static str,
+    pub ETH_AUTO_DHCP: &'static str,
+    pub VPN_ENABLED: &'static str,
+    pub VPN_PROFILE: &'static str,
+    pub VPN_PROTOCOL: &'static str,
+    pub VPN_KILLSWITCH: &'static str,
+    pub VPN_AUTOCONNECT: &'static str,
+    pub VPN_DNS_PROTECT: &'static str,
+    pub IPV6_ENABLED: &'static str,
+    pub IPV6_SLAAC: &'static str,
+    pub TLS_STRICT_VERIFY: &'static str,
 }
 
 pub struct NetDriverConstants {
@@ -455,6 +477,8 @@ pub const DRIVER: DriverConstants = DriverConstants {
         KEY: BluetoothKeyConstants {
             POWERED: "powered",
             DISCOVERABLE: "discoverable",
+            AUTO_RECONNECT: "auto_reconnect",
+            AUDIO_PROFILE: "audio_profile",
             DEVICE: "device",
         },
         VIRTUAL_CONTROLLER: "Artan Virtual HCI 5.2 (USB/PCI)",
@@ -466,6 +490,20 @@ pub const DRIVER: DriverConstants = DriverConstants {
             DNS: "dns",
             WIFI_ENABLED: "wifi_enabled",
             WIFI_SSID: "wifi_ssid",
+            WIFI_AUTOCONNECT: "wifi_autoconnect",
+            WIFI_RAND_MAC: "wifi_rand_mac",
+            WIFI_BAND: "wifi_band",
+            ETH_METERED: "eth_metered",
+            ETH_AUTO_DHCP: "eth_auto_dhcp",
+            VPN_ENABLED: "vpn_enabled",
+            VPN_PROFILE: "vpn_profile",
+            VPN_PROTOCOL: "vpn_protocol",
+            VPN_KILLSWITCH: "vpn_killswitch",
+            VPN_AUTOCONNECT: "vpn_autoconnect",
+            VPN_DNS_PROTECT: "vpn_dns_protect",
+            IPV6_ENABLED: "ipv6_enabled",
+            IPV6_SLAAC: "ipv6_slaac",
+            TLS_STRICT_VERIFY: "tls_strict_verify",
         },
         FALLBACK_LOOPBACK: "Virtual Loopback (No NIC)",
     },

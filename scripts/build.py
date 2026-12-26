@@ -38,6 +38,7 @@ STANDALONE_DRIVERS: Sequence[Tuple[str, str, str, str, bool]] = (
     ("drivers/artan_drv_net_virtio", "net_virtio", "System/Drivers/net_virtio.artdrv", "", True),
     ("drivers/artan_drv_net_rtl81xx", "net_rtl81xx", "System/Drivers/net_rtl81xx.artdrv", "", True),
     ("drivers/artan_drv_usb_xhci", "usb_xhci", "System/Drivers/usb_xhci.artdrv", "", True),
+    ("drivers/artan_drv_camera", "camera_uvc", "System/Drivers/camera_uvc.artdrv", "", True),
     ("drivers/artan_drv_vgpu_probe", "sample_vendor_gpu", "Artan/Drivers/sample_vendor_gpu.artdrv", "", False),
 )
 
@@ -55,6 +56,7 @@ STANDALONE_APPS: Sequence[Tuple[str, str, str]] = (
     ("apps/artan_photos", "photos", "System/Apps/photos.artapp"),
     ("apps/artan_clock", "clock", "System/Apps/clock.artapp"),
     ("apps/artan_video", "video", "System/Apps/video.artapp"),
+    ("apps/artan_camera", "camera", "System/Apps/camera.artapp"),
     ("apps/artan_media", "media", "System/Apps/media.artapp"),
     ("apps/artan_archive", "archive", "System/Apps/archive.artapp"),
     ("apps/artan_desktop", "desktop", "System/Apps/desktop.artapp"),
@@ -98,6 +100,7 @@ ARTAN_DIRS: Sequence[str] = (
     "System/Drivers",
     "System/Fonts",
     "System/Languages",
+    "System/Security",
     "System/Logs",
 )
 
@@ -503,6 +506,16 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
             "cyan",
         )
 
+    sec_dir = ROOT_DIR / "assets" / "Security"
+    if sec_dir.is_dir():
+        sec_files = [f for f in sec_dir.iterdir() if f.is_file()]
+        for f in sec_files:
+            shutil.copy2(f, esp_root / "System" / "Security" / f.name)
+        _log(
+            f"[Artan OS] Staged {len(sec_files)} security trust file(s) into /System/Security",
+            "cyan",
+        )
+
     # Build UEFI Live ISO BEFORE preserving local disk state so the ISO is always 100% factory-clean
     # (zero test logs, zero modified settings, zero local user artifacts).
     if args.iso:
@@ -660,7 +673,7 @@ def _launch_qemu(args: argparse.Namespace, disk_img: Path, iso_img: Path) -> Non
         "-machine",
         "q35",
         "-netdev",
-        "user,id=net0",
+        "user,id=net0,ipv6=on",
         "-device",
         "e1000,netdev=net0",
         "-device",

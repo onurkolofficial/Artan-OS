@@ -143,6 +143,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     drivers::rtc::load_config();
     drivers::keyboard::load_config();
     drivers::net::load_config();
+    crypto::x509::init_root_store();
     drivers::audio::load_config();
     drivers::bluetooth::load_config();
     drivers::battery::load_config();

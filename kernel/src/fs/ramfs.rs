@@ -316,3 +316,18 @@ pub fn remove_file_if_present(rel_path: &str) {
         fs.nodes.remove(pos);
     }
 }
+
+/// Returns total bytes currently stored inside `/Data/Temp` in RamFS.
+pub fn temp_used_bytes() -> u64 {
+    let fs = RAMFS.lock();
+    let mut total = 0u64;
+    for n in &fs.nodes {
+        if n.kind == VfsNodeKind::File
+            && n.path.len() >= 9
+            && n.path[..9].eq_ignore_ascii_case("Data/Temp")
+        {
+            total = total.saturating_add(n.data.len() as u64);
+        }
+    }
+    total
+}

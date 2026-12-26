@@ -43,9 +43,9 @@ pub const ID_SEG_PANEL: WidgetId = 155;
 pub const ID_SEG_DOCK_W: WidgetId = 160;
 pub const ID_SEG_DOCK_A: WidgetId = 165;
 pub const ID_SEG_FSIZE: WidgetId = 170;
-pub const ID_SEG_KBD: WidgetId = 175;
+pub const ID_LIST_KBD: WidgetId = 175;
 pub const ID_SEG_MOUSE_BTN: WidgetId = 185;
-pub const ID_SEG_PWR_PROF: WidgetId = 190;
+pub const ID_LIST_PWR_PROF: WidgetId = 190;
 pub const ID_SEG_DESK_ICON: WidgetId = 265;
 pub const ID_SEG_LNCH_MODE: WidgetId = 270;
 pub const ID_SEG_LNCH_VIEW: WidgetId = 275;
@@ -63,9 +63,14 @@ pub const ID_RES_DETECT: WidgetId = 81;
 pub const ID_DISP_SECOND_TOG: WidgetId = 82;
 pub const ID_NIGHT_TOG: WidgetId = 84;
 pub const ID_SEG_DISP_LAYOUT: WidgetId = 180;
+pub const ID_SEG_DISP_SCALE: WidgetId = 460;
 
 // ── Sound ──────────────────────────────────────────────────────────────────
 pub const ID_AUD_CHIME: WidgetId = 91;
+pub const ID_LIST_AUD_OUT: WidgetId = 410;
+pub const ID_MIC_MUTE_TOG: WidgetId = 415;
+pub const ID_SLIDER_MIC: WidgetId = 416;
+pub const ID_MIXER_SLIDER_BASE: WidgetId = 420;
 
 // ── Language / Keyboard / Fonts / Session ─────────────────────────────────
 pub const ID_LANG_BASE: WidgetId = 60;
@@ -104,6 +109,10 @@ pub const ID_STOR_TRASH: WidgetId = 198;
 pub const ID_STOR_SYNC: WidgetId = 199;
 pub const ID_STOR_FSCK: WidgetId = 260;
 pub const ID_STOR_OPEN_FM: WidgetId = 261;
+pub const ID_STOR_MAINT_SUB: WidgetId = 262;
+pub const ID_STOR_RESCAN: WidgetId = 263;
+pub const ID_STOR_CLEAR_TEMP: WidgetId = 264;
+pub const ID_STOR_CAT_BASE: WidgetId = 440;
 pub const ID_REC_VERIFY: WidgetId = 290;
 pub const ID_REC_SAFE: WidgetId = 291;
 pub const ID_REC_NORMAL: WidgetId = 292;
@@ -115,29 +124,94 @@ pub const ID_QS_FULLSCREEN_TOG: WidgetId = 297;
 pub const ID_SUB_TOGGLE_SIDEBAR: WidgetId = 298;
 pub const ID_SEG_QS_COLS: WidgetId = 300;
 
+// ── Connections: Wi-Fi, Ethernet, VPN, Bluetooth Advanced & Hardware ───────
+pub const ID_WIFI_AIRPLANE_TOG: WidgetId = 320;
+pub const ID_WIFI_HOTSPOT_TOG: WidgetId = 321;
+pub const ID_WIFI_AUTOCONN_TOG: WidgetId = 322;
+pub const ID_WIFI_RANDMAC_TOG: WidgetId = 323;
+pub const ID_SEG_WIFI_BAND: WidgetId = 325;
+pub const ID_WIFI_ADV_SUB: WidgetId = 330;
+pub const ID_WIFI_HW_SUB: WidgetId = 331;
+
+pub const ID_ETH_METERED_TOG: WidgetId = 335;
+pub const ID_ETH_AUTODHCP_TOG: WidgetId = 336;
+pub const ID_ETH_IPV6_TOG: WidgetId = 337;
+pub const ID_ETH_SLAAC_BTN: WidgetId = 338;
+pub const ID_NET_PING6: WidgetId = 339;
+pub const ID_LIST_ETH_DNS: WidgetId = 340;
+pub const ID_ETH_ADV_SUB: WidgetId = 345;
+pub const ID_ETH_HW_SUB: WidgetId = 346;
+pub const ID_NET_TLS_SUB: WidgetId = 347;
+pub const ID_TLS_STRICT_TOG: WidgetId = 348;
+pub const ID_TLS_RELOAD_CA: WidgetId = 349;
+pub const ID_TLS_SELF_TEST: WidgetId = 388;
+pub const ID_REC_TLS_SUB: WidgetId = 389;
+
+pub const ID_VPN_TOG: WidgetId = 350;
+pub const ID_VPN_P1: WidgetId = 351;
+pub const ID_VPN_P2: WidgetId = 352;
+pub const ID_VPN_P3: WidgetId = 353;
+pub const ID_VPN_KILLSWITCH_TOG: WidgetId = 354;
+pub const ID_VPN_AUTOCONN_TOG: WidgetId = 355;
+pub const ID_VPN_DNSPROT_TOG: WidgetId = 356;
+pub const ID_LIST_VPN_PROTO: WidgetId = 360;
+pub const ID_VPN_ADV_SUB: WidgetId = 365;
+pub const ID_VPN_HW_SUB: WidgetId = 366;
+
+pub const ID_BT_AUTOCONN_TOG: WidgetId = 370;
+pub const ID_SEG_BT_PROFILE: WidgetId = 375;
+pub const ID_BT_CLEAR: WidgetId = 379;
+pub const ID_BT_ADV_SUB: WidgetId = 380;
+pub const ID_BT_HW_SUB: WidgetId = 381;
+
+// ── Device Hardware Information SubPages & Font List ──────────────────────
+pub const ID_DISP_HW_SUB: WidgetId = 390;
+pub const ID_SOUND_HW_SUB: WidgetId = 391;
+pub const ID_MOUSE_HW_SUB: WidgetId = 392;
+pub const ID_POWER_HW_SUB: WidgetId = 393;
+pub const ID_STOR_HW_SUB: WidgetId = 394;
+pub const ID_LIST_FONT: WidgetId = 400;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubScreen {
     None,
     HardwareSpecs,
+    WifiAdvanced,
+    WifiHardware,
+    EthernetAdvanced,
+    EthernetHardware,
+    TlsCertificates,
+    VpnAdvanced,
+    VpnHardware,
+    BluetoothAdvanced,
+    BluetoothHardware,
+    DisplayHardware,
+    SoundHardware,
+    MouseHardware,
+    PowerHardware,
+    StorageMaintenance,
+    StorageHardware,
 }
 
-pub const PAGE_NETWORK: usize = 0;
-pub const PAGE_BLUETOOTH: usize = 1;
-pub const PAGE_DISPLAY: usize = 2;
-pub const PAGE_SOUND: usize = 3;
-pub const PAGE_MOUSE: usize = 4;
-pub const PAGE_POWER: usize = 5;
-pub const PAGE_STORAGE: usize = 6;
-pub const PAGE_APPEARANCE: usize = 7;
-pub const PAGE_DESKTOP: usize = 8;
-pub const PAGE_QUICK: usize = 9;
-pub const PAGE_LANGUAGE: usize = 10;
-pub const PAGE_KEYBOARD: usize = 11;
-pub const PAGE_FONTS: usize = 12;
-pub const PAGE_USERS: usize = 13;
-pub const PAGE_RECOVERY: usize = 14;
-pub const PAGE_ABOUT: usize = 15;
-pub const PAGE_COUNT: usize = 16;
+pub const PAGE_WIFI: usize = 0;
+pub const PAGE_ETHERNET: usize = 1;
+pub const PAGE_VPN: usize = 2;
+pub const PAGE_BLUETOOTH: usize = 3;
+pub const PAGE_DISPLAY: usize = 4;
+pub const PAGE_SOUND: usize = 5;
+pub const PAGE_MOUSE: usize = 6;
+pub const PAGE_POWER: usize = 7;
+pub const PAGE_STORAGE: usize = 8;
+pub const PAGE_APPEARANCE: usize = 9;
+pub const PAGE_DESKTOP: usize = 10;
+pub const PAGE_QUICK: usize = 11;
+pub const PAGE_LANGUAGE: usize = 12;
+pub const PAGE_KEYBOARD: usize = 13;
+pub const PAGE_FONTS: usize = 14;
+pub const PAGE_USERS: usize = 15;
+pub const PAGE_RECOVERY: usize = 16;
+pub const PAGE_ABOUT: usize = 17;
+pub const PAGE_COUNT: usize = 18;
 pub const PAGE_HOME: usize = PAGE_COUNT;
 
 #[derive(Debug, Clone, Copy)]
@@ -161,11 +235,27 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
     // Connections
     CategoryDef {
         group: 0,
-        title_key: "settings.cat.network.title",
-        title_def: "Network & Internet",
-        desc_key: "settings.cat.network.desc",
-        desc_def: "Ethernet, Wi-Fi, IP and link status",
+        title_key: "settings.cat.wifi.title",
+        title_def: "Wi-Fi",
+        desc_key: "settings.cat.wifi.desc",
+        desc_def: "Wireless networks, hotspot and airplane mode",
+        icon: IconId::Wifi,
+    },
+    CategoryDef {
+        group: 0,
+        title_key: "settings.cat.ethernet.title",
+        title_def: "Ethernet",
+        desc_key: "settings.cat.ethernet.desc",
+        desc_def: "Wired adapter, IPv4/IPv6, DHCP/SLAAC, DNS and TLS",
         icon: IconId::Network,
+    },
+    CategoryDef {
+        group: 0,
+        title_key: "settings.cat.vpn.title",
+        title_def: "VPN",
+        desc_key: "settings.cat.vpn.desc",
+        desc_def: "Encrypted tunnels, WireGuard and kill switch",
+        icon: IconId::Vpn,
     },
     CategoryDef {
         group: 0,
@@ -187,7 +277,7 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
     CategoryDef {
         group: 1,
         title_key: "settings.cat.sound.title",
-        title_def: "Sound & PipeWire",
+        title_def: "Sound Settings",
         desc_key: "settings.cat.sound.desc",
         desc_def: "Output volume, mute and audio devices",
         icon: IconId::Audio,
@@ -292,32 +382,9 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
     },
 ];
 
-/// Returns the prominent accent color used for a category's icon tile and hover rim.
-pub fn category_accent(theme: &Theme, page: usize) -> Color {
-    let pal = [
-        Color::rgb(80, 168, 255),
-        Color::rgb(112, 130, 255),
-        Color::rgb(100, 170, 255),
-        Color::rgb(194, 128, 255),
-        Color::rgb(110, 138, 255),
-        Color::rgb(92, 188, 176),
-        Color::rgb(255, 180, 84),
-        Color::rgb(168, 120, 255),
-        Color::rgb(82, 172, 255),
-        Color::rgb(120, 196, 240),
-        Color::rgb(255, 182, 98),
-        Color::rgb(106, 154, 255),
-        Color::rgb(198, 126, 245),
-        Color::rgb(104, 204, 192),
-        Color::rgb(126, 142, 255),
-        Color::rgb(56, 189, 248),
-    ];
-    let c = pal[page % pal.len()];
-    if theme.is_light {
-        c.darken(24)
-    } else {
-        c
-    }
+/// Returns the standardized system accent color used across Settings category cards and headers.
+pub fn category_accent(theme: &Theme, _page: usize) -> Color {
+    theme.accent
 }
 
 /// Returns the localized title for a category.
@@ -351,7 +418,9 @@ pub fn intersect_rect(a: Rect, b: Rect) -> Rect {
 pub fn is_live_page(page: usize) -> bool {
     matches!(
         page,
-        PAGE_NETWORK
+        PAGE_WIFI
+            | PAGE_ETHERNET
+            | PAGE_VPN
             | PAGE_BLUETOOTH
             | PAGE_DISPLAY
             | PAGE_SOUND

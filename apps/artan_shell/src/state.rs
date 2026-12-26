@@ -104,6 +104,15 @@ pub struct AppTrayIcon {
 }
 
 #[derive(Clone)]
+pub struct MixerRow {
+    pub id: u32,
+    pub app_name: String,
+    pub vol: u8,
+    pub muted: bool,
+    pub active: bool,
+}
+
+#[derive(Clone)]
 pub struct LiveToast {
     pub id: u64,
     pub tone: ToastTone,
@@ -152,6 +161,15 @@ pub struct ShellState {
     pub mirror_on: bool,
     pub audio_vol: u8,
     pub audio_muted: bool,
+    pub hp_plugged: bool,
+    pub active_out_hp: bool,
+    pub audio_out_mode: String,
+    pub mic_present: bool,
+    pub mic_muted: bool,
+    pub mic_vol: u8,
+    pub mic_active: bool,
+    pub mic_peak: u8,
+    pub cam_active: bool,
     pub bat_pct: u8,
     pub bat_ac: bool,
     pub power_saver: bool,
@@ -172,6 +190,7 @@ pub struct ShellState {
     pub toasts: Vec<LiveToast>,
     pub notifications: Vec<NotifEntry>,
     pub tray_icons: Vec<AppTrayIcon>,
+    pub mixer_rows: Vec<MixerRow>,
 }
 
 impl ShellState {
@@ -209,6 +228,15 @@ impl ShellState {
             mirror_on: false,
             audio_vol: 75,
             audio_muted: false,
+            hp_plugged: false,
+            active_out_hp: false,
+            audio_out_mode: String::from("auto"),
+            mic_present: false,
+            mic_muted: false,
+            mic_vol: 85,
+            mic_active: false,
+            mic_peak: 0,
+            cam_active: false,
             bat_pct: 100,
             bat_ac: true,
             power_saver: false,
@@ -228,6 +256,7 @@ impl ShellState {
             toasts: Vec::new(),
             notifications: Vec::new(),
             tray_icons: Vec::new(),
+            mixer_rows: Vec::new(),
         }
     }
 
@@ -240,6 +269,7 @@ impl ShellState {
         self.toasts.clear();
         self.notifications.clear();
         self.tray_icons.clear();
+        self.mixer_rows.clear();
 
         let parse_tone = |s: &str| match s {
             "1" => ToastTone::Success,
@@ -346,6 +376,28 @@ impl ShellState {
                         self.hotspot_on = p[25] == "1";
                         self.mirror_on = p[26] == "1";
                     }
+                    if p.len() >= 36 {
+                        self.hp_plugged = p[27] == "1";
+                        self.active_out_hp = p[28] == "1";
+                        self.audio_out_mode = String::from(p[29]);
+                        self.mic_present = p[30] == "1";
+                        self.mic_muted = p[31] == "1";
+                        self.mic_vol = p[32].parse().unwrap_or(85);
+                        self.mic_active = p[33] == "1";
+                        self.mic_peak = p[34].parse().unwrap_or(0);
+                        self.cam_active = p[35] == "1";
+                    }
+                }
+                "MX" if p.len() >= 6 => {
+                    if let Ok(id) = p[1].parse::<u32>() {
+                        self.mixer_rows.push(MixerRow {
+                            id,
+                            app_name: String::from(p[2]),
+                            vol: p[3].parse().unwrap_or(100),
+                            muted: p[4] == "1",
+                            active: p[5] == "1",
+                        });
+                    }
                 }
                 "TR" if p.len() >= 4 => {
                     if let Ok(h) = p[1].parse::<u64>() {
@@ -419,18 +471,22 @@ pub fn icon_for_app_id(app_id: &str) -> IconId {
         IconId::Notes
     } else if low.contains("calculator") {
         IconId::Calculator
+    } else if low.contains("installer") {
+        IconId::Installer
+    } else if low.contains("camera") {
+        IconId::CameraApp
     } else if low.contains("capture") {
-        IconId::Capture
+        IconId::CaptureApp
     } else if low.contains("photos") {
-        IconId::FileImage
+        IconId::PhotosApp
     } else if low.contains("video") {
-        IconId::FileVideo
+        IconId::VideoApp
     } else if low.contains("media") {
-        IconId::Audio
+        IconId::MediaApp
     } else if low.contains("clock") {
-        IconId::Clock
+        IconId::ClockApp
     } else if low.contains("archive") {
-        IconId::Package
+        IconId::ArchiveApp
     } else {
         IconId::ArtanLogo
     }

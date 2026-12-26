@@ -347,13 +347,16 @@ impl DesktopShell {
             "calculator" => return IconId::Calculator,
             "installer" => return IconId::Installer,
             "folder" => return IconId::Folder,
-            "image" | "photos" => return IconId::FileImage,
+            "photos" => return IconId::PhotosApp,
+            "image" => return IconId::FileImage,
             "file" | "text" => return IconId::FileText,
-            "video" => return IconId::FileVideo,
-            "media" | "audio" => return IconId::Audio,
-            "clock" => return IconId::Clock,
-            "archive" => return IconId::Package,
-            "capture" | "camera" => return IconId::Capture,
+            "video" => return IconId::VideoApp,
+            "media" => return IconId::MediaApp,
+            "audio" => return IconId::Audio,
+            "clock" => return IconId::ClockApp,
+            "archive" => return IconId::ArchiveApp,
+            "capture" => return IconId::CaptureApp,
+            "camera" => return IconId::CameraApp,
             _ => {}
         }
         if kind == ArtCutKind::Folder {

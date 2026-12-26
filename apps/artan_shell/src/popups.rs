@@ -43,12 +43,13 @@ pub enum QsSubmenu {
     Wifi,
     Bluetooth,
     Power,
+    Audio,
 }
 
 pub struct QuickSettingsOverlay {
     pub open: bool,
     pub submenu: QsSubmenu,
-    pub dragging_slider: Option<u8>, // 0 = volume, 1 = brightness
+    pub dragging_slider: Option<u8>, // 0 = volume, 1 = brightness, 2 = mic vol, 10+i = mixer app i
     tile_press: Option<(usize, u64)>,
     hover_tile: Option<usize>,
     hover_foot: Option<usize>,
@@ -172,11 +173,31 @@ impl QuickSettingsOverlay {
     }
 
     fn vol_track(r: Rect) -> Rect {
-        Rect::new(r.x + 42, r.bottom() - 128, r.w - 94, 18)
+        Rect::new(r.x + 42, r.bottom() - 128, r.w - 122, 18)
+    }
+
+    fn vol_sub_btn(r: Rect) -> Rect {
+        Rect::new(r.right() - 36, r.bottom() - 131, 24, 24)
     }
 
     fn bright_track(r: Rect) -> Rect {
         Rect::new(r.x + 42, r.bottom() - 90, r.w - 94, 18)
+    }
+
+    fn audio_out_btn(r: Rect, idx: usize) -> Rect {
+        let row = Self::sub_row(r, 0);
+        let bw = (row.w - 16) / 3;
+        Rect::new(row.x + (idx as i32) * (bw + 8), row.y + 4, bw, row.h - 8)
+    }
+
+    fn audio_mic_track(r: Rect) -> Rect {
+        let row = Self::sub_row(r, 1);
+        Rect::new(row.x + 44, row.y + 15, row.w - 94, 16)
+    }
+
+    fn audio_app_track(r: Rect, row_idx: usize) -> Rect {
+        let row = Self::sub_row(r, 2 + row_idx);
+        Rect::new(row.x + 44, row.y + 24, row.w - 94, 14)
     }
 
     fn foot_btn(r: Rect, idx: usize) -> Rect {
@@ -203,20 +224,42 @@ impl QuickSettingsOverlay {
         let r = self.bounds(sw, sh, tray_rect, st);
         if left_held {
             if let Some(sl) = self.dragging_slider {
-                let trk = if sl == 0 { Self::vol_track(r) } else { Self::bright_track(r) };
-                let pct = (((mx - trk.x).clamp(0, trk.w) * 100) / trk.w.max(1)) as u8;
                 if sl == 0 {
+                    let trk = Self::vol_track(r);
+                    let pct = (((mx - trk.x).clamp(0, trk.w) * 100) / trk.w.max(1)) as u8;
                     if st.audio_vol != pct {
                         st.audio_vol = pct;
                         let _ = shell_mutate(&format!("qs vol {}", pct));
                         return true;
                     }
-                } else {
+                } else if sl == 1 {
+                    let trk = Self::bright_track(r);
+                    let pct = (((mx - trk.x).clamp(0, trk.w) * 100) / trk.w.max(1)) as u8;
                     let b = 40 + ((pct as u16 * 60) / 100) as u8;
                     if st.brightness != b {
                         st.brightness = b;
                         let _ = shell_mutate(&format!("qs bright {}", b));
                         return true;
+                    }
+                } else if sl == 2 && self.submenu == QsSubmenu::Audio {
+                    let trk = Self::audio_mic_track(r);
+                    let pct = (((mx - trk.x).clamp(0, trk.w) * 100) / trk.w.max(1)) as u8;
+                    if st.mic_vol != pct {
+                        st.mic_vol = pct;
+                        let _ = shell_mutate(&format!("qs mic_vol {}", pct));
+                        return true;
+                    }
+                } else if sl >= 10 && self.submenu == QsSubmenu::Audio {
+                    let idx = (sl - 10) as usize;
+                    if let Some(m) = st.mixer_rows.get_mut(idx) {
+                        let trk = Self::audio_app_track(r, idx);
+                        let pct = (((mx - trk.x).clamp(0, trk.w) * 100) / trk.w.max(1)) as u8;
+                        if m.vol != pct {
+                            m.vol = pct;
+                            let id = m.id;
+                            let _ = shell_mutate(&format!("qs app_vol {} {}", id, pct));
+                            return true;
+                        }
                     }
                 }
                 return false;
@@ -279,6 +322,7 @@ impl QuickSettingsOverlay {
                     QsSubmenu::Wifi => { let _ = shell_mutate("qs wifi"); }
                     QsSubmenu::Bluetooth => { let _ = shell_mutate("qs bt"); }
                     QsSubmenu::Power => { let _ = shell_mutate("qs powersaver"); }
+                    QsSubmenu::Audio => { let _ = shell_mutate("qs mute"); }
                     QsSubmenu::None => {}
                 }
                 return true;
@@ -309,6 +353,49 @@ impl QuickSettingsOverlay {
                     for (i, p) in profs.iter().enumerate() {
                         if Self::sub_row(r, i).contains(mx, my) {
                             let _ = shell_mutate(&format!("qs power {}", p));
+                            return true;
+                        }
+                    }
+                }
+                QsSubmenu::Audio => {
+                    let modes = ["auto", "speakers", "headphones"];
+                    for (i, m) in modes.iter().enumerate() {
+                        if Self::audio_out_btn(r, i).contains(mx, my) {
+                            st.audio_out_mode = String::from(*m);
+                            let _ = shell_mutate(&format!("qs audio_out {}", m));
+                            return true;
+                        }
+                    }
+                    let mic_row = Self::sub_row(r, 1);
+                    if Rect::new(mic_row.x + 6, mic_row.y + 6, 34, 34).contains(mx, my) {
+                        st.mic_muted = !st.mic_muted;
+                        let _ = shell_mutate("qs mic_mute");
+                        return true;
+                    }
+                    let mtrk = Self::audio_mic_track(r);
+                    if mtrk.inset(-4, -8).contains(mx, my) {
+                        self.dragging_slider = Some(2);
+                        let pct = (((mx - mtrk.x).clamp(0, mtrk.w) * 100) / mtrk.w.max(1)) as u8;
+                        st.mic_vol = pct;
+                        let _ = shell_mutate(&format!("qs mic_vol {}", pct));
+                        return true;
+                    }
+                    let max_rows = st.mixer_rows.len().min(3);
+                    for i in 0..max_rows {
+                        let mr = Self::sub_row(r, 2 + i);
+                        if Rect::new(mr.x + 6, mr.y + 6, 34, 34).contains(mx, my) {
+                            let id = st.mixer_rows[i].id;
+                            st.mixer_rows[i].muted = !st.mixer_rows[i].muted;
+                            let _ = shell_mutate(&format!("qs app_mute {}", id));
+                            return true;
+                        }
+                        let atrk = Self::audio_app_track(r, i);
+                        if atrk.inset(-4, -8).contains(mx, my) {
+                            self.dragging_slider = Some(10 + i as u8);
+                            let pct = (((mx - atrk.x).clamp(0, atrk.w) * 100) / atrk.w.max(1)) as u8;
+                            let id = st.mixer_rows[i].id;
+                            st.mixer_rows[i].vol = pct;
+                            let _ = shell_mutate(&format!("qs app_vol {} {}", id, pct));
                             return true;
                         }
                     }
@@ -345,6 +432,11 @@ impl QuickSettingsOverlay {
             return true;
         }
         let vt = Self::vol_track(r);
+        if Self::vol_sub_btn(r).contains(mx, my) {
+            self.submenu = QsSubmenu::Audio;
+            self.hover_tile = None;
+            return true;
+        }
         if Rect::new(r.x + 12, vt.y - 4, 28, 26).contains(mx, my) {
             let _ = shell_mutate("qs mute");
             return true;
@@ -416,6 +508,7 @@ impl QuickSettingsOverlay {
                 QsSubmenu::Wifi => (tr("quicksettings.wifi", "Wi-Fi"), st.wifi_on),
                 QsSubmenu::Bluetooth => (tr("quicksettings.bluetooth", "Bluetooth"), st.bt_on),
                 QsSubmenu::Power => (tr("quicksettings.power_saver", "Power Profile"), st.power_saver),
+                QsSubmenu::Audio => (tr("quicksettings.audio_mixer", "Audio & Mixer"), !st.audio_muted),
                 QsSubmenu::None => (String::new(), false),
             };
             canvas.draw_text(back.right() + 10, r.y + 18, &title, theme.text_primary, 180);
@@ -499,6 +592,105 @@ impl QuickSettingsOverlay {
                         if st.bat_ac { "AC Charging" } else { "Discharging" }
                     );
                     canvas.draw_text_centered(info_r, &bat_lbl, theme.text_muted, 1);
+                }
+                QsSubmenu::Audio => {
+                    // Row 0: Output Device Selector (Auto / Speakers / Headphones)
+                    let out_opts = [
+                        ("auto", tr("quicksettings.out_auto", "Auto"), IconId::Audio),
+                        ("speakers", tr("quicksettings.out_spk", "Speakers"), IconId::Speaker),
+                        (
+                            "headphones",
+                            if st.hp_plugged {
+                                format!("{}*", tr("quicksettings.out_hp", "Headphones"))
+                            } else {
+                                tr("quicksettings.out_hp", "Headphones")
+                            },
+                            IconId::Headphones,
+                        ),
+                    ];
+                    for (i, (code, lbl, ic)) in out_opts.iter().enumerate() {
+                        let br = Self::audio_out_btn(r, i);
+                        let active = st.audio_out_mode.eq_ignore_ascii_case(code);
+                        canvas.fill_rounded_rect(
+                            br,
+                            10,
+                            if active { theme.accent.with_alpha(64) } else { pill },
+                        );
+                        draw_icon(canvas, theme, *ic, br.x + 8, br.y + (br.h - 16) / 2, 16, 255);
+                        canvas.draw_text_px(
+                            br.x + 28,
+                            br.y + (br.h - 13) / 2,
+                            lbl,
+                            if active { theme.accent } else { theme.text_primary },
+                            13,
+                            br.w - 32,
+                        );
+                    }
+
+                    // Row 1: Microphone Mute & Input Gain + Live Peak Meter
+                    let mr = Self::sub_row(r, 1);
+                    canvas.fill_rounded_rect(mr, 11, pill);
+                    draw_icon(
+                        canvas,
+                        theme,
+                        if st.mic_muted { IconId::MicOff } else { IconId::Mic },
+                        mr.x + 12,
+                        mr.y + 14,
+                        18,
+                        255,
+                    );
+                    let mtrk = Self::audio_mic_track(r);
+                    Self::draw_slider(
+                        canvas,
+                        theme,
+                        mtrk,
+                        if st.mic_muted { 0 } else { st.mic_vol },
+                        &format!("{}%", if st.mic_muted { 0 } else { st.mic_vol }),
+                    );
+                    if st.mic_active && !st.mic_muted && st.mic_peak > 0 {
+                        let pw = ((mtrk.w * st.mic_peak as i32) / 100).clamp(2, mtrk.w);
+                        canvas.fill_rounded_rect(
+                            Rect::new(mtrk.x, mr.bottom() - 5, pw, 3),
+                            1,
+                            theme.ok_green,
+                        );
+                    }
+
+                    // Rows 2..4: Active Per-App Software Mixer Channels
+                    let max_rows = st.mixer_rows.len().min(3);
+                    for i in 0..max_rows {
+                        let ch = &st.mixer_rows[i];
+                        let ar = Self::sub_row(r, 2 + i);
+                        canvas.fill_rounded_rect(ar, 11, pill);
+                        draw_icon(
+                            canvas,
+                            theme,
+                            if ch.muted { IconId::AudioMuted } else { IconId::Audio },
+                            ar.x + 12,
+                            ar.y + 14,
+                            18,
+                            255,
+                        );
+                        canvas.draw_text_px(
+                            ar.x + 44,
+                            ar.y + 5,
+                            &ch.app_name,
+                            theme.text_primary,
+                            13,
+                            ar.w - 94,
+                        );
+                        if ch.active && !ch.muted {
+                            canvas.fill_circle(ar.right() - 14, ar.y + 11, 3, theme.ok_green);
+                        }
+                        let atrk = Self::audio_app_track(r, i);
+                        Self::draw_slider(
+                            canvas,
+                            theme,
+                            atrk,
+                            if ch.muted { 0 } else { ch.vol },
+                            &format!("{}%", if ch.muted { 0 } else { ch.vol }),
+                        );
+                    }
                 }
                 QsSubmenu::None => {}
             }
@@ -691,18 +883,20 @@ impl QuickSettingsOverlay {
             }
         }
 
-        // Sliders: Volume & Brightness
+        // Sliders: Volume (+ Audio/Mic/Mixer submenu button) & Brightness
         let vt = Self::vol_track(r);
-        draw_icon(
-            canvas,
-            theme,
-            if st.audio_muted { IconId::AudioMuted } else { IconId::Audio },
-            r.x + 16,
-            vt.y,
-            18,
-            255,
-        );
+        let vol_ic = if st.audio_muted {
+            IconId::AudioMuted
+        } else if st.active_out_hp {
+            IconId::Headphones
+        } else {
+            IconId::Audio
+        };
+        draw_icon(canvas, theme, vol_ic, r.x + 16, vt.y, 18, 255);
         Self::draw_slider(canvas, theme, vt, st.audio_vol, &format!("{}%", st.audio_vol));
+        let vsb = Self::vol_sub_btn(r);
+        canvas.fill_rounded_rect(vsb, 8, pill);
+        canvas.draw_text_centered(vsb, ">", theme.text_muted, 1);
 
         let bt = Self::bright_track(r);
         draw_icon(canvas, theme, IconId::Display, r.x + 16, bt.y, 18, 255);

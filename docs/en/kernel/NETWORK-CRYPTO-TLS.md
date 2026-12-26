@@ -1,33 +1,39 @@
-# Phase 18A & 18B — Stateful TCP/IP, Multi-NIC Drivers, Pure-Rust Crypto, TLS 1.3 / HTTPS & Ed25519 Package Signing
+# Stateful TCP/IP, Dual-Stack IPv6 (NDP/SLAAC + ICMPv6), Pure-Rust Crypto, TLS 1.3 X.509 Root CA Verification & Ed25519
 
-## 1. Network Stack & Multi-NIC Drivers (Phase 18A)
+## 1. Dual-Stack Network Layer & `.artdrv` NIC Drivers
 
-- **Unified `NicBackend` (`kernel/src/drivers/net/mod.rs`):** Discovers PCI network controllers (`0x02`) in priority order:
-  1. **Intel `e1000` (`e1000.rs`)** — Gigabit MMIO + Bus-Master DMA
-  2. **VirtIO-Net (`virtio_net.rs`)** — `1AF4:1000` / `1AF4:1041` Split Virtqueues (RX `0` / TX `1`, `10 B` `virtio_net_hdr`)
-  3. **Realtek `RTL8139` / `RTL8169` / `RTL8168` (`rtl81xx.rs`)** — `RTL8139` I/O BAR0 + 8 KiB wrap RX ring / 4 TX descriptors and `RTL8169/8168` MMIO C+ 64-bit descriptor rings
-- **Stateful TCP (`kernel/src/drivers/net/tcp.rs`):** RFC 793/1122 3-way handshake (`SYN -> SYN+ACK -> ACK`, `MSS=1460`), `64 KiB` sliding RX window, out-of-order reassembly, `1400 B` MSS chunking, exponential-backoff RTO retransmission, and automatic socket reclamation on process exit (`exit` / `kill`).
-- **DNS Resolver (`kernel/src/drivers/net/dns.rs`):** RFC 1035 Type `A` queries, compressed label decoding, 32-entry TTL cache, and automatic `1.1.1.1` fallback.
-- **Ring 3 Socket API:** `SYS_NET_OP (50)` (`shared/src/lib.rs`, `kernel/src/arch/syscall.rs`) and `sdk/libartan/src/net.rs` (`status`, `dhcp`, `ping`, `resolve`, `TcpStream`, `udp_exchange`, `http_get`, `ntp_sync`, `verify_package_signature`).
+- **Ring 3 `.artdrv` NIC Class Bridge (`kernel/src/drivers/net/mod.rs`):** Connects crash-isolated system NIC drivers directly to the kernel network stack:
+  1. **Intel `e1000` (`/System/Drivers/net_e1000.artdrv`)** — Gigabit MMIO + Bus-Master DMA (multicast `MPE` enabled)
+  2. **VirtIO-Net (`/System/Drivers/net_virtio.artdrv`)** — `1AF4:1000` / `1AF4:1041` Split Virtqueues
+  3. **Realtek `RTL8139` / `RTL8169` / `RTL8168` (`/System/Drivers/net_rtl81xx.artdrv`)** — I/O and MMIO C+ 64-bit descriptor rings
+- **IPv4, Stateful TCP & Dual-Stack DNS (`tcp.rs`, `dns.rs`):** RFC 793/1122 3-way handshake (`MSS=1460`), `64 KiB` sliding RX window, out-of-order reassembly, exponential-backoff RTO; RFC 1035 **`A` (IPv4)** and **`AAAA` (IPv6, `QTYPE=28`)** TTL-cached resolver (RDNSS + `1.1.1.1` fallback).
+- **IPv6 Stack (`kernel/src/drivers/net/ipv6.rs` — Phase 24A):**
+  - EUI-64 link-local (`fe80::/64`) addressing and canonical RFC 5952 `::` formatter/parser.
+  - **ICMPv6 & NDP (`RS 133`, `RA 134`, `NS 135`, `NA 136`, Hop Limit `255`):** Automatic **SLAAC** global IPv6 prefix configuration, router discovery, MTU, and **RFC 8106 RDNSS** DNS server discovery; 32-entry NDP neighbor table.
+  - **ICMPv6 Echo (`ping6`)** and IPv6 UDP (`udp6_exchange`).
+- **Ring 3 Socket API:** `SYS_NET_OP (50)` (`STATUS`, `DHCP`, `PING`, `DNS_RESOLVE`, `TCP_*`, `UDP_EXCHANGE`, `HTTP_GET`, `NTP_SYNC`, `CRYPTO_VERIFY_PKG`, `IPV6_SLAAC`, `IPV6_PING`, `DNS_RESOLVE_AAAA`, `TLS_CA_COUNT`) and `sdk/libartan/src/net.rs`.
 
-## 2. Pure-Rust Cryptography, TLS 1.3 / HTTPS, SNTP & Ed25519 Signing (Phase 18B)
+## 2. Pure-Rust Cryptography, TLS 1.3 X.509 Root CA Chain & Ed25519
 
 - **Zero-Dependency `#![no_std]` Crypto (`kernel/src/crypto/`):**
-  - `sha256.rs`: FIPS 180-4 `SHA-256` & `SHA-512`, `HMAC-SHA256`, `HKDF-SHA256`, RFC 8446 `HKDF-Expand-Label`
-  - `chacha20.rs`: RFC 8439 `ChaCha20` + radix-$2^{26}$ `Poly1305` AEAD
-  - `aes_gcm.rs`: FIPS 197 `AES-128` + NIST SP 800-38D `GF(2^128)` `AES-128-GCM` AEAD
-  - `x25519.rs`: 5×51-bit constant-time $GF(2^{255}-19)$ + RFC 7748 `X25519` ECDHE
-  - `ed25519.rs`: RFC 8032 `Ed25519` key generation, signing, and verification
-  - `rng.rs`: Hardware-seeded (`RDRAND` / `RDTSC` / HPET / RTC / MAC) fast-key-erasure ChaCha20 CSPRNG
-- **TLS 1.3 & HTTP/HTTPS (`tls.rs`, `http.rs`):** X25519 + `TLS_CHACHA20_POLY1305_SHA256 (0x1303)` and `TLS_AES_128_GCM_SHA256 (0x1301)`, SNI, X.509 CN extraction, chunked decoding, and 301/302/307/308 redirect following.
-- **SNTP (`ntp.rs`):** Queries NTPv4 (`UDP/123`) and re-anchors `drivers/rtc.rs` via `sync_from_utc_epoch`.
-- **Ed25519 `.artapp` Signing (`pkg_sign.rs`, `shared/src/artapp.rs`):** `section_kind::SIGNATURE (7)` (`pubkey[32] || sig[64]`) and `ARTAPP_FLAG_SIGNED (1 << 1)`. Both `scripts/lib/artapp_packer.py` and `scripts/dotnet/ArtAppPacker.cs` produce identical Ed25519-signed containers; the kernel verifies every package at discovery, rejects tampered signatures, and supports custom developer keys in `/Data/System/trusted_keys.cfg`.
+  - `sha256.rs`: FIPS 180-4 `SHA-256`, **`SHA-384`**, and `SHA-512`, `HMAC-SHA256`, `HKDF-SHA256`, RFC 8446 `HKDF-Expand-Label`
+  - `chacha20.rs`: RFC 8439 `ChaCha20-Poly1305` AEAD
+  - `aes_gcm.rs`: FIPS 197 `AES-128-GCM` AEAD
+  - `x25519.rs`: 5×51-bit constant-time `X25519` ECDHE
+  - `ed25519.rs`: RFC 8032 `Ed25519` signing and verification
+  - `rsa.rs` *(Phase 24A)*: 1024–4096-bit CIOS Montgomery modular exponentiation, **RSASSA-PSS (`MGF1` SHA-256/384/512)**, and **RSASSA-PKCS1-v1_5** verification
+  - `p256.rs` *(Phase 24A)*: 4-limb Montgomery `Fp`/`Fn` + Renes–Costello–Batina complete projective addition for **NIST P-256 (`secp256r1`) ECDSA** verification
+  - `x509.rs` *(Phase 24A)*: Strict ASN.1 DER X.509v3 parser, pure-Rust Base64/PEM Root CA loader (**`/System/Security/roots.ca`** — 24 public WebPKI Root CAs + optional `/Data/System/custom_roots.ca`), `BasicConstraints` (`isCA`/`pathLen`), RFC 6125 **SAN** hostname/wildcard and IP matching, and CMOS/NTP UTC validity enforcement
+  - `rng.rs`: Hardware-seeded ChaCha20 CSPRNG
+- **TLS 1.3 & HTTP/HTTPS (`tls.rs`, `http.rs`):** X25519 + `TLS_CHACHA20_POLY1305_SHA256` / `TLS_AES_128_GCM_SHA256`, SNI, full X.509 certificate chain validation, RFC 8446 §4.4.3 cryptographic **`CertificateVerify`** verification (`rsa_pss_rsae_sha256/384/512`, `ecdsa_secp256r1_sha256`, `ed25519`), chunked decoding, and redirect following.
+- **SNTP (`ntp.rs`) & Ed25519 Package Signing (`pkg_sign.rs`):** `UDP/123` NTPv4 wall-clock sync and `.artapp`/`.artdrv` Ed25519 signature verification.
 
-## 3. Shell Commands
+## 3. Network Manager UI & Shell Commands
 
-- `net` / `dhcp` / `ping <host|ip>`
-- `dns <hostname>`
-- `ntp [server]`
-- `curl <http://... | https://...>`
-- `crypto <test | sha256 <text|path> | verify <pkg> | sign <pkg> | keys | trust <name> <hex>>`
-- `artapp <list | info <pkg>>` (displays Ed25519 trust classification)
+- **System Settings (`settings.artapp`):** Ethernet & Network Manager page with IPv6 (NDP/SLAAC) toggle, live SLAAC/RDNSS status card, **NDP Neighbor Table**, one-click `DHCP` / `IPv6 SLAAC` / `Ping` / `Ping6` / `NTP` diagnostics, and dedicated **TLS Certificates & Root CAs** subpage.
+- **Shell Commands:**
+  - `net [dns <ip> | metered | autodhcp | ipv6 <on|off> | slaac | ndp | tls <strict|relaxed> | certs]`
+  - `dhcp` / `ping <host|ip>` / `ping6 [ipv6|host]`
+  - `dns [-6] <hostname>` / `dns6 <hostname>` / `ntp [server]`
+  - `curl <http://... | https://...>` *(displays verified Root CA and TLS cipher suite)*
+  - `crypto <test | ca [list|reload] | sha256 <text|path> | verify <pkg> | sign <pkg> | keys | trust <name> <hex>>`

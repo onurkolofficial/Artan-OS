@@ -1,30 +1,92 @@
-# Phase 7E — Artan UI System Component Toolkit (`kernel/src/ui/kit/`)
+# Artan UI Unified Component Toolkit (`artan-ui/`)
 
-Phase 7E introduces the native, zero-dependency, integer-only **Artan UI Component Toolkit (`kernel/src/ui/kit/`)**, giving all Artan OS desktop applications reusable, Light/Dark (`ArtanTheme`) frosted-glass widgets with unified focus, hover, keyboard navigation, and overlay handling.
+Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout, Layer 5 OSD, system dialogs, context menus) and every Ring 3 `.artapp` application in Artan OS share a single zero-dependency, `ThemeMode` (**Light / Dark**) aware, integer-only (`f32`/`f64`-free) component toolkit in **`artan-ui/`**.
 
-## 1. Core Input & Layout Infrastructure
+---
 
-- **Client Pointer Capture & Hover (`WindowManager::client_capture`):** Left-button drag and release transitions (`left_held`, `left_released`) stay captured by the initiating client window so `Slider` thumbs and `ListView` scrollbars track smoothly even outside widget bounds. Idle mouse hover forwards to the focused window and only marks the scene dirty on widget hover transitions, preserving the `O(1)` fast cursor path.
-- **Extended Keyboard Navigation (`kernel/src/drivers/keyboard.rs`):** Translates `0xE0` PS/2 navigation scancodes (`Up`, `Down`, `Left`, `Right`, `Home`, `End`, `Delete`) for rich keyboard interaction across text fields, sliders, dropdowns, and lists.
-- **Focus & Popup Coordinator (`UiContext`):** Centralizes per-window `hovered`, `pressed`, `focused`, and `open_popup` states.
-- **Unified Layout Component (`Layout` — `LayoutDirection::Vertical | Horizontal`):** Composable vertical (`Layout::vertical`) and horizontal (`Layout::horizontal`) flow cursors, spacers, and equal-split helpers (`Layout::split_equal`) eliminating brittle manual coordinate math.
+## 1. Cross-Ring Architecture
 
-## 2. Native Artan UI Widgets (`kernel/src/ui/kit/`)
+- **Single Source of Truth (`artan-ui/`):** Color palettes (`color.rs`), easing animations (`animation.rs`), 98 semantic icons + vector outline renderer (`icons.rs`), interaction state (`state.rs`), abstract drawing surface (`painter.rs`), and **32 widget modules (`artan-ui/src/kit/`)** live in one `#![no_std]` + `alloc` crate.
+- **Ring 0 Kernel Bridge (`kernel/src/ui/bridge.rs` — `KernelPainter`):** Renders kernel overlays straight onto the `Compositor` framebuffer; the legacy `kernel/src/ui/kit/` directory has been completely removed.
+- **Ring 3 App Bridge (`sdk/libartan-ui` — `Canvas: UiPainter`):** Exposes all 32 widgets, `CsdState` custom window headers, `DragRegionState` free-area dragging, and `TooltipState` hover tooltips to shared-memory (`SHM`) `.artapp` applications.
 
-| File | Widgets | Highlights |
+---
+
+## 2. Core Modules (`artan-ui/src/`)
+
+| Module | Responsibility |
+| :--- | :--- |
+| `color.rs` | `ThemeMode` (Light/Dark), `Theme` (dynamic accent, frosted-glass surfaces, alpha tokens), `Color`, `Rect`. |
+| `painter.rs` | Abstract `UiPainter` trait (rounded rectangles, frosted fills, lines, rings, alpha blending, Artan Sans TTF text rendering). |
+| `animation.rs` | `Easing`, `ScalarTween`, `RectTween`, `HoverTransition` — 50 FPS timer-driven smooth transitions. |
+| `icons.rs` | **98 semantic `IconId`s** (`/System/ui/Icons/*.png` icon pack + crisp integer procedural fallback) and theme-adaptive stroked SVG-style **`draw_outline_icon`** for context menus, panels, and headers (including `Vpn`, `Headphones`, `Speaker`, `Mic`, `MicOff`, `Camera`). |
+| `state.rs` | `UiContext`, `UiState`, `MouseInput` — unified per-window `hovered`, `pressed`, `focused`, and popup overlay coordination. |
+
+---
+
+## 3. Unified Artan UI Component Kit (`artan-ui/src/kit/` — 32 Modules)
+
+### Layout & Containers
+
+| File | Widgets / Helpers | Highlights |
 | :--- | :--- | :--- |
-| `kit/mod.rs` | `UiContext`, `WidgetEvent`, `TextTone`, `TextAlign` | Hover/focus/popup coordinator, standardized events, pixel-stroked checkmark (`✓`) & chevron (`v`/`^`). |
-| `kit/layout.rs` | `Layout`, `LayoutDirection`, `Card`, `Label`, `Divider` | Vertical/horizontal flow layout (`Layout`), frosted or recessed `Card`, semantic aligned `Label`, and hairline `Divider`. |
-| `kit/button.rs` | `Button` (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`) | Top specular highlight, hover tinting, press feedback, disabled styling, release-inside click. |
-| `kit/textbox.rs` | `TextBox` | Blinking timer-locked caret, click-to-place cursor, horizontal scroll, placeholder, password (`*`) mode, inline clear (`x`) button. |
-| `kit/checkbox.rs` | `CheckBox`, `ToggleSwitch` | Crisp vector checkmark box and pill-shaped sliding toggle switch. |
-| `kit/selectbox.rs` | `SelectBox` | Two-phase z-layer protocol (`handle_overlay_mouse` / `render_overlay`) rendering a frosted-glass popup menu cleanly above sibling controls. |
-| `kit/slider.rs` | `Slider` | Continuous drag capture, step snapping, right-aligned formatted unit badge (`px`, `%`), and arrow-key stepping. |
-| `kit/progress.rs` | `ProgressBar` (`Accent`, `Success`, `Warning`, `Danger`) | Determinate percentage (`0..=100`) and smooth 50 FPS animated indeterminate pulse mode. |
-| `kit/tabs.rs` | `TabBar` | Segmented frosted-glass tab strip with active accent pill and underline bar. |
-| `kit/listview.rs` | `ListView`, `ListItem` | Scrollable rows with right-aligned badges, proportional draggable vertical scrollbar, hover/selection highlights, and keyboard navigation. |
+| `layout.rs` | `Layout`, `LayoutDirection` | Vertical/horizontal flow cursors, spacers, and equal-split helpers. |
+| `card.rs` | `draw_card`, `draw_divider`, `Divider` | Frosted-glass or recessed surface cards and hairline dividers. |
+| `sidebar.rs` | `Sidebar`, `SidebarStyle` (`Card` \| `Dock`), `draw_sidebar_*` | Dual-style navigation sidebar: floating card style (*System Settings*) and docked edge style (*System Monitor / File Manager*), with footer dividers and section headers. |
+| `subpage.rs` | `SubPage`, `SubPageAction`, `draw_subpage_nav_row` | Nested settings sub-screen navigation with back header and configurable sidebar visibility (hide or keep visible). |
+| `scrollview.rs` | `ScrollState` | Mouse-wheel scrolling, draggable proportional scrollbar, and clip tracking. |
+| `tabbar.rs` | `TabBar`, `draw_tab_bar`, `interact_tab_bar` | `44px` frosted-glass tab strip with active highlight and add/close handling. |
+| `breadcrumb.rs` | `Breadcrumb`, `BreadcrumbItem`, `BreadcrumbAction` | Clickable path segments separated by `>`; clicking empty space switches to editable text path mode. |
 
-## 3. Application Integrations
+### Core Inputs & Selection Controls
 
-- **Wallpaper & Appearance (`SettingsApp` — `kernel/src/ui/apps/settings.rs`):** Refactored onto Artan UI widgets with 3 tabs (`Genel`, `Efektler`, `Duvar Kagidi`), featuring live `ToggleSwitch` / `Slider` controls for the Animation Engine and Effects Engine (`blur`, `alpha`, `shadow`, `corner radius`) plus a scrollable `ListView` wallpaper picker.
-- **Artan UI Component Studio (`UiKitDemoApp` — `kernel/src/ui/apps/uikit_demo.rs`):** Launched from the Start Menu (`Artan UI Bilesenleri`) or `open uikit` shell command, showcasing every Phase 7E widget interactively across 3 tabs.
+| File | Widgets / Helpers | Highlights |
+| :--- | :--- | :--- |
+| `button.rs` | `Button`, `ButtonVariant` (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`) | Standardized `44px` (`BUTTON_HEIGHT`), compact, and large heights; specular highlight, hover, and disabled states. |
+| `toggle.rs` | `ToggleSwitch`, `draw_toggle` | `44px` pill-shaped sliding toggle switch. |
+| `segmented.rs` | `SegmentedControl`, `draw_segmented_control` | `44px` multi-option segmented switcher. |
+| `selectbox.rs` | `SelectBox` | Two-phase z-layer frosted dropdown menu rendered cleanly above sibling controls. |
+| `slider.rs` | `Slider`, `draw_slider` | Continuous pointer-captured drag, step snapping, unit badge, and arrow-key stepping. |
+| `colorpicker.rs` | `ColorPicker`, `ARTAN_ACCENT_SWATCHES`, `hsv_to_rgb24` | HSV color plane, curated Artan accent swatches, and integer RGB conversion. |
+| `textinput.rs` | `TextInput` | Single-line editor with blinking caret, double/triple-click selection, drag-select, password masking, and clipboard (`Ctrl+C`/`V`/`X`). |
+| `textbox.rs` | `TextBox` | Multi-line code/text editor with line numbers, 32-level Undo/Redo (`Ctrl+Z`/`Y`), Find/Replace (`Ctrl+F`/`H`), and I-Beam cursor. |
+
+### Text, Media & Status Indicators
+
+| File | Widgets / Helpers | Highlights |
+| :--- | :--- | :--- |
+| `label.rs` | `Label`, `draw_label` | Semantic text tones and alignment controls. |
+| `textview.rs` | `TextView`, `draw_text_view` | Multi-line read-only wrapped text presentation. |
+| `imageview.rs` | `draw_image_view` | Aspect-preserving (`Fit` / `Fill`) image surface with zoom and pan support. |
+| `progressbar.rs` | `draw_progress_bar` | Determinate (`0..=100`) and 50 FPS animated indeterminate progress bars. |
+| `tile.rs` | `Tile`, `draw_tile` | Interactive status-labeled control tile used in Quick Settings and dashboards. |
+
+### Lists, Tables & Settings Rows
+
+| File | Widgets / Helpers | Highlights |
+| :--- | :--- | :--- |
+| `listview.rs` | `ListView`, `ListItem`, `ListAction` | `44px` default row height, right badges, scrollbar dragging, and keyboard navigation. |
+| `gridview.rs` | `GridView`, `GridItem`, `GridAction` | Multi-column icon/thumbnail grid with selection highlights and scrolling. |
+| `tableview.rs` | `TableView`, `TableColumn`, `TableColSpec`, `SortDirection` | Sortable multi-column table (`draw_sort_triangle`) with compact/standard rows (*File Manager* and *System Monitor*). |
+| `option_row.rs` | `OptionRow`, `SectionHeader`, `draw_option_row` | Standardized System Settings row with icon, title, subtitle, and right-aligned control. |
+| `option_list.rs` | `OptionListItem`, `draw_option_list`, `interact_option_list` | Unified boxed selectable list (saved Wi-Fi networks, language, keyboard layouts, audio output devices, etc.). |
+
+### Overlays, Menus & System Feedback
+
+| File | Widgets / Helpers | Highlights |
+| :--- | :--- | :--- |
+| `contextmenu.rs` | `ContextMenuState`, `ContextMenuRow`, `MenuEntry` | `40px` item height (`CONTEXT_MENU_ITEM_HEIGHT`), theme-adaptive outline SVG icons, submenus, and open animations. |
+| `dialog.rs` | `draw_dialog_scrim`, `draw_dialog_shell`, `DialogTone` | System-wide dimmed dialog scrim and frosted-glass shell. |
+| `modal.rs` | `ModalDialog`, `ModalKind`, `ModalResult` | Confirmation, text input, error, warning, and administrator elevation dialogs. |
+| `toast.rs` | `draw_toast_card`, `draw_notification_card`, `ToastTone` | Top-right notification cards and transient toast popups. |
+| `tooltip.rs` | `Tooltip`, `TooltipPlacement`, `compute_tooltip_rect`, `draw_tooltip` | `TOOLTIP_DELAY_MS` delayed screen-clamped hover tooltips across windows, panels, launcher, and apps. |
+| `snapflyout.rs` | `SnapZone`, `SnapTile`, `draw_snap_flyout`, `draw_snap_preview` | 4-layout / 11-zone Snap Layouts menu triggered by hovering over a window's maximize/restore button. |
+| `osd.rs` | `OsdKind`, `draw_osd_pill`, `OSD_WIDTH`, `OSD_HEIGHT` | Layer 5 frosted-glass `Fn+` / media-key HUD showing live **Volume**, **Mute**, and **Brightness** levels. |
+
+---
+
+## 4. Input, Focus & Interaction Metrics
+
+- **Client Pointer Capture & Hover (`WindowManager::client_capture`):** Left-button drag and release events remain captured by the initiating window even outside its bounds so `Slider`, `ScrollState`, and marquee selection track smoothly.
+- **Standardized Touch/Desktop Rhythm:** Core controls (`Button`, `ToggleSwitch`, `TabBar`, `SegmentedControl`, `ListView` rows) follow a unified `44px` height, while context menu entries use a crisp `40px` height.
+- **Interactive Showcase (`uikit.artapp`):** Launched from the App Launcher or `open uikit`, **Artan UI Showcase** demonstrates widgets, themes, and interactive states live inside a Ring 3 `.artapp`.

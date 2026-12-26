@@ -8,7 +8,7 @@
 //! - Crisp pure-integer pixel chevrons (`<` / `>`) with zero missing-glyph dependencies.
 
 use crate::color::{Color, Rect, Theme};
-use crate::icons::{draw_icon, IconId};
+use crate::icons::{draw_outline_icon, IconId};
 use crate::kit::option_row::draw_option_row;
 use crate::painter::UiPainter;
 use crate::state::{PointerEvent, UiState, WidgetId};
@@ -199,9 +199,12 @@ impl<'a> SubPage<'a> {
             let tile = Rect::new(text_x, content.y + 16, 44, 44);
             painter.fill_rounded_rect(tile, 12, accent.with_alpha(44));
             painter.stroke_rounded_rect(tile, 12, accent.with_alpha(92));
-            let mut accent_theme = *theme;
-            accent_theme.accent = accent;
-            draw_icon(painter, &accent_theme, icon, tile.x + 12, tile.y + 12, 20, 255);
+            let icon_col = if theme.is_light {
+                accent.darken(16)
+            } else {
+                accent.lighten(24)
+            };
+            draw_outline_icon(painter, icon, tile.x + 12, tile.y + 12, 20, icon_col, 255);
             text_x = tile.right() + 14;
         }
 

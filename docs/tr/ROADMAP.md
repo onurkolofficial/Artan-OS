@@ -6,11 +6,11 @@ Bu sıfırlanmış yol haritası tamamlanan temeli (`1.0.0.2701`) özetler ve **
 
 | Alan | Özet |
 | :--- | :--- |
-| **Çekirdek ve SMP** | Özel UEFI bootloader (`artan-boot`), 64-bit `#![no_std]` Rust çekirdek, APIC/IOAPIC/HPET, çok çekirdekli SMP, Ring 3 ELF64 yalıtımı, ASLR, `W^X`, 4 KiB yığın koruma sayfaları. |
-| **Depolama ve Çoklu FS** | AHCI SATA, PCIe NVMe, Legacy ATA/IDE, UEFI Live ISO (`ARTAN_LIVE`), günlüklü **AFS**, R/W **FAT12/16/32**, R/O **NTFS 3.x**, R/W **ext4** ve POSIX izinleri. |
+| **Çekirdek ve SMP** | Özel UEFI bootloader (`artan-boot`), 64-bit `#![no_std]` Rust çekirdek, APIC/IOAPIC/HPET, çok çekirdekli SMP, Ring 3 ELF64 yalıtımı, ASLR, `W^X`, 4 KiB yığın koruma sayfaları, **56 sistem çağrısı**. |
+| **Depolama ve Çoklu FS** | AHCI SATA (`192 MiB` Hibrit UEFI + Yerel Günlüklü **AFS**), PCIe NVMe, Legacy ATA/IDE, UEFI Live ISO (`ARTAN_LIVE`), parçalı `SYS_FS_OP`, R/W **FAT12/16/32**, R/O **NTFS 3.x**, R/W **ext4** ve POSIX izinleri. |
 | **Ağ ve Kriptografi** | Durumlu TCP, DNS, DHCP, VirtIO-Net/e1000/RTL81xx, saf Rust SHA-256/512, ChaCha20-Poly1305, AES-128-GCM, X25519, **TLS 1.3 HTTPS**, SNTP ve **Ed25519** imzalama. |
-| **`.artdrv` Sürücü Mimarisi** | Ring 3 `.artdrv` sürücü kapsayıcısı ve `libartan-drv` SDK; 10 sistem sürücüsü (Ağ, USB xHCI/HID, HDA Ses, Ekran, GPU, Bluetooth, Batarya, Telemetri), 3. parti örnek sürücü ve `[SVC]` koruması. |
-| **Hibrit Kabuk ve Artan UI** | Ring 0 ve Ring 3 arasında tek kaynaklı **`artan-ui`** çerçevesi, izole **`desktop.artapp`** + **`shell.artapp`** + Watchdog kurtarma, 5 ağırlıklı **Artan Sans** TrueType varsayılan font, `.artloc` yerelleştirme, 8 formatlı görsel / video / ses motoru ve 18 yerel `.artapp` uygulaması. |
+| **`.artdrv` Sürücü Mimarisi** | Ring 3 `.artdrv` sürücü kapsayıcısı ve `libartan-drv` SDK; **11 sistem sürücüsü** (Ağ, USB xHCI/HID, HDA Ses + jak/mikrofon DMA, **Kamera `camera_uvc.artdrv`**, Ekran, GPU, Bluetooth, Batarya, Telemetri), **1 3. parti sürücü** (12 `.artdrv`) ve `[SVC]` koruması. |
+| **Hibrit Kabuk ve Artan UI** | Ring 0 ve Ring 3 arasında tek kaynaklı **32 modüllü `artan-ui`** çerçevesi (`Sidebar` Card/Dock, `SubPage`, `OptionList`, `Breadcrumb`, `Tooltip`, Layer 5 `Fn+` OSD, `40px` kenarlıklı SVG menüler, 98 `IconId`), izole **`desktop.artapp`** (`F2` adlandırma, DnD) + **`shell.artapp`** + Watchdog kurtarma, 5 ağırlıklı **Artan Sans** font, `.artloc`, gerçek MP3/Ogg Vorbis + 8 kanallı ses mikseri ve **21 `.artapp` uygulaması** (`camera.artapp` dâhil). |
 
 ---
 
@@ -31,12 +31,12 @@ Bu sıfırlanmış yol haritası tamamlanan temeli (`1.0.0.2701`) özetler ve **
 
 ### Faz 23 — Masaüstü Üretkenlik, Çoklu Ses/Medya ve Kişiselleştirme
 - [x] **23A — Çöp Kutusu, Gelişmiş Dosya Yöneticisi ve Akıllı Terminal:** Kullanıcı başına `/Artan/Users/<kullanici>/.Trash` (masaüstü simgesi, geri yükleme, boşaltma); Dosya Yöneticisi klasör içi arama ve `GridView` küçük resimler; Terminal POSIX borulama/yönlendirme (`|`, `>`, `>>`), `Tab` otomatik tamamlama ve kalıcı komut geçmişi (`/Data/Apps/artan.terminal/history.txt`).
-- **23B — Gerçek MP3 / Ogg Vorbis Çözücüleri, Çoklu Ses Mikseri ve Mikrofon:** Sabit noktalı çalınabilir `.mp3` ve `.ogg` Vorbis çözücüleri, uygulama bazlı ses düzeyli yazılım PCM mikseri ve Intel HDA mikrofon kaydı (`capture.artapp`).
+- [x] **23B — Gerçek MP3 / Ogg Vorbis Çözücüleri, Çoklu Ses Mikseri, Mikrofon ve Kamera:** Saf tamsayı sabit noktalı çalınabilir `.mp3` ve `.ogg` Vorbis çözücüleri; uygulama bazlı ses düzeyli yazılım PCM mikseri; Intel HDA kulaklık/mikrofon jak algılama ve Hızlı Ayarlar / Ayarlar entegrasyonu; `capture.artapp` mikrofon/ses kaydı; modüler **`camera_uvc.artdrv`** sürücüsü ve **`camera.artapp`** kamera uygulaması.
 - **23C — Tema Stüdyosu (`.arttheme`), Özel Vurgu Renkleri ve VirtIO-GPU 2D `.artdrv`:** Paylaşılabilir `.arttheme` paketleri, zamanlı duvar kağıdı slayt gösterisi ve donanım imleçli VirtIO-GPU 2D (`1AF4:1050`) `.artdrv` sürücüsü.
 
-### Faz 24A — TLS 1.3 Tam X.509 Kök CA Zinciri Doğrulama, IPv6 ve Ağ Yöneticisi Arayüzü
-- Gömülü Kök CA deposu (`/System/Security/roots.ca`) üzerinde saf Rust `RSA-PSS` / `ECDSA P-256` X.509 zinciri, SAN alan adı ve geçerlilik doğrulaması.
-- IPv6 (NDP/SLAAC + ICMPv6) yığını ve ayrıntılı Ağ Yöneticisi ayarları.
+### Faz 24A — TLS 1.3 Tam X.509 Kök CA Zinciri Doğrulama, IPv6 ve Ağ Yöneticisi Arayüzü ✅
+- [x] Gömülü Kök CA deposu (`/System/Security/roots.ca` — 24 genel WebPKI Kök CA) üzerinde saf Rust **`SHA-384`**, **`RSA-PSS` / `PKCS#1 v1.5`** ve **`ECDSA P-256`** X.509v3 zinciri, RFC 6125 SAN alan adı/joker karakter, UTC geçerlilik ve RFC 8446 §4.4.3 `CertificateVerify` doğrulaması.
+- [x] Saf Rust **IPv6 (`NDP/SLAAC` + `ICMPv6` + `ping6` + çift yığınlı DNS `AAAA`)** yığını ve Sistem Ayarları Ağ Yöneticisi (`IPv6`, `NDP` komşu tablosu, `TLS Sertifikaları ve Kök CA` alt sayfası).
 
 ### Faz 25 — Gerçek Çok Çekirdekli SMP Zamanlayıcı, USB Depolama ve Güvenlik
 - **25A — Gerçek Çok Çekirdekli AP Zamanlayıcı ve Donanım Güvenlik Sertleştirme:** Çekirdek başına çalışma kuyrukları (*per-CPU runqueues*) ve iş çalma (*work stealing*) ile Ring 3 uygulamalarının tüm AP çekirdeklerinde paralel çalışması; `CR4.SMEP`/`SMAP` + `FSGSBASE`; etkileşimli **Çalışma Zamanı İzin Onay Diyalogları**; isteğe bağlı `ChaCha20-Poly1305` **Şifreli AFS Kullanıcı Kasası**.

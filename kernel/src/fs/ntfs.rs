@@ -563,6 +563,15 @@ impl NtfsVolume {
         })
     }
 
+    pub fn capacity_bytes(&self) -> (u64, u64) {
+        let total = self.total_sectors * (self.bytes_per_sector as u64);
+        (total, 0)
+    }
+
+    pub fn volume_label(&self) -> &str {
+        &self.label
+    }
+
     pub fn summary_line(&self) -> String {
         let total_kib = (self.total_sectors * (self.bytes_per_sector as u64)) / 1024;
         format!(

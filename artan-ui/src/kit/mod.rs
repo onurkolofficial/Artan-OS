@@ -15,6 +15,7 @@ pub mod label;
 pub mod layout;
 pub mod listview;
 pub mod modal;
+pub mod option_list;
 pub mod option_row;
 pub mod osd;
 pub mod progressbar;
@@ -24,6 +25,8 @@ pub mod selectbox;
 pub mod sidebar;
 pub mod slider;
 pub mod snapflyout;
+pub mod spinner;
+pub mod stackedbar;
 pub mod subpage;
 pub mod tabbar;
 pub mod tableview;
@@ -53,6 +56,10 @@ pub use label::{draw_label, Label};
 pub use layout::{Layout, LayoutDirection};
 pub use listview::{ListAction, ListItem, ListView, LIST_ITEM_HEIGHT};
 pub use modal::{ModalDialog, ModalKind, ModalResult};
+pub use option_list::{
+    draw_option_list, interact_option_list, option_list_height, option_list_row_rect,
+    OptionListItem, OPTION_LIST_ROW_HEIGHT,
+};
 pub use option_row::{
     draw_option_row, draw_section_header, OptionRow, SectionHeader, OPTION_ROW_HEIGHT,
     OPTION_ROW_PADDING,
@@ -72,6 +79,8 @@ pub use snapflyout::{
     compute_snap_flyout_bounds, draw_snap_flyout, draw_snap_preview, snap_flyout_tiles, SnapTile,
     SnapZone, SNAP_FLYOUT_H, SNAP_FLYOUT_W, SNAP_TILE_COUNT,
 };
+pub use spinner::draw_spinner;
+pub use stackedbar::{draw_stacked_bar, BarSegment};
 pub use subpage::{
     draw_pixel_chevron, draw_subpage_nav_row, SubPage, SubPageAction, SUBPAGE_HEADER_HEIGHT,
 };

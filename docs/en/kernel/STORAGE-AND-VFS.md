@@ -1,25 +1,106 @@
-# Artan OS — Phase 5A: Storage, AHCI SATA, FAT & VFS
+# Artan OS — Storage Controllers, Multi-FS & Unified VFS (`1.0.0.2701`)
 
-This document describes the PCI bus scanner, **AHCI 1.3 SATA DMA** block driver, **FAT12/16/32** filesystem reader, writable **RamFS**, and unified **Virtual File System (VFS)** implemented from scratch in **Phase 5A**.
+This document describes the unified block storage layer (`AHCI SATA`, `PCIe NVMe`, `Legacy ATA/IDE`, `Live ISO RAM-Disk`, `Loopback`), multi-filesystem drivers (`AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4`, `RamFS`), the **`/Volumes/*` mount policy**, and external/USB drive behavior in **Artan OS**.
 
-## 1. PCI Scanner & AHCI SATA DMA Driver (`kernel/src/drivers/`)
+---
 
-- **PCI Enumeration (`pci.rs`):** Scans PCI buses via Mechanism #1 (`0xCF8` / `0xCFC`) to locate AHCI 1.0 controllers (`01:06:01`), enables **PCI Bus Mastering** and **Memory Space** decoding, and extracts `BAR5` (`ABAR`).
-- **AHCI Port Engine (`ahci.rs`):**
-  1. Maps `ABAR` MMIO via `vmm::ensure_mmio_mapped` and enables `GHC.AE`.
-  2. Locates an attached `SATA_SIG_ATA` (`0x00000101`) drive, stops its command/FIS engines, and rebases `CLB`, `FB`, and `CTBA` onto PMM-allocated `4 KiB` physical frames.
-  3. Issues `ATA_CMD_IDENTIFY` (`0xEC`) via DMA to extract drive model, sector count, and LBA48 capability.
-  4. Performs DMA sector reads (`READ DMA EXT` `0x25` / `READ DMA` `0xC8`).
+## 1. Storage Controllers & Unified `BlockDevice` Layer
 
-## 2. Filesystems & Unified VFS (`kernel/src/fs/`)
+The block abstraction in `kernel/src/drivers/` and `kernel/src/fs/block.rs` decouples all filesystem drivers from any single hardware controller:
 
-| Mountpoint | Backend | Capabilities |
+| Controller / Backend | Source File | Short Name | Capabilities |
+| :--- | :--- | :--- | :--- |
+| **AHCI 1.3 SATA DMA** | `kernel/src/drivers/ahci.rs` | `sata0` | PCI `01:06:01` discovery, 64-bit Bus Master DMA, 16-PRDT scatter-gather (`64 KiB` chunks), `LBA48`/`LBA28` read/write and `FLUSH CACHE` |
+| **PCIe NVMe** | `kernel/src/drivers/nvme.rs` | `nvme0` | PCI `01:08:02` Admin/I/O queues, Namespace 1 (`NSID 1`) block read/write and flush |
+| **Legacy ATA / PIIX4 IDE** | `kernel/src/drivers/ata_ide.rs` | `ide0` | Primary/secondary channel PIO `LBA28`/`LBA48` disk access |
+| **Live ISO RAM-Disk** | `kernel/src/drivers/ahci.rs` | `ramdisk0` | Memory-backed root disk fallback during Live ISO boot |
+| **Loopback / Memory Image** | `kernel/src/fs/block.rs` | `loop` | Runtime `.img` disk images mounted dynamically via `mount <image> <mountpoint>` |
+| **USB Mass Storage (BOT/UAS)** | *Phase 25B (Planned)* | `usb*` | Plug-and-play USB flash drives and external USB HDDs (`0x08` Mass Storage class; `usb_xhci.artdrv` currently drives xHCI + USB HID input) |
+
+### Automatic Partition & Filesystem Probing (`block::scan_all_partitions`)
+
+During boot, every detected physical drive is scanned in order for:
+
+1. **GPT (`EFI PART`, LBA 1):** Up to 128 partition entries, decoding UTF-16LE GPT partition names as a label fallback.
+2. **MBR (`0x1BE..0x1FE`, LBA 0):** All active primary partitions.
+3. **Raw Superfloppy:** Unpartitioned filesystems starting directly at LBA 0.
+
+The first `2 KiB` of each partition is inspected by `probe_fs_and_label()` to automatically classify `AFS`, `ext4`, `NTFS 3.x`, or `FAT12/16/32`.
+
+---
+
+## 2. Unified VFS Hierarchy (`kernel/src/fs/mod.rs`)
+
+Artan OS uses a single POSIX-style root tree instead of drive letters (`C:`, `D:`):
+
+| Mountpoint | Backend | Access | Purpose |
+| :--- | :--- | :--- | :--- |
+| `/` | Native Journaled **`AFS`** (`ARTAN_OS`) *(FAT fallback on Live ISO)* | **R/W** | System (`/System`), users (`/Artan/Users`), app data (`/Data/Apps`), and logs (`/Data/Logs`) |
+| `/Data/Temp` | **`RamFS`** (`ramfs.rs`) | **R/W (Ephemeral)** | In-memory temporary scratchpad cleared on every reboot |
+| `/Volumes/<label>` | `AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4` | **R/W** or **R/O** per FS | All non-root partitions, secondary hard drives, loopback images, and USB volumes |
+
+### `/Volumes/<label>` Naming Priority
+
+`auto_mount_secondary_partitions()` assigns each secondary partition a unique mount name in the following order:
+
+1. **Filesystem volume label** (`AFS` superblock label, `FAT` BPB label, `ext4` superblock label, `NTFS` `$VOLUME_NAME`).
+2. **GPT UTF-16LE partition name** (when the filesystem label is empty).
+3. **Controller + partition fallback:** `<controller>p<index>` (e.g., `sata0p2`, `nvme0p1`, `ide0p1`).
+4. **Collision deduplication:** Appends `_<part_index>` when an identical label is already mounted (e.g., `DATA_2`).
+
+---
+
+## 3. External Hard Drives, Secondary Disks & USB Drives
+
+**Yes — in Artan OS, all secondary internal drives, external hard disks, and USB storage devices mount under `/Volumes/<label>`**, automatically surfacing in:
+- **File Manager's** left sidebar under **`DRIVES`**, and
+- **System Settings → Storage** drive selector (via `mount raw` telemetry).
+
+### Current Implementation (`1.0.0.2701`) vs Phase 25B Roadmap
+
+| Scenario | `1.0.0.2701` Status | Mount Path |
 | :--- | :--- | :--- |
-| `/` | Virtual Root | Lists active VFS mountpoints (`/disk` and `/ram`). |
-| `/disk` | `fat.rs` (AHCI SATA) | Auto-detects MBR, GPT, and superfloppy VBRs; reads **FAT12 / FAT16 / FAT32** with both `8.3` short names and **VFAT Long File Names (`LFN`)**. |
-| `/ram` | `ramfs.rs` (In-Memory) | Full hierarchical read/write/mkdir/delete (`write`, `mkdir`, `rm`). |
+| **Secondary drive on another bus attached at boot** *(e.g., SATA root + NVMe or ATA/IDE drive)* | **Active** — auto-discovered and mounted on boot | `/Volumes/<label>` (or `nvme0p1` / `ide0p1`) |
+| **Extra partitions on the primary disk** *(AFS, FAT32, NTFS, ext4)* | **Active** — auto-mounted on boot | `/Volumes/<label>` |
+| **Runtime disk images (`.img`)** | **Active** — `mount <image> /Volumes/<name>` & `unmount` | `/Volumes/<name>` |
+| **Plug-and-play USB Flash / External USB HDD (BOT/UAS)** | **Phase 25B (Planned)** — `usb_xhci.artdrv` currently drives xHCI + HID; USB Mass Storage (`0x08`) + hot-plug auto-mount will join the same `BlockDevice` pipeline | `/Volumes/<label>` *(or `/Volumes/USB*` fallback)* + safe eject (`unmount` + `flush`) |
+| **Multi-port SATA (`sata1`, `sata2`) & runtime disk hot-plug rescan** | **Phase 25B (Planned)** — currently probes the first active drive per controller type | `/Volumes/<label>` |
 
-## 3. Shell Commands & File Syscalls
+---
 
-- **Interactive Shell (`shell.rs`):** Added `ls [path]`, `cat <path>`, `write /ram/<file> <text>`, `mkdir /ram/<dir>`, `rm /ram/<path>`, and `disk`.
-- **Syscalls (`arch/syscall.rs`):** Added `SYS_READ_FILE = 6` and `SYS_WRITE_FILE = 7` with `PAGE_USER` buffer validation in preparation for Phase 5B Ring 3 ELF binaries.
+## 4. Hidden Boot / Firmware Partitions (`ARTAN_EFI` Policy)
+
+On the Hybrid UEFI + AFS system disk, partition 1 is the FAT16 UEFI System Partition (`ARTAN_EFI`) containing `\EFI\BOOT\BOOTX64.EFI`, which the kernel VFS mounts at `/Volumes/ARTAN_EFI`:
+
+- **Kernel & System Tools:** `/Volumes/ARTAN_EFI` stays mounted in VFS for bootloader/firmware maintenance and capacity auditing; it remains accessible from Terminal (`mount`, `ls /Volumes/ARTAN_EFI`) and **System Settings → Storage**.
+- **File Manager (`filemanager.artapp`):** To prevent accidental deletion of boot files, firmware/boot volumes (`ARTAN_EFI`, `EFI`, `ESP`, `EFI_SYSTEM`) are **hidden by default**:
+  - Excluded from the **`DRIVES`** sidebar list.
+  - Hidden inside `/Volumes` unless the user explicitly enables **Show Hidden Files**.
+- The File Manager sidebar is organized into three scrollable categories: **`PLACES`** (user folders & Trash), **`DRIVES`** (`System Drive` `/` + user-facing `/Volumes/*` volumes), and **`SYSTEM`** (`System Apps` `/System/Apps`).
+
+---
+
+## 5. Supported Filesystems Summary
+
+See [`AFS-MULTIFS-AND-SECURITY.md`](AFS-MULTIFS-AND-SECURITY.md) for the on-disk AFS layout, WAL journal replay, and security enforcement details.
+
+| Filesystem | Module | Access | Highlights |
+| :--- | :--- | :--- | :--- |
+| **`AFS`** | `kernel/src/fs/afs.rs` | **R/W (WAL)** | 4 KiB blocks, CRC32 superblocks/inodes, `AFSJRNL1` crash recovery, extents + 128 B inline data, POSIX `mode`/`uid`/`gid`, symlinks |
+| **`FAT12 / 16 / 32`** | `fat.rs`, `fat_vol.rs` | **R/W** (FAT16/32) | VFAT UTF-16LE LFN, dual FAT mirror sync, FAT32 `FSInfo`, UEFI ESP support |
+| **`NTFS 3.x`** | `kernel/src/fs/ntfs.rs` | **R/O** | `$MFT` + USA fixup, `$INDEX_ROOT`/`$INDEX_ALLOCATION`, resident/non-resident `$DATA`, UTF-16LE |
+| **`ext4` (ext2/3)** | `kernel/src/fs/ext4.rs` | **R/W** *(without metadata_csum)* | 1/2/4 KiB blocks, Extent Tree (`0xF30A`) + indirect blocks, symlinks, POSIX permissions |
+| **`RamFS`** | `kernel/src/fs/ramfs.rs` | **R/W** | In-memory `/Data/Temp` scratchpad |
+
+---
+
+## 6. Shell Commands & VFS Syscalls
+
+- **Shell (`kernel/src/shell.rs`):**
+  - `mount [list | raw | <image_path> <mountpoint>]` — lists active mounts (`mount raw` emits machine-readable `MOUNT|path|label|fs|rw/ro|total|free|source` records for System Settings) or mounts a loopback disk image.
+  - `unmount <mountpoint>` — flushes dirty buffers and cleanly detaches a mounted volume.
+  - `mkfs afs <image_path> [kib] [label]`, `fsck [repair | afs <vol|img>]`, `sync`, `disk`
+  - `ls [path]`, `cat <path>`, `write <path> <text>`, `mkdir <path>`, `rm <path>`, `stat <path>`, `chmod`, `chown`, `ln -s`
+- **Syscalls (`kernel/src/arch/syscall.rs`):**
+  - `SYS_READ_FILE (6)`, `SYS_WRITE_FILE (7)`, `SYS_MKDIR (9)`, `SYS_REMOVE (10)`, `SYS_SYNC (11)`
+  - `SYS_FS_OP (55)` — `STAT`, atomic `RENAME`, and chunked `READ_RANGE` / `WRITE_CHUNK` for large files

@@ -38,7 +38,7 @@ pub mod window;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use artan_shared::FramebufferInfo;
 
@@ -118,6 +118,9 @@ static PENDING_OPEN_CAPTURE: IrqSpinLock<Option<String>> = IrqSpinLock::new(None
 
 /// Pending display resolution switch requested from shell / Settings (`display mode WxH`).
 static PENDING_DISPLAY_MODE: IrqSpinLock<Option<(u32, u32)>> = IrqSpinLock::new(None);
+
+/// Pending DPI display scaling switch (`100`, `125`, `150`, `175`, `200`; `0` = none).
+static PENDING_DISPLAY_SCALE: AtomicU16 = AtomicU16::new(0);
 
 /// Pending built-in app window spawn requests from shell (`open terminal|filemanager|monitor|settings`).
 static PENDING_APP_SPAWNS: IrqSpinLock<Vec<BuiltinAppKind>> = IrqSpinLock::new(Vec::new());
@@ -430,6 +433,14 @@ pub fn request_bootscreen_preview(mode: u8) {
 /// Schedules a live hardware display resolution switch (`Phase 16D`, e.g. `1600x900` or `1920x1080`).
 pub fn request_display_mode(width: u32, height: u32) {
     *PENDING_DISPLAY_MODE.lock() = Some((width, height));
+}
+
+/// Schedules a live DPI display scaling change (`100`, `125`, `150`, `175`, or `200` percent).
+pub fn request_display_scale(pct: u16) {
+    PENDING_DISPLAY_SCALE.store(
+        crate::drivers::display::normalize_scale_pct(pct),
+        Ordering::Release,
+    );
 }
 
 /// Schedules a clean desktop shutdown (`save_all_states` -> `"Shutting down..."` -> ACPI power-off).
@@ -918,9 +929,10 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
         }
     }
 
-    mouse::set_bounds(fb_info.width, fb_info.height);
+    let (log_w, log_h) = crate::drivers::display::logical_dimensions(fb_info.width, fb_info.height);
+    mouse::set_bounds(log_w, log_h);
 
-    let mut desktop = ArtanDesktop::new(fb_info.width as i32, fb_info.height as i32);
+    let mut desktop = ArtanDesktop::new(log_w as i32, log_h as i32);
     let mut comp = Compositor::new(fb_info, desktop.theme_mode());
     let _ = desktop.sync_compositor(&mut comp);
     publish_window_snapshot(&desktop.diagnostics(), desktop.focus_target());
@@ -988,9 +1000,10 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             match crate::drivers::display::set_mode(req_w, req_h) {
                 Ok(new_fb) => {
                     fb_info = new_fb;
-                    mouse::set_bounds(fb_info.width, fb_info.height);
+                    let (lw, lh) = crate::drivers::display::logical_dimensions(fb_info.width, fb_info.height);
+                    mouse::set_bounds(lw, lh);
                     comp.resize(fb_info, desktop.theme_mode());
-                    desktop.resize(fb_info.width as i32, fb_info.height as i32, &mut comp);
+                    desktop.resize(lw as i32, lh as i32, &mut comp);
                     notifications::push(
                         "Display",
                         "Display Resolution Updated",
@@ -1017,6 +1030,32 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
                     );
                 }
             }
+        }
+
+        // Apply live DPI display scaling change (`display scale 100|125|150|175|200`).
+        let req_scale = PENDING_DISPLAY_SCALE.swap(0, Ordering::AcqRel);
+        if req_scale != 0 {
+            let applied = crate::drivers::display::set_scale_pct(req_scale);
+            let (lw, lh) = crate::drivers::display::logical_dimensions(fb_info.width, fb_info.height);
+            mouse::set_bounds(lw, lh);
+            comp.resize(fb_info, desktop.theme_mode());
+            desktop.resize(lw as i32, lh as i32, &mut comp);
+            notifications::push(
+                "Display",
+                "Display Scaling Updated",
+                &format!("{}% ({}x{} logical)", applied, lw, lh),
+                notifications::NotifyTone::Success,
+            );
+            let cur = mouse::state();
+            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
+            desktop.render_scene(&mut comp, timer::ticks());
+            comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
+            comp.present_diff();
+            prev_cx = cur.x;
+            prev_cy = cur.y;
+            prev_shape = cur_shape;
+            last_scene_tick = timer::ticks();
+            continue;
         }
 
         // Phase 15B: Live preview of Boot Splash, System Update screen, Welcome, or Power screens (`bootscreen`).

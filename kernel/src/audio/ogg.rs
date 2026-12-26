@@ -106,7 +106,7 @@ pub fn probe_ogg(bytes: &[u8]) -> Result<AudioInfo, &'static str> {
             0
         };
         info.duration_ms = duration_ms;
-        info.playable = false;
+        info.playable = true;
         if let Some(pg1) = p1 {
             if pg1.payload.len() > 7 && &pg1.payload[0..7] == b"\x03vorbis" {
                 let (t, a, al) = parse_vorbis_comments(&pg1.payload[7..]);
@@ -144,7 +144,7 @@ pub fn probe_ogg(bytes: &[u8]) -> Result<AudioInfo, &'static str> {
             0
         };
         info.duration_ms = duration_ms;
-        info.playable = false;
+        info.playable = true;
         if let Some(pg1) = p1 {
             if pg1.payload.len() > 8 && &pg1.payload[0..8] == b"OpusTags" {
                 let (t, a, al) = parse_vorbis_comments(&pg1.payload[8..]);
@@ -189,9 +189,12 @@ fn reassemble_ogg_flac(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decodes playable Ogg streams (Ogg-FLAC); returns an informative error for Vorbis/Opus.
+/// Decodes playable Ogg streams (Ogg Vorbis via fixed-point decoder & Ogg-FLAC).
 pub fn decode_ogg(bytes: &[u8], max_seconds: u32) -> Result<DecodedPcm, &'static str> {
     let p0 = read_ogg_page(bytes, 0).ok_or("OGG: Invalid 'OggS' header")?;
+    if p0.payload.len() >= 30 && &p0.payload[0..7] == b"\x01vorbis" {
+        return super::vorbis::decode_ogg_vorbis(bytes, max_seconds);
+    }
     if p0.payload.len() >= 51 && &p0.payload[0..5] == b"\x7fFLAC" && &p0.payload[9..13] == b"fLaC" {
         let reassembled = reassemble_ogg_flac(bytes);
         let mut dec = flac::decode_flac(&reassembled, max_seconds)?;
@@ -199,5 +202,5 @@ pub fn decode_ogg(bytes: &[u8], max_seconds: u32) -> Result<DecodedPcm, &'static
         dec.info.codec = "Ogg FLAC";
         return Ok(dec);
     }
-    Err("OGG: Vorbis/Opus metadata supported; only Ogg-FLAC is directly playable")
+    Err("OGG: Opus metadata supported; Ogg Vorbis and Ogg-FLAC are playable")
 }

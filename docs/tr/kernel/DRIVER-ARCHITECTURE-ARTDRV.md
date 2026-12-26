@@ -22,12 +22,13 @@ Bu aşamada Artan OS, yerleşik önyükleme sürücülerine (Ring 0) ek olarak *
 
 ## 4. Resmi Sürücü SDK'sı (`sdk/libartan-drv`) ve Sistem / 3. Parti `.artdrv` Sürücüleri
 - **`sdk/libartan-drv`:** `ArtanDriver` yaşam döngüsü (`on_probe`, `on_start`, `on_poll`, `on_stop`), `DriverContext`, `MmioRegion`, RAII `DmaBuffer`, `driver_main!` makrosu, `list_drivers()` ve sınıf köprüsü (`PUBLISH_STATE`, `POLL_WORK`, `COMPLETE_WORK`, `GET_PCI_IO_BAR`).
-- **Hibrit Model Kapsamında `.artdrv`'ye Dönüştürülen 9 Sistem Sürücüsü + Platform Telemetri (`/System/Drivers/`):**
+- **Hibrit Model Kapsamında `.artdrv`'ye Dönüştürülen 10 Sistem Sürücüsü + Platform Telemetri = 11 Resmî Sistem Sürücüsü (`/System/Drivers/`):**
   - `bluetooth.artdrv` (`artan.drv.bluetooth`): PCI Wireless HCI (`0D:11`) & sanal Bluetooth HCI denetleyici yönetimi.
   - `battery.artdrv` (`artan.drv.battery`): İzinli `0x0062`/`0x0066` portlarıyla ACPI Embedded Controller güç & batarya telemetrisi.
   - `gpu.artdrv` (`artan.drv.gpu`): PCI sınıf `0x03:*` ekran kartı ve BAR0 VRAM envanteri.
   - `display_modeset.artdrv` (`artan.drv.display_modeset`): Bochs VBE/BGA (`0x01CE`–`0x01D0`) & VMware SVGA II (`15AD:0405`, `pci_io_bars=0`) canlı çözünürlük değiştirme sürücüsü (temel UEFI GOP çekirdekte kalır).
-  - `audio_hda.artdrv` (`artan.drv.audio_hda`): Intel HD Audio (`04:03` CORB/RIRB + 4-girdili BDL DMA) & AC'97 (`04:01` `NAMBAR`/`NABMBAR` DMA) asenkron 48 kHz stereo ses sürücüsü (kaldırılırsa PC Speaker'a geri döner).
+  - `audio_hda.artdrv` (`artan.drv.audio_hda`, `dma_max_kib=192`): Intel HD Audio (`04:03` CORB/RIRB + AFG DAC/ADC/Hoparlör/Kulaklık/Mikrofon pin taraması, `0xF0900` canlı jak algılama, canlı çıkış yönlendirme ve Input Stream 0 DMA 16 kHz mikrofon yakalama) & AC'97 (`04:01`) asenkron 48 kHz stereo ses sürücüsü; çekirdekteki 8 kanallı uygulama bazlı yazılım PCM mikserine bağlıdır (durdurulursa PC Speaker'a geri döner).
+  - `camera_uvc.artdrv` (`artan.drv.camera_uvc`, `drv_class::CAMERA = 12`): UVC / sanal kamera akış sürücüsü; `64 KiB` (`65_536` bayt) `COMPLETE_WORK` sınıf köprüsüyle çekirdeğe canlı video kareleri aktararak `/System/Apps/camera.artapp` (PNG fotoğraf & AVI video) ve üst panel kamera gizlilik göstergesini besler.
   - `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`: Intel Gigabit `e1000`, VirtIO-Net Split Virtqueue ve Realtek `RTL8139`/`RTL8169`/`RTL8168` Ring 3 DMA Ethernet NIC sürücüleri (çekirdek TCP/IP/TLS 1.3 yığınına sınıf köprüsüyle bağlı).
   - `usb_xhci.artdrv` (`artan.drv.usb_xhci`): USB 3.x xHCI Host Controller & canlı HID Report Descriptor çözümleyici (klavye, fare, mutlak USB tablet; durdurulursa PS/2 yedek girişi devrede kalır).
   - `sys_telemetry.artdrv` (`artan.drv.sys_telemetry`): PCI Host Bridge (`class:06:00`), `< 4 GiB` DMA tahsisi ve gömülü `assets/telemetry.fw` firmware doğrulaması.

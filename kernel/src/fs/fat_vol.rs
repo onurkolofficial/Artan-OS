@@ -861,6 +861,16 @@ impl FatMountedVolume {
         self.dev.flush()
     }
 
+    pub fn capacity_bytes(&self) -> (u64, u64) {
+        let total = (self.total_clusters as u64) * (self.cluster_bytes() as u64);
+        let free = (self.free_clusters as u64) * (self.cluster_bytes() as u64);
+        (total, free)
+    }
+
+    pub fn volume_label(&self) -> &str {
+        &self.label
+    }
+
     pub fn summary_line(&self) -> String {
         let total_kib = ((self.total_clusters as u64) * (self.cluster_bytes() as u64)) / 1024;
         let free_kib = ((self.free_clusters as u64) * (self.cluster_bytes() as u64)) / 1024;

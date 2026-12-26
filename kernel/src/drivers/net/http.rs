@@ -24,6 +24,8 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
     pub tls_cipher: Option<&'static str>,
     pub peer_cert_cn: String,
+    pub cert_verified: bool,
+    pub verified_root_ca: String,
     pub resolved_ip: [u8; 4],
 }
 
@@ -99,7 +101,7 @@ fn get_once(u: &ParsedUrl) -> Result<(HttpResponse, Option<String>), &'static st
         u.path, u.host
     );
 
-    let (raw, tls_cipher, peer_cert_cn) = if u.https {
+    let (raw, tls_cipher, peer_cert_cn, cert_verified, verified_root_ca) = if u.https {
         let mut stream = match tls::TlsStream::connect(handle, &u.host) {
             Ok(s) => s,
             Err(e) => {
@@ -126,8 +128,10 @@ fn get_once(u: &ParsedUrl) -> Result<(HttpResponse, Option<String>), &'static st
         }
         let cipher = stream.cipher.name();
         let cn = stream.peer_cert_cn.clone();
+        let ok_cert = stream.cert_verified;
+        let root_ca = stream.verified_root_ca.clone();
         stream.close();
-        (raw, Some(cipher), cn)
+        (raw, Some(cipher), cn, ok_cert, root_ca)
     } else {
         if let Err(e) = tcp::send(handle, 0, req.as_bytes()) {
             let _ = tcp::close(handle, 0);
@@ -147,7 +151,7 @@ fn get_once(u: &ParsedUrl) -> Result<(HttpResponse, Option<String>), &'static st
             }
         }
         let _ = tcp::close(handle, 0);
-        (raw, None, String::new())
+        (raw, None, String::new(), false, String::new())
     };
 
     let hdr_end = find_crlf_crlf(&raw).ok_or("HTTP malformed response headers")?;
@@ -206,6 +210,8 @@ fn get_once(u: &ParsedUrl) -> Result<(HttpResponse, Option<String>), &'static st
             body,
             tls_cipher,
             peer_cert_cn,
+            cert_verified,
+            verified_root_ca,
             resolved_ip: ip,
         },
         redirect,

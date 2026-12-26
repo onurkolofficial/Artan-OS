@@ -4,7 +4,7 @@
 //! badge, title, description, and hover/press feedback.
 
 use crate::color::{Color, Rect, Theme};
-use crate::icons::{draw_icon, IconId};
+use crate::icons::{draw_outline_icon, IconId};
 use crate::painter::UiPainter;
 use crate::state::{PointerEvent, UiState, WidgetId};
 
@@ -119,16 +119,18 @@ pub fn draw_tile<P: UiPainter>(
     painter.fill_rounded_rect(badge, 12, acc.with_alpha(if hovered { 54 } else { 36 }));
     painter.stroke_rounded_rect(badge, 12, acc.with_alpha(if hovered { 118 } else { 68 }));
 
-    let mut accent_theme = *theme;
-    accent_theme.accent = acc;
-    accent_theme.accent_hover = acc.lighten(if theme.is_light { 0 } else { 28 });
-    draw_icon(
+    let icon_col = if theme.is_light {
+        acc.darken(16)
+    } else {
+        acc.lighten(24)
+    };
+    draw_outline_icon(
         painter,
-        &accent_theme,
         icon,
         badge.x + (tile_size - 24) / 2,
         badge.y + (tile_size - 24) / 2,
         24,
+        icon_col,
         if hovered { 255 } else { 236 },
     );
 

@@ -30,13 +30,15 @@ Bu belge, **Artan OS 1.0.0.2701** ile eklenen Artan'a özel günlüklü **`AFS` 
 ```
 
 - **WAL Çökme Kurtarma:** Her üst veri değişikliği önce günlük slotlarına ve `COMMITTED` + CRC32 başlığıyla diske yazılır, ardından donanım `flush()` sonrası hedef bloklara aktarılır. Yarım kalan yazmalar açılışta güvenle atılır; onaylanmış işlemler otomatik olarak tekrarlanır (*replay*).
+- **Birincil Sistem Diski (`192 MiB` Hibrit UEFI + Yerel AFS):** `scripts/lib/afs_disk.py` tarafından oluşturulan `build/artan-disk.img`, önyükleyici için UEFI ESP bölümü yanında Artan OS'un kök sistem ve kullanıcı verileri için doğrudan yerel günlüklü **AFS** bölümünü kullanır.
+- **Büyük Dosya & Yeniden Adlandırma Sistem Çağrısı (`SYS_FS_OP = 55`):** `STAT`, `RENAME`, `READ_RANGE` ve `WRITE_CHUNK` alt işlemleriyle büyük dosyalar donma yaşanmadan parçalı okunup yazılır ve Masaüstü/Dosya Yöneticisi `F2` yerinde yeniden adlandırması atomik olarak gerçekleştirilir.
 - **Açılış Öz-Testi:** `afs::self_test()` açılışta 512 KiB bellek içi AFS biriminde yazma, sembolik bağlantı, `chmod`, simüle edilmiş elektrik kesintisi WAL kurtarması ve `fsck` bütünlüğünü doğrular.
 
 ---
 
 ## 3. Uygulama Yetkileri ve Bellek Sertleştirme (Faz 20B)
 
-- **`.artapp` Yetki Modeli (`AppCapabilities`):** Her uygulama yalnızca kendi `/Data/Apps/{app.id}`, `/Data/Logs/{app.id}` ve `/Data/Temp` kum havuzuna yazabilir; kullanıcı diskine yazma (`storage.write`), ağ (`network`), ses (`audio`), ekran kaydı (`capture`), süreç denetimi (`process.spawn`/`kill`) ve kabuk (`shell.exec`) manifest izinlerine göre `syscall.rs` içinde zorunlu kılınır.
+- **`.artapp` Yetki Modeli (`AppCapabilities`):** Her uygulama yalnızca kendi `/Data/Apps/{app.id}`, `/Data/Logs/{app.id}` ve `/Data/Temp` kum havuzuna yazabilir; kullanıcı diskine yazma (`storage.write`), ağ (`network`), ses (`audio`), ekran kaydı (`capture`), kamera (`camera`, `AppCapabilities::CAMERA = 1 << 15`), süreç denetimi (`process.spawn`/`kill`) ve kabuk (`shell.exec`) manifest izinlerine göre `syscall.rs` içinde zorunlu kılınır.
 - **Ring 3 ASLR:** CSPRNG (`crypto::rng`) ile her yeni süreçte kullanıcı yığını (`16 MiB` pencere), heap (`64 MiB` pencere) ve SHM (`64 MiB` pencere) taban adresleri rastgeleleştirilir.
 - **Donanımsal Yığın Koruma Sayfaları (Guard Pages):** Hem Ring 3 kullanıcı yığınlarının hem `0xFFFF_FFFF_B000_0000` çekirdek yığını havuzunun tabanında eşlenmemiş 4 KiB koruma sayfası bırakılır.
 - **Katı `W^X` Politikası:** `elf_loader.rs` ve `vmm::map_user_page_in` aynı anda hem yazılabilir hem çalıştırılabilir (`W+X`) sayfa eşlemelerini reddeder.
@@ -49,4 +51,4 @@ Bu belge, **Artan OS 1.0.0.2701** ile eklenen Artan'a özel günlüklü **`AFS` 
 - `mkfs afs <imaj_yolu> [kib] [etiket]` / `fsck [repair | afs <birim|imaj>]`
 - `stat <yol>`, `chmod <sekizli> <yol>`, `chown <kullanıcı> <yol>`, `ln -s <hedef> <bağlantı>`
 - `secinfo`, `caps [pid]`, `ver` / `uname`
-- Tüm çekirdek, `shared`, dil paketleri ve 18 `.artapp` manifest sürümü **`1.0.0.2701`** olarak standartlaştırılmıştır.
+- Tüm çekirdek, `shared`, dil paketleri, 12 `.artdrv` sürücüsü ve **21 yerleşik `.artapp` paketi** (18 GUI + 3 CLI) sürüm **`1.0.0.2701`** olarak standartlaştırılmıştır.

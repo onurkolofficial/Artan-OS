@@ -1,30 +1,92 @@
-# Faz 7E — Artan UI Sistem Bileşen Kütüphanesi (`kernel/src/ui/kit/`)
+# Artan UI Birleşik Bileşen Kütüphanesi (`artan-ui/`)
 
-Faz 7E ile Artan OS masaüstü uygulamalarının tamamında ortak kullanılabilecek, sıfır harici bağımlılıklı, `ArtanTheme` (**Aydınlık / Koyu Tema**) uyumlu ve kayan nokta (`f32`/`f64`) kullanmayan yerel **Artan UI Bileşen Kütüphanesi (`kernel/src/ui/kit/`)** geliştirilmiştir.
+Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab`, Snap Layouts Flyout, Layer 5 OSD, sistem diyalogları, bağlam menüleri) hem de tüm Ring 3 `.artapp` uygulamaları sıfır harici bağımlılıklı, `ThemeMode` (**Aydınlık / Koyu Tema**) uyumlu ve saf tam sayılı (*integer-only*, `f32`/`f64` kullanmayan) tek kaynaklı **`artan-ui/`** kütüphanesini kullanır.
 
-## 1. Çekirdek Girdi ve Yerleşim Altyapısı
+---
 
-- **İstemci Fare Yakalama & Hover (`WindowManager::client_capture`):** Pencere içine yapılan sol tık basılı tutma ve bırakma (`left_held`, `left_released`) olayları sürekli olarak ilgili pencereye iletilir; bu sayede `Slider` ve `ListView` kaydırma çubukları pencere sınırları dışına taşsa bile kesintisiz sürüklenebilir. Boşta fare hareketi yalnızca vurgulu (`hovered`) bileşen değiştiğinde sahneyi kirlettiğinden `O(1)` hızlı imleç yolu korunur.
-- **Genişletilmiş Klavye Gezinme Tuşları (`kernel/src/drivers/keyboard.rs`):** `0xE0` PS/2 tarama kodları (`Yukarı`, `Aşağı`, `Sol`, `Sağ`, `Home`, `End`, `Delete`) Artan UI bileşenleri için çözümlenmiştir.
-- **Bileşen Durum Koordinatörü (`UiContext`):** Pencere içi `hovered`, `pressed`, `focused` ve `open_popup` katman durumlarını tek merkezden yönetir.
-- **Yerleşim Bileşeni (`Layout` — `LayoutDirection::Vertical | Horizontal`):** Piksel koordinatı elle hesaplamadan dikey (`Layout::vertical`) ve yatay (`Layout::horizontal`) akışlar, boşluklar ve eşit bölünmüş satır/sütun düzenleri (`Layout::split_equal`) kurmayı sağlar.
+## 1. Çift Halka (*Cross-Ring*) Mimarisi
 
-## 2. Artan UI Bileşenleri (`kernel/src/ui/kit/`)
+- **Tek Kaynaklı Çekirdek (`artan-ui/`):** Renk paleti (`color.rs`), animasyon eğrileri (`animation.rs`), 98 semantik simge + vektör dış çizgi çizicisi (`icons.rs`), durum koordinatörü (`state.rs`), soyut çizim yüzeyi (`painter.rs`) ve **32 bileşen modülü (`artan-ui/src/kit/`)** tek bir `#![no_std]` + `alloc` Rust paketinde toplanır.
+- **Ring 0 Çekirdek Köprüsü (`kernel/src/ui/bridge.rs` — `KernelPainter`):** Çekirdek arayüz bileşenlerini doğrudan `Compositor` çerçeve arabelleğine çizer; eski `kernel/src/ui/kit/` klasörü tamamen kaldırılmıştır.
+- **Ring 3 Uygulama Köprüsü (`sdk/libartan-ui` — `Canvas: UiPainter`):** Paylaşımlı bellek (`SHM`) yüzeyleri üzerinde çalışan `.artapp` uygulamalarına tüm 32 bileşeni, `CsdState` özel başlık çubuklarını, `DragRegionState` serbest sürüklemeyi ve `TooltipState` ipuçlarını sunar.
 
-| Dosya | Bileşenler | Özellikler |
+---
+
+## 2. Çekirdek Modüller (`artan-ui/src/`)
+
+| Modül | Sorumluluk |
+| :--- | :--- |
+| `color.rs` | `ThemeMode` (Aydınlık/Koyu), `Theme` (dinamik vurgu rengi, buzlu cam yüzey tonları, saydamlık), `Color`, `Rect`. |
+| `painter.rs` | `UiPainter` soyut çizim trait'i (yuvarlatılmış dikdörtgen, buzlu cam dolgu, çizgi, halka, alfa harmanlama, Artan Sans TTF metin çizimi). |
+| `animation.rs` | `Easing`, `ScalarTween`, `RectTween`, `HoverTransition` — 50 FPS zamanlayıcı güdümlü yumuşak geçişler. |
+| `icons.rs` | **98 semantik `IconId`** (`/System/ui/Icons/*.png` paketi + saf tam sayılı vektör yedek) ve bağlam menüleri/paneller için tema uyumlu kenarlıklı **`draw_outline_icon`** SVG tarzı simge çizicisi (`Vpn`, `Headphones`, `Speaker`, `Mic`, `MicOff`, `Camera` dâhil). |
+| `state.rs` | `UiContext`, `UiState`, `MouseInput` — pencere içi `hovered`, `pressed`, `focused` ve açılır katman (*popup/overlay*) durum koordinasyonu. |
+
+---
+
+## 3. Birleşik Artan UI Bileşen Kiti (`artan-ui/src/kit/` — 32 Modül)
+
+### Yerleşim ve Kapsayıcılar
+
+| Dosya | Bileşen / Yardımcılar | Öne Çıkan Özellikler |
 | :--- | :--- | :--- |
-| `kit/mod.rs` | `UiContext`, `WidgetEvent`, `TextTone`, `TextAlign` | Odak/hover/popup yönetimi, olay modeli, vektörel onay işareti (`✓`) ve ok (`v`/`^`). |
-| `kit/layout.rs` | `Layout`, `LayoutDirection`, `Card`, `Label`, `Divider` | Dikey/yatay yerleşim akışı (`Layout`), buzlu cam veya gömülü kart (`Card`), hizalamalı metin etiketi (`Label`) ve ayırıcı çizgi (`Divider`). |
-| `kit/button.rs` | `Button` (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`) | Üst cam parlaması, hover aydınlatma, basılı geri bildirim, devre dışı (*disabled*) durumu. |
-| `kit/textbox.rs` | `TextBox` | Yanıp sönen imleç, fareyle imleç konumlandırma, yatay kaydırma, yer tutucu (*placeholder*), gizli şifre (`*`) kipi ve tek tık temizleme (`x`). |
-| `kit/checkbox.rs` | `CheckBox`, `ToggleSwitch` | Vektörel onay kutusu ve modern hap biçimli kayan anahtar (*pill switch*). |
-| `kit/selectbox.rs` | `SelectBox` | İki aşamalı z-katmanı (`handle_overlay_mouse` / `render_overlay`) ile diğer bileşenlerin üzerinde buzlu cam açılır liste. |
-| `kit/slider.rs` | `Slider` | Sürekli fare sürükleme, adım yuvarlama (`step`), sağda birim rozeti (`px`, `%`) ve klavye ok tuşlarıyla ayarlama. |
-| `kit/progress.rs` | `ProgressBar` (`Accent`, `Success`, `Warning`, `Danger`) | Belirli yüzde (`0..=100`) ve 50 FPS zamanlayıcı güdümlü belirsiz (*indeterminate*) tarama animasyonu. |
-| `kit/tabs.rs` | `TabBar` | Bölümlenmiş buzlu cam sekme çubuğu ve aktif alt vurgu çizgisi. |
-| `kit/listview.rs` | `ListView`, `ListItem` | Çok satırlı kaydırılabilir liste, rozet sütunu, orantılı dikey kaydırma çubuğu sürükleme ve klavye (`Yukarı`/`Aşağı`/`Home`/`End`) desteği. |
+| `layout.rs` | `Layout`, `LayoutDirection` | Dikey/yatay akış yerleşimi, boşluk yönetimi ve eşit sütun/satır bölme. |
+| `card.rs` | `draw_card`, `draw_divider`, `Divider` | Buzlu cam veya gömülü kart yüzeyi ve ince ayırıcı çizgi. |
+| `sidebar.rs` | `Sidebar`, `SidebarStyle` (`Card` \| `Dock`), `draw_sidebar_*` | İki yerleşim tarzı destekli kenar çubuğu: kart biçimli (*Ayarlar*) ve bitişik dock biçimli (*Sistem İzleyici / Dosya Yöneticisi*), alt bilgi ayırıcısı ve bölüm başlıkları. |
+| `subpage.rs` | `SubPage`, `SubPageAction`, `draw_subpage_nav_row` | Ayarlar gibi uygulamalarda iç içe alt ekran (*subpage*) geçişi; geri başlığı ve isteğe bağlı kenar çubuğu gizleme/gösterme desteği. |
+| `scrollview.rs` | `ScrollState` | Fare tekerleği, sürüklenebilir orantılı kaydırma çubuğu ve içerik kırpma durumu. |
+| `tabbar.rs` | `TabBar`, `draw_tab_bar`, `interact_tab_bar` | `44px` yüksekliğinde buzlu cam sekme çubuğu, aktif sekme vurgusu ve kapatma/ekleme etkileşimi. |
+| `breadcrumb.rs` | `Breadcrumb`, `BreadcrumbItem`, `BreadcrumbAction` | `>` ayırıcılı tıklanabilir klasör yolu parçaları; boş alana tıklandığında elle yol düzenleme kipine geçiş. |
 
-## 3. Uygulama Entegrasyonları
+### Temel Girdi ve Seçim Kontrolleri
 
-- **Görünüm ve Duvar Kağıdı (`SettingsApp` — `kernel/src/ui/apps/settings.rs`):** Tamamen Artan UI kütüphanesine geçirilerek **3 sekmeli** (`Genel`, `Efektler`, `Duvar Kagidi`) yapıya kavuşturuldu. `Efektler` sekmesinde buzlu cam bulanıklığı, saydamlık, gölge ve köşe yarıçapı canlı `Slider` kontrolleriyle anlık ayarlanabilir.
-- **Artan UI Bileşen Vitrini (`UiKitDemoApp` — `kernel/src/ui/apps/uikit_demo.rs`):** Başlat Menüsü (`Artan UI Bilesenleri`) veya kabuktan `open uikit` komutuyla açılan, tüm Faz 7E bileşenlerini 3 sekmede etkileşimli olarak sunan vitrin uygulaması eklendi.
+| Dosya | Bileşen / Yardımcılar | Öne Çıkan Özellikler |
+| :--- | :--- | :--- |
+| `button.rs` | `Button`, `ButtonVariant` (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`) | `44px` standart (`BUTTON_HEIGHT`), kompakt ve büyük yükseklikler; üst cam parlaması, hover ve devre dışı durumları. |
+| `toggle.rs` | `ToggleSwitch`, `draw_toggle` | `44px` yüksekliğinde modern hap biçimli kayan aç/kapat anahtarı. |
+| `segmented.rs` | `SegmentedControl`, `draw_segmented_control` | `44px` yüksekliğinde çoklu seçenekli bölümlenmiş anahtar çubuğu. |
+| `selectbox.rs` | `SelectBox` | İki aşamalı z-katmanı ile kardeş bileşenlerin üzerinde açılan buzlu cam seçim kutusu. |
+| `slider.rs` | `Slider`, `draw_slider` | Sürekli fare sürükleme yakalama, adım yuvarlama, birim rozeti ve klavye ok tuşu desteği. |
+| `colorpicker.rs` | `ColorPicker`, `ARTAN_ACCENT_SWATCHES`, `hsv_to_rgb24` | HSV renk tekerleği/doygunluk düzlemi, hazır Artan vurgu paleti ve tam sayılı RGB dönüşümü. |
+| `textinput.rs` | `TextInput` | Tek satırlı metin alanı: yanıp sönen imleç, çift/üçlü tık seçimi, sürükle-seç, şifre maskeleme ve pano (`Ctrl+C`/`V`/`X`). |
+| `textbox.rs` | `TextBox` | Çok satırlı metin düzenleyici: satır numaraları, 32 seviyeli Geri Al/Yinele (`Ctrl+Z`/`Y`), Bul/Değiştir (`Ctrl+F`/`H`), I-Beam imleci. |
+
+### Metin, Medya ve Durum Göstergeleri
+
+| Dosya | Bileşen / Yardımcılar | Öne Çıkan Özellikler |
+| :--- | :--- | :--- |
+| `label.rs` | `Label`, `draw_label` | Semantik metin tonları ve hizalama seçenekleri. |
+| `textview.rs` | `TextView`, `draw_text_view` | Çok satırlı salt okunur metin sarma ve gövde sunumu. |
+| `imageview.rs` | `draw_image_view` | En-boy oranı korumalı (`Fit` / `Fill`), yakınlaştırma ve kaydırma destekli piksel/görsel görüntüleyici. |
+| `progressbar.rs` | `draw_progress_bar` | Belirli yüzde (`0..=100`) ve 50 FPS animasyonlu belirsiz (*indeterminate*) tarama çubuğu. |
+| `tile.rs` | `Tile`, `draw_tile` | Hızlı Ayarlar ve kontrol panelleri için durum etiketli etkileşimli karo bileşeni. |
+
+### Listeler, Tablolar ve Ayar Satırları
+
+| Dosya | Bileşen / Yardımcılar | Öne Çıkan Özellikler |
+| :--- | :--- | :--- |
+| `listview.rs` | `ListView`, `ListItem`, `ListAction` | `44px` varsayılan satır yüksekliği, sağ rozetler, kaydırma çubuğu ve klavye gezinmesi. |
+| `gridview.rs` | `GridView`, `GridItem`, `GridAction` | Çok sütunlu simge/küçük resim ızgarası, seçim vurgusu ve kaydırma desteği. |
+| `tableview.rs` | `TableView`, `TableColumn`, `TableColSpec`, `SortDirection` | Sıralanabilir çok sütunlu tablo (`draw_sort_triangle`), kompakt/standart satır yüksekliği (*Dosya Yöneticisi* ve *Sistem İzleyici*). |
+| `option_row.rs` | `OptionRow`, `SectionHeader`, `draw_option_row` | Sistem Ayarları için başlık, alt açıklama, simge ve sağ kontrol hizalamalı tekil ayar satırı. |
+| `option_list.rs` | `OptionListItem`, `draw_option_list`, `interact_option_list` | Kutu içinde birleşik seçilebilir liste (kayıtlı Wi-Fi ağları, dil, klavye düzeni, ses çıkış aygıtı vb.). |
+
+### Katmanlar, Menüler ve Sistem Geri Bildirimi
+
+| Dosya | Bileşen / Yardımcılar | Öne Çıkan Özellikler |
+| :--- | :--- | :--- |
+| `contextmenu.rs` | `ContextMenuState`, `ContextMenuRow`, `MenuEntry` | `40px` satır yüksekliği (`CONTEXT_MENU_ITEM_HEIGHT`), tema uyumlu kenarlıklı SVG simgeler, alt menüler ve açılış animasyonu. |
+| `dialog.rs` | `draw_dialog_scrim`, `draw_dialog_shell`, `DialogTone` | Sistem geneli diyalog arka plan karartması ve buzlu cam kabuğu. |
+| `modal.rs` | `ModalDialog`, `ModalKind`, `ModalResult` | Onay, metin girişi, hata, uyarı ve yönetici yetki yükselme (*sudo/admin*) diyalogları. |
+| `toast.rs` | `draw_toast_card`, `draw_notification_card`, `ToastTone` | Sağ üst bildirim kartları ve kısa süreli durum bildirimleri. |
+| `tooltip.rs` | `Tooltip`, `TooltipPlacement`, `compute_tooltip_rect`, `draw_tooltip` | `TOOLTIP_DELAY_MS` gecikmeli akıllı ekran sınırına oturan ipucu balonu (pencereler, paneller, başlatıcı ve uygulamalar). |
+| `snapflyout.rs` | `SnapZone`, `SnapTile`, `draw_snap_flyout`, `draw_snap_preview` | Pencere büyütme düğmesi üzerinde bekleme ile açılan 4 düzen / 11 bölgeli pencere yaslama menüsü. |
+| `osd.rs` | `OsdKind`, `draw_osd_pill`, `OSD_WIDTH`, `OSD_HEIGHT` | Layer 5 buzlu cam `Fn+` / medya tuşları için anlık **Ses Seviyesi**, **Sessiz** ve **Parlaklık** OSD göstergesi. |
+
+---
+
+## 4. Girdi, Odak ve Etkileşim Altyapısı
+
+- **İstemci Fare Yakalama & Hover (`WindowManager::client_capture`):** Sol tık basılı tutma ve bırakma olayları pencere dışına taşılsa dahi ilgili bileşene kesintisiz aktarılır; `Slider`, `ScrollState` ve marquee seçimleri pürüzsüz çalışır.
+- **Standart Ölçüler:** Etkileşimli kontroller genelinde tutarlı görsel ritim için buton, anahtar (`ToggleSwitch`), sekme (`TabBar`), bölünmüş kontrol (`SegmentedControl`) ve liste satırları `44px`; bağlam menüsü satırları ise `40px` olarak standartlaştırılmıştır.
+- **Vitrin Uygulaması (`uikit.artapp`):** Başlatıcı üzerinden veya `open uikit` komutuyla açılan **Artan UI Bileşen Vitrini**, tüm temel kontrolleri, tema modlarını ve canlı bileşen durumlarını etkileşimli olarak sunar.

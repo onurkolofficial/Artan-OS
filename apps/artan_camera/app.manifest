@@ -1,0 +1,12 @@
+id=artan.camera
+name=Artan Camera
+name_key=app.camera.title
+version=1.0.0.2701
+category=Multimedia
+author=Artan OS Team
+description=Capture photos and record video clips with USB UVC camera driver
+description_key=app.camera.desc
+entry=camera
+min_os_version=1.0.0.2701
+icon=assets/icon.png
+permissions=camera,capture,audio,storage.read,storage.write,process.spawn

@@ -820,6 +820,7 @@ pub fn on_pid_exit(pid: u64, crashed: bool) {
     crate::drivers::gpu::on_driver_exit(pid);
     crate::drivers::display::on_driver_exit(pid);
     crate::drivers::audio::on_driver_exit(pid);
+    crate::drivers::camera::on_driver_exit(pid);
     crate::drivers::net::on_driver_exit(pid);
     crate::drivers::usb_xhci::on_driver_exit(pid);
     serial_println!(
@@ -1269,25 +1270,47 @@ pub fn op_publish_state(
         }
         drv_class::AUDIO if grant_class == drv_class::AUDIO => {
             let f = desc.flags_or_aux;
-            let hda_present = (f & 1) != 0;
-            let dma_ready = (f & 2) != 0;
-            let backend_raw = ((f >> 2) & 0x3) as u8;
-            let dac_nid = ((f >> 8) & 0xFF) as u8;
-            let pin_nid = ((f >> 16) & 0xFF) as u8;
-            let hda_maj = ((f >> 24) & 0x0F) as u8;
-            let hda_min = ((f >> 28) & 0x0F) as u8;
-            let codec_mask = (desc.port_or_offset & 0xFFFF) as u16;
-            crate::drivers::audio::register_artdrv(
-                pid,
-                in_str,
-                backend_raw,
-                hda_present,
-                (hda_maj, hda_min),
-                codec_mask,
-                dac_nid,
-                pin_nid,
-                dma_ready,
-            );
+            if desc.bar_or_width == 0 {
+                let hda_present = (f & 1) != 0;
+                let dma_ready = (f & 2) != 0;
+                let backend_raw = ((f >> 2) & 0x3) as u8;
+                let dac_nid = ((f >> 8) & 0xFF) as u8;
+                let pin_nid = ((f >> 16) & 0xFF) as u8;
+                let hda_maj = ((f >> 24) & 0x0F) as u8;
+                let hda_min = ((f >> 28) & 0x0F) as u8;
+                let codec_mask = (desc.port_or_offset & 0xFFFF) as u16;
+                crate::drivers::audio::register_artdrv(
+                    pid,
+                    in_str,
+                    backend_raw,
+                    hda_present,
+                    (hda_maj, hda_min),
+                    codec_mask,
+                    dac_nid,
+                    pin_nid,
+                    dma_ready,
+                );
+            } else {
+                let hp_plugged = (f & 1) != 0;
+                let mic_present = (f & 2) != 0;
+                let spk_present = (f & 4) != 0;
+                let mic_dma_ready = (f & 8) != 0;
+                let active_is_hp = (f & 16) != 0;
+                let adc_nid = ((f >> 8) & 0xFF) as u8;
+                let hp_pin = ((f >> 16) & 0xFF) as u8;
+                let mic_pin = ((f >> 24) & 0xFF) as u8;
+                crate::drivers::audio::update_endpoints_from_artdrv(
+                    pid,
+                    hp_plugged,
+                    mic_present,
+                    spk_present,
+                    adc_nid,
+                    hp_pin,
+                    mic_pin,
+                    mic_dma_ready,
+                    active_is_hp,
+                );
+            }
             Ok(())
         }
         drv_class::NETWORK if grant_class == drv_class::NETWORK => {
@@ -1341,6 +1364,14 @@ pub fn op_publish_state(
                 Ok(())
             }
         }
+        drv_class::CAMERA if grant_class == drv_class::CAMERA => {
+            let hw_uvc = (desc.flags_or_aux & 1) != 0;
+            let fps = ((desc.flags_or_aux >> 8) & 0xFF).max(5);
+            let w = (desc.port_or_offset >> 16) & 0xFFFF;
+            let h = desc.port_or_offset & 0xFFFF;
+            crate::drivers::camera::register_artdrv(pid, in_str, hw_uvc, w, h, fps);
+            Ok(())
+        }
         _ => Err("ARTDRV: Class mismatch or unsupported PUBLISH_STATE target"),
     }
 }
@@ -1373,7 +1404,9 @@ pub fn op_poll_work(
         drv_class::AUDIO if grant_class == drv_class::AUDIO => {
             let vol = crate::drivers::audio::volume() as u32;
             let muted = if crate::drivers::audio::is_muted() { 1u32 } else { 0u32 };
-            desc.port_or_offset = (muted << 8) | vol;
+            let out_mode = (crate::drivers::audio::output_mode() as u32) & 0x03;
+            let mic_rec = if crate::drivers::audio::is_mic_recording() { 1u32 } else { 0u32 };
+            desc.port_or_offset = vol | (muted << 8) | (out_mode << 16) | (mic_rec << 19);
             if let Some(buf) = out_buf {
                 let n = crate::drivers::audio::poll_pcm_work(pid, buf);
                 desc.out_len = n as u64;
@@ -1394,6 +1427,15 @@ pub fn op_poll_work(
                 desc.flags_or_aux = 0;
             }
             Ok(())
+        }
+        drv_class::CAMERA if grant_class == drv_class::CAMERA => {
+            if let Some((streaming, res_mode)) = crate::drivers::camera::poll_driver_work(pid) {
+                desc.flags_or_aux = if streaming { 1 } else { 0 };
+                desc.port_or_offset = res_mode;
+                Ok(())
+            } else {
+                Err("ARTDRV: Camera driver not registered")
+            }
         }
         _ => Err("ARTDRV: Unsupported POLL_WORK class"),
     }
@@ -1429,7 +1471,18 @@ pub fn op_complete_work(
             }
         }
         drv_class::AUDIO if grant_class == drv_class::AUDIO => {
-            if crate::drivers::audio::complete_pcm_work(pid, desc.byte_len) {
+            if desc.bar_or_width == 1 {
+                let pcm = in_bytes.unwrap_or(&[]);
+                if crate::drivers::audio::push_mic_pcm_from_artdrv(
+                    pid,
+                    pcm,
+                    (desc.flags_or_aux & 0xFF) as u8,
+                ) {
+                    Ok(())
+                } else {
+                    Err("ARTDRV: Audio driver not registered")
+                }
+            } else if crate::drivers::audio::complete_pcm_work(pid, desc.byte_len) {
                 Ok(())
             } else {
                 Err("ARTDRV: Audio driver not registered")
@@ -1483,6 +1536,16 @@ pub fn op_complete_work(
                     Ok(())
                 }
                 _ => Err("ARTDRV: Unknown USB HID injection kind"),
+            }
+        }
+        drv_class::CAMERA if grant_class == drv_class::CAMERA => {
+            let bytes = in_bytes.ok_or("ARTDRV: Missing camera frame bytes")?;
+            let w = (desc.port_or_offset >> 16) & 0xFFFF;
+            let h = desc.port_or_offset & 0xFFFF;
+            if crate::drivers::camera::push_frame_rgb565(pid, w, h, desc.flags_or_aux, bytes) {
+                Ok(())
+            } else {
+                Err("ARTDRV: Camera frame rejected")
             }
         }
         _ => Err("ARTDRV: Unsupported COMPLETE_WORK class"),

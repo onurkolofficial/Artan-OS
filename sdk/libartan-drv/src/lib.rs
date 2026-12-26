@@ -578,9 +578,45 @@ impl DriverContext {
         drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
     }
 
+    /// Publishes discovered audio jack & endpoint telemetry (headphones, speaker, microphone, ADC).
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_audio_endpoints(
+        &self,
+        hp_plugged: bool,
+        mic_present: bool,
+        spk_present: bool,
+        adc_nid: u8,
+        hp_pin: u8,
+        mic_pin: u8,
+        mic_dma_ready: bool,
+        active_is_hp: bool,
+    ) -> Result<(), &'static str> {
+        let flags = (if hp_plugged { 1 } else { 0 })
+            | (if mic_present { 2 } else { 0 })
+            | (if spk_present { 4 } else { 0 })
+            | (if mic_dma_ready { 8 } else { 0 })
+            | (if active_is_hp { 16 } else { 0 })
+            | ((adc_nid as u32) << 8)
+            | ((hp_pin as u32) << 16)
+            | ((mic_pin as u32) << 24);
+        let mut desc = DrvOpDesc {
+            bar_or_width: 1,
+            value_or_class: drv_class::AUDIO,
+            flags_or_aux: flags,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
     /// Drains pending 48 kHz 16-bit interleaved stereo PCM bytes from the kernel audio mixer FIFO.
     /// Returns `(bytes_read, master_volume, muted)`.
     pub fn poll_audio_pcm_work(&self, out_buf: &mut [u8]) -> (usize, u8, bool) {
+        let (n, vol, muted, _out_mode, _mic_rec) = self.poll_audio_work_ex(out_buf);
+        (n, vol, muted)
+    }
+
+    /// Extended audio work poll returning `(bytes_read, master_vol, muted, output_mode, mic_recording_wanted)`.
+    pub fn poll_audio_work_ex(&self, out_buf: &mut [u8]) -> (usize, u8, bool, u8, bool) {
         let mut desc = DrvOpDesc {
             value_or_class: drv_class::AUDIO,
             out_ptr: out_buf.as_mut_ptr() as u64,
@@ -590,17 +626,93 @@ impl DriverContext {
         if drv_syscall(drv_op::POLL_WORK, &mut desc).is_ok() {
             let vol = (desc.port_or_offset & 0xFF) as u8;
             let muted = ((desc.port_or_offset >> 8) & 1) != 0;
-            ((desc.out_len as usize).min(out_buf.len()), vol, muted)
+            let out_mode = ((desc.port_or_offset >> 16) & 0x03) as u8;
+            let mic_rec = ((desc.port_or_offset >> 19) & 1) != 0;
+            (
+                (desc.out_len as usize).min(out_buf.len()),
+                vol,
+                muted,
+                out_mode,
+                mic_rec,
+            )
         } else {
-            (0, 0, true)
+            (0, 0, true, 0, false)
         }
     }
 
     /// Reports completed DMA audio stereo PCM frames back to the kernel audio mixer.
     pub fn complete_audio_pcm_work(&self, frames_played: u64) -> Result<(), &'static str> {
         let mut desc = DrvOpDesc {
+            bar_or_width: 0,
             value_or_class: drv_class::AUDIO,
             byte_len: frames_played,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
+    /// Pushes captured 16 kHz mono signed 16-bit PCM bytes & peak level (`0..=100`) from Intel HDA Input DMA.
+    pub fn push_audio_mic_pcm(&self, pcm_le_bytes: &[u8], peak_level: u8) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bar_or_width: 1,
+            value_or_class: drv_class::AUDIO,
+            flags_or_aux: peak_level as u32,
+            in_ptr: pcm_le_bytes.as_ptr() as u64,
+            in_len: pcm_le_bytes.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
+    /// Publishes an active USB UVC or Virtual Camera device to the kernel Camera subsystem.
+    pub fn publish_camera_device(
+        &self,
+        device_name: &str,
+        hw_uvc: bool,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bar_or_width: 0,
+            value_or_class: drv_class::CAMERA,
+            port_or_offset: ((width & 0xFFFF) << 16) | (height & 0xFFFF),
+            flags_or_aux: (if hw_uvc { 1 } else { 0 }) | ((fps & 0xFF) << 8),
+            in_ptr: device_name.as_ptr() as u64,
+            in_len: device_name.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Polls whether a Ring 3 app is actively streaming from the camera (`(streaming, res_mode)`).
+    pub fn poll_camera_work(&self) -> (bool, u32) {
+        let mut desc = DrvOpDesc {
+            value_or_class: drv_class::CAMERA,
+            ..DrvOpDesc::default()
+        };
+        if drv_syscall(drv_op::POLL_WORK, &mut desc).is_ok() {
+            (desc.flags_or_aux != 0, desc.port_or_offset)
+        } else {
+            (false, 0)
+        }
+    }
+
+    /// Pushes one live RGB565 frame (`width * height * 2` bytes) from `camera_uvc.artdrv` into the kernel camera ring.
+    pub fn push_camera_frame_rgb565(
+        &self,
+        width: u32,
+        height: u32,
+        seq: u32,
+        rgb565_bytes: &[u8],
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bar_or_width: 0,
+            value_or_class: drv_class::CAMERA,
+            port_or_offset: ((width & 0xFFFF) << 16) | (height & 0xFFFF),
+            flags_or_aux: seq,
+            in_ptr: rgb565_bytes.as_ptr() as u64,
+            in_len: rgb565_bytes.len() as u64,
             ..DrvOpDesc::default()
         };
         drv_syscall(drv_op::COMPLETE_WORK, &mut desc)

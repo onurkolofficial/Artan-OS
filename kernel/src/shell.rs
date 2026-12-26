@@ -1010,6 +1010,7 @@ fn execute_single_command(
                 "media" | "music" => Some(apps.MEDIA),
                 "archive" | "zip" | "tar" => Some(apps.ARCHIVE),
                 "capture" => Some(apps.CAPTURE),
+                "camera" | "cam" => Some("/System/Apps/camera.artapp"),
                 "calculator" | "calc" => Some("/System/Apps/calculator.artapp"),
                 _ => None,
             };
@@ -1303,6 +1304,33 @@ fn execute_single_command(
             ui::request_open_capture(rest.trim());
             sink.set_color(ok_green);
             let _ = writeln!(SinkWriter(sink), "Opening Artan Capture (Screenshot & Screen Recorder).");
+        }
+        "camera" => {
+            let sub = rest.trim();
+            if sub.eq_ignore_ascii_case("photo") {
+                match crate::drivers::camera::capture_photo() {
+                    Ok(p) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Camera photo saved: {}", p);
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Camera photo failed: {}", e);
+                    }
+                }
+            } else if sub.eq_ignore_ascii_case("status") {
+                let s = crate::drivers::camera::snapshot();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Camera: {} | {}x{} @ {} FPS | Ready={} | Streaming={} | Recording={}",
+                    s.device_name, s.width, s.height, s.fps, s.driver_ready, s.streaming, s.recording
+                );
+            } else {
+                let _ = crate::task::artapp::spawn_artapp_from_vfs("/System/Apps/camera.artapp", "");
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Opening Artan Camera.");
+            }
         }
         "record" | "rec" => {
             let mut parts = rest.split_whitespace();
@@ -2279,7 +2307,21 @@ fn execute_single_command(
         }
         "mount" => {
             let parts: Vec<&str> = rest.split_whitespace().collect();
-            if parts.is_empty() || parts[0].eq_ignore_ascii_case("list") {
+            if parts.first().map_or(false, |p| p.eq_ignore_ascii_case("raw")) {
+                for m in fs::list_mounts() {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "MOUNT|{}|{}|{}|{}|{}|{}|{}",
+                        m.mount_point,
+                        m.label,
+                        m.fs_kind.name(),
+                        if m.writable { "rw" } else { "ro" },
+                        m.total_bytes,
+                        m.free_bytes,
+                        m.source
+                    );
+                }
+            } else if parts.is_empty() || parts[0].eq_ignore_ascii_case("list") {
                 sink.set_color(dir_cyan);
                 let _ = writeln!(SinkWriter(sink), "Mounted Filesystems (AFS, FAT12/16/32, NTFS, ext4, RamFS):");
                 for m in fs::list_mounts() {
@@ -2870,11 +2912,187 @@ fn execute_single_command(
                     sink.set_color(ok_green);
                     let _ = writeln!(SinkWriter(sink), "Connected to Wi-Fi network '{}'.", ssid);
                 }
+                Some("autoconnect") => {
+                    let cur = crate::drivers::net::snapshot().wifi_autoconnect;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_wifi_autoconnect(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Wi-Fi auto-connect: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("randmac") => {
+                    let cur = crate::drivers::net::snapshot().wifi_rand_mac;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_wifi_rand_mac(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Wi-Fi randomized MAC: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("band") => {
+                    let band = it.next().unwrap_or("auto");
+                    crate::drivers::net::set_wifi_band(band);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Wi-Fi preferred band: {}", s.wifi_band);
+                }
+                Some("airplane") => {
+                    let cur = crate::drivers::net::airplane_mode();
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_airplane_mode(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Airplane mode: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("hotspot") => {
+                    let cur = crate::drivers::net::hotspot_enabled();
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_hotspot_enabled(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Mobile hotspot: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
                 Some(other) => {
                     sink.set_color(warn_amber);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Unknown wifi option '{}'. Usage: wifi <on|off|toggle|connect <ssid>>",
+                        "Unknown wifi option '{}'. Usage: wifi <on|off|toggle|connect <ssid>|autoconnect|randmac|band|airplane|hotspot>",
+                        other
+                    );
+                }
+            }
+        }
+        "vpn" => {
+            let mut it = rest.split_whitespace();
+            match it.next() {
+                None => {
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "VPN: {} | Profile: {} | Protocol: {} | KillSwitch={} | AutoConnect={} | DNSProtect={}",
+                        if s.vpn_enabled { "Connected" } else { "Disconnected" },
+                        s.vpn_profile,
+                        s.vpn_protocol,
+                        s.vpn_killswitch,
+                        s.vpn_autoconnect,
+                        s.vpn_dns_protect
+                    );
+                }
+                Some("on") | Some("enable") => {
+                    crate::drivers::net::set_vpn_enabled(true);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "VPN connected ({}, {}).",
+                        s.vpn_profile,
+                        s.vpn_protocol
+                    );
+                }
+                Some("off") | Some("disable") => {
+                    crate::drivers::net::set_vpn_enabled(false);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "VPN disconnected.");
+                }
+                Some("toggle") => {
+                    let next = !crate::drivers::net::snapshot().vpn_enabled;
+                    crate::drivers::net::set_vpn_enabled(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "VPN: {}",
+                        if next { "Connected" } else { "Disconnected" }
+                    );
+                }
+                Some("profile") => {
+                    let name = rest.trim().strip_prefix("profile").unwrap_or("").trim();
+                    let name = if name.is_empty() {
+                        "Artan WireGuard"
+                    } else {
+                        name
+                    };
+                    crate::drivers::net::set_vpn_profile(name);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "VPN profile active: {}", name);
+                }
+                Some("protocol") | Some("proto") => {
+                    let p = it.next().unwrap_or("wireguard");
+                    crate::drivers::net::set_vpn_protocol(p);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "VPN protocol: {}", s.vpn_protocol);
+                }
+                Some("killswitch") => {
+                    let cur = crate::drivers::net::snapshot().vpn_killswitch;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_vpn_killswitch(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "VPN kill switch: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("autoconnect") => {
+                    let cur = crate::drivers::net::snapshot().vpn_autoconnect;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_vpn_autoconnect(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "VPN auto-connect: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("dnsprotect") => {
+                    let cur = crate::drivers::net::snapshot().vpn_dns_protect;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_vpn_dns_protect(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "VPN DNS leak protection: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some(other) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Unknown vpn option '{}'. Usage: vpn <on|off|toggle|profile <name>|protocol <wireguard|ikev2|openvpn>|killswitch|autoconnect|dnsprotect>",
                         other
                     );
                 }
@@ -3430,43 +3648,219 @@ fn execute_single_command(
             }
         }
         "net" | "ifconfig" => {
-            crate::drivers::net::poll_rx_all();
-            let s = crate::drivers::net::snapshot();
-            sink.set_color(ok_green);
-            let _ = writeln!(
-                SinkWriter(sink),
-                "Adapter  : {} (hw={}, link={})",
-                s.adapter_name,
-                s.hardware_present,
-                s.link_up
-            );
-            sink.set_color(text_primary);
-            let _ = writeln!(
-                SinkWriter(sink),
-                "MAC      : {} | Speed: {} Mbps | TCP Sockets: {}",
-                crate::drivers::net::fmt_mac(s.mac),
-                s.speed_mbps,
-                s.active_tcp_sockets
-            );
-            let _ = writeln!(
-                SinkWriter(sink),
-                "IPv4     : {} / {} | GW: {} | DNS: {} (DHCP={})",
-                crate::drivers::net::fmt_ip(s.ip),
-                crate::drivers::net::fmt_ip(s.netmask),
-                crate::drivers::net::fmt_ip(s.gateway),
-                crate::drivers::net::fmt_ip(s.dns),
-                s.dhcp_leased
-            );
-            let _ = writeln!(
-                SinkWriter(sink),
-                "Wi-Fi    : {} (SSID: {}) | TX={} pkt ({} B) | RX={} pkt ({} B)",
-                if s.wifi_enabled { "On" } else { "Off" },
-                s.wifi_ssid,
-                s.tx_packets,
-                s.tx_bytes,
-                s.rx_packets,
-                s.rx_bytes
-            );
+            let mut it = rest.split_whitespace();
+            match it.next() {
+                Some("dns") => {
+                    if let Some(ip) = it.next().and_then(crate::drivers::net::parse_ipv4) {
+                        crate::drivers::net::set_dns_server(ip);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "DNS server updated to {}.",
+                            crate::drivers::net::fmt_ip(ip)
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: net dns <a.b.c.d>");
+                    }
+                }
+                Some("metered") => {
+                    let cur = crate::drivers::net::snapshot().eth_metered;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_eth_metered(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Ethernet metered connection: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("autodhcp") => {
+                    let cur = crate::drivers::net::snapshot().eth_auto_dhcp;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_eth_auto_dhcp(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Ethernet automatic IPv4 (DHCP): {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("ipv6") => {
+                    let cur = crate::drivers::net::ipv6::is_enabled();
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::net::set_ipv6_enabled(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "IPv6 stack: {}",
+                        if next { "Enabled" } else { "Disabled" }
+                    );
+                }
+                Some("slaac") => {
+                    if let Some(on) = it.next().and_then(crate::constants::parse_bool_flag) {
+                        crate::drivers::net::set_ipv6_slaac(on);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "IPv6 SLAAC autoconfiguration: {}",
+                            if on { "Enabled" } else { "Disabled" }
+                        );
+                    } else {
+                        match crate::drivers::net::ipv6::run_slaac() {
+                            Ok(msg) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "{}", msg);
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "IPv6 SLAAC error: {}", e);
+                            }
+                        }
+                    }
+                }
+                Some("ndp") => {
+                    crate::drivers::net::poll_rx_all();
+                    let entries = crate::drivers::net::ipv6::ndp_table();
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "IPv6 NDP Neighbor Table ({} entries):",
+                        entries.len()
+                    );
+                    sink.set_color(text_primary);
+                    if entries.is_empty() {
+                        let _ = writeln!(SinkWriter(sink), "  (no IPv6 neighbors cached yet — run 'net slaac' or 'ping6')");
+                    } else {
+                        for (ip6, mac) in entries {
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "  {:<32} -> {}",
+                                crate::drivers::net::ipv6::fmt_ipv6(ip6),
+                                crate::drivers::net::fmt_mac(mac)
+                            );
+                        }
+                    }
+                }
+                Some("tls") => {
+                    let mode = it.next().unwrap_or("");
+                    let cur = crate::drivers::net::tls_strict_verify();
+                    let next = match mode {
+                        "strict" | "on" | "true" | "1" => true,
+                        "relaxed" | "off" | "false" | "0" => false,
+                        _ => !cur,
+                    };
+                    crate::drivers::net::set_tls_strict_verify(next);
+                    sink.set_color(if next { ok_green } else { warn_amber });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "TLS 1.3 X.509 Root CA verification: {} ({} Root CAs loaded)",
+                        if next { "STRICT" } else { "RELAXED (diagnostics only)" },
+                        crate::crypto::x509::root_ca_count()
+                    );
+                }
+                Some("certs") => {
+                    let cas = crate::crypto::x509::list_root_cas();
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Trusted Root CAs ({}, /System/Security/roots.ca):",
+                        cas.len()
+                    );
+                    sink.set_color(text_primary);
+                    for ca in cas {
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "  [{}] {} (valid until {})",
+                            ca.key_kind,
+                            ca.subject,
+                            ca.not_after_year
+                        );
+                    }
+                }
+                _ => {
+                    crate::drivers::net::poll_rx_all();
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Adapter  : {} (hw={}, link={})",
+                        s.adapter_name,
+                        s.hardware_present,
+                        s.link_up
+                    );
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "MAC      : {} | Speed: {} Mbps | TCP Sockets: {}",
+                        crate::drivers::net::fmt_mac(s.mac),
+                        s.speed_mbps,
+                        s.active_tcp_sockets
+                    );
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "IPv4     : {} / {} | GW: {} | DNS: {} (DHCP={})",
+                        crate::drivers::net::fmt_ip(s.ip),
+                        crate::drivers::net::fmt_ip(s.netmask),
+                        crate::drivers::net::fmt_ip(s.gateway),
+                        crate::drivers::net::fmt_ip(s.dns),
+                        s.dhcp_leased
+                    );
+                    let g6 = s
+                        .ipv6
+                        .global_ip
+                        .map(|ip| format!("{}/{}", crate::drivers::net::ipv6::fmt_ipv6(ip), s.ipv6.prefix_len))
+                        .unwrap_or_else(|| String::from("(unassigned)"));
+                    let gw6 = s
+                        .ipv6
+                        .gateway
+                        .map(crate::drivers::net::ipv6::fmt_ipv6)
+                        .unwrap_or_else(|| String::from("-"));
+                    let d6 = s
+                        .ipv6
+                        .dns
+                        .map(crate::drivers::net::ipv6::fmt_ipv6)
+                        .unwrap_or_else(|| String::from("-"));
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "IPv6     : {} | Link: {} | Global: {}",
+                        if s.ipv6.enabled { "On" } else { "Off" },
+                        crate::drivers::net::ipv6::fmt_ipv6(s.ipv6.link_local),
+                        g6
+                    );
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "IPv6 Net : GW: {} | DNS: {} | MTU: {} | NDP: {} | TX6={} RX6={}",
+                        gw6,
+                        d6,
+                        s.ipv6.mtu,
+                        s.ipv6.ndp_count,
+                        s.ipv6.tx_packets,
+                        s.ipv6.rx_packets
+                    );
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "TLS Trust: {} ({} Root CAs) | Wi-Fi: {} ({}) | TX={} ({} B) RX={} ({} B)",
+                        if s.tls_strict_verify { "Strict X.509" } else { "Relaxed" },
+                        s.root_ca_count,
+                        if s.wifi_enabled { "On" } else { "Off" },
+                        s.wifi_ssid,
+                        s.tx_packets,
+                        s.tx_bytes,
+                        s.rx_packets,
+                        s.rx_bytes
+                    );
+                }
+            }
         }
         "dhcp" => {
             match crate::drivers::net::run_dhcp() {
@@ -3509,11 +3903,75 @@ fn execute_single_command(
                 }
             }
         }
-        "dns" | "nslookup" => {
-            let host = rest.trim();
+        "ping6" => {
+            let target = if rest.trim().is_empty() {
+                crate::drivers::net::ipv6::snapshot()
+                    .gateway
+                    .map(crate::drivers::net::ipv6::fmt_ipv6)
+                    .unwrap_or_else(|| String::from("fec0::2"))
+            } else {
+                String::from(rest.trim())
+            };
+            let resolved = match crate::drivers::net::ipv6::parse_ipv6(&target) {
+                Some(ip6) => Ok(ip6),
+                None => crate::drivers::net::dns::resolve_aaaa(&target).map(|(ip6, _, _)| ip6),
+            };
+            match resolved {
+                Ok(ip6) => match crate::drivers::net::ipv6::ping6(ip6) {
+                    Ok(ms) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "ICMPv6 reply from {} ({}): time={} ms",
+                            target,
+                            crate::drivers::net::ipv6::fmt_ipv6(ip6),
+                            ms
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "ping6 failed ({}): {}", target, e);
+                    }
+                },
+                Err(e) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "ping6 '{}': {}", target, e);
+                }
+            }
+        }
+        "dns" | "nslookup" | "dns6" => {
+            let raw_arg = rest.trim();
+            let (want_v6, host) = if cmd == "dns6" {
+                (true, raw_arg)
+            } else if let Some(h) = raw_arg.strip_prefix("-6").map(|s| s.trim()) {
+                (true, h)
+            } else {
+                (false, raw_arg)
+            };
             if host.is_empty() {
                 sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "Usage: dns <hostname> (e.g. dns example.com)");
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: dns [-6] <hostname> (e.g. dns example.com | dns -6 example.com)"
+                );
+            } else if want_v6 {
+                match crate::drivers::net::dns::resolve_aaaa(host) {
+                    Ok((ip6, cached, rtt)) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "DNS AAAA {} -> {} ({}, {} ms)",
+                            host,
+                            crate::drivers::net::ipv6::fmt_ipv6(ip6),
+                            if cached { "cached" } else { "live" },
+                            rtt
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "DNS AAAA error for '{}': {}", host, e);
+                    }
+                }
             } else {
                 match crate::drivers::net::dns::resolve(host) {
                     Ok((ip, cached, rtt)) => {
@@ -3580,9 +4038,15 @@ fn execute_single_command(
                             crate::drivers::net::fmt_ip(resp.resolved_ip),
                             resp.body.len()
                         );
-                        if !resp.peer_cert_cn.is_empty() {
-                            sink.set_color(dir_cyan);
-                            let _ = writeln!(SinkWriter(sink), "TLS Cert CN: {}", resp.peer_cert_cn);
+                        if !resp.peer_cert_cn.is_empty() || resp.tls_cipher.is_some() {
+                            sink.set_color(if resp.cert_verified { ok_green } else { dir_cyan });
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "TLS Cert : CN='{}' | Verified={} | Root CA='{}'",
+                                if resp.peer_cert_cn.is_empty() { "-" } else { &resp.peer_cert_cn },
+                                if resp.cert_verified { "YES" } else { "NO" },
+                                if resp.verified_root_ca.is_empty() { "-" } else { &resp.verified_root_ca }
+                            );
                         }
                         if !resp.content_type.is_empty() {
                             sink.set_color(text_primary);
@@ -3632,11 +4096,48 @@ fn execute_single_command(
                         if rep.all_ok() { "ALL PASS" } else { "FAILED" }
                     );
                     sink.set_color(text_primary);
-                    let _ = writeln!(SinkWriter(sink), "  SHA-256 / SHA-512 / HKDF : {}", rep.sha_hkdf);
+                    let _ = writeln!(SinkWriter(sink), "  SHA-256 / SHA-384 / 512  : {}", rep.sha_hkdf);
                     let _ = writeln!(SinkWriter(sink), "  ChaCha20-Poly1305 AEAD   : {}", rep.chacha20_poly1305);
                     let _ = writeln!(SinkWriter(sink), "  AES-128-GCM AEAD         : {}", rep.aes128_gcm);
                     let _ = writeln!(SinkWriter(sink), "  X25519 ECDHE             : {}", rep.x25519);
                     let _ = writeln!(SinkWriter(sink), "  Ed25519 Sign & Verify    : {}", rep.ed25519);
+                    let _ = writeln!(SinkWriter(sink), "  RSA-PSS & PKCS#1 v1.5    : {}", rep.rsa_pss);
+                    let _ = writeln!(SinkWriter(sink), "  ECDSA P-256 (secp256r1)  : {}", rep.ecdsa_p256);
+                    let _ = writeln!(SinkWriter(sink), "  X.509 Chain / SAN / Time : {}", rep.x509);
+                }
+                "ca" => {
+                    let ca_sub = parts.next().unwrap_or("list");
+                    match ca_sub {
+                        "reload" => {
+                            let n = crate::crypto::x509::reload_root_store();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Reloaded {} trusted Root CA certificate(s) from /System/Security/roots.ca.",
+                                n
+                            );
+                        }
+                        _ => {
+                            let cas = crate::crypto::x509::list_root_cas();
+                            sink.set_color(dir_cyan);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Artan OS Trusted Root CA Store ({} certificates):",
+                                cas.len()
+                            );
+                            sink.set_color(text_primary);
+                            for ca in cas {
+                                let tag = if ca.is_custom { "Custom" } else { ca.key_kind };
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "  [{}] {} (until {})",
+                                    tag,
+                                    ca.subject,
+                                    ca.not_after_year
+                                );
+                            }
+                        }
+                    }
                 }
                 "sha256" => {
                     let arg = rest.strip_prefix("sha256").unwrap_or("").trim();
@@ -3792,22 +4293,142 @@ fn execute_single_command(
                     sink.set_color(ok_green);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Audio  : {} | Volume: {}% | Muted: {}",
+                        "Audio  : {} | Volume: {}% | Muted: {} | Output: {} (Mode={}, HP={})",
                         s.controller_name,
                         s.volume,
-                        s.muted
+                        s.muted,
+                        if s.active_output_is_hp { "Headphones" } else { "Speakers" },
+                        s.output_mode.as_str(),
+                        if s.hp_plugged { "Plugged" } else { "Unplugged" }
                     );
                     sink.set_color(text_primary);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Backend: {} | DMA={} | Codecs=0x{:04x} (DAC=0x{:02x}, Pin=0x{:02x}) | Frames={}",
+                        "Backend: {} | DMA={} | Codecs=0x{:04x} (DAC=0x{:02x}, ADC=0x{:02x}, Pin=0x{:02x}) | Frames={}",
                         s.backend.label(),
                         s.dma_ready,
                         s.codec_mask,
                         s.dac_nid,
+                        s.adc_nid,
                         s.pin_nid,
                         s.pcm_frames_played
                     );
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Mic    : {} | Vol: {}% | Muted: {} | Recording: {} | DMA={}",
+                        if s.mic_present { "Detected" } else { "Software" },
+                        s.mic_volume,
+                        s.mic_muted,
+                        s.mic_recording,
+                        s.mic_dma_ready
+                    );
+                }
+                Some("output") | Some("out") => {
+                    if let Some(m) = it.next() {
+                        let mode = crate::drivers::audio::AudioOutputMode::from_str(m);
+                        crate::drivers::audio::set_output_mode(mode);
+                        let s = crate::drivers::audio::snapshot();
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Audio output mode: {} (active: {})",
+                            s.output_mode.as_str(),
+                            if s.active_output_is_hp { "Headphones" } else { "Speakers" }
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: audio output <auto|speakers|headphones>");
+                    }
+                }
+                Some("mic") => {
+                    match it.next() {
+                        Some("on") | Some("unmute") => {
+                            crate::drivers::audio::set_mic_muted(false);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Microphone enabled (unmuted).");
+                        }
+                        Some("off") | Some("mute") => {
+                            crate::drivers::audio::set_mic_muted(true);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Microphone muted.");
+                        }
+                        Some("vol") | Some("volume") => {
+                            if let Some(v) = it.next().and_then(|s| s.parse::<u8>().ok()) {
+                                crate::drivers::audio::set_mic_volume(v);
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Microphone gain: {}%",
+                                    crate::drivers::audio::mic_volume()
+                                );
+                            } else {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Usage: audio mic vol <0..100>");
+                            }
+                        }
+                        Some("rec") | Some("start") => {
+                            crate::drivers::audio::start_mic_recording();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Microphone recording started (16kHz mono).");
+                        }
+                        Some("stop") => {
+                            crate::drivers::audio::stop_mic_recording();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Microphone recording stopped.");
+                        }
+                        Some("save") => {
+                            let target = it.next().map(resolve_path);
+                            match crate::drivers::audio::save_mic_recording_wav(target.as_deref()) {
+                                Ok((p, sz)) => {
+                                    sink.set_color(ok_green);
+                                    let _ = writeln!(SinkWriter(sink), "Saved WAV: {} ({} bytes)", p, sz);
+                                }
+                                Err(e) => {
+                                    sink.set_color(warn_amber);
+                                    let _ = writeln!(SinkWriter(sink), "Mic save failed: {}", e);
+                                }
+                            }
+                        }
+                        _ => {
+                            let s = crate::drivers::audio::snapshot();
+                            sink.set_color(text_primary);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Mic: present={} muted={} vol={}% rec={} peak={}%",
+                                s.mic_present, s.mic_muted, s.mic_volume, s.mic_recording, s.mic_peak_level
+                            );
+                        }
+                    }
+                }
+                Some("mixer") => {
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Active Audio Mixer Channels:");
+                    sink.set_color(text_primary);
+                    for (id, name, vol, muted, active) in crate::drivers::audio::mixer_snapshot() {
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "  [{}] {:<20} vol={}% muted={} active={}",
+                            id, name, vol, muted, active
+                        );
+                    }
+                }
+                Some("appvol") => {
+                    let id = it.next().and_then(|s| s.parse::<u32>().ok());
+                    let val = it.next();
+                    if let (Some(id), Some(v)) = (id, val) {
+                        if v.eq_ignore_ascii_case("mute") {
+                            let _ = crate::drivers::audio::toggle_channel_muted(id);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Toggled mute on mixer channel {}.", id);
+                        } else if let Ok(pct) = v.parse::<u8>() {
+                            let _ = crate::drivers::audio::set_channel_volume(id, pct);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Mixer channel {} volume set to {}%.", id, pct.min(100));
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: audio appvol <id> <0..100|mute>");
+                    }
                 }
                 Some("mute") => {
                     let cur = crate::drivers::audio::is_muted();
@@ -3999,9 +4620,35 @@ fn execute_single_command(
                     sink.set_color(ok_green);
                     let _ = writeln!(SinkWriter(sink), "Bluetooth aygiti eslestirildi: {}", name);
                 }
+                Some("autoconnect") => {
+                    let cur = crate::drivers::bluetooth::snapshot().auto_reconnect;
+                    let next = it
+                        .next()
+                        .and_then(crate::constants::parse_bool_flag)
+                        .unwrap_or(!cur);
+                    crate::drivers::bluetooth::set_auto_reconnect(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Bluetooth auto-reconnect: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("profile") => {
+                    let prof = it.next().unwrap_or("a2dp");
+                    crate::drivers::bluetooth::set_audio_profile(prof);
+                    let s = crate::drivers::bluetooth::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Bluetooth audio profile: {}", s.audio_profile);
+                }
+                Some("clear") => {
+                    crate::drivers::bluetooth::clear_devices();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Paired Bluetooth device cache cleared.");
+                }
                 _ => {
                     sink.set_color(warn_amber);
-                    let _ = writeln!(SinkWriter(sink), "Kullanim: bt [list | on | off | pair <ad>]");
+                    let _ = writeln!(SinkWriter(sink), "Kullanim: bt [list | on | off | discoverable | pair <ad> | autoconnect | profile <a2dp|hfp> | clear]");
                 }
             }
         }
@@ -4054,11 +4701,15 @@ fn execute_single_command(
                         }
                         let _ = write!(modes_str, "{}x{}", mw, mh);
                     }
+                    let (lw, lh) = crate::drivers::display::logical_dimensions(s.width, s.height);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Native: {}x{} | Backend: {} | Runtime Modeset: {} | Modes: {}",
+                        "Native: {}x{} | Scale: {}% ({}x{} logical) | Backend: {} | Runtime Modeset: {} | Modes: {}",
                         nw,
                         nh,
+                        s.scale_pct,
+                        lw,
+                        lh,
                         s.modeset_backend,
                         if s.supports_modeset { "Supported" } else { "Fixed GOP" },
                         modes_str
@@ -4197,6 +4848,36 @@ fn execute_single_command(
                         );
                     }
                 }
+                Some("scale") | Some("dpi") => {
+                    if let Some(arg) = it.next() {
+                        if let Ok(raw) = arg.trim().trim_end_matches('%').parse::<u16>() {
+                            let norm = crate::drivers::display::normalize_scale_pct(raw);
+                            crate::ui::request_display_scale(norm);
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Display scaling: {}% ({} DPI)",
+                                norm,
+                                (96u32 * norm as u32) / 100
+                            );
+                        } else {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Usage: display scale <100 | 125 | 150 | 175 | 200>"
+                            );
+                        }
+                    } else {
+                        let cur = crate::drivers::display::scale_pct();
+                        sink.set_color(text_primary);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Display scaling: {}% ({} DPI) — options: 100%, 125%, 150%, 175%, 200%",
+                            cur,
+                            (96u32 * cur as u32) / 100
+                        );
+                    }
+                }
                 Some("brightness") | Some("bright") => {
                     if let Some(v) = it.next().and_then(|s| s.parse::<u8>().ok()) {
                         crate::drivers::display::set_brightness(v);
@@ -4221,7 +4902,7 @@ fn execute_single_command(
                     sink.set_color(warn_amber);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Usage: display [mode <WxH> | brightness <40..100> | night]"
+                        "Usage: display [mode <WxH> | scale <100..200> | brightness <40..100> | night]"
                     );
                 }
             }

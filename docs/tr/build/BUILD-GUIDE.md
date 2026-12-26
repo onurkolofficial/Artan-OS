@@ -25,7 +25,7 @@ Proje kök dizininde tercih ettiğiniz ortam üzerinden çalıştırabilirsiniz:
 ### PowerShell (Windows)
 
 ```powershell
-# 1. Standart Release LTO derleme (boot + kernel + 18 .artapp + build\artan-disk.img)
+# 1. Standart Release LTO derleme (33 hedef: boot + kernel + 21 .artapp + 12 .artdrv + 192 MiB Hibrit UEFI+AFS build\artan-disk.img)
 .\scripts\build.ps1 -Release
 
 # 2. Derle ve QEMU (UEFI + WHPX) içinde hemen başlat
@@ -93,19 +93,21 @@ scripts\build.bat -BootOnly -Display sdl
 
 1. **UEFI Önyükleyici (`artan-boot`):** `x86_64-unknown-uefi` hedefiyle derlenir ve `/EFI/BOOT/BOOTX64.EFI` olarak yerleştirilir.
 2. **64-bit Çekirdek (`artan-kernel`):** `kernel\.cargo\config.toml` ve `kernel\linker.ld` ile üst-yarı (`0xFFFFFFFF80000000+`) ELF64 biçiminde derlenip `/Boot/kernel.elf` konumuna kopyalanır.
-3. **Bağımsız Ring 3 `.artapp` Uygulamaları:** `sdk/libartan` ve `sdk/libartan-ui` ile derlenen 15 sistem grafik uygulaması (`calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `installer`, `capture`, `notepad`, `photos`, `clock`, `video`, `media`, `archive`) `/System/Apps/*.artapp` altına ve 3 CLI/yardımcı araç (`crashtest`, `sysinfo`, `listdir`) `scripts/lib/artapp_packer.py` (veya Windows'ta `scripts/dotnet/ArtAppPacker.cs`) ile CRC32 doğrulamalı tek dosya `.artapp` konteynerlerine paketlenir.
-4. **Sistem Varlıklarının Hazırlanması (`build\esp`):**
+3. **Bağımsız Ring 3 `.artapp` Uygulamaları (19 crate -> 21 paket):** `sdk/libartan` ve `sdk/libartan-ui` ile derlenen **18 grafik sistem uygulaması** (`desktop`, `shell`, `calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `installer`, `capture`, `notepad`, `photos`, `clock`, `video`, `media`, `archive`, `camera`) `/System/Apps/*.artapp` altına ve **3 CLI/yardımcı araç** (`crashtest`, `sysinfo`, `listdir` — `apps/artan_cli`) `scripts/lib/artapp_packer.py` (veya Windows'ta `scripts/dotnet/ArtAppPacker.cs`) ile CRC32 + Ed25519 imzalı tek dosya `.artapp` konteynerlerine paketlenir.
+4. **Modüler Ring 3 `.artdrv` Sürücüleri (12 crate -> 12 paket):** **11 Resmî Sistem Sürücüsü** (`audio_hda`, `battery`, `bluetooth`, `camera_uvc`, `display_modeset`, `gpu`, `net_e1000`, `net_rtl81xx`, `net_virtio`, `sys_telemetry`, `usb_xhci`) `/System/Drivers/*.artdrv` altına ve **1 3. Parti örnek sürücü** (`sample_vendor_gpu.artdrv`) `/Artan/Drivers/` altına `scripts/lib/artdrv_packer.py` / `ArtDrvPacker.cs` ile paketlenir (toplam **33 derleme hedefi**).
+5. **Sistem Varlıklarının Hazırlanması (`build\esp`):**
    - `assets\Images\*` -> `/System/ui/Images/`
    - `assets\Wallpapers\*` -> `/System/ui/Wallpapers/`
-   - `assets\Icons\*` (232 Artan SVG vektör simgesi) -> `/System/ui/Icons/`
+   - `assets\Icons\*` (Artan SVG vektör simge paketi) -> `/System/ui/Icons/`
    - `assets\Fonts\*.ttf` ve isteğe bağlı `assets\Fonts\local\*.ttf` -> `/System/Fonts/`
    - `assets\Languages\*.artloc` -> `/System/Languages/`
-5. **Temiz ISO & Kalıcı SATA Veri Koruma:**
-   - **`build/artan-os.iso` (~30 MiB, `--iso` / `-Iso` verildiğinde):** Yerel test verileri eklenmeden **önce** sıfır fabrika `build/esp` dizininden oluşturulur; bu sayede ISO içinde eski loglar, değiştirilmiş ayarlar veya yerel test dosyaları kesinlikle yer almaz.
-   - **`build/artan-disk.img` (64 MiB):** `-ResetDisk` / `--reset-disk` verilmedikçe önceki `build/artan-disk.img` içindeki `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System` ve `/System/Logs` dizinleri yalnızca yerel geliştirme SATA diskine aktarılır.
-6. **Disk ve ISO Paketleme:**
-   - **`build/artan-disk.img` (64 MiB):** `scripts/lib/fat_disk.py` / `scripts/dotnet/FatDiskBuilder.cs` tarafından oluşturulan MBR (`0xEF` EFI Sistem Bölümü, LBA `2048`) + VFAT LFN destekli FAT16 sabit disk imajı.
-   - **`build/artan-os.iso` (~30 MiB):** `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs` tarafından oluşturulan ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optik disk imajı. İçinde `/Boot/live.flag` işaretçisi bulunan 30 MiB saf FAT16 EFI bölümü gömülüdür.
+6. **Temiz ISO & Kalıcı SATA Veri Koruma:**
+   - **`build/artan-os.iso` (`--iso` / `-Iso` verildiğinde):** Yerel test verileri eklenmeden **önce** sıfır fabrika `build/esp` dizininden oluşturulur; bu sayede ISO içinde eski loglar, değiştirilmiş ayarlar veya yerel test dosyaları kesinlikle yer almaz.
+   - **`build/artan-disk.img` (192 MiB Hibrit UEFI + Yerel AFS):** `-ResetDisk` / `--reset-disk` verilmedikçe önceki disk içindeki `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System` ve `/System/Logs` dizinleri yalnızca yerel geliştirme SATA diskine aktarılır.
+7. **Disk ve ISO Paketleme:**
+   - **`build/artan-disk.img` (192 MiB):** `scripts/lib/afs_disk.py` tarafından oluşturulan **Hibrit UEFI ESP + Yerel Günlüklü AFS (Artan File System)** sabit disk imajı.
+   - **`build/artan-os.iso`:** `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs` tarafından oluşturulan ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optik disk imajı (`/Boot/live.flag` işaretçili).
+   - **QEMU Ses & Donanım Yapılandırması:** QEMU başlatıcıları `-device ich9-intel-hda -device hda-duplex` ile çift yönlü Intel HDA (hoparlör/kulaklık çıkışı + Input Stream 0 mikrofon girişi) donanımını otomatik bağlar.
 
 ---
 

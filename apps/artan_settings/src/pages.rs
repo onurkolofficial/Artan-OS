@@ -8,14 +8,19 @@ use alloc::vec::Vec;
 use libartan::locale::locale_eq;
 use libartan::{audio_play_tone, create_dir, list_dir_entries, notify, remove, sync, uptime_ms, write_file};
 use libartan_ui::{
-    draw_button, draw_card, draw_icon, draw_option_row, draw_progress_bar, draw_section_header,
-    draw_segmented_control, draw_slider, draw_subpage_nav_row, ArtanWindow, ButtonVariant, Canvas,
-    Color, GridAction, IconId, PointerEvent, Rect, SegmentedControl, Slider, SubPage,
-    SubPageAction, Theme, WidgetId,
+    draw_button, draw_card, draw_option_list, draw_option_row, draw_outline_icon,
+    draw_progress_bar, draw_section_header, draw_segmented_control, draw_slider, draw_spinner,
+    draw_stacked_bar, draw_subpage_nav_row, interact_option_list, option_list_height, ArtanWindow,
+    BarSegment, ButtonVariant, Canvas, Color, GridAction, IconId, OptionListItem, PointerEvent,
+    Rect, SegmentedControl, Slider, SubPage, SubPageAction, Theme, WidgetId,
 };
 use libartan_ui::CSD_HEADER_H;
 
-use crate::app::SettingsWindow;
+use crate::app::{
+    format_bytes_human, SettingsWindow, STOR_CAT_APPS, STOR_CAT_ARCHIVES, STOR_CAT_AUDIO,
+    STOR_CAT_COUNT, STOR_CAT_DOCS, STOR_CAT_IMAGES, STOR_CAT_OTHER, STOR_CAT_SYSTEM,
+    STOR_CAT_TEMP, STOR_CAT_VIDEOS,
+};
 use crate::model::*;
 
 const BLOCK_GAP: i32 = 8;
@@ -30,6 +35,8 @@ pub(crate) enum PageAction {
     AudioTone(u32, u32),
     BrowseWallpaper,
     EmptyTrash,
+    ClearTempFiles,
+    RescanStorage,
     RefreshHw,
     SetLang(usize),
     OpenQuick,
@@ -38,12 +45,6 @@ pub(crate) enum PageAction {
     NotificationsClear,
     OpenSubScreen(SubScreen),
     GenerateSystemReport,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SelectKind {
-    Font,
-    Timezone,
 }
 
 const FONT_FAMILIES: [(&str, &str); 5] = [
@@ -69,6 +70,16 @@ struct ChoiceOption {
     rect: Rect,
     label: String,
     variant: ButtonVariant,
+    action: PageAction,
+}
+
+struct ListEntry {
+    id: WidgetId,
+    title: String,
+    subtitle: String,
+    badge: String,
+    icon: Option<IconId>,
+    selected: bool,
     action: PageAction,
 }
 
@@ -104,6 +115,10 @@ enum Block {
         desc: String,
         icon: IconId,
         options: Vec<ChoiceOption>,
+    },
+    OptionList {
+        rect: Rect,
+        items: Vec<ListEntry>,
     },
     Segmented {
         rect: Rect,
@@ -147,10 +162,31 @@ enum Block {
     SelectRow {
         rect: Rect,
         select_rect: Rect,
-        kind: SelectKind,
         title: String,
         desc: String,
         icon: IconId,
+    },
+    StorageDriveSelect {
+        rect: Rect,
+        select_rect: Rect,
+        rescan_rect: Rect,
+        title: String,
+        desc: String,
+        icon: IconId,
+    },
+    StorageChart {
+        rect: Rect,
+    },
+    StorageCategoryRow {
+        rect: Rect,
+        id: WidgetId,
+        title: String,
+        subtitle: String,
+        size_label: String,
+        pct: u8,
+        color: Color,
+        icon: IconId,
+        action: PageAction,
     },
     MonitorArrange {
         rect: Rect,
@@ -208,12 +244,16 @@ fn block_rect(block: &Block) -> Rect {
         | Block::Toggle { rect, .. }
         | Block::Button { rect, .. }
         | Block::Choice { rect, .. }
+        | Block::OptionList { rect, .. }
         | Block::Segmented { rect, .. }
         | Block::Slider { rect, .. }
         | Block::WallpaperGrid { rect }
         | Block::ColorPickerBox { rect, .. }
         | Block::ResSelect { rect, .. }
         | Block::SelectRow { rect, .. }
+        | Block::StorageDriveSelect { rect, .. }
+        | Block::StorageChart { rect }
+        | Block::StorageCategoryRow { rect, .. }
         | Block::MonitorArrange { rect }
         | Block::AboutHero { rect }
         | Block::SubNavRow { rect, .. }
@@ -245,6 +285,9 @@ fn block_matches(block: &Block, query: &str) -> bool {
             options,
             ..
         } => hit(title) || hit(desc) || options.iter().any(|o| hit(&o.label)),
+        Block::OptionList { items, .. } => items
+            .iter()
+            .any(|it| hit(&it.title) || hit(&it.subtitle) || hit(&it.badge)),
         Block::Segmented {
             title,
             desc,
@@ -258,6 +301,18 @@ fn block_matches(block: &Block, query: &str) -> bool {
             hit(title) || hit(desc) || hit("resolution") || hit("cozunurluk") || hit("monitor")
         }
         Block::SelectRow { title, desc, .. } => hit(title) || hit(desc),
+        Block::StorageDriveSelect { title, desc, .. } => {
+            hit(title) || hit(desc) || hit("drive") || hit("disk") || hit("volume") || hit("birim")
+        }
+        Block::StorageChart { .. } => {
+            hit("storage") || hit("disk") || hit("usage") || hit("depolama") || hit("grafik")
+        }
+        Block::StorageCategoryRow {
+            title,
+            subtitle,
+            size_label,
+            ..
+        } => hit(title) || hit(subtitle) || hit(size_label),
         Block::MonitorArrange { .. } => {
             hit("monitor") || hit("ekran") || hit("mirror") || hit("extend") || hit("yansit") || hit("genislet")
         }
@@ -441,6 +496,21 @@ fn push_choice(
     *y += CHOICE_H + BLOCK_GAP;
 }
 
+fn push_option_list(
+    blocks: &mut Vec<Block>,
+    x: i32,
+    w: i32,
+    y: &mut i32,
+    items: Vec<ListEntry>,
+) {
+    let h = option_list_height(items.len());
+    blocks.push(Block::OptionList {
+        rect: Rect::new(x, *y, w, h),
+        items,
+    });
+    *y += h + BLOCK_GAP;
+}
+
 /// Builds the horizontal rects for a choice row's option buttons.
 fn choice_option_rects(
     rect: Rect,
@@ -570,6 +640,183 @@ impl SettingsWindow {
         }
     }
 
+    fn net_hw_lines(&self) -> Vec<String> {
+        let mut hits: Vec<String> = Vec::new();
+        if let Some(tab) = self.hw_tabs.get(1) {
+            for line in tab {
+                let low = line.to_ascii_lowercase();
+                if low.contains("net")
+                    || low.contains("eth")
+                    || low.contains("e1000")
+                    || low.contains("virtio")
+                    || low.contains("rtl")
+                    || low.contains("nic")
+                    || low.contains("mac")
+                    || low.contains("wi-fi")
+                    || low.contains("wifi")
+                {
+                    hits.push(line.clone());
+                }
+            }
+        }
+        if hits.is_empty() {
+            hits = self.net_info_lines();
+        }
+        compact_str(&hits, 10)
+    }
+
+    fn bt_hw_lines(&self) -> Vec<String> {
+        let mut hits: Vec<String> = Vec::new();
+        if let Some(tab) = self.hw_tabs.get(1) {
+            for line in tab {
+                let low = line.to_ascii_lowercase();
+                if low.contains("bluetooth") || low.contains("hci") || low.contains("bt") {
+                    hits.push(line.clone());
+                }
+            }
+        }
+        let prof = self.get("bt_profile");
+        let prof_disp = if prof == "hfp" { "HFP (Hands-Free)" } else { "A2DP (High Quality)" };
+        let auto_rec = self.get("bt_autoconnect") != "false";
+        hits.push(format!(
+            "{}: {} | {}: {}",
+            self.loc.tr("settings.bluetooth.audio_profile", "Audio Profile"),
+            prof_disp,
+            self.loc.tr("settings.bluetooth.autoconnect", "Auto-Reconnect"),
+            if auto_rec {
+                self.loc.tr("settings.common.on", "On")
+            } else {
+                self.loc.tr("settings.common.off", "Off")
+            }
+        ));
+        compact_str(&hits, 10)
+    }
+
+    fn push_net_diag_choice(&self, blocks: &mut Vec<Block>, x: i32, w: i32, y: &mut i32) {
+        let drect = Rect::new(x, *y, w, CHOICE_H);
+        let dlabels = vec![
+            self.loc.tr("settings.network.dhcp", "Renew DHCP"),
+            self.loc.tr("settings.network.slaac", "IPv6 SLAAC"),
+            self.loc.tr("settings.network.ping", "Ping Gateway"),
+            self.loc.tr("settings.network.ping6", "Ping6 Router"),
+            self.loc.tr("settings.network.ntp", "Sync NTP"),
+        ];
+        let dsel = vec![false; 5];
+        let dvars = vec![
+            ButtonVariant::Primary,
+            ButtonVariant::Standard,
+            ButtonVariant::Standard,
+            ButtonVariant::Standard,
+            ButtonVariant::Standard,
+        ];
+        let dids = [ID_NET_DHCP, ID_ETH_SLAAC_BTN, ID_NET_PING, ID_NET_PING6, ID_NET_NTP];
+        let dacts = vec![
+            PageAction::Command(String::from("dhcp")),
+            PageAction::Command(String::from("net slaac")),
+            PageAction::Command(String::from("ping 10.0.2.2")),
+            PageAction::Command(String::from("ping6")),
+            PageAction::Command(String::from("ntp")),
+        ];
+        let dopts = choice_option_rects(drect, 5, &dlabels, &dsel, &dvars, dacts, &dids);
+        push_choice(
+            blocks,
+            x,
+            w,
+            y,
+            self.loc.tr("settings.network.diag", "Network Diagnostics & Tools"),
+            self.loc.tr(
+                "settings.network.diag_desc",
+                "Lease IPv4 DHCP, solicit IPv6 SLAAC, test ICMP/ICMPv6 reachability, or sync SNTP",
+            ),
+            IconId::Network,
+            dopts,
+        );
+    }
+
+    fn push_tls_certs_subpage(&self, blocks: &mut Vec<Block>, x: i32, w: i32, y: &mut i32) {
+        let tls_strict = self.get("tls_strict_verify") != "false";
+        let ca_count = {
+            let c = self.get("root_ca_count");
+            if c.is_empty() { "0" } else { c }
+        };
+        push_section(
+            blocks,
+            x,
+            w,
+            y,
+            self.loc.tr("settings.tls.title", "TLS Certificates & Root CAs"),
+            Some(self.loc.tr(
+                "settings.tls.subtitle",
+                "RFC 8446 TLS 1.3 X.509 chain verification (RSA-PSS, ECDSA P-256) and /System/Security/roots.ca",
+            )),
+        );
+        push_toggle(
+            blocks,
+            x,
+            w,
+            y,
+            ID_TLS_STRICT_TOG,
+            self.loc.tr("settings.tls.strict", "Strict TLS 1.3 X.509 Verification"),
+            self.loc.tr(
+                "settings.tls.strict_desc",
+                "Enforce Root CA chain trust, SAN hostname matching and UTC validity on all HTTPS connections",
+            ),
+            IconId::ShieldAdmin,
+            tls_strict,
+            PageAction::Command(String::from(if tls_strict {
+                "net tls relaxed"
+            } else {
+                "net tls strict"
+            })),
+        );
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_TLS_SELF_TEST,
+            self.loc.tr("settings.tls.selftest", "Crypto & X.509 Self-Test"),
+            self.loc.tr(
+                "settings.tls.selftest_desc",
+                "Verify SHA-384, RSA-PSS, PKCS#1 v1.5, ECDSA P-256 and X.509 chain test vectors",
+            ),
+            IconId::CheckCircle,
+            self.loc.tr("settings.tls.run_test", "Run Tests"),
+            ButtonVariant::Primary,
+            PageAction::Command(String::from("crypto test")),
+        );
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_TLS_RELOAD_CA,
+            self.loc.tr("settings.tls.reload", "Reload Root CA Trust Store"),
+            format!(
+                "{} ({} Root CAs)",
+                self.loc.tr("settings.tls.reload_desc", "Re-read /System/Security/roots.ca and custom anchors"),
+                ca_count
+            ),
+            IconId::Refresh,
+            self.loc.tr("settings.action.refresh", "Reload"),
+            ButtonVariant::Standard,
+            PageAction::Command(String::from("crypto ca reload")),
+        );
+        let ca_lines = if self.ca_lines.is_empty() {
+            vec![String::from("/System/Security/roots.ca (click Reload to inspect)")]
+        } else {
+            compact_str(&self.ca_lines, 18)
+        };
+        let ch = 38 + ca_lines.len() as i32 * 18 + 12;
+        blocks.push(Block::Info {
+            rect: Rect::new(x, *y, w, ch),
+            title: self.loc.tr("settings.tls.store_card", "Trusted Root CA Store (/System/Security/roots.ca)"),
+            icon: IconId::Lock,
+            lines: ca_lines,
+        });
+        *y += ch + BLOCK_GAP;
+    }
+
     fn display_info_lines(&self) -> Vec<String> {
         let mut lines = vec![self.display_info.clone()];
         if let Some(first) = self.hw_tabs.get(2).and_then(|l| l.first()) {
@@ -667,873 +914,2749 @@ impl SettingsWindow {
         let mut y = viewport.y - offset;
 
         match page {
-            PAGE_NETWORK => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.network.section", "Connection Status"),
-                    Some(self.loc.tr(
-                        "settings.network.subtitle",
-                        "Live connection status from the Artan network stack",
-                    )),
-                );
-                let lines = self.net_info_lines();
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.network.adapter", "Network Adapter"),
-                    icon: IconId::Network,
-                    lines,
-                });
-                y += h + BLOCK_GAP;
-
+            PAGE_WIFI => {
                 let wifi_on = self.get("wifi") == "true";
                 let cur_ssid = self.get("wifi_ssid");
-                let wifi_desc = if wifi_on && !cur_ssid.is_empty() {
-                    format!(
-                        "{}: {}",
-                        self.loc.tr("settings.network.connected_ssid", "Connected SSID"),
-                        cur_ssid
-                    )
-                } else {
-                    self.loc.tr(
-                        "settings.network.wifi_desc",
-                        "Enable or disable the wireless adapter profile",
-                    )
+                let wifi_auto = self.get("wifi_autoconnect") != "false";
+                let wifi_rand_mac = self.get("wifi_rand_mac") == "true";
+                let wifi_band = self.get("wifi_band");
+                let band_idx = match wifi_band {
+                    "5ghz" => 1,
+                    "2.4ghz" => 2,
+                    _ => 0,
                 };
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_WIFI_TOG,
-                    self.loc.tr("settings.network.wifi_adapter", "Wi-Fi Wireless Adapter"),
-                    wifi_desc,
-                    IconId::Wifi,
-                    wifi_on,
-                    PageAction::Command(String::from(if wifi_on { "wifi off" } else { "wifi on" })),
-                );
+                let band_badge = match band_idx {
+                    1 => String::from("5 GHz"),
+                    2 => String::from("2.4 GHz"),
+                    _ => self.loc.tr("settings.wifi.band_auto", "Auto"),
+                };
 
-                let wrect = Rect::new(x, y, w, CHOICE_H);
-                let wlabels = vec![
-                    String::from("Artan-5G"),
-                    String::from("Artan-Office"),
-                    String::from("Artan-Guest"),
-                ];
-                let wsel = vec![
-                    wifi_on && cur_ssid == "Artan-5G",
-                    wifi_on && cur_ssid == "Artan-Office",
-                    wifi_on && cur_ssid == "Artan-Guest",
-                ];
-                let wvars = vec![ButtonVariant::Standard; 3];
-                let wids = [ID_WIFI_P1, ID_WIFI_P2, ID_WIFI_P3];
-                let wacts = vec![
-                    PageAction::Command(String::from("wifi connect Artan-5G")),
-                    PageAction::Command(String::from("wifi connect Artan-Office")),
-                    PageAction::Command(String::from("wifi connect Artan-Guest")),
-                ];
-                let wopts = choice_option_rects(wrect, 3, &wlabels, &wsel, &wvars, wacts, &wids);
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.network.profiles", "Saved Wireless Networks"),
-                    self.loc.tr(
-                        "settings.network.profiles_desc",
-                        "Switch wireless profile or reconnect instantly",
-                    ),
-                    IconId::Wifi,
-                    wopts,
-                );
+                if self.sub_screen == SubScreen::WifiAdvanced {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.wifi.advanced", "Advanced Wi-Fi Settings"),
+                        Some(self.loc.tr(
+                            "settings.wifi.advanced_sub",
+                            "Auto-connect policy, hardware MAC privacy, frequency band and diagnostics",
+                        )),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_WIFI_AUTOCONN_TOG,
+                        self.loc.tr("settings.wifi.autoconnect", "Auto-Connect to Known Networks"),
+                        self.loc.tr(
+                            "settings.wifi.autoconnect_desc",
+                            "Automatically reconnect to saved wireless profiles on startup",
+                        ),
+                        IconId::Wifi,
+                        wifi_auto,
+                        PageAction::Command(String::from(if wifi_auto {
+                            "wifi autoconnect off"
+                        } else {
+                            "wifi autoconnect on"
+                        })),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_WIFI_RANDMAC_TOG,
+                        self.loc.tr("settings.wifi.rand_mac", "Randomized Hardware Address (MAC)"),
+                        self.loc.tr(
+                            "settings.wifi.rand_mac_desc",
+                            "Use a randomized MAC address when scanning and joining wireless networks",
+                        ),
+                        IconId::ShieldAdmin,
+                        wifi_rand_mac,
+                        PageAction::Command(String::from(if wifi_rand_mac {
+                            "wifi randmac off"
+                        } else {
+                            "wifi randmac on"
+                        })),
+                    );
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_WIFI_BAND,
+                        self.loc.tr("settings.wifi.band", "Preferred Frequency Band"),
+                        self.loc.tr(
+                            "settings.wifi.band_desc",
+                            "Select preferred wireless radio spectrum for dual-band access points",
+                        ),
+                        IconId::Sliders,
+                        vec![
+                            self.loc.tr("settings.wifi.band_auto", "Auto"),
+                            String::from("5 GHz"),
+                            String::from("2.4 GHz"),
+                        ],
+                        Some(band_idx),
+                        vec![
+                            PageAction::Command(String::from("wifi band auto")),
+                            PageAction::Command(String::from("wifi band 5ghz")),
+                            PageAction::Command(String::from("wifi band 2.4ghz")),
+                        ],
+                    );
+                    self.push_net_diag_choice(&mut blocks, x, w, &mut y);
+                } else if self.sub_screen == SubScreen::WifiHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.wifi.hw_sub",
+                            "Wireless interface configuration, IPv4 lease and kernel driver telemetry",
+                        )),
+                    );
+                    let mut lines = self.net_info_lines();
+                    lines.push(format!(
+                        "{}: {} | {}: {} | {}: {}",
+                        self.loc.tr("settings.wifi.band", "Preferred Frequency Band"),
+                        band_badge,
+                        self.loc.tr("settings.wifi.autoconnect", "Auto-Connect"),
+                        if wifi_auto {
+                            self.loc.tr("settings.common.on", "On")
+                        } else {
+                            self.loc.tr("settings.common.off", "Off")
+                        },
+                        self.loc.tr("settings.wifi.rand_mac_short", "Random MAC"),
+                        if wifi_rand_mac {
+                            self.loc.tr("settings.common.on", "On")
+                        } else {
+                            self.loc.tr("settings.common.off", "Off")
+                        }
+                    ));
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.wifi.hw_card", "Wireless & Network Stack"),
+                        icon: IconId::Wifi,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
 
-                let drect = Rect::new(x, y, w, CHOICE_H);
-                let dlabels = vec![
-                    self.loc.tr("settings.network.dhcp", "Renew DHCP"),
-                    self.loc.tr("settings.network.ping", "Ping Gateway"),
-                    self.loc.tr("settings.network.ntp", "Sync NTP Clock"),
-                ];
-                let dsel = vec![false; 3];
-                let dvars = vec![
-                    ButtonVariant::Primary,
-                    ButtonVariant::Standard,
-                    ButtonVariant::Standard,
-                ];
-                let dids = [ID_NET_DHCP, ID_NET_PING, ID_NET_NTP];
-                let dacts = vec![
-                    PageAction::Command(String::from("dhcp")),
-                    PageAction::Command(String::from("ping 10.0.2.2")),
-                    PageAction::Command(String::from("ntp")),
-                ];
-                let dopts = choice_option_rects(drect, 3, &dlabels, &dsel, &dvars, dacts, &dids);
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.network.diag", "Network Diagnostics & Tools"),
-                    self.loc.tr(
-                        "settings.network.diag_desc",
-                        "Lease IPv4 via DHCP, test ICMP gateway reachability, or sync SNTP",
-                    ),
-                    IconId::Network,
-                    dopts,
-                );
+                    let hw_lines = self.net_hw_lines();
+                    let hh = 38 + hw_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, hh),
+                        title: self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
+                        icon: IconId::Cpu,
+                        lines: hw_lines,
+                    });
+                    y += hh + BLOCK_GAP;
 
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_REFRESH_HW,
-                    self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
-                    self.loc.tr(
-                        "settings.network.refresh_desc",
-                        "Query the kernel network stack and adapter link state",
-                    ),
-                    IconId::Network,
-                    self.loc.tr("settings.action.refresh", "Refresh"),
-                    ButtonVariant::Standard,
-                    PageAction::RefreshHw,
-                );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.network.refresh_desc",
+                            "Query the kernel network stack and adapter link state",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.wifi.section", "Wi-Fi"),
+                        Some(self.loc.tr(
+                            "settings.wifi.subtitle",
+                            "Manage wireless networks, mobile hotspot and airplane mode",
+                        )),
+                    );
+
+                    let wifi_desc = if wifi_on && !cur_ssid.is_empty() {
+                        format!(
+                            "{}: {}",
+                            self.loc.tr("settings.network.connected_ssid", "Connected SSID"),
+                            cur_ssid
+                        )
+                    } else {
+                        self.loc.tr(
+                            "settings.network.wifi_desc",
+                            "Enable or disable the wireless adapter profile",
+                        )
+                    };
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_WIFI_TOG,
+                        self.loc.tr("settings.network.wifi_adapter", "Turn on Wi-Fi"),
+                        wifi_desc,
+                        IconId::Wifi,
+                        wifi_on,
+                        PageAction::Command(String::from(if wifi_on { "wifi off" } else { "wifi on" })),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.network.profiles", "Saved Wireless Networks"),
+                        Some(self.loc.tr(
+                            "settings.network.profiles_desc",
+                            "Select a wireless network to connect or switch instantly",
+                        )),
+                    );
+                    let conn_badge = self.loc.tr("settings.common.connected", "Connected");
+                    let wifi_entries = vec![
+                        ListEntry {
+                            id: ID_WIFI_P1,
+                            title: String::from("Artan-5G"),
+                            subtitle: self.loc.tr("settings.wifi.prof_5g", "WPA3 · 5 GHz · High Speed"),
+                            badge: if wifi_on && cur_ssid == "Artan-5G" {
+                                conn_badge.clone()
+                            } else {
+                                String::from("5 GHz")
+                            },
+                            icon: Some(IconId::Wifi),
+                            selected: wifi_on && cur_ssid == "Artan-5G",
+                            action: PageAction::Command(String::from("wifi connect Artan-5G")),
+                        },
+                        ListEntry {
+                            id: ID_WIFI_P2,
+                            title: String::from("Artan-Office"),
+                            subtitle: self.loc.tr("settings.wifi.prof_office", "WPA2/WPA3 · 5 GHz · Enterprise"),
+                            badge: if wifi_on && cur_ssid == "Artan-Office" {
+                                conn_badge.clone()
+                            } else {
+                                String::from("5 GHz")
+                            },
+                            icon: Some(IconId::Wifi),
+                            selected: wifi_on && cur_ssid == "Artan-Office",
+                            action: PageAction::Command(String::from("wifi connect Artan-Office")),
+                        },
+                        ListEntry {
+                            id: ID_WIFI_P3,
+                            title: String::from("Artan-Guest"),
+                            subtitle: self.loc.tr("settings.wifi.prof_guest", "WPA2 · 2.4 GHz · Guest Network"),
+                            badge: if wifi_on && cur_ssid == "Artan-Guest" {
+                                conn_badge
+                            } else {
+                                String::from("2.4 GHz")
+                            },
+                            icon: Some(IconId::Wifi),
+                            selected: wifi_on && cur_ssid == "Artan-Guest",
+                            action: PageAction::Command(String::from("wifi connect Artan-Guest")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, wifi_entries);
+
+                    let airplane = self.get("airplane") == "true";
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_WIFI_AIRPLANE_TOG,
+                        self.loc.tr("settings.wifi.airplane", "Airplane Mode"),
+                        self.loc.tr(
+                            "settings.wifi.airplane_desc",
+                            "Temporarily disable all wireless radios (Wi-Fi, Bluetooth and Hotspot)",
+                        ),
+                        IconId::Airplane,
+                        airplane,
+                        PageAction::Command(String::from(if airplane {
+                            "wifi airplane off"
+                        } else {
+                            "wifi airplane on"
+                        })),
+                    );
+
+                    let hotspot = self.get("hotspot") == "true";
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_WIFI_HOTSPOT_TOG,
+                        self.loc.tr("settings.wifi.hotspot", "Mobile Hotspot"),
+                        self.loc.tr(
+                            "settings.wifi.hotspot_desc",
+                            "Share your Artan OS internet connection with nearby devices",
+                        ),
+                        IconId::Hotspot,
+                        hotspot,
+                        PageAction::Command(String::from(if hotspot {
+                            "wifi hotspot off"
+                        } else {
+                            "wifi hotspot on"
+                        })),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.adv_hw_section", "Advanced & Hardware"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_WIFI_ADV_SUB,
+                        title: self.loc.tr("settings.wifi.advanced", "Advanced Wi-Fi Settings"),
+                        desc: self.loc.tr(
+                            "settings.wifi.advanced_desc",
+                            "Auto-connect, randomized MAC address, frequency band and tools",
+                        ),
+                        badge: band_badge,
+                        icon: IconId::Sliders,
+                        sub: SubScreen::WifiAdvanced,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    let hw_badge = if wifi_on && !cur_ssid.is_empty() {
+                        String::from(cur_ssid)
+                    } else if wifi_on {
+                        self.loc.tr("settings.common.on", "On")
+                    } else {
+                        self.loc.tr("settings.common.off", "Off")
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_WIFI_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.wifi.hw_desc",
+                            "View wireless adapter telemetry, MAC address, IPv4 and driver details",
+                        ),
+                        badge: hw_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::WifiHardware,
+                    });
+                }
+            }
+            PAGE_ETHERNET => {
+                let eth_auto_dhcp = self.get("eth_auto_dhcp") != "false";
+                let eth_metered = self.get("eth_metered") == "true";
+                let ipv6_on = self.get("ipv6_enabled") != "false";
+                let ipv6_ll = {
+                    let s = self.get("ipv6_link_local");
+                    if s.is_empty() { "-" } else { s }
+                };
+                let ipv6_glob = {
+                    let s = self.get("ipv6_global");
+                    if s.is_empty() { "(unassigned)" } else { s }
+                };
+                let ipv6_gw = {
+                    let s = self.get("ipv6_gateway");
+                    if s.is_empty() { "-" } else { s }
+                };
+                let ipv6_dns = {
+                    let s = self.get("ipv6_dns");
+                    if s.is_empty() { "-" } else { s }
+                };
+                let ipv6_ndp = {
+                    let s = self.get("ipv6_ndp_count");
+                    if s.is_empty() { "0" } else { s }
+                };
+                let ca_count = {
+                    let s = self.get("root_ca_count");
+                    if s.is_empty() { "0" } else { s }
+                };
+                let cur_dns = {
+                    let d = self.get("net_dns");
+                    if d.is_empty() { "10.0.2.3" } else { d }
+                };
+                let dns_idx = match cur_dns {
+                    "1.1.1.1" => 1,
+                    "8.8.8.8" => 2,
+                    _ => 0,
+                };
+
+                if self.sub_screen == SubScreen::TlsCertificates {
+                    self.push_tls_certs_subpage(&mut blocks, x, w, &mut y);
+                } else if self.sub_screen == SubScreen::EthernetAdvanced {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.ethernet.advanced", "Advanced Ethernet & IPv6 Settings"),
+                        Some(self.loc.tr(
+                            "settings.ethernet.advanced_sub",
+                            "Configure IPv4 DHCP, IPv6 NDP/SLAAC, metered limits, DNS resolver and diagnostics",
+                        )),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ETH_AUTODHCP_TOG,
+                        self.loc.tr("settings.ethernet.autodhcp", "Automatic IPv4 (DHCP)"),
+                        self.loc.tr(
+                            "settings.ethernet.autodhcp_desc",
+                            "Obtain IPv4 address, gateway and subnet automatically from DHCP",
+                        ),
+                        IconId::Network,
+                        eth_auto_dhcp,
+                        PageAction::Command(String::from(if eth_auto_dhcp {
+                            "net autodhcp off"
+                        } else {
+                            "net autodhcp on"
+                        })),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ETH_IPV6_TOG,
+                        self.loc.tr("settings.ethernet.ipv6", "IPv6 Networking (NDP / SLAAC)"),
+                        self.loc.tr(
+                            "settings.ethernet.ipv6_desc",
+                            "Enable dual-stack IPv6 link-local addressing, SLAAC router discovery and ICMPv6",
+                        ),
+                        IconId::Globe,
+                        ipv6_on,
+                        PageAction::Command(String::from(if ipv6_on {
+                            "net ipv6 off"
+                        } else {
+                            "net ipv6 on"
+                        })),
+                    );
+                    let v6_lines = vec![
+                        format!("Link-Local : {}", ipv6_ll),
+                        format!("Global IPv6: {} (SLAAC)", ipv6_glob),
+                        format!("Router GW  : {} | RDNSS: {} | NDP: {}", ipv6_gw, ipv6_dns, ipv6_ndp),
+                    ];
+                    let v6h = 38 + v6_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, v6h),
+                        title: self.loc.tr("settings.ethernet.ipv6_card", "IPv6 SLAAC & NDP State"),
+                        icon: IconId::Globe,
+                        lines: v6_lines,
+                    });
+                    y += v6h + BLOCK_GAP;
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ETH_METERED_TOG,
+                        self.loc.tr("settings.ethernet.metered", "Metered Connection"),
+                        self.loc.tr(
+                            "settings.ethernet.metered_desc",
+                            "Reduce background traffic and updates on capped wired links",
+                        ),
+                        IconId::Sliders,
+                        eth_metered,
+                        PageAction::Command(String::from(if eth_metered {
+                            "net metered off"
+                        } else {
+                            "net metered on"
+                        })),
+                    );
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.ethernet.dns", "DNS Resolver"),
+                        Some(self.loc.tr(
+                            "settings.ethernet.dns_desc",
+                            "Choose the primary DNS server used by the kernel resolver",
+                        )),
+                    );
+                    let act_badge = self.loc.tr("settings.common.active", "Active");
+                    let dns_entries = vec![
+                        ListEntry {
+                            id: ID_LIST_ETH_DNS,
+                            title: self.loc.tr("settings.ethernet.dns_auto", "Automatic (DHCP)"),
+                            subtitle: String::from("10.0.2.3 · Gateway DNS"),
+                            badge: if dns_idx == 0 { act_badge.clone() } else { String::from("DHCP") },
+                            icon: Some(IconId::Globe),
+                            selected: dns_idx == 0,
+                            action: PageAction::Command(String::from("net dns 10.0.2.3")),
+                        },
+                        ListEntry {
+                            id: ID_LIST_ETH_DNS + 1,
+                            title: String::from("Cloudflare DNS"),
+                            subtitle: String::from("1.1.1.1 · Fast & Privacy-First"),
+                            badge: if dns_idx == 1 { act_badge.clone() } else { String::from("1.1.1.1") },
+                            icon: Some(IconId::Globe),
+                            selected: dns_idx == 1,
+                            action: PageAction::Command(String::from("net dns 1.1.1.1")),
+                        },
+                        ListEntry {
+                            id: ID_LIST_ETH_DNS + 2,
+                            title: String::from("Google Public DNS"),
+                            subtitle: String::from("8.8.8.8 · Global Anycast"),
+                            badge: if dns_idx == 2 { act_badge } else { String::from("8.8.8.8") },
+                            icon: Some(IconId::Globe),
+                            selected: dns_idx == 2,
+                            action: PageAction::Command(String::from("net dns 8.8.8.8")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, dns_entries);
+                    self.push_net_diag_choice(&mut blocks, x, w, &mut y);
+                } else if self.sub_screen == SubScreen::EthernetHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.ethernet.hw_sub",
+                            "Wired NIC hardware state, MAC address, IPv4/IPv6 routes and NDP neighbors",
+                        )),
+                    );
+                    let lines = self.net_info_lines();
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.network.adapter", "Network Adapter & Dual-Stack State"),
+                        icon: IconId::Network,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
+
+                    let ndp_lines = if self.ndp_lines.is_empty() {
+                        vec![String::from("No IPv6 NDP neighbors cached")]
+                    } else {
+                        compact_str(&self.ndp_lines, 8)
+                    };
+                    let nh = 38 + ndp_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, nh),
+                        title: self.loc.tr("settings.ethernet.ndp_card", "IPv6 NDP Neighbor Table"),
+                        icon: IconId::Globe,
+                        lines: ndp_lines,
+                    });
+                    y += nh + BLOCK_GAP;
+
+                    let hw_lines = self.net_hw_lines();
+                    let hh = 38 + hw_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, hh),
+                        title: self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
+                        icon: IconId::Cpu,
+                        lines: hw_lines,
+                    });
+                    y += hh + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.network.refresh_desc",
+                            "Query the kernel network stack and adapter link state",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.ethernet.section", "Ethernet & Network Manager"),
+                        Some(self.loc.tr(
+                            "settings.ethernet.subtitle",
+                            "Wired adapter, IPv4/IPv6 SLAAC configuration, DNS and TLS trust",
+                        )),
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ETH_AUTODHCP_TOG,
+                        self.loc.tr("settings.ethernet.autodhcp", "Automatic IPv4 (DHCP)"),
+                        self.loc.tr(
+                            "settings.ethernet.autodhcp_desc",
+                            "Obtain IPv4 address, gateway and subnet automatically from DHCP",
+                        ),
+                        IconId::Network,
+                        eth_auto_dhcp,
+                        PageAction::Command(String::from(if eth_auto_dhcp {
+                            "net autodhcp off"
+                        } else {
+                            "net autodhcp on"
+                        })),
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ETH_IPV6_TOG,
+                        self.loc.tr("settings.ethernet.ipv6", "IPv6 Networking (NDP / SLAAC)"),
+                        format!("{} · {}", ipv6_ll, ipv6_glob),
+                        IconId::Globe,
+                        ipv6_on,
+                        PageAction::Command(String::from(if ipv6_on {
+                            "net ipv6 off"
+                        } else {
+                            "net ipv6 on"
+                        })),
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ETH_METERED_TOG,
+                        self.loc.tr("settings.ethernet.metered", "Metered Connection"),
+                        self.loc.tr(
+                            "settings.ethernet.metered_desc",
+                            "Reduce background traffic and updates on capped wired links",
+                        ),
+                        IconId::Sliders,
+                        eth_metered,
+                        PageAction::Command(String::from(if eth_metered {
+                            "net metered off"
+                        } else {
+                            "net metered on"
+                        })),
+                    );
+
+                    self.push_net_diag_choice(&mut blocks, x, w, &mut y);
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.adv_hw_section", "Advanced & Hardware"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_ETH_ADV_SUB,
+                        title: self.loc.tr("settings.ethernet.advanced", "Advanced Ethernet & IPv6 Settings"),
+                        desc: self.loc.tr(
+                            "settings.ethernet.advanced_desc",
+                            "IPv6 SLAAC state, DHCP automation, metered connection and DNS resolver",
+                        ),
+                        badge: String::from(cur_dns),
+                        icon: IconId::Sliders,
+                        sub: SubScreen::EthernetAdvanced,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_NET_TLS_SUB,
+                        title: self.loc.tr("settings.tls.title", "TLS Certificates & Root CAs"),
+                        desc: self.loc.tr(
+                            "settings.tls.nav_desc",
+                            "Manage TLS 1.3 X.509 verification and /System/Security/roots.ca",
+                        ),
+                        badge: format!("{} CAs", ca_count),
+                        icon: IconId::Lock,
+                        sub: SubScreen::TlsCertificates,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    let eth_link_up = self
+                        .net_lines
+                        .first()
+                        .map_or(false, |l| l.contains("link=true"));
+                    let hw_badge = if eth_link_up {
+                        self.loc.tr("settings.ethernet.link_up", "Connected")
+                    } else {
+                        self.loc.tr("settings.ethernet.link_down", "Offline")
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_ETH_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.ethernet.hw_desc",
+                            "View NIC model, MAC address, IPv6 NDP neighbors and packet statistics",
+                        ),
+                        badge: hw_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::EthernetHardware,
+                    });
+                }
+            }
+            PAGE_VPN => {
+                let vpn_on = self.get("vpn") == "true";
+                let vpn_prof = {
+                    let p = self.get("vpn_profile");
+                    if p.is_empty() { "Artan WireGuard" } else { p }
+                };
+                let vpn_proto = {
+                    let p = self.get("vpn_protocol");
+                    if p.is_empty() { "wireguard" } else { p }
+                };
+                let proto_idx = match vpn_proto {
+                    "ikev2" => 1,
+                    "openvpn" => 2,
+                    _ => 0,
+                };
+                let proto_label = match proto_idx {
+                    1 => "IKEv2",
+                    2 => "OpenVPN",
+                    _ => "WireGuard",
+                };
+                let vpn_ks = self.get("vpn_killswitch") == "true";
+                let vpn_auto = self.get("vpn_autoconnect") == "true";
+                let vpn_dns_prot = self.get("vpn_dns_protect") != "false";
+
+                if self.sub_screen == SubScreen::VpnAdvanced {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.vpn.advanced", "Advanced VPN Settings"),
+                        Some(self.loc.tr(
+                            "settings.vpn.advanced_sub",
+                            "Tunnel encryption protocol, kill switch, DNS leak protection and startup behavior",
+                        )),
+                    );
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.vpn.protocol", "Tunnel Protocol"),
+                        Some(self.loc.tr(
+                            "settings.vpn.protocol_desc",
+                            "Select the cryptographic transport protocol used for VPN tunnels",
+                        )),
+                    );
+                    let act_badge = self.loc.tr("settings.common.active", "Active");
+                    let proto_entries = vec![
+                        ListEntry {
+                            id: ID_LIST_VPN_PROTO,
+                            title: String::from("WireGuard"),
+                            subtitle: self.loc.tr("settings.vpn.proto_wg_desc", "Modern ChaCha20-Poly1305 · Ultra-low latency"),
+                            badge: if proto_idx == 0 { act_badge.clone() } else { String::from("UDP") },
+                            icon: Some(IconId::Vpn),
+                            selected: proto_idx == 0,
+                            action: PageAction::Command(String::from("vpn protocol wireguard")),
+                        },
+                        ListEntry {
+                            id: ID_LIST_VPN_PROTO + 1,
+                            title: String::from("IKEv2 / IPsec"),
+                            subtitle: self.loc.tr("settings.vpn.proto_ikev2_desc", "Fast mobility & corporate gateway compatibility"),
+                            badge: if proto_idx == 1 { act_badge.clone() } else { String::from("IPsec") },
+                            icon: Some(IconId::Vpn),
+                            selected: proto_idx == 1,
+                            action: PageAction::Command(String::from("vpn protocol ikev2")),
+                        },
+                        ListEntry {
+                            id: ID_LIST_VPN_PROTO + 2,
+                            title: String::from("OpenVPN"),
+                            subtitle: self.loc.tr("settings.vpn.proto_ovpn_desc", "TLS-based tunnel with broad firewall traversal"),
+                            badge: if proto_idx == 2 { act_badge } else { String::from("TLS") },
+                            icon: Some(IconId::Vpn),
+                            selected: proto_idx == 2,
+                            action: PageAction::Command(String::from("vpn protocol openvpn")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, proto_entries);
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_VPN_KILLSWITCH_TOG,
+                        self.loc.tr("settings.vpn.killswitch", "Kill Switch"),
+                        self.loc.tr(
+                            "settings.vpn.killswitch_desc",
+                            "Block non-VPN internet traffic if the encrypted tunnel drops",
+                        ),
+                        IconId::ShieldAdmin,
+                        vpn_ks,
+                        PageAction::Command(String::from(if vpn_ks {
+                            "vpn killswitch off"
+                        } else {
+                            "vpn killswitch on"
+                        })),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_VPN_DNSPROT_TOG,
+                        self.loc.tr("settings.vpn.dns_protect", "DNS Leak Protection"),
+                        self.loc.tr(
+                            "settings.vpn.dns_protect_desc",
+                            "Route all DNS queries strictly through the encrypted VPN tunnel",
+                        ),
+                        IconId::Globe,
+                        vpn_dns_prot,
+                        PageAction::Command(String::from(if vpn_dns_prot {
+                            "vpn dnsprotect off"
+                        } else {
+                            "vpn dnsprotect on"
+                        })),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_VPN_AUTOCONN_TOG,
+                        self.loc.tr("settings.vpn.autoconnect", "Auto-Connect on Startup"),
+                        self.loc.tr(
+                            "settings.vpn.autoconnect_desc",
+                            "Establish the active VPN profile automatically after network initialization",
+                        ),
+                        IconId::Lock,
+                        vpn_auto,
+                        PageAction::Command(String::from(if vpn_auto {
+                            "vpn autoconnect off"
+                        } else {
+                            "vpn autoconnect on"
+                        })),
+                    );
+                } else if self.sub_screen == SubScreen::VpnHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.vpn.hw_sub",
+                            "Encrypted virtual tunnel status and underlying network interface",
+                        )),
+                    );
+                    let on_str = self.loc.tr("settings.common.on", "On");
+                    let off_str = self.loc.tr("settings.common.off", "Off");
+                    let vpn_lines = vec![
+                        format!(
+                            "{}: {} ({})",
+                            self.loc.tr("settings.vpn.tunnel_state", "Tunnel State"),
+                            if vpn_on {
+                                self.loc.tr("settings.vpn.connected", "Connected")
+                            } else {
+                                self.loc.tr("settings.vpn.disconnected", "Disconnected")
+                            },
+                            proto_label
+                        ),
+                        format!(
+                            "{}: {}",
+                            self.loc.tr("settings.vpn.active_profile", "Active Profile"),
+                            vpn_prof
+                        ),
+                        format!(
+                            "{}: {} | {}: {} | {}: {}",
+                            self.loc.tr("settings.vpn.killswitch", "Kill Switch"),
+                            if vpn_ks { &on_str } else { &off_str },
+                            self.loc.tr("settings.vpn.dns_protect", "DNS Leak Protection"),
+                            if vpn_dns_prot { &on_str } else { &off_str },
+                            self.loc.tr("settings.vpn.autoconnect", "Auto-Connect"),
+                            if vpn_auto { &on_str } else { &off_str }
+                        ),
+                    ];
+                    let vh = 38 + vpn_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, vh),
+                        title: self.loc.tr("settings.vpn.hw_card", "Virtual VPN Tunnel Interface"),
+                        icon: IconId::Vpn,
+                        lines: vpn_lines,
+                    });
+                    y += vh + BLOCK_GAP;
+
+                    let lines = self.net_info_lines();
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.vpn.underlying_nic", "Underlying Network Interface"),
+                        icon: IconId::Network,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.network.refresh_desc",
+                            "Query the kernel network stack and adapter link state",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.vpn.section", "VPN Connections"),
+                        Some(self.loc.tr(
+                            "settings.vpn.subtitle",
+                            "Secure your network traffic through encrypted VPN tunnels",
+                        )),
+                    );
+
+                    let vpn_desc = if vpn_on {
+                        format!(
+                            "{}: {} ({})",
+                            self.loc.tr("settings.vpn.connected", "Connected"),
+                            vpn_prof,
+                            proto_label
+                        )
+                    } else {
+                        self.loc.tr(
+                            "settings.vpn.toggle_desc",
+                            "Connect or disconnect the active encrypted VPN tunnel",
+                        )
+                    };
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_VPN_TOG,
+                        self.loc.tr("settings.vpn.toggle", "Turn on VPN"),
+                        vpn_desc,
+                        IconId::Vpn,
+                        vpn_on,
+                        PageAction::Command(String::from(if vpn_on { "vpn off" } else { "vpn on" })),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.vpn.profiles", "Saved VPN Profiles"),
+                        Some(self.loc.tr(
+                            "settings.vpn.profiles_desc",
+                            "Select a saved tunnel profile to connect immediately",
+                        )),
+                    );
+                    let conn_badge = self.loc.tr("settings.common.connected", "Connected");
+                    let vpn_entries = vec![
+                        ListEntry {
+                            id: ID_VPN_P1,
+                            title: String::from("Artan WireGuard"),
+                            subtitle: self.loc.tr("settings.vpn.prof_wg", "WireGuard · Low-latency encrypted tunnel"),
+                            badge: if vpn_on && vpn_prof == "Artan WireGuard" {
+                                conn_badge.clone()
+                            } else {
+                                String::from("WireGuard")
+                            },
+                            icon: Some(IconId::Vpn),
+                            selected: vpn_on && vpn_prof == "Artan WireGuard",
+                            action: PageAction::Command(String::from("vpn profile Artan WireGuard")),
+                        },
+                        ListEntry {
+                            id: ID_VPN_P2,
+                            title: String::from("Artan Office"),
+                            subtitle: self.loc.tr("settings.vpn.prof_office", "IKEv2 · Corporate private gateway"),
+                            badge: if vpn_on && vpn_prof == "Artan Office" {
+                                conn_badge.clone()
+                            } else {
+                                String::from("IKEv2")
+                            },
+                            icon: Some(IconId::Lock),
+                            selected: vpn_on && vpn_prof == "Artan Office",
+                            action: PageAction::Command(String::from("vpn profile Artan Office")),
+                        },
+                        ListEntry {
+                            id: ID_VPN_P3,
+                            title: String::from("Artan Privacy"),
+                            subtitle: self.loc.tr("settings.vpn.prof_privacy", "OpenVPN · Multi-hop privacy exit"),
+                            badge: if vpn_on && vpn_prof == "Artan Privacy" {
+                                conn_badge
+                            } else {
+                                String::from("OpenVPN")
+                            },
+                            icon: Some(IconId::ShieldAdmin),
+                            selected: vpn_on && vpn_prof == "Artan Privacy",
+                            action: PageAction::Command(String::from("vpn profile Artan Privacy")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, vpn_entries);
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_VPN_KILLSWITCH_TOG,
+                        self.loc.tr("settings.vpn.killswitch", "Kill Switch"),
+                        self.loc.tr(
+                            "settings.vpn.killswitch_desc",
+                            "Block non-VPN internet traffic if the encrypted tunnel drops",
+                        ),
+                        IconId::ShieldAdmin,
+                        vpn_ks,
+                        PageAction::Command(String::from(if vpn_ks {
+                            "vpn killswitch off"
+                        } else {
+                            "vpn killswitch on"
+                        })),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.adv_hw_section", "Advanced & Hardware"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_VPN_ADV_SUB,
+                        title: self.loc.tr("settings.vpn.advanced", "Advanced VPN Settings"),
+                        desc: self.loc.tr(
+                            "settings.vpn.advanced_desc",
+                            "Tunnel protocol, DNS leak protection, kill switch and startup options",
+                        ),
+                        badge: String::from(proto_label),
+                        icon: IconId::Sliders,
+                        sub: SubScreen::VpnAdvanced,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    let hw_badge = if vpn_on {
+                        self.loc.tr("settings.vpn.connected", "Connected")
+                    } else {
+                        self.loc.tr("settings.common.off", "Off")
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_VPN_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.vpn.hw_desc",
+                            "View virtual tunnel details and underlying network adapter state",
+                        ),
+                        badge: hw_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::VpnHardware,
+                    });
+                }
             }
             PAGE_BLUETOOTH => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.bluetooth.section", "Bluetooth Adapter"),
-                    Some(self.loc.tr(
-                        "settings.bluetooth.subtitle",
-                        "Controller state and paired devices reported by the kernel",
-                    )),
-                );
                 let is_on = self.bluetooth_on();
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_BT_ON,
-                    self.loc.tr("settings.bluetooth.power", "Adapter Power"),
-                    self.loc.tr(
-                        "settings.bluetooth.power_desc",
-                        "Enable or disable the Bluetooth controller",
-                    ),
-                    IconId::Bluetooth,
-                    is_on,
-                    PageAction::Command(String::from(if is_on { "bt off" } else { "bt on" })),
-                );
-
                 let disc = self.get("bt_disc") == "true";
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_BT_DISC_TOG,
-                    self.loc.tr("settings.bluetooth.discoverable", "Discoverable Mode"),
-                    self.loc.tr(
-                        "settings.bluetooth.discoverable_desc",
-                        "Allow nearby Bluetooth peripherals to discover this Artan OS device",
-                    ),
-                    IconId::Bluetooth,
-                    disc,
-                    PageAction::Command(String::from(if disc {
-                        "bt discoverable off"
+                let bt_auto = self.get("bt_autoconnect") != "false";
+                let bt_prof = self.get("bt_profile");
+                let bt_prof_idx = if bt_prof == "hfp" { 1 } else { 0 };
+                let bt_prof_badge = if bt_prof_idx == 1 { "HFP" } else { "A2DP" };
+
+                if self.sub_screen == SubScreen::BluetoothAdvanced {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.bluetooth.advanced", "Advanced Bluetooth Settings"),
+                        Some(self.loc.tr(
+                            "settings.bluetooth.advanced_sub",
+                            "Visibility, automatic reconnection, audio profile and paired device cache",
+                        )),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BT_DISC_TOG,
+                        self.loc.tr("settings.bluetooth.discoverable", "Discoverable Mode"),
+                        self.loc.tr(
+                            "settings.bluetooth.discoverable_desc",
+                            "Allow nearby Bluetooth peripherals to discover this Artan OS device",
+                        ),
+                        IconId::Bluetooth,
+                        disc,
+                        PageAction::Command(String::from(if disc {
+                            "bt discoverable off"
+                        } else {
+                            "bt discoverable on"
+                        })),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BT_AUTOCONN_TOG,
+                        self.loc.tr("settings.bluetooth.autoconnect", "Auto-Reconnect Paired Devices"),
+                        self.loc.tr(
+                            "settings.bluetooth.autoconnect_desc",
+                            "Reconnect trusted Bluetooth peripherals automatically when in range",
+                        ),
+                        IconId::Refresh,
+                        bt_auto,
+                        PageAction::Command(String::from(if bt_auto {
+                            "bt autoconnect off"
+                        } else {
+                            "bt autoconnect on"
+                        })),
+                    );
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_BT_PROFILE,
+                        self.loc.tr("settings.bluetooth.audio_profile", "Bluetooth Audio Profile"),
+                        self.loc.tr(
+                            "settings.bluetooth.audio_profile_desc",
+                            "Choose stereo high-fidelity playback (A2DP) or voice call mode (HFP)",
+                        ),
+                        IconId::Audio,
+                        vec![
+                            self.loc.tr("settings.bluetooth.profile_a2dp", "A2DP High Quality"),
+                            self.loc.tr("settings.bluetooth.profile_hfp", "HFP Hands-Free"),
+                        ],
+                        Some(bt_prof_idx),
+                        vec![
+                            PageAction::Command(String::from("bt profile a2dp")),
+                            PageAction::Command(String::from("bt profile hfp")),
+                        ],
+                    );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BT_CLEAR,
+                        self.loc.tr("settings.bluetooth.clear_cache", "Clear Paired Devices"),
+                        self.loc.tr(
+                            "settings.bluetooth.clear_cache_desc",
+                            "Remove all saved peripherals from the Bluetooth HCI registry",
+                        ),
+                        IconId::Trash,
+                        self.loc.tr("settings.bluetooth.clear_btn", "Clear All"),
+                        ButtonVariant::Danger,
+                        PageAction::Command(String::from("bt clear")),
+                    );
+                } else if self.sub_screen == SubScreen::BluetoothHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.bluetooth.hw_sub",
+                            "Bluetooth HCI controller state, driver binding and paired peripheral addresses",
+                        )),
+                    );
+                    let lines = self.bt_info_lines();
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.bluetooth.adapter", "Bluetooth HCI"),
+                        icon: IconId::Bluetooth,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
+
+                    let hw_lines = self.bt_hw_lines();
+                    let hh = 38 + hw_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, hh),
+                        title: self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
+                        icon: IconId::Cpu,
+                        lines: hw_lines,
+                    });
+                    y += hh + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.bluetooth.refresh_desc",
+                            "Re-query the Bluetooth adapter and device list",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.bluetooth.section", "Bluetooth Adapter"),
+                        Some(self.loc.tr(
+                            "settings.bluetooth.subtitle",
+                            "Controller state and paired devices reported by the kernel",
+                        )),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BT_ON,
+                        self.loc.tr("settings.bluetooth.power", "Turn on Bluetooth"),
+                        self.loc.tr(
+                            "settings.bluetooth.power_desc",
+                            "Enable or disable the Bluetooth controller",
+                        ),
+                        IconId::Bluetooth,
+                        is_on,
+                        PageAction::Command(String::from(if is_on { "bt off" } else { "bt on" })),
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BT_DISC_TOG,
+                        self.loc.tr("settings.bluetooth.discoverable", "Discoverable Mode"),
+                        self.loc.tr(
+                            "settings.bluetooth.discoverable_desc",
+                            "Allow nearby Bluetooth peripherals to discover this Artan OS device",
+                        ),
+                        IconId::Bluetooth,
+                        disc,
+                        PageAction::Command(String::from(if disc {
+                            "bt discoverable off"
+                        } else {
+                            "bt discoverable on"
+                        })),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.bluetooth.quick_pair", "Nearby & Paired Devices"),
+                        Some(self.loc.tr(
+                            "settings.bluetooth.quick_pair_desc",
+                            "Pair and connect a Bluetooth audio or HID device",
+                        )),
+                    );
+                    let bt_paired = |name: &str| -> bool {
+                        is_on
+                            && self
+                                .bt_lines
+                                .iter()
+                                .any(|l| l.contains(name) && (l.contains("bagli=true") || l.contains("connected=true")))
+                    };
+                    let conn_badge = self.loc.tr("settings.common.connected", "Connected");
+                    let pair_badge = self.loc.tr("settings.bluetooth.pair_badge", "Pair");
+                    let bt_entries = vec![
+                        ListEntry {
+                            id: ID_BT_PAIR1,
+                            title: String::from("Artan-Headset"),
+                            subtitle: self.loc.tr("settings.bluetooth.dev_headset", "Audio · A2DP Stereo Headset"),
+                            badge: if bt_paired("Artan-Headset") { conn_badge.clone() } else { pair_badge.clone() },
+                            icon: Some(IconId::Audio),
+                            selected: bt_paired("Artan-Headset"),
+                            action: PageAction::Command(String::from("bt pair Artan-Headset")),
+                        },
+                        ListEntry {
+                            id: ID_BT_PAIR2,
+                            title: String::from("Artan-Mouse"),
+                            subtitle: self.loc.tr("settings.bluetooth.dev_mouse", "Input · Wireless HID Mouse"),
+                            badge: if bt_paired("Artan-Mouse") { conn_badge.clone() } else { pair_badge.clone() },
+                            icon: Some(IconId::Mouse),
+                            selected: bt_paired("Artan-Mouse"),
+                            action: PageAction::Command(String::from("bt pair Artan-Mouse")),
+                        },
+                        ListEntry {
+                            id: ID_BT_PAIR3,
+                            title: String::from("Artan-Speaker"),
+                            subtitle: self.loc.tr("settings.bluetooth.dev_speaker", "Audio · Wireless Stereo Speaker"),
+                            badge: if bt_paired("Artan-Speaker") { conn_badge } else { pair_badge },
+                            icon: Some(IconId::Audio),
+                            selected: bt_paired("Artan-Speaker"),
+                            action: PageAction::Command(String::from("bt pair Artan-Speaker")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, bt_entries);
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.adv_hw_section", "Advanced & Hardware"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_BT_ADV_SUB,
+                        title: self.loc.tr("settings.bluetooth.advanced", "Advanced Bluetooth Settings"),
+                        desc: self.loc.tr(
+                            "settings.bluetooth.advanced_desc",
+                            "Auto-reconnect, A2DP/HFP audio profile and paired device management",
+                        ),
+                        badge: String::from(bt_prof_badge),
+                        icon: IconId::Sliders,
+                        sub: SubScreen::BluetoothAdvanced,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    let hw_badge = if is_on {
+                        self.loc.tr("settings.common.on", "On")
                     } else {
-                        "bt discoverable on"
-                    })),
-                );
-
-                let prect = Rect::new(x, y, w, CHOICE_H);
-                let plabels = vec![
-                    String::from("Artan-Headset"),
-                    String::from("Artan-Mouse"),
-                    String::from("Artan-Speaker"),
-                ];
-                let psel = vec![false; 3];
-                let pvars = vec![ButtonVariant::Standard; 3];
-                let pids = [ID_BT_PAIR1, ID_BT_PAIR2, ID_BT_PAIR3];
-                let pacts = vec![
-                    PageAction::Command(String::from("bt pair Artan-Headset")),
-                    PageAction::Command(String::from("bt pair Artan-Mouse")),
-                    PageAction::Command(String::from("bt pair Artan-Speaker")),
-                ];
-                let popts = choice_option_rects(prect, 3, &plabels, &psel, &pvars, pacts, &pids);
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.bluetooth.quick_pair", "Quick Pair Peripheral"),
-                    self.loc.tr(
-                        "settings.bluetooth.quick_pair_desc",
-                        "Pair and connect a Bluetooth audio or HID device",
-                    ),
-                    IconId::Bluetooth,
-                    popts,
-                );
-
-                let lines = self.bt_info_lines();
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.bluetooth.adapter", "Bluetooth HCI"),
-                    icon: IconId::Bluetooth,
-                    lines,
-                });
-                y += h + BLOCK_GAP;
-
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_REFRESH_HW,
-                    self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
-                    self.loc.tr(
-                        "settings.bluetooth.refresh_desc",
-                        "Re-query the Bluetooth adapter and device list",
-                    ),
-                    IconId::Bluetooth,
-                    self.loc.tr("settings.action.refresh", "Refresh"),
-                    ButtonVariant::Standard,
-                    PageAction::RefreshHw,
-                );
+                        self.loc.tr("settings.common.off", "Off")
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_BT_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.bluetooth.hw_desc",
+                            "View Bluetooth HCI controller, driver and paired device details",
+                        ),
+                        badge: hw_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::BluetoothHardware,
+                    });
+                }
             }
             PAGE_DISPLAY => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.display.section", "Display & Modesetting"),
-                    Some(self.loc.tr(
-                        "settings.display.subtitle",
-                        "Monitor-aware resolution, multi-monitor layout and visual comfort",
-                    )),
-                );
-                let lines = self.display_info_lines();
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.display.current", "Current Display Output"),
-                    icon: IconId::Display,
-                    lines,
-                });
-                y += h + BLOCK_GAP;
+                if self.sub_screen == SubScreen::DisplayHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.display.hw_sub",
+                            "Active display output, GPU controller and supported resolutions",
+                        )),
+                    );
+                    let lines = self.display_info_lines();
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.display.current", "Current Display Output"),
+                        icon: IconId::Display,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
 
-                // 1.1 & 1.2: Monitor-aware Resolution SelectBox + Auto-Detect button
-                let res_h = 72;
-                let res_rect = Rect::new(x, y, w, res_h);
-                let detect_w = 132;
-                let sel_w = 196;
-                let detect_rect = Rect::new(
-                    res_rect.right() - 14 - detect_w,
-                    res_rect.y + (res_h - 36) / 2,
-                    detect_w,
-                    36,
-                );
-                let select_rect = Rect::new(
-                    detect_rect.x - 10 - sel_w,
-                    res_rect.y + (res_h - 38) / 2,
-                    sel_w,
-                    38,
-                );
-                blocks.push(Block::ResSelect {
-                    rect: res_rect,
-                    select_rect,
-                    detect_rect,
-                    title: self.loc.tr("settings.display.resolution", "Display Resolution"),
-                    desc: format!(
-                        "{}: {}",
-                        self.loc.tr("settings.display.native_lbl", "Monitor native"),
-                        self.disp_native
-                    ),
-                    icon: IconId::Display,
-                });
-                y += res_h + BLOCK_GAP;
+                    let mut gpu_lines = self.hw_tabs.get(2).cloned().unwrap_or_default();
+                    if gpu_lines.is_empty() {
+                        gpu_lines.push(self.display_info.clone());
+                    }
+                    let gh = 38 + gpu_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, gh),
+                        title: self.loc.tr("settings.about.hw_gpu_card", "Display, GPU & Input"),
+                        icon: IconId::Gpu,
+                        lines: gpu_lines,
+                    });
+                    y += gh + BLOCK_GAP;
 
-                // 1.3: Multi-Monitor Arrangement, Extend & Mirror
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.display.multi_section", "Multiple Displays & Arrangement"),
-                    Some(self.loc.tr(
-                        "settings.display.multi_subtitle",
-                        "Drag monitors left or right to arrange, or switch between Extend and Mirror",
-                    )),
-                );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.about.refresh_hw_desc",
+                            "Re-query processor, display, storage, and PCI telemetry",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.display.section", "Display & Modesetting"),
+                        Some(self.loc.tr(
+                            "settings.display.subtitle",
+                            "Monitor-aware resolution, multi-monitor layout and visual comfort",
+                        )),
+                    );
 
-                blocks.push(Block::MonitorArrange {
-                    rect: Rect::new(x, y, w, 152),
-                });
-                y += 152 + BLOCK_GAP;
+                    // 1.1 & 1.2: Monitor-aware Resolution SelectBox + Auto-Detect button
+                    let res_h = 72;
+                    let res_rect = Rect::new(x, y, w, res_h);
+                    let detect_w = 132;
+                    let sel_w = 196;
+                    let detect_rect = Rect::new(
+                        res_rect.right() - 14 - detect_w,
+                        res_rect.y + (res_h - 36) / 2,
+                        detect_w,
+                        36,
+                    );
+                    let select_rect = Rect::new(
+                        detect_rect.x - 10 - sel_w,
+                        res_rect.y + (res_h - 38) / 2,
+                        sel_w,
+                        38,
+                    );
+                    blocks.push(Block::ResSelect {
+                        rect: res_rect,
+                        select_rect,
+                        detect_rect,
+                        title: self.loc.tr("settings.display.resolution", "Display Resolution"),
+                        desc: format!(
+                            "{}: {}",
+                            self.loc.tr("settings.display.native_lbl", "Monitor native"),
+                            self.disp_native
+                        ),
+                        icon: IconId::Display,
+                    });
+                    y += res_h + BLOCK_GAP;
 
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_DISP_SECOND_TOG,
-                    self.loc.tr("settings.display.second_mon", "Second Display (External / Virtual)"),
-                    self.loc.tr(
-                        "settings.display.second_mon_desc",
-                        "Enable a secondary display output for Extend or Mirror mode",
-                    ),
-                    IconId::Display,
-                    self.disp_second,
-                    PageAction::Command(String::from("display second toggle")),
-                );
+                    let cur_scale = self
+                        .get("display_scale")
+                        .trim()
+                        .parse::<u16>()
+                        .unwrap_or(100);
+                    let scale_idx = match cur_scale {
+                        125 => 1,
+                        150 => 2,
+                        175 => 3,
+                        200 => 4,
+                        _ => 0,
+                    };
+                    let dpi = (96u32 * (cur_scale as u32)) / 100;
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_DISP_SCALE,
+                        self.loc.tr("settings.display.scale", "Display Scaling"),
+                        format!(
+                            "{} ({}% · {} DPI)",
+                            self.loc.tr(
+                                "settings.display.scale_desc",
+                                "Scale interface, text, and icons for your screen DPI"
+                            ),
+                            cur_scale,
+                            dpi
+                        ),
+                        IconId::IconSize,
+                        vec![
+                            String::from("100%"),
+                            String::from("125%"),
+                            String::from("150%"),
+                            String::from("175%"),
+                            String::from("200%"),
+                        ],
+                        Some(scale_idx),
+                        vec![
+                            PageAction::Command(String::from("display scale 100")),
+                            PageAction::Command(String::from("display scale 125")),
+                            PageAction::Command(String::from("display scale 150")),
+                            PageAction::Command(String::from("display scale 175")),
+                            PageAction::Command(String::from("display scale 200")),
+                        ],
+                    );
 
-                push_segmented(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SEG_DISP_LAYOUT,
-                    self.loc.tr("settings.display.layout_mode", "Display Projection Mode"),
-                    self.loc.tr(
-                        "settings.display.layout_mode_desc",
-                        "Choose Single Display, Extend across monitors, or Mirror (Duplicate)",
-                    ),
-                    IconId::Display,
-                    vec![
-                        self.loc.tr("settings.display.mode_single", "Single"),
-                        self.loc.tr("settings.display.mode_extend", "Extend"),
-                        self.loc.tr("settings.display.mode_mirror", "Mirror"),
-                    ],
-                    Some(self.disp_layout as usize),
-                    vec![
-                        PageAction::Command(String::from("display layout single")),
-                        PageAction::Command(String::from("display layout extend")),
-                        PageAction::Command(String::from("display layout mirror")),
-                    ],
-                );
+                    // 1.3: Multi-Monitor Arrangement, Extend & Mirror
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.display.multi_section", "Multiple Displays & Arrangement"),
+                        Some(self.loc.tr(
+                            "settings.display.multi_subtitle",
+                            "Drag monitors left or right to arrange, or switch between Extend and Mirror",
+                        )),
+                    );
 
-                let night = self.night_light_on();
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_NIGHT_TOG,
-                    self.loc.tr(
-                        "settings.display.night_light",
-                        "Night Light (Warm Eye Comfort)",
-                    ),
-                    self.loc.tr(
-                        "settings.display.night_light_desc",
-                        "Warm the display color temperature for comfortable viewing",
-                    ),
-                    IconId::Sun,
-                    night,
-                    PageAction::Command(String::from("display night toggle")),
-                );
+                    blocks.push(Block::MonitorArrange {
+                        rect: Rect::new(x, y, w, 152),
+                    });
+                    y += 152 + BLOCK_GAP;
 
-                let bright_cur = self
-                    .hw_tabs
-                    .get(2)
-                    .and_then(|lines| {
-                        lines.iter().find_map(|l| {
-                            let p = l.find("Brightness:")?;
-                            l[p + 11..]
-                                .trim()
-                                .trim_end_matches('%')
-                                .split_whitespace()
-                                .next()
-                                .and_then(|n| n.parse::<i32>().ok())
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_DISP_SECOND_TOG,
+                        self.loc.tr("settings.display.second_mon", "Second Display (External / Virtual)"),
+                        self.loc.tr(
+                            "settings.display.second_mon_desc",
+                            "Enable a secondary display output for Extend or Mirror mode",
+                        ),
+                        IconId::Display,
+                        self.disp_second,
+                        PageAction::Command(String::from("display second toggle")),
+                    );
+
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_DISP_LAYOUT,
+                        self.loc.tr("settings.display.layout_mode", "Display Projection Mode"),
+                        self.loc.tr(
+                            "settings.display.layout_mode_desc",
+                            "Choose Single Display, Extend across monitors, or Mirror (Duplicate)",
+                        ),
+                        IconId::Display,
+                        vec![
+                            self.loc.tr("settings.display.mode_single", "Single"),
+                            self.loc.tr("settings.display.mode_extend", "Extend"),
+                            self.loc.tr("settings.display.mode_mirror", "Mirror"),
+                        ],
+                        Some(self.disp_layout as usize),
+                        vec![
+                            PageAction::Command(String::from("display layout single")),
+                            PageAction::Command(String::from("display layout extend")),
+                            PageAction::Command(String::from("display layout mirror")),
+                        ],
+                    );
+
+                    let night = self.night_light_on();
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_NIGHT_TOG,
+                        self.loc.tr(
+                            "settings.display.night_light",
+                            "Night Light (Warm Eye Comfort)",
+                        ),
+                        self.loc.tr(
+                            "settings.display.night_light_desc",
+                            "Warm the display color temperature for comfortable viewing",
+                        ),
+                        IconId::Sun,
+                        night,
+                        PageAction::Command(String::from("display night toggle")),
+                    );
+
+                    let bright_cur = self
+                        .hw_tabs
+                        .get(2)
+                        .and_then(|lines| {
+                            lines.iter().find_map(|l| {
+                                let p = l.find("Brightness:")?;
+                                l[p + 11..]
+                                    .trim()
+                                    .trim_end_matches('%')
+                                    .split_whitespace()
+                                    .next()
+                                    .and_then(|n| n.parse::<i32>().ok())
+                            })
                         })
-                    })
-                    .unwrap_or(self.get_i32("brightness", 100))
-                    .clamp(40, 100);
-                push_slider(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SLIDER_BRIGHT,
-                    self.loc.tr("settings.display.brightness", "Brightness"),
-                    self.loc.tr(
-                        "settings.display.brightness_desc",
-                        "Drag to adjust display backlight brightness",
-                    ),
-                    IconId::Sun,
-                    bright_cur,
-                    40,
-                    100,
-                    "%",
-                    "display bright",
-                );
+                        .unwrap_or(self.get_i32("brightness", 100))
+                        .clamp(40, 100);
+                    push_slider(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SLIDER_BRIGHT,
+                        self.loc.tr("settings.display.brightness", "Brightness"),
+                        self.loc.tr(
+                            "settings.display.brightness_desc",
+                            "Drag to adjust display backlight brightness",
+                        ),
+                        IconId::Sun,
+                        bright_cur,
+                        40,
+                        100,
+                        "%",
+                        "display bright",
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_DISP_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.display.hw_desc",
+                            "Monitor resolution, GPU adapter and modesetting details",
+                        ),
+                        badge: self.disp_mon1_res.clone(),
+                        icon: IconId::Cpu,
+                        sub: SubScreen::DisplayHardware,
+                    });
+                }
             }
             PAGE_SOUND => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.audio.section", "Audio Output"),
-                    Some(self.loc.tr(
-                        "settings.audio.subtitle",
-                        "Hardware DMA audio output, volume and test tone",
-                    )),
-                );
-                blocks.push(Block::Meter {
-                    rect: Rect::new(x, y, w, 78),
-                    title: self.loc.tr("settings.audio.volume", "Output Volume"),
-                    desc: self.audio_info.clone(),
-                    icon: if self.audio_muted {
-                        IconId::AudioMuted
+                if self.sub_screen == SubScreen::SoundHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.sound.hw_sub",
+                            "Audio output controller, codec and DMA driver telemetry",
+                        )),
+                    );
+                    let mut aud_lines = vec![self.audio_info.clone()];
+                    if let Some(tab) = self.hw_tabs.get(1) {
+                        for line in tab {
+                            let low = line.to_ascii_lowercase();
+                            if low.contains("audio")
+                                || low.contains("hda")
+                                || low.contains("ac97")
+                                || low.contains("codec")
+                                || low.contains("microphone")
+                                || low.contains("headphone")
+                                || low.contains("mic")
+                            {
+                                aud_lines.push(line.clone());
+                            }
+                        }
+                    }
+                    let ah = 38 + aud_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, ah),
+                        title: self.loc.tr("settings.audio.section", "Audio Output"),
+                        icon: IconId::Audio,
+                        lines: compact_str(&aud_lines, 10),
+                    });
+                    y += ah + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.about.refresh_hw_desc",
+                            "Re-query processor, display, storage, and PCI telemetry",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.audio.section", "Audio Output"),
+                        Some(self.loc.tr(
+                            "settings.audio.subtitle",
+                            "Hardware DMA audio output, volume and test tone",
+                        )),
+                    );
+                    blocks.push(Block::Meter {
+                        rect: Rect::new(x, y, w, 78),
+                        title: self.loc.tr("settings.audio.volume", "Output Volume"),
+                        desc: self.audio_info.clone(),
+                        icon: if self.audio_muted {
+                            IconId::AudioMuted
+                        } else {
+                            IconId::Audio
+                        },
+                        value: if self.audio_muted { 0 } else { self.audio_vol },
+                        danger: self.audio_muted,
+                    });
+                    y += 78 + BLOCK_GAP;
+
+                    push_slider(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SLIDER_VOLUME,
+                        self.loc.tr("settings.audio.volume_slider", "Master Volume"),
+                        self.loc.tr("settings.audio.controls_desc", "Drag to set output volume level"),
+                        IconId::Audio,
+                        if self.audio_muted { 0 } else { self.audio_vol as i32 },
+                        0,
+                        100,
+                        "%",
+                        "audio volume",
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_AUD_MUTE_TOG,
+                        self.loc.tr("settings.audio.mute_toggle", "Mute Audio Output"),
+                        self.loc.tr(
+                            "settings.audio.mute_toggle_desc",
+                            "Silence hardware DMA PCM output without changing master volume",
+                        ),
+                        IconId::AudioMuted,
+                        self.audio_muted,
+                        PageAction::Command(String::from(if self.audio_muted {
+                            "audio mute off"
+                        } else {
+                            "audio mute on"
+                        })),
+                    );
+
+                    let cur_out = self.get("audio_output");
+                    let hp_plugged = self.get("audio_hp_plugged") == "true";
+                    let mic_present = self.get("mic_present") == "true";
+                    let mic_muted = self.get("mic_muted") == "true";
+                    let mic_vol = self.get_i32("mic_vol", 85).clamp(0, 100);
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.audio.output_device", "Output Device"),
+                        Some(self.loc.tr(
+                            "settings.audio.output_device_desc",
+                            "Automatic jack sensing or manual Speakers / Headphones selection",
+                        )),
+                    );
+                    let hp_badge = if hp_plugged {
+                        self.loc.tr("settings.audio.plugged", "Plugged")
                     } else {
-                        IconId::Audio
-                    },
-                    value: if self.audio_muted { 0 } else { self.audio_vol },
-                    danger: self.audio_muted,
-                });
-                y += 78 + BLOCK_GAP;
+                        String::new()
+                    };
+                    push_option_list(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        vec![
+                            ListEntry {
+                                id: ID_LIST_AUD_OUT,
+                                title: self.loc.tr("settings.audio.out_auto", "Automatic (Jack Sense)"),
+                                subtitle: self.loc.tr(
+                                    "settings.audio.out_auto_desc",
+                                    "Switches automatically when headphones are connected",
+                                ),
+                                badge: String::new(),
+                                icon: Some(IconId::Audio),
+                                selected: cur_out != "speakers" && cur_out != "headphones",
+                                action: PageAction::Command(String::from("audio output auto")),
+                            },
+                            ListEntry {
+                                id: ID_LIST_AUD_OUT + 1,
+                                title: self.loc.tr("settings.audio.out_spk", "Built-in Speakers"),
+                                subtitle: self.loc.tr(
+                                    "settings.audio.out_spk_desc",
+                                    "Route stereo PCM output to system speakers",
+                                ),
+                                badge: String::new(),
+                                icon: Some(IconId::Speaker),
+                                selected: cur_out == "speakers",
+                                action: PageAction::Command(String::from("audio output speakers")),
+                            },
+                            ListEntry {
+                                id: ID_LIST_AUD_OUT + 2,
+                                title: self.loc.tr("settings.audio.out_hp", "Headphones"),
+                                subtitle: self.loc.tr(
+                                    "settings.audio.out_hp_desc",
+                                    "Route stereo PCM output to headphone jack",
+                                ),
+                                badge: hp_badge,
+                                icon: Some(IconId::Headphones),
+                                selected: cur_out == "headphones",
+                                action: PageAction::Command(String::from("audio output headphones")),
+                            },
+                        ],
+                    );
 
-                push_slider(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SLIDER_VOLUME,
-                    self.loc.tr("settings.audio.volume_slider", "Master Volume"),
-                    self.loc.tr("settings.audio.controls_desc", "Drag to set output volume level"),
-                    IconId::Audio,
-                    if self.audio_muted { 0 } else { self.audio_vol as i32 },
-                    0,
-                    100,
-                    "%",
-                    "audio volume",
-                );
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.audio.mic_section", "Microphone Input"),
+                        Some(if mic_present {
+                            self.loc.tr("settings.audio.mic_ready", "Intel HDA Microphone detected")
+                        } else {
+                            self.loc.tr("settings.audio.mic_soft", "Audio input capture ready")
+                        }),
+                    );
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_MIC_MUTE_TOG,
+                        self.loc.tr("settings.audio.mic_enable", "Enable Microphone"),
+                        self.loc.tr(
+                            "settings.audio.mic_enable_desc",
+                            "Allow applications and voice recorder to capture microphone audio",
+                        ),
+                        if mic_muted { IconId::MicOff } else { IconId::Mic },
+                        !mic_muted,
+                        PageAction::Command(String::from(if mic_muted {
+                            "audio mic on"
+                        } else {
+                            "audio mic off"
+                        })),
+                    );
+                    push_slider(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SLIDER_MIC,
+                        self.loc.tr("settings.audio.mic_gain", "Microphone Input Level"),
+                        self.loc.tr("settings.audio.mic_gain_desc", "Adjust microphone capture gain"),
+                        IconId::Mic,
+                        if mic_muted { 0 } else { mic_vol },
+                        0,
+                        100,
+                        "%",
+                        "audio mic vol",
+                    );
 
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_AUD_MUTE_TOG,
-                    self.loc.tr("settings.audio.mute_toggle", "Mute Audio Output"),
-                    self.loc.tr(
-                        "settings.audio.mute_toggle_desc",
-                        "Silence hardware DMA PCM output without changing master volume",
-                    ),
-                    IconId::AudioMuted,
-                    self.audio_muted,
-                    PageAction::Command(String::from(if self.audio_muted {
-                        "audio mute off"
+                    if !self.mixer_channels.is_empty() {
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc.tr("settings.audio.mixer_section", "Application Volume Mixer"),
+                            Some(self.loc.tr(
+                                "settings.audio.mixer_desc",
+                                "Per-application software PCM mixer volume levels",
+                            )),
+                        );
+                        for (idx, (cid, cname, cvol, cmuted, cact)) in
+                            self.mixer_channels.iter().take(6).enumerate()
+                        {
+                            let cdesc = if *cact {
+                                self.loc.tr("settings.audio.stream_active", "Playing audio stream")
+                            } else {
+                                self.loc.tr("settings.audio.stream_idle", "Ready")
+                            };
+                            let prefix = format!("audio appvol {}", cid);
+                            push_slider(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_MIXER_SLIDER_BASE + idx as WidgetId,
+                                cname.clone(),
+                                cdesc,
+                                if *cmuted { IconId::AudioMuted } else { IconId::Audio },
+                                if *cmuted { 0 } else { *cvol as i32 },
+                                0,
+                                100,
+                                "%",
+                                &prefix,
+                            );
+                        }
+                    }
+
+                    let dnd = self.get("dnd") == "true";
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_AUD_DND_TOG,
+                        self.loc.tr("settings.quick.dnd", "Do Not Disturb"),
+                        self.loc.tr(
+                            "settings.quick.dnd_desc",
+                            "Silence incoming desktop notifications and chime alerts",
+                        ),
+                        IconId::Moon,
+                        dnd,
+                        PageAction::Command(String::from(if dnd {
+                            "notify dnd off"
+                        } else {
+                            "notify dnd on"
+                        })),
+                    );
+
+                    let rect = Rect::new(x, y, w, CHOICE_H);
+                    let labels = vec![
+                        self.loc.tr("settings.audio.chime", "Artan Chime"),
+                        self.loc.tr("settings.audio.bell", "Bell 660 Hz"),
+                        self.loc.tr("settings.audio.bass", "Bass 220 Hz"),
+                    ];
+                    let selected = vec![false; 3];
+                    let variants = vec![
+                        ButtonVariant::Primary,
+                        ButtonVariant::Standard,
+                        ButtonVariant::Standard,
+                    ];
+                    let ids = [ID_AUD_CHIME, ID_AUD_BELL, ID_AUD_BASS];
+                    let actions = vec![
+                        PageAction::AudioChime,
+                        PageAction::AudioTone(660, 160),
+                        PageAction::AudioTone(220, 220),
+                    ];
+                    let opts = choice_option_rects(
+                        rect,
+                        labels.len(),
+                        &labels,
+                        &selected,
+                        &variants,
+                        actions,
+                        &ids,
+                    );
+                    push_choice(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.audio.test_suite", "Hardware Audio Test Suite"),
+                        self.loc.tr(
+                            "settings.audio.test_suite_desc",
+                            "Verify Intel HDA / AC'97 DMA output using synthesized test tones",
+                        ),
+                        IconId::Audio,
+                        opts,
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        None,
+                    );
+                    let aud_badge = if self.audio_muted {
+                        self.loc.tr("osd.muted", "Muted")
                     } else {
-                        "audio mute on"
-                    })),
-                );
-
-                let dnd = self.get("dnd") == "true";
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_AUD_DND_TOG,
-                    self.loc.tr("settings.quick.dnd", "Do Not Disturb"),
-                    self.loc.tr(
-                        "settings.quick.dnd_desc",
-                        "Silence incoming desktop notifications and chime alerts",
-                    ),
-                    IconId::Moon,
-                    dnd,
-                    PageAction::Command(String::from(if dnd {
-                        "notify dnd off"
-                    } else {
-                        "notify dnd on"
-                    })),
-                );
-
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let labels = vec![
-                    self.loc.tr("settings.audio.chime", "Artan Chime"),
-                    self.loc.tr("settings.audio.bell", "Bell 660 Hz"),
-                    self.loc.tr("settings.audio.bass", "Bass 220 Hz"),
-                    self.loc.tr("settings.action.refresh", "Refresh"),
-                ];
-                let selected = vec![false; 4];
-                let variants = vec![
-                    ButtonVariant::Primary,
-                    ButtonVariant::Standard,
-                    ButtonVariant::Standard,
-                    ButtonVariant::Subtle,
-                ];
-                let ids = [ID_AUD_CHIME, ID_AUD_BELL, ID_AUD_BASS, ID_REFRESH_HW];
-                let actions = vec![
-                    PageAction::AudioChime,
-                    PageAction::AudioTone(660, 160),
-                    PageAction::AudioTone(220, 220),
-                    PageAction::RefreshHw,
-                ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.audio.test_suite", "Hardware Audio Test Suite"),
-                    self.loc.tr(
-                        "settings.audio.test_suite_desc",
-                        "Verify Intel HDA / AC'97 DMA output using synthesized test tones",
-                    ),
-                    IconId::Audio,
-                    opts,
-                );
+                        format!("{}%", self.audio_vol)
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_SOUND_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.sound.hw_desc",
+                            "Intel HDA / AC'97 DMA audio controller and driver details",
+                        ),
+                        badge: aud_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::SoundHardware,
+                    });
+                }
             }
             PAGE_MOUSE => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.mouse.section", "Pointer & Touchpad"),
-                    Some(self.loc.tr(
-                        "settings.mouse.subtitle",
-                        "Adjust pointer sensitivity, button layout, and scroll direction",
-                    )),
-                );
-
                 let mspeed = self.get_i32("mouse_speed", 100).clamp(50, 200);
-                push_slider(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SLIDER_MOUSE,
-                    self.loc.tr("settings.mouse.speed", "Pointer Speed"),
-                    self.loc.tr(
-                        "settings.mouse.speed_desc",
-                        "Adjust PS/2 and USB HID cursor sensitivity (50% - 200%)",
-                    ),
-                    IconId::Mouse,
-                    mspeed,
-                    50,
-                    200,
-                    "%",
-                    "mouse speed",
-                );
+                if self.sub_screen == SubScreen::MouseHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.mouse.hw_sub",
+                            "Connected mouse, touchpad and USB HID input information",
+                        )),
+                    );
+                    let lines = self.input_info_lines();
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.mouse.devices", "Detected Input Devices"),
+                        icon: IconId::Mouse,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.mouse.refresh_desc",
+                            "Re-scan PS/2 and USB HID pointer devices",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.mouse.section", "Pointer & Touchpad"),
+                        Some(self.loc.tr(
+                            "settings.mouse.subtitle",
+                            "Adjust pointer sensitivity, button layout, and scroll direction",
+                        )),
+                    );
 
-                let left_hand = self.get("mouse_left") == "true";
-                push_segmented(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SEG_MOUSE_BTN,
-                    self.loc.tr("settings.mouse.primary_btn", "Primary Mouse Button"),
-                    self.loc.tr(
-                        "settings.mouse.primary_btn_desc",
-                        "Swap primary and secondary click buttons for left-handed comfort",
-                    ),
-                    IconId::Mouse,
-                    vec![
-                        self.loc.tr("settings.mouse.btn_left", "Left (Standard)"),
-                        self.loc.tr("settings.mouse.btn_right", "Right (Left-Handed)"),
-                    ],
-                    Some(if left_hand { 1 } else { 0 }),
-                    vec![
-                        PageAction::Command(String::from("mouse button left")),
-                        PageAction::Command(String::from("mouse button right")),
-                    ],
-                );
+                    push_slider(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SLIDER_MOUSE,
+                        self.loc.tr("settings.mouse.speed", "Pointer Speed"),
+                        self.loc.tr(
+                            "settings.mouse.speed_desc",
+                            "Adjust PS/2 and USB HID cursor sensitivity (50% - 200%)",
+                        ),
+                        IconId::Mouse,
+                        mspeed,
+                        50,
+                        200,
+                        "%",
+                        "mouse speed",
+                    );
 
-                let nat = self.get("mouse_natural") == "true";
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_MOUSE_NAT_TOG,
-                    self.loc.tr("settings.mouse.natural_scroll", "Natural Scrolling"),
-                    self.loc.tr(
-                        "settings.mouse.natural_scroll_desc",
-                        "Reverse vertical scroll wheel direction to follow content movement",
-                    ),
-                    IconId::Mouse,
-                    nat,
-                    PageAction::Command(String::from(if nat {
-                        "mouse natural off"
-                    } else {
-                        "mouse natural on"
-                    })),
-                );
+                    let left_hand = self.get("mouse_left") == "true";
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_MOUSE_BTN,
+                        self.loc.tr("settings.mouse.primary_btn", "Primary Mouse Button"),
+                        self.loc.tr(
+                            "settings.mouse.primary_btn_desc",
+                            "Swap primary and secondary click buttons for left-handed comfort",
+                        ),
+                        IconId::Mouse,
+                        vec![
+                            self.loc.tr("settings.mouse.btn_left", "Left (Standard)"),
+                            self.loc.tr("settings.mouse.btn_right", "Right (Left-Handed)"),
+                        ],
+                        Some(if left_hand { 1 } else { 0 }),
+                        vec![
+                            PageAction::Command(String::from("mouse button left")),
+                            PageAction::Command(String::from("mouse button right")),
+                        ],
+                    );
 
-                let lines = self.input_info_lines();
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.mouse.devices", "Detected Input Devices"),
-                    icon: IconId::Mouse,
-                    lines,
-                });
-                y += h + BLOCK_GAP;
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_REFRESH_HW,
-                    self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
-                    self.loc.tr(
-                        "settings.mouse.refresh_desc",
-                        "Re-scan PS/2 and USB HID pointer devices",
-                    ),
-                    IconId::Mouse,
-                    self.loc.tr("settings.action.refresh", "Refresh"),
-                    ButtonVariant::Standard,
-                    PageAction::RefreshHw,
-                );
+                    let nat = self.get("mouse_natural") == "true";
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_MOUSE_NAT_TOG,
+                        self.loc.tr("settings.mouse.natural_scroll", "Natural Scrolling"),
+                        self.loc.tr(
+                            "settings.mouse.natural_scroll_desc",
+                            "Reverse vertical scroll wheel direction to follow content movement",
+                        ),
+                        IconId::Mouse,
+                        nat,
+                        PageAction::Command(String::from(if nat {
+                            "mouse natural off"
+                        } else {
+                            "mouse natural on"
+                        })),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_MOUSE_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.mouse.hw_desc",
+                            "Detected PS/2 and USB HID pointer device details",
+                        ),
+                        badge: format!("{}%", mspeed),
+                        icon: IconId::Cpu,
+                        sub: SubScreen::MouseHardware,
+                    });
+                }
             }
             PAGE_POWER => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.power.section", "Power & Battery"),
-                    Some(self.loc.tr(
-                        "settings.power.subtitle",
-                        "Battery telemetry, power profiles and saver mode",
-                    )),
-                );
-
                 let bat_pct = self.get_i32("battery_pct", 100).clamp(0, 100) as u8;
-                let bat_ac = self.get("battery_ac") != "false";
-                let bat_desc = if bat_ac {
-                    self.loc.tr("settings.power.ac_plugged", "Plugged in (AC Power Adapter)")
+                if self.sub_screen == SubScreen::PowerHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.power.hw_sub",
+                            "Battery charge state, AC adapter and kernel power telemetry",
+                        )),
+                    );
+                    let lines = self.power_info_lines();
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.power.telemetry", "Battery & Power Telemetry"),
+                        icon: IconId::Battery,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.power.refresh_desc",
+                            "Re-read battery percentage and power profile telemetry",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
                 } else {
-                    self.loc.tr("settings.power.on_battery", "Running on Battery Power")
-                };
-                blocks.push(Block::Meter {
-                    rect: Rect::new(x, y, w, 78),
-                    title: self.loc.tr("settings.power.charge", "Battery Charge"),
-                    desc: bat_desc,
-                    icon: IconId::Battery,
-                    value: bat_pct,
-                    danger: !bat_ac && bat_pct <= 20,
-                });
-                y += 78 + BLOCK_GAP;
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.power.section", "Power & Battery"),
+                        Some(self.loc.tr(
+                            "settings.power.subtitle",
+                            "Battery telemetry, power profiles and saver mode",
+                        )),
+                    );
 
-                let saver = self.get("power_saver") == "true";
-                let cur_profile = self.get("power_profile");
-                let p_sel = if cur_profile == "performance" {
-                    0
-                } else if cur_profile == "powersaver" || cur_profile == "power_saver" || saver {
-                    2
-                } else {
-                    1
-                };
-                push_segmented(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SEG_PWR_PROF,
-                    self.loc.tr("settings.power.profile", "Power Profile"),
-                    self.loc.tr(
-                        "settings.power.profile_desc",
-                        "Choose how the kernel balances performance and efficiency",
-                    ),
-                    IconId::Cpu,
-                    vec![
-                        self.loc.tr("settings.power.profile_performance", "Performance"),
-                        self.loc.tr("settings.power.profile_balanced", "Balanced"),
-                        self.loc.tr("settings.power.profile_saver", "Power Saver"),
-                    ],
-                    Some(p_sel),
-                    vec![
-                        PageAction::Command(String::from("power performance")),
-                        PageAction::Command(String::from("power balanced")),
-                        PageAction::Command(String::from("power powersaver")),
-                    ],
-                );
+                    let bat_ac = self.get("battery_ac") != "false";
+                    let bat_desc = if bat_ac {
+                        self.loc.tr("settings.power.ac_plugged", "Plugged in (AC Power Adapter)")
+                    } else {
+                        self.loc.tr("settings.power.on_battery", "Running on Battery Power")
+                    };
+                    blocks.push(Block::Meter {
+                        rect: Rect::new(x, y, w, 78),
+                        title: self.loc.tr("settings.power.charge", "Battery Charge"),
+                        desc: bat_desc,
+                        icon: IconId::Battery,
+                        value: bat_pct,
+                        danger: !bat_ac && bat_pct <= 20,
+                    });
+                    y += 78 + BLOCK_GAP;
 
-                let toggle_cmd = if saver {
-                    String::from("power balanced")
-                } else {
-                    String::from("power powersaver")
-                };
-                push_toggle(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_POWER_SAVER_TOG,
-                    self.loc.tr(
-                        "settings.fx.power_saver",
-                        "Power Saver (Disable Blur, Transparency & Shadows)",
-                    ),
-                    self.loc.tr(
-                        "settings.power.saver_desc",
-                        "Pause blur, transparency and shadows to reduce power usage",
-                    ),
-                    IconId::Battery,
-                    saver,
-                    PageAction::Command(toggle_cmd),
-                );
+                    let saver = self.get("power_saver") == "true";
+                    let cur_profile = self.get("power_profile");
+                    let p_sel = if cur_profile == "performance" {
+                        0
+                    } else if cur_profile == "powersaver" || cur_profile == "power_saver" || saver {
+                        2
+                    } else {
+                        1
+                    };
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.power.profile", "Power Profile"),
+                        Some(self.loc.tr(
+                            "settings.power.profile_desc",
+                            "Choose how the kernel balances performance and efficiency",
+                        )),
+                    );
+                    let act_badge = self.loc.tr("settings.common.active", "Active");
+                    let pwr_entries = vec![
+                        ListEntry {
+                            id: ID_LIST_PWR_PROF,
+                            title: self.loc.tr("settings.power.profile_performance", "Performance"),
+                            subtitle: self.loc.tr(
+                                "settings.power.profile_perf_desc",
+                                "Maximum processor responsiveness and full visual effects",
+                            ),
+                            badge: if p_sel == 0 { act_badge.clone() } else { String::new() },
+                            icon: Some(IconId::Rocket),
+                            selected: p_sel == 0,
+                            action: PageAction::Command(String::from("power performance")),
+                        },
+                        ListEntry {
+                            id: ID_LIST_PWR_PROF + 1,
+                            title: self.loc.tr("settings.power.profile_balanced", "Balanced"),
+                            subtitle: self.loc.tr(
+                                "settings.power.profile_bal_desc",
+                                "Balanced speed and battery efficiency for daily use",
+                            ),
+                            badge: if p_sel == 1 { act_badge.clone() } else { String::new() },
+                            icon: Some(IconId::Cpu),
+                            selected: p_sel == 1,
+                            action: PageAction::Command(String::from("power balanced")),
+                        },
+                        ListEntry {
+                            id: ID_LIST_PWR_PROF + 2,
+                            title: self.loc.tr("settings.power.profile_saver", "Power Saver"),
+                            subtitle: self.loc.tr(
+                                "settings.power.profile_saver_desc",
+                                "Saves power by pausing blur, transparency and shadows",
+                            ),
+                            badge: if p_sel == 2 { act_badge } else { String::new() },
+                            icon: Some(IconId::Battery),
+                            selected: p_sel == 2,
+                            action: PageAction::Command(String::from("power powersaver")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, pwr_entries);
 
-                let lines = self.power_info_lines();
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.power.telemetry", "Battery & Power Telemetry"),
-                    icon: IconId::Battery,
-                    lines,
-                });
-                y += h + BLOCK_GAP;
+                    let toggle_cmd = if saver {
+                        String::from("power balanced")
+                    } else {
+                        String::from("power powersaver")
+                    };
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_POWER_SAVER_TOG,
+                        self.loc.tr(
+                            "settings.fx.power_saver",
+                            "Power Saver (Disable Blur, Transparency & Shadows)",
+                        ),
+                        self.loc.tr(
+                            "settings.power.saver_desc",
+                            "Pause blur, transparency and shadows to reduce power usage",
+                        ),
+                        IconId::Battery,
+                        saver,
+                        PageAction::Command(toggle_cmd),
+                    );
 
-                let prect = Rect::new(x, y, w, CHOICE_H);
-                let plabels = vec![
-                    self.loc.tr("settings.system.lock", "Lock Screen"),
-                    self.loc.tr("settings.power.reboot", "Restart"),
-                    self.loc.tr("settings.power.shutdown", "Shut Down"),
-                ];
-                let psel = vec![false; 3];
-                let pvars = vec![
-                    ButtonVariant::Standard,
-                    ButtonVariant::Operator,
-                    ButtonVariant::Danger,
-                ];
-                let pids = [ID_PWR_LOCK, ID_PWR_REBOOT, ID_PWR_SHUTDOWN];
-                let pacts = vec![
-                    PageAction::Command(String::from("lock")),
-                    PageAction::Command(String::from("reboot")),
-                    PageAction::Command(String::from("shutdown")),
-                ];
-                let popts = choice_option_rects(prect, 3, &plabels, &psel, &pvars, pacts, &pids);
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.power.actions", "System Power Actions"),
-                    self.loc.tr(
-                        "settings.power.actions_desc",
-                        "Lock, restart, or safely flush buffers and power off Artan OS",
-                    ),
-                    IconId::PowerOff,
-                    popts,
-                );
+                    let prect = Rect::new(x, y, w, CHOICE_H);
+                    let plabels = vec![
+                        self.loc.tr("settings.system.lock", "Lock Screen"),
+                        self.loc.tr("settings.power.reboot", "Restart"),
+                        self.loc.tr("settings.power.shutdown", "Shut Down"),
+                    ];
+                    let psel = vec![false; 3];
+                    let pvars = vec![
+                        ButtonVariant::Standard,
+                        ButtonVariant::Operator,
+                        ButtonVariant::Danger,
+                    ];
+                    let pids = [ID_PWR_LOCK, ID_PWR_REBOOT, ID_PWR_SHUTDOWN];
+                    let pacts = vec![
+                        PageAction::Command(String::from("lock")),
+                        PageAction::Command(String::from("reboot")),
+                        PageAction::Command(String::from("shutdown")),
+                    ];
+                    let popts = choice_option_rects(prect, 3, &plabels, &psel, &pvars, pacts, &pids);
+                    push_choice(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.power.actions", "System Power Actions"),
+                        self.loc.tr(
+                            "settings.power.actions_desc",
+                            "Lock, restart, or safely flush buffers and power off Artan OS",
+                        ),
+                        IconId::PowerOff,
+                        popts,
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        None,
+                    );
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_POWER_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.power.hw_desc",
+                            "Battery health, ACPI power source and processor telemetry",
+                        ),
+                        badge: format!("{}%", bat_pct),
+                        icon: IconId::Cpu,
+                        sub: SubScreen::PowerHardware,
+                    });
+                }
             }
             PAGE_STORAGE => {
-                push_section(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.storage.section", "Storage & Volumes"),
-                    Some(self.loc.tr(
-                        "settings.storage.subtitle",
-                        "Block devices, mounted filesystems, and Trash cleanup",
-                    )),
-                );
-                let mut lines = self.storage_info_lines();
-                if !self.mount_lines.is_empty() {
-                    for ml in self.mount_lines.iter().take(6) {
-                        lines.push(ml.clone());
+                if self.sub_screen == SubScreen::StorageHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.storage.hw_sub",
+                            "Block devices, AFS/FAT32 mount points and storage controllers",
+                        )),
+                    );
+                    let mut lines = self.storage_info_lines();
+                    if !self.mount_lines.is_empty() {
+                        for ml in self.mount_lines.iter().take(6) {
+                            lines.push(ml.clone());
+                        }
                     }
-                }
-                let h = 38 + lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.storage.devices", "Disks & Mounted Volumes"),
-                    icon: IconId::Disk,
-                    lines,
-                });
-                y += h + BLOCK_GAP;
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.storage.devices", "Disks & Mounted Volumes"),
+                        icon: IconId::Disk,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
 
-                let trash_desc = format!(
-                    "{} {} ({} KiB)",
-                    self.trash_items,
-                    self.loc.tr("settings.storage.trash_items", "item(s) in Trash"),
-                    (self.trash_bytes + 1023) / 1024
-                );
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_STOR_TRASH,
-                    self.loc.tr("settings.storage.trash_title", "User Trash Cleanup"),
-                    trash_desc,
-                    IconId::Trash,
-                    self.loc.tr("settings.storage.empty_trash", "Empty Trash"),
-                    if self.trash_items > 0 {
-                        ButtonVariant::Danger
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_REFRESH_HW,
+                        self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
+                        self.loc.tr(
+                            "settings.storage.refresh_desc",
+                            "Re-enumerate AHCI, NVMe, storage volumes and USB controllers",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::RefreshHw,
+                    );
+                } else if self.sub_screen == SubScreen::StorageMaintenance {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.maint", "Storage Maintenance"),
+                        Some(self.loc.tr(
+                            "settings.storage.maint_sub",
+                            "Cleanup, cache synchronization, filesystem checks and file browsing",
+                        )),
+                    );
+
+                    // Category 1: Cleanup & Trash
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.maint_cat_clean", "Cleanup & Trash"),
+                        None,
+                    );
+                    let trash_desc = format!(
+                        "{} {} ({})",
+                        self.trash_items,
+                        self.loc.tr("settings.storage.trash_items", "item(s) in Trash"),
+                        format_bytes_human(self.trash_bytes)
+                    );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_STOR_TRASH,
+                        self.loc.tr("settings.storage.trash_title", "User Trash Cleanup"),
+                        trash_desc,
+                        IconId::Trash,
+                        self.loc.tr("settings.storage.empty_trash", "Empty Trash"),
+                        if self.trash_items > 0 {
+                            ButtonVariant::Danger
+                        } else {
+                            ButtonVariant::Subtle
+                        },
+                        PageAction::EmptyTrash,
+                    );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_STOR_CLEAR_TEMP,
+                        self.loc.tr("settings.storage.clear_temp_title", "Temporary Files Cleanup"),
+                        self.loc.tr(
+                            "settings.storage.clear_temp_desc",
+                            "Remove scratch and temporary files stored in /Data/Temp",
+                        ),
+                        IconId::Trash,
+                        self.loc.tr("settings.storage.clear_temp_btn", "Clear Temp"),
+                        ButtonVariant::Standard,
+                        PageAction::ClearTempFiles,
+                    );
+
+                    // Category 2: Disk Integrity & Cache
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.maint_cat_health", "Disk Integrity & Cache"),
+                        None,
+                    );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_STOR_SYNC,
+                        self.loc.tr("settings.storage.sync_title", "Flush Disk Buffers"),
+                        self.loc.tr(
+                            "settings.storage.sync_desc",
+                            "Commit pending AFS journal transactions and dirty disk blocks",
+                        ),
+                        IconId::Disk,
+                        self.loc.tr("settings.storage.sync_btn", "Flush Cache"),
+                        ButtonVariant::Standard,
+                        PageAction::Command(String::from("sync")),
+                    );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_STOR_FSCK,
+                        self.loc.tr("settings.storage.fsck_title", "Filesystem Health Check"),
+                        self.loc.tr(
+                            "settings.storage.fsck_desc",
+                            "Audit AFS superblocks, bitmaps and directory metadata consistency",
+                        ),
+                        IconId::CheckCircle,
+                        self.loc.tr("settings.storage.fsck_btn", "Verify FS (fsck)"),
+                        ButtonVariant::Standard,
+                        PageAction::Command(String::from("fsck")),
+                    );
+
+                    // Category 3: File Exploration & Analysis
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.maint_cat_files", "File Exploration"),
+                        None,
+                    );
+                    let sel_mp = self
+                        .selected_storage_volume()
+                        .map(|v| v.mount_point.clone())
+                        .unwrap_or_else(|| String::from("/"));
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_STOR_OPEN_FM,
+                        self.loc.tr("settings.storage.open_fm_title", "Browse Selected Drive"),
+                        format!(
+                            "{} ({})",
+                            self.loc.tr("settings.storage.open_fm_desc", "Open drive in File Manager"),
+                            sel_mp
+                        ),
+                        IconId::FileManager,
+                        self.loc.tr("settings.storage.open_fm", "File Manager"),
+                        ButtonVariant::Primary,
+                        PageAction::Command(String::from("open files")),
+                    );
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_STOR_RESCAN,
+                        self.loc.tr("settings.storage.rescan_title", "Rescan Storage Breakdown"),
+                        self.loc.tr(
+                            "settings.storage.rescan_desc",
+                            "Recalculate per-category disk usage for the active volume",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.storage.rescan_btn", "Rescan"),
+                        ButtonVariant::Standard,
+                        PageAction::RescanStorage,
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.section", "Storage & Volumes"),
+                        Some(self.loc.tr(
+                            "settings.storage.subtitle",
+                            "Inspect mounted drives, visual usage breakdown and disk maintenance",
+                        )),
+                    );
+
+                    // 1. Mounted Storage Drive SelectBox + Rescan button
+                    let drive_row_h = 68;
+                    let drive_rect = Rect::new(x, y, w, drive_row_h);
+                    let rescan_w = 104;
+                    let sel_w = (w * 40 / 100).clamp(180, 290);
+                    let rescan_rect = Rect::new(
+                        drive_rect.right() - 12 - rescan_w,
+                        drive_rect.y + (drive_row_h - 32) / 2,
+                        rescan_w,
+                        32,
+                    );
+                    let select_rect = Rect::new(
+                        rescan_rect.x - 8 - sel_w,
+                        drive_rect.y + (drive_row_h - 32) / 2,
+                        sel_w,
+                        32,
+                    );
+                    let vol_desc = if let Some(v) = self.selected_storage_volume() {
+                        format!(
+                            "{} · {} · {}",
+                            v.mount_point,
+                            v.source,
+                            if v.writable { "R/W" } else { "R/O" }
+                        )
                     } else {
-                        ButtonVariant::Subtle
-                    },
-                    PageAction::EmptyTrash,
-                );
+                        self.loc.tr("settings.storage.drive_desc", "Select a mounted storage volume")
+                    };
+                    blocks.push(Block::StorageDriveSelect {
+                        rect: drive_rect,
+                        select_rect,
+                        rescan_rect,
+                        title: self.loc.tr("settings.storage.drive_title", "Storage Drive"),
+                        desc: vol_desc,
+                        icon: IconId::Disk,
+                    });
+                    y += drive_row_h + BLOCK_GAP;
 
-                let srect = Rect::new(x, y, w, CHOICE_H);
-                let slabels = vec![
-                    self.loc.tr("settings.storage.sync_btn", "Flush Cache"),
-                    self.loc.tr("settings.storage.fsck_btn", "Verify FS (fsck)"),
-                    self.loc.tr("settings.storage.open_fm", "File Manager"),
-                ];
-                let ssel = vec![false; 3];
-                let svars = vec![
-                    ButtonVariant::Standard,
-                    ButtonVariant::Standard,
-                    ButtonVariant::Primary,
-                ];
-                let sids = [ID_STOR_SYNC, ID_STOR_FSCK, ID_STOR_OPEN_FM];
-                let sacts = vec![
-                    PageAction::Command(String::from("sync")),
-                    PageAction::Command(String::from("fsck")),
-                    PageAction::Command(String::from("open files")),
-                ];
-                let sopts = choice_option_rects(srect, 3, &slabels, &ssel, &svars, sacts, &sids);
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.storage.maint", "Storage Maintenance"),
-                    self.loc.tr(
-                        "settings.storage.maint_desc",
-                        "Sync dirty blocks, audit FAT32/AFS volumes, or browse files",
-                    ),
-                    IconId::Disk,
-                    sopts,
-                );
+                    // 2. Color-coded Stacked Capacity Bar Chart Card (+ live Spinner while scanning)
+                    let chart_h = 128;
+                    blocks.push(Block::StorageChart {
+                        rect: Rect::new(x, y, w, chart_h),
+                    });
+                    y += chart_h + BLOCK_GAP;
 
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_REFRESH_HW,
-                    self.loc.tr("settings.status.refresh_title", "Refresh System Status"),
-                    self.loc.tr(
-                        "settings.storage.refresh_desc",
-                        "Re-enumerate AHCI, NVMe, storage volumes and USB controllers",
-                    ),
-                    IconId::Disk,
-                    self.loc.tr("settings.action.refresh", "Refresh"),
-                    ButtonVariant::Standard,
-                    PageAction::RefreshHw,
-                );
+                    // 3. Per-Category Breakdown Rows (sorted by size desc, keeping all categories visible)
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.cat_section", "Usage by File Type"),
+                        Some(self.loc.tr(
+                            "settings.storage.cat_sub",
+                            "Live breakdown across applications, system, media, documents and temporary files",
+                        )),
+                    );
+
+                    let cap_bytes = self
+                        .selected_storage_volume()
+                        .map(|v| v.total_bytes)
+                        .unwrap_or(0)
+                        .max(self.storage_scan.total_scanned_bytes)
+                        .max(1);
+                    let files_word = self.loc.tr("settings.storage.files_word", "files");
+                    let cat_defs: [(usize, &str, &str, Color, IconId, PageAction); STOR_CAT_COUNT] = [
+                        (
+                            STOR_CAT_APPS,
+                            "settings.storage.cat.apps",
+                            "Applications",
+                            Color::rgb(56, 189, 248),
+                            IconId::Package,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                        (
+                            STOR_CAT_SYSTEM,
+                            "settings.storage.cat.system",
+                            "System & Drivers",
+                            Color::rgb(129, 140, 248),
+                            IconId::Cpu,
+                            PageAction::OpenSubScreen(SubScreen::StorageHardware),
+                        ),
+                        (
+                            STOR_CAT_IMAGES,
+                            "settings.storage.cat.images",
+                            "Images",
+                            Color::rgb(52, 211, 153),
+                            IconId::FileImage,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                        (
+                            STOR_CAT_VIDEOS,
+                            "settings.storage.cat.videos",
+                            "Videos",
+                            Color::rgb(192, 132, 252),
+                            IconId::FileVideo,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                        (
+                            STOR_CAT_AUDIO,
+                            "settings.storage.cat.audio",
+                            "Audio",
+                            Color::rgb(244, 114, 182),
+                            IconId::Audio,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                        (
+                            STOR_CAT_DOCS,
+                            "settings.storage.cat.docs",
+                            "Documents",
+                            Color::rgb(251, 191, 36),
+                            IconId::FileDoc,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                        (
+                            STOR_CAT_ARCHIVES,
+                            "settings.storage.cat.archives",
+                            "Archives",
+                            Color::rgb(251, 146, 60),
+                            IconId::Folder,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                        (
+                            STOR_CAT_TEMP,
+                            "settings.storage.cat.temp",
+                            "Temporary & Trash",
+                            Color::rgb(248, 113, 113),
+                            IconId::Trash,
+                            PageAction::OpenSubScreen(SubScreen::StorageMaintenance),
+                        ),
+                        (
+                            STOR_CAT_OTHER,
+                            "settings.storage.cat.other",
+                            "Other Files",
+                            Color::rgb(148, 163, 184),
+                            IconId::FileBinary,
+                            PageAction::Command(String::from("open files")),
+                        ),
+                    ];
+                    let mut order: Vec<usize> = (0..STOR_CAT_COUNT).collect();
+                    order.sort_by(|&a, &b| {
+                        self.storage_scan.cat_bytes[b].cmp(&self.storage_scan.cat_bytes[a])
+                    });
+                    let cat_row_h = 56;
+                    for idx in order {
+                        let (cid, tkey, tdef, color, icon, action) = &cat_defs[idx];
+                        let sz = self.storage_scan.cat_bytes[*cid];
+                        let fcnt = self.storage_scan.cat_files[*cid];
+                        let pct = (((sz as u128) * 100) / (cap_bytes as u128)).min(100) as u8;
+                        blocks.push(Block::StorageCategoryRow {
+                            rect: Rect::new(x, y, w, cat_row_h),
+                            id: ID_STOR_CAT_BASE + (*cid as WidgetId),
+                            title: self.loc.tr(tkey, tdef),
+                            subtitle: format!("{} {}", fcnt, files_word),
+                            size_label: format_bytes_human(sz),
+                            pct,
+                            color: *color,
+                            icon: *icon,
+                            action: action.clone(),
+                        });
+                        y += cat_row_h + 6;
+                    }
+                    y += 4;
+
+                    // 4. Separate Storage Maintenance & Hardware Information SubPages
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.maint_hw_section", "Maintenance & Hardware"),
+                        None,
+                    );
+                    let maint_badge = if self.trash_items > 0 {
+                        format!("{} {}", self.trash_items, self.loc.tr("settings.storage.trash_short", "Trash"))
+                    } else {
+                        self.selected_storage_volume()
+                            .map(|v| v.fs_kind.clone())
+                            .unwrap_or_else(|| String::from("AFS"))
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_STOR_MAINT_SUB,
+                        title: self.loc.tr("settings.storage.maint", "Storage Maintenance"),
+                        desc: self.loc.tr(
+                            "settings.storage.maint_desc",
+                            "Trash cleanup, temp files, disk cache sync and filesystem verification",
+                        ),
+                        badge: maint_badge,
+                        icon: IconId::Sliders,
+                        sub: SubScreen::StorageMaintenance,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    let fs_badge = self
+                        .selected_storage_volume()
+                        .map(|v| v.fs_kind.clone())
+                        .unwrap_or_else(|| String::from("AFS"));
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_STOR_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.storage.hw_desc",
+                            "AHCI/NVMe disks, mounted filesystems and volume details",
+                        ),
+                        badge: fs_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::StorageHardware,
+                    });
+                }
             }
             PAGE_APPEARANCE => {
                 push_section(
@@ -2205,14 +4328,6 @@ impl SettingsWindow {
                     ButtonVariant::Danger,
                     PageAction::NotificationsClear,
                 );
-                let lines = vec![self.status.clone()];
-                let h = 38 + 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, h),
-                    title: self.loc.tr("settings.quick.last_response", "Last Shell Response"),
-                    icon: IconId::Info,
-                    lines,
-                });
             }
             PAGE_LANGUAGE => {
                 let cur_lang = self.get("lang");
@@ -2226,57 +4341,35 @@ impl SettingsWindow {
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.language.section", "Language & Region"),
+                    self.loc.tr("settings.language.select", "Available Languages"),
                     Some(subtitle),
                 );
-                let count = self.locales.len().clamp(1, 4);
-                let labels: Vec<String> = self
-                    .locales
-                    .iter()
-                    .take(count)
-                    .map(|l| l.name.clone())
-                    .collect();
-                let mut selected = Vec::with_capacity(count);
-                let mut ids = Vec::with_capacity(count);
-                let mut actions = Vec::with_capacity(count);
-                for i in 0..count {
-                    if let Some(info) = self.locales.get(i) {
-                        selected.push(locale_eq(cur_lang, &info.code));
-                    } else {
-                        selected.push(false);
-                    }
-                    ids.push(ID_LANG_BASE + i as WidgetId);
-                    actions.push(PageAction::SetLang(i));
+                let act_badge = self.loc.tr("settings.common.active", "Active");
+                let mut lang_entries: Vec<ListEntry> = Vec::new();
+                for (i, info) in self.locales.iter().take(10).enumerate() {
+                    let is_sel = locale_eq(cur_lang, &info.code);
+                    lang_entries.push(ListEntry {
+                        id: ID_LANG_BASE + i as WidgetId,
+                        title: info.name.clone(),
+                        subtitle: info.code.clone(),
+                        badge: if is_sel { act_badge.clone() } else { info.code.clone() },
+                        icon: Some(IconId::Globe),
+                        selected: is_sel,
+                        action: PageAction::SetLang(i),
+                    });
                 }
-                let labels_use = if labels.is_empty() {
-                    vec![String::from("English")]
-                } else {
-                    labels
-                };
-                let variants = vec![ButtonVariant::Standard; labels_use.len()];
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let opts = choice_option_rects(
-                    rect,
-                    labels_use.len(),
-                    &labels_use,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.language.select", "Available Languages"),
-                    self.loc.tr(
-                        "settings.system.language_desc",
-                        "Select the active system language for Artan OS and applications",
-                    ),
-                    IconId::Globe,
-                    opts,
-                );
+                if lang_entries.is_empty() {
+                    lang_entries.push(ListEntry {
+                        id: ID_LANG_BASE,
+                        title: String::from("English (US)"),
+                        subtitle: String::from("en-US"),
+                        badge: act_badge,
+                        icon: Some(IconId::Globe),
+                        selected: true,
+                        action: PageAction::SetLang(0),
+                    });
+                }
+                push_option_list(&mut blocks, x, w, &mut y, lang_entries);
 
                 push_section(
                     &mut blocks,
@@ -2302,7 +4395,6 @@ impl SettingsWindow {
                 blocks.push(Block::SelectRow {
                     rect: tz_rect,
                     select_rect: tz_sel_rect,
-                    kind: SelectKind::Timezone,
                     title: self.loc.tr("settings.region.timezone", "Time Zone"),
                     desc: self.loc.tr(
                         "settings.region.timezone_desc",
@@ -2384,11 +4476,6 @@ impl SettingsWindow {
                     self.loc.tr("settings.keyboard.section", "Keyboard Layout"),
                     Some(subtitle),
                 );
-                let labels = vec![
-                    self.loc.tr("settings.system.kbd_trq", "Turkish Q"),
-                    self.loc.tr("settings.system.kbd_trf", "Turkish F"),
-                    self.loc.tr("settings.system.kbd_us", "US QWERTY"),
-                ];
                 let cur_kbd_l = cur_kbd.to_ascii_lowercase();
                 let sel = if cur_kbd_l == "trf" || cur_kbd_l.contains("turkish f") {
                     1
@@ -2397,27 +4484,46 @@ impl SettingsWindow {
                 } else {
                     0
                 };
-                let actions = vec![
-                    PageAction::Command(String::from("kbd trq")),
-                    PageAction::Command(String::from("kbd trf")),
-                    PageAction::Command(String::from("kbd us")),
+                let kbd_entries = vec![
+                    ListEntry {
+                        id: ID_LIST_KBD,
+                        title: self.loc.tr("settings.system.kbd_trq", "Turkish Q"),
+                        subtitle: self.loc.tr(
+                            "settings.keyboard.kbd_trq_desc",
+                            "Standard Turkish Q keyboard layout with AltGr support",
+                        ),
+                        badge: String::from("TR-Q"),
+                        icon: Some(IconId::Keyboard),
+                        selected: sel == 0,
+                        action: PageAction::Command(String::from("kbd trq")),
+                    },
+                    ListEntry {
+                        id: ID_LIST_KBD + 1,
+                        title: self.loc.tr("settings.system.kbd_trf", "Turkish F"),
+                        subtitle: self.loc.tr(
+                            "settings.keyboard.kbd_trf_desc",
+                            "TS 2117 ergonomic Turkish F keyboard layout",
+                        ),
+                        badge: String::from("TR-F"),
+                        icon: Some(IconId::Keyboard),
+                        selected: sel == 1,
+                        action: PageAction::Command(String::from("kbd trf")),
+                    },
+                    ListEntry {
+                        id: ID_LIST_KBD + 2,
+                        title: self.loc.tr("settings.system.kbd_us", "US QWERTY"),
+                        subtitle: self.loc.tr(
+                            "settings.keyboard.kbd_us_desc",
+                            "Standard US English QWERTY keyboard layout",
+                        ),
+                        badge: String::from("US"),
+                        icon: Some(IconId::Keyboard),
+                        selected: sel == 2,
+                        action: PageAction::Command(String::from("kbd us")),
+                    },
                 ];
-                push_segmented(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    ID_SEG_KBD,
-                    self.loc.tr("settings.keyboard.select", "Active Layout"),
-                    self.loc.tr(
-                        "settings.system.keyboard_desc",
-                        "Choose the keyboard layout for the active session",
-                    ),
-                    IconId::Keyboard,
-                    labels,
-                    Some(sel),
-                    actions,
-                );
+                push_option_list(&mut blocks, x, w, &mut y, kbd_entries);
+
                 blocks.push(Block::Note {
                     rect: Rect::new(x, y, w, 24),
                     text: self.loc.tr(
@@ -2428,6 +4534,7 @@ impl SettingsWindow {
             }
             PAGE_FONTS => {
                 let cur_font = self.get("font");
+                let cur_fid = self.get("font_id").trim();
                 let subtitle = self.loc.tr_fmt(
                     "settings.system.font",
                     "Active Font: {font}",
@@ -2438,31 +4545,38 @@ impl SettingsWindow {
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.fonts.section", "System Typography"),
+                    self.loc.tr("settings.fonts.family", "Font Family & Weight"),
                     Some(subtitle),
                 );
-
-                let f_h = 70;
-                let f_rect = Rect::new(x, y, w, f_h);
-                let f_sel_w = 232;
-                let f_sel_rect = Rect::new(
-                    f_rect.right() - 14 - f_sel_w,
-                    f_rect.y + (f_h - 38) / 2,
-                    f_sel_w,
-                    38,
-                );
-                blocks.push(Block::SelectRow {
-                    rect: f_rect,
-                    select_rect: f_sel_rect,
-                    kind: SelectKind::Font,
-                    title: self.loc.tr("settings.fonts.family", "Font Family & Weight"),
-                    desc: self.loc.tr(
-                        "settings.fonts.family_desc",
-                        "Select the active Artan Sans TrueType weight across the desktop",
-                    ),
-                    icon: IconId::Font,
-                });
-                y += f_h + BLOCK_GAP;
+                let act_badge = self.loc.tr("settings.common.active", "Active");
+                let weight_descs = [
+                    self.loc.tr("settings.fonts.weight_regular", "Default balanced system typeface"),
+                    self.loc.tr("settings.fonts.weight_light", "Crisp light weight for airy readability"),
+                    self.loc.tr("settings.fonts.weight_medium", "Slightly firmer everyday legibility"),
+                    self.loc.tr("settings.fonts.weight_semibold", "Strong emphasis across headings and UI"),
+                    self.loc.tr("settings.fonts.weight_bold", "High-contrast bold typography"),
+                ];
+                let sel_font = match cur_fid {
+                    "artan-light" => 1,
+                    "artan-medium" => 2,
+                    "artan-semibold" => 3,
+                    "artan-bold" => 4,
+                    _ => 0,
+                };
+                let mut font_entries = Vec::with_capacity(FONT_FAMILIES.len());
+                for (i, &(fid, fname)) in FONT_FAMILIES.iter().enumerate() {
+                    let is_sel = i == sel_font;
+                    font_entries.push(ListEntry {
+                        id: ID_LIST_FONT + i as WidgetId,
+                        title: String::from(fname),
+                        subtitle: weight_descs[i].clone(),
+                        badge: if is_sel { act_badge.clone() } else { String::new() },
+                        icon: Some(IconId::Font),
+                        selected: is_sel,
+                        action: PageAction::Command(format!("font set {}", fid)),
+                    });
+                }
+                push_option_list(&mut blocks, x, w, &mut y, font_entries);
 
                 let cur_fsize = self.get("font_size");
                 let labels = vec![
@@ -2630,6 +4744,9 @@ impl SettingsWindow {
                 );
             }
             PAGE_RECOVERY => {
+                if self.sub_screen == SubScreen::TlsCertificates {
+                    self.push_tls_certs_subpage(&mut blocks, x, w, &mut y);
+                } else {
                 push_section(
                     &mut blocks,
                     x,
@@ -2638,9 +4755,26 @@ impl SettingsWindow {
                     self.loc.tr("settings.recovery.section", "Kernel Recovery & Security"),
                     Some(self.loc.tr(
                         "settings.recovery.subtitle",
-                        "Hardware isolation, package verification, and recovery boot controls",
+                        "Hardware isolation, TLS Root CAs, package verification, and recovery controls",
                     )),
                 );
+                let ca_count = {
+                    let s = self.get("root_ca_count");
+                    if s.is_empty() { "0" } else { s }
+                };
+                blocks.push(Block::SubNavRow {
+                    rect: Rect::new(x, y, w, ROW_H),
+                    id: ID_REC_TLS_SUB,
+                    title: self.loc.tr("settings.tls.title", "TLS Certificates & Root CAs"),
+                    desc: self.loc.tr(
+                        "settings.tls.nav_desc",
+                        "Manage TLS 1.3 X.509 verification and /System/Security/roots.ca",
+                    ),
+                    badge: format!("{} CAs", ca_count),
+                    icon: IconId::Lock,
+                    sub: SubScreen::TlsCertificates,
+                });
+                y += ROW_H + BLOCK_GAP;
 
                 let sec_lines = if self.sec_lines.is_empty() {
                     vec![String::from("Ring 3 ASLR + W^X + 4 KiB Guard Pages + Ed25519 Package Verification")]
@@ -2708,6 +4842,7 @@ impl SettingsWindow {
                     ButtonVariant::Danger,
                     PageAction::Command(String::from("recovery enter")),
                 );
+                }
             }
             PAGE_ABOUT => {
                 if self.sub_screen == SubScreen::HardwareSpecs {
@@ -3003,15 +5138,15 @@ impl SettingsWindow {
                 }
             }
         }
-        if self.font_select.open {
+        if self.tz_select.open {
             for block in &blocks {
-                if let Block::SelectRow { select_rect, kind: SelectKind::Font, .. } = block {
+                if let Block::SelectRow { select_rect, .. } = block {
                     let (consumed, picked) =
-                        self.font_select
-                            .interact(*select_rect, FONT_FAMILIES.len(), bounds, ev);
+                        self.tz_select
+                            .interact(*select_rect, TZ_CHOICES.len(), bounds, ev);
                     if let Some(idx) = picked {
-                        if let Some(&(fid, _)) = FONT_FAMILIES.get(idx) {
-                            self.execute_action(win, PageAction::Command(format!("font set {}", fid)));
+                        if let Some(&(off, _)) = TZ_CHOICES.get(idx) {
+                            self.execute_action(win, PageAction::Command(format!("tz {}", off)));
                             return true;
                         }
                     }
@@ -3021,17 +5156,17 @@ impl SettingsWindow {
                 }
             }
         }
-        if self.tz_select.open {
+        if self.drive_select.open {
+            let vcount = self.storage_volumes.len().max(1);
             for block in &blocks {
-                if let Block::SelectRow { select_rect, kind: SelectKind::Timezone, .. } = block {
+                if let Block::StorageDriveSelect { select_rect, .. } = block {
                     let (consumed, picked) =
-                        self.tz_select
-                            .interact(*select_rect, TZ_CHOICES.len(), bounds, ev);
+                        self.drive_select
+                            .interact(*select_rect, vcount, bounds, ev);
                     if let Some(idx) = picked {
-                        if let Some(&(off, _)) = TZ_CHOICES.get(idx) {
-                            self.execute_action(win, PageAction::Command(format!("tz {}", off)));
-                            return true;
-                        }
+                        self.drive_select.selected = idx.min(vcount.saturating_sub(1));
+                        self.start_storage_scan();
+                        return true;
                     }
                     if consumed {
                         return true;
@@ -3065,44 +5200,61 @@ impl SettingsWindow {
                         }
                     }
                 }
-                Block::SelectRow {
-                    select_rect,
-                    kind,
-                    ..
-                } => {
+                Block::SelectRow { select_rect, .. } => {
                     let s_vis = intersect_rect(*select_rect, vp);
                     if s_vis.w > 0 && s_vis.h > 12 {
-                        match *kind {
-                            SelectKind::Font => {
-                                let (dirty, picked) = self.font_select.interact(
-                                    *select_rect,
-                                    FONT_FAMILIES.len(),
-                                    bounds,
-                                    ev,
-                                );
-                                if let Some(idx) = picked {
-                                    if let Some(&(fid, _)) = FONT_FAMILIES.get(idx) {
-                                        clicked = Some(PageAction::Command(format!("font set {}", fid)));
-                                    }
-                                } else if dirty {
-                                    return true;
-                                }
+                        let (dirty, picked) = self.tz_select.interact(
+                            *select_rect,
+                            TZ_CHOICES.len(),
+                            bounds,
+                            ev,
+                        );
+                        if let Some(idx) = picked {
+                            if let Some(&(off, _)) = TZ_CHOICES.get(idx) {
+                                clicked = Some(PageAction::Command(format!("tz {}", off)));
                             }
-                            SelectKind::Timezone => {
-                                let (dirty, picked) = self.tz_select.interact(
-                                    *select_rect,
-                                    TZ_CHOICES.len(),
-                                    bounds,
-                                    ev,
-                                );
-                                if let Some(idx) = picked {
-                                    if let Some(&(off, _)) = TZ_CHOICES.get(idx) {
-                                        clicked = Some(PageAction::Command(format!("tz {}", off)));
-                                    }
-                                } else if dirty {
-                                    return true;
-                                }
-                            }
+                        } else if dirty {
+                            return true;
+                        }
+                    }
+                }
+                Block::StorageDriveSelect {
+                    select_rect,
+                    rescan_rect,
+                    ..
+                } => {
+                    let r_vis = intersect_rect(*rescan_rect, vp);
+                    if r_vis.w > 0 && r_vis.h > 12 && self.ui.interact(ID_STOR_RESCAN, r_vis, ev) {
+                        clicked = Some(PageAction::RescanStorage);
+                    }
+                    let s_vis = intersect_rect(*select_rect, vp);
+                    if s_vis.w > 0 && s_vis.h > 12 {
+                        let vcount = self.storage_volumes.len().max(1);
+                        let (dirty, picked) =
+                            self.drive_select
+                                .interact(*select_rect, vcount, bounds, ev);
+                        if let Some(idx) = picked {
+                            self.drive_select.selected = idx.min(vcount.saturating_sub(1));
+                            self.start_storage_scan();
+                            return true;
+                        } else if dirty {
+                            return true;
+                        }
+                    }
+                }
+                Block::StorageCategoryRow {
+                    rect, id, action, ..
+                } => {
+                    let vis = intersect_rect(*rect, vp);
+                    if vis.w > 0 && vis.h > 12 && self.ui.interact(*id, vis, ev) {
+                        clicked = Some(action.clone());
+                    }
+                }
+                Block::OptionList { rect, items } => {
+                    let ids: Vec<WidgetId> = items.iter().map(|it| it.id).collect();
+                    if let Some(idx) = interact_option_list(&mut self.ui, *rect, vp, &ids, ev) {
+                        if let Some(ent) = items.get(idx) {
+                            clicked = Some(ent.action.clone());
                         }
                     }
                 }
@@ -3365,11 +5517,44 @@ impl SettingsWindow {
                 }
                 let _ = sync();
                 self.refresh_hw_status();
+                if self.page == PAGE_STORAGE {
+                    self.start_storage_scan();
+                }
                 self.status = format!(
                     "{} ({})",
                     self.loc.tr("settings.storage.trash_emptied", "Trash emptied"),
                     removed
                 );
+            }
+            PageAction::ClearTempFiles => {
+                let mut removed = 0usize;
+                for ent in list_dir_entries("/Data/Temp") {
+                    if !ent.is_dir && ent.name != "welcome.txt" {
+                        let full = format!("/Data/Temp/{}", ent.name);
+                        if remove(&full) {
+                            removed += 1;
+                        }
+                    }
+                }
+                let _ = sync();
+                self.refresh_hw_status();
+                self.start_storage_scan();
+                self.status = format!(
+                    "{} ({})",
+                    self.loc.tr("settings.storage.temp_cleared", "Temporary files cleared"),
+                    removed
+                );
+            }
+            PageAction::RescanStorage => {
+                self.refresh_hw_status();
+                if self.sub_screen == SubScreen::StorageMaintenance {
+                    self.sub_screen = SubScreen::None;
+                    self.page_scroll.offset = 0;
+                }
+                self.start_storage_scan();
+                self.status = self
+                    .loc
+                    .tr("settings.storage.scanning_status", "Scanning storage usage...");
             }
             PageAction::RefreshHw => {
                 self.refresh_hw_status();
@@ -3484,9 +5669,13 @@ impl SettingsWindow {
 
         let accent = category_accent(theme, self.page);
         if self.sub_screen != SubScreen::None {
-            let sub_title = match self.sub_screen {
-                SubScreen::HardwareSpecs => self.loc.tr("settings.about.hw_section", "Hardware Specifications"),
-                SubScreen::None => category_title(&self.loc, self.page),
+            let sub_title = self.sub_screen_title(self.sub_screen);
+            let sub_icon = match self.sub_screen {
+                SubScreen::WifiAdvanced
+                | SubScreen::EthernetAdvanced
+                | SubScreen::VpnAdvanced
+                | SubScreen::BluetoothAdvanced => IconId::Sliders,
+                _ => IconId::Cpu,
             };
             let crumb = format!("{}  /  {}", category_title(&self.loc, self.page), sub_title);
             let toggle_lbl = if self.sub_hide_sidebar {
@@ -3496,7 +5685,7 @@ impl SettingsWindow {
             };
             let sp = SubPage::new(ID_SUB_BACK, &sub_title)
                 .breadcrumb(&crumb)
-                .icon(IconId::Cpu)
+                .icon(sub_icon)
                 .accent(accent)
                 .hide_sidebar(self.sub_hide_sidebar)
                 .sidebar_toggle(ID_SUB_TOGGLE_SIDEBAR, &toggle_lbl);
@@ -3508,9 +5697,15 @@ impl SettingsWindow {
             let tile = Rect::new(content.x + 16, content.y + 16, 44, 44);
             canvas.fill_rounded_rect(tile, 12, accent.with_alpha(44));
             canvas.stroke_rounded_rect(tile, 12, accent.with_alpha(92));
-            let mut accent_theme = *theme;
-            accent_theme.accent = accent;
-            draw_icon(canvas, &accent_theme, icon, tile.x + 12, tile.y + 12, 20, 255);
+            draw_outline_icon(
+                canvas,
+                icon,
+                tile.x + 12,
+                tile.y + 12,
+                20,
+                std_icon_color(theme),
+                255,
+            );
 
             let text_x = tile.right() + 14;
             let max_w = (content.right() - 18 - text_x).max(80);
@@ -3525,26 +5720,18 @@ impl SettingsWindow {
 
         canvas.set_clip(Some(vp));
         let mut open_res_anchor: Option<Rect> = None;
-        let mut open_font_anchor: Option<Rect> = None;
         let mut open_tz_anchor: Option<Rect> = None;
+        let mut open_drive_anchor: Option<Rect> = None;
         for block in &blocks {
             match block {
                 Block::ResSelect { select_rect, .. } if self.res_select.open => {
                     open_res_anchor = Some(*select_rect);
                 }
-                Block::SelectRow {
-                    select_rect,
-                    kind: SelectKind::Font,
-                    ..
-                } if self.font_select.open => {
-                    open_font_anchor = Some(*select_rect);
-                }
-                Block::SelectRow {
-                    select_rect,
-                    kind: SelectKind::Timezone,
-                    ..
-                } if self.tz_select.open => {
+                Block::SelectRow { select_rect, .. } if self.tz_select.open => {
                     open_tz_anchor = Some(*select_rect);
+                }
+                Block::StorageDriveSelect { select_rect, .. } if self.drive_select.open => {
+                    open_drive_anchor = Some(*select_rect);
                 }
                 _ => {}
             }
@@ -3563,14 +5750,14 @@ impl SettingsWindow {
             self.res_select
                 .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
         }
-        if let Some(anchor) = open_font_anchor {
-            let labels: Vec<String> = FONT_FAMILIES.iter().map(|(_, n)| String::from(*n)).collect();
-            self.font_select
-                .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
-        }
         if let Some(anchor) = open_tz_anchor {
             let labels: Vec<String> = TZ_CHOICES.iter().map(|(_, n)| String::from(*n)).collect();
             self.tz_select
+                .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
+        }
+        if let Some(anchor) = open_drive_anchor {
+            let labels = self.storage_drive_labels();
+            self.drive_select
                 .draw_popup(canvas, theme, anchor, &labels, popup_bounds);
         }
 
@@ -3680,13 +5867,13 @@ impl SettingsWindow {
                 let tile = Rect::new(rect.x + 12, rect.y + 9, 30, 30);
                 canvas.fill_rounded_rect(tile, 9, theme.accent.with_alpha(34));
                 canvas.stroke_rounded_rect(tile, 9, theme.accent.with_alpha(66));
-                draw_icon(
+                draw_outline_icon(
                     canvas,
-                    theme,
                     *icon,
                     tile.x + (30 - 18) / 2,
                     tile.y + (30 - 18) / 2,
                     18,
+                    std_icon_color(theme),
                     255,
                 );
                 let text_x = tile.right() + 10;
@@ -3705,6 +5892,20 @@ impl SettingsWindow {
                         1,
                     );
                 }
+            }
+            Block::OptionList { rect, items } => {
+                let ui_items: Vec<OptionListItem<'_>> = items
+                    .iter()
+                    .map(|it| OptionListItem {
+                        id: it.id,
+                        title: it.title.as_str(),
+                        subtitle: it.subtitle.as_str(),
+                        badge: it.badge.as_str(),
+                        icon: it.icon,
+                        selected: it.selected,
+                    })
+                    .collect();
+                draw_option_list(canvas, theme, &self.ui, *rect, &ui_items);
             }
             Block::Segmented {
                 rect,
@@ -3734,7 +5935,15 @@ impl SettingsWindow {
                 );
                 let tile = Rect::new(rect.x + 12, rect.y + 9, 30, 30);
                 canvas.fill_rounded_rect(tile, 9, theme.accent.with_alpha(34));
-                draw_icon(canvas, theme, *icon, tile.x + 6, tile.y + 6, 18, 255);
+                draw_outline_icon(
+                    canvas,
+                    *icon,
+                    tile.x + 6,
+                    tile.y + 6,
+                    18,
+                    std_icon_color(theme),
+                    255,
+                );
                 let tx = tile.right() + 10;
                 let max_w = (rect.right() - 14 - tx).max(40);
                 canvas.draw_text(tx, rect.y + 10, title, theme.text_primary, max_w);
@@ -3865,7 +6074,6 @@ impl SettingsWindow {
             Block::SelectRow {
                 rect,
                 select_rect,
-                kind,
                 title,
                 desc,
                 icon,
@@ -3883,23 +6091,218 @@ impl SettingsWindow {
                     false,
                 );
                 let sel_hov = select_rect.contains(self.ui.mouse_x, self.ui.mouse_y);
-                match *kind {
-                    SelectKind::Font => {
-                        let cur = FONT_FAMILIES
-                            .get(self.font_select.selected)
-                            .map(|(_, n)| *n)
-                            .unwrap_or("Artan Sans Regular");
-                        self.font_select
-                            .draw_header(canvas, theme, *select_rect, cur, sel_hov);
+                let cur = TZ_CHOICES
+                    .get(self.tz_select.selected)
+                    .map(|(_, n)| *n)
+                    .unwrap_or("UTC+03:00 (Istanbul)");
+                self.tz_select
+                    .draw_header(canvas, theme, *select_rect, cur, sel_hov);
+            }
+            Block::StorageDriveSelect {
+                rect,
+                select_rect,
+                rescan_rect,
+                title,
+                desc,
+                icon,
+            } => {
+                draw_option_row(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    0,
+                    *rect,
+                    title,
+                    desc,
+                    Some(*icon),
+                    select_rect.w + rescan_rect.w + 18,
+                    false,
+                );
+                let labels = self.storage_drive_labels();
+                let cur_lbl = labels
+                    .get(self.drive_select.selected)
+                    .map(|s| s.as_str())
+                    .unwrap_or("ARTAN_OS (/) · AFS");
+                let sel_hov = select_rect.contains(self.ui.mouse_x, self.ui.mouse_y);
+                self.drive_select
+                    .draw_header(canvas, theme, *select_rect, cur_lbl, sel_hov);
+                let rescan_lbl = self.loc.tr("settings.storage.rescan_btn", "Rescan");
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_STOR_RESCAN,
+                    *rescan_rect,
+                    &rescan_lbl,
+                    ButtonVariant::Subtle,
+                    1,
+                );
+            }
+            Block::StorageChart { rect } => {
+                draw_card(canvas, theme, *rect, 12);
+                let vol = self.selected_storage_volume();
+                let v_label = vol.map(|v| v.label.as_str()).unwrap_or("ARTAN_OS");
+                let v_fs = vol.map(|v| v.fs_kind.as_str()).unwrap_or("AFS");
+                let total_b = vol
+                    .map(|v| v.total_bytes)
+                    .unwrap_or(0)
+                    .max(self.storage_scan.total_scanned_bytes)
+                    .max(1);
+                let free_b = vol
+                    .map(|v| v.free_bytes)
+                    .unwrap_or_else(|| total_b.saturating_sub(self.storage_scan.total_scanned_bytes));
+                let used_b = total_b.saturating_sub(free_b).max(self.storage_scan.total_scanned_bytes);
+                let used_pct = (((used_b as u128) * 100) / (total_b as u128)).min(100) as u32;
+
+                let header = format!("{} ({})", v_label, v_fs);
+                canvas.draw_text(rect.x + 16, rect.y + 14, &header, theme.text_primary, rect.w / 2);
+
+                if self.storage_scan.scanning {
+                    let sp_x = rect.right() - 22;
+                    let sp_y = rect.y + 22;
+                    draw_spinner(canvas, sp_x, sp_y, 7, theme.accent, self.anim_tick_ms);
+                    let scan_txt = format!(
+                        "{} · {} {} ({})",
+                        self.loc.tr("settings.storage.scanning", "Scanning"),
+                        self.storage_scan.files_scanned,
+                        self.loc.tr("settings.storage.files_word", "files"),
+                        format_bytes_human(self.storage_scan.total_scanned_bytes)
+                    );
+                    canvas.draw_text_right(
+                        Rect::new(rect.x + rect.w / 3, rect.y + 14, rect.w * 2 / 3 - 26, 20),
+                        &scan_txt,
+                        theme.accent,
+                        1,
+                        10,
+                    );
+                } else {
+                    let stats = format!(
+                        "{} / {} ({}% {})",
+                        format_bytes_human(used_b),
+                        format_bytes_human(total_b),
+                        used_pct,
+                        self.loc.tr("settings.storage.used_word", "used")
+                    );
+                    canvas.draw_text_right(
+                        Rect::new(rect.x + rect.w / 3, rect.y + 14, rect.w * 2 / 3 - 14, 20),
+                        &stats,
+                        theme.text_muted,
+                        1,
+                        2,
+                    );
+                }
+
+                // Multi-segment color-coded capacity bar
+                let segments: [BarSegment; STOR_CAT_COUNT] = [
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_APPS], color: Color::rgb(56, 189, 248) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_SYSTEM], color: Color::rgb(129, 140, 248) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_IMAGES], color: Color::rgb(52, 211, 153) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_VIDEOS], color: Color::rgb(192, 132, 252) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_AUDIO], color: Color::rgb(244, 114, 182) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_DOCS], color: Color::rgb(251, 191, 36) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_ARCHIVES], color: Color::rgb(251, 146, 60) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_TEMP], color: Color::rgb(248, 113, 113) },
+                    BarSegment { value: self.storage_scan.cat_bytes[STOR_CAT_OTHER], color: Color::rgb(148, 163, 184) },
+                ];
+                let bar_r = Rect::new(rect.x + 16, rect.y + 44, (rect.w - 32).max(80), 24);
+                draw_stacked_bar(canvas, theme, bar_r, total_b, &segments, 8);
+
+                // Compact color legend + Free space summary on bottom row
+                let legend_y = rect.y + 82;
+                let legend_items: [(Color, &str, &str); 5] = [
+                    (Color::rgb(56, 189, 248), "settings.storage.cat.apps", "Apps"),
+                    (Color::rgb(129, 140, 248), "settings.storage.cat.system", "System"),
+                    (Color::rgb(52, 211, 153), "settings.storage.cat.images", "Images"),
+                    (Color::rgb(192, 132, 252), "settings.storage.cat.videos", "Videos"),
+                    (Color::rgb(251, 191, 36), "settings.storage.cat.docs", "Docs"),
+                ];
+                let mut lx = rect.x + 18;
+                let max_lx = rect.right() - 180;
+                for (col, k, d) in &legend_items {
+                    if lx + 82 > max_lx {
+                        break;
                     }
-                    SelectKind::Timezone => {
-                        let cur = TZ_CHOICES
-                            .get(self.tz_select.selected)
-                            .map(|(_, n)| *n)
-                            .unwrap_or("UTC+03:00 (Istanbul)");
-                        self.tz_select
-                            .draw_header(canvas, theme, *select_rect, cur, sel_hov);
-                    }
+                    canvas.fill_circle(lx + 4, legend_y + 7, 4, *col);
+                    let lbl = self.loc.tr(k, d);
+                    let short: String = lbl.chars().take(12).collect();
+                    canvas.draw_text(lx + 13, legend_y, &short, theme.text_muted, 84);
+                    lx += (short.chars().count() as i32) * 7 + 26;
+                }
+                let free_lbl = format!(
+                    "{}: {}",
+                    self.loc.tr("settings.storage.free_space", "Free"),
+                    format_bytes_human(free_b)
+                );
+                canvas.draw_text_right(
+                    Rect::new(rect.right() - 180, legend_y, 164, 18),
+                    &free_lbl,
+                    theme.ok_green,
+                    1,
+                    0,
+                );
+            }
+            Block::StorageCategoryRow {
+                rect,
+                id,
+                title,
+                subtitle,
+                size_label,
+                pct,
+                color,
+                icon,
+                ..
+            } => {
+                let hovered = self.ui.is_hovered(*id);
+                let bg = if hovered {
+                    theme.surface_alt.mix(*color, 18).with_alpha(if theme.is_light { 190 } else { 118 })
+                } else if theme.is_light {
+                    Color::rgba(255, 255, 255, 165)
+                } else {
+                    theme.surface.with_alpha(92)
+                };
+                canvas.fill_rounded_rect(*rect, 10, bg);
+                canvas.stroke_rounded_rect(
+                    *rect,
+                    10,
+                    if hovered { color.with_alpha(150) } else { theme.border.with_alpha(95) },
+                );
+
+                // Color-tinted icon badge
+                let badge = Rect::new(rect.x + 12, rect.y + (rect.h - 32) / 2, 32, 32);
+                canvas.fill_rounded_rect(badge, 8, color.with_alpha(40));
+                draw_outline_icon(canvas, *icon, badge.x + 7, badge.y + 7, 18, *color, 255);
+
+                let text_x = badge.right() + 12;
+                let right_w = 132;
+                let text_w = (rect.right() - right_w - text_x - 8).max(80);
+                canvas.draw_text(text_x, rect.y + 9, title, theme.text_primary, text_w);
+                canvas.draw_text(text_x, rect.y + 29, subtitle, theme.text_muted, text_w);
+
+                // Right-aligned size + percentage + thin category color bar
+                let rx = rect.right() - right_w - 10;
+                let pct_str = format!("{} ({}%)", size_label, pct);
+                canvas.draw_text_right(
+                    Rect::new(rx, rect.y + 10, right_w, 18),
+                    &pct_str,
+                    theme.text_primary,
+                    1,
+                    0,
+                );
+                let bar_w = right_w - 8;
+                let mini_track = Rect::new(rx + 8, rect.y + 34, bar_w, 6);
+                let track_c = if theme.is_light {
+                    Color::rgba(15, 23, 42, 24)
+                } else {
+                    Color::rgba(255, 255, 255, 24)
+                };
+                canvas.fill_rounded_rect(mini_track, 3, track_c);
+                let fill_w = ((bar_w * (*pct as i32)) / 100).max(if *pct > 0 { 4 } else { 0 });
+                if fill_w > 0 {
+                    canvas.fill_rounded_rect(
+                        Rect::new(mini_track.x, mini_track.y, fill_w.min(bar_w), 6),
+                        3,
+                        *color,
+                    );
                 }
             }
             Block::MonitorArrange { rect } => {
@@ -3915,7 +6318,15 @@ impl SettingsWindow {
                 canvas.stroke_rounded_rect(*rect, 14, theme.accent.with_alpha(90));
                 let badge = Rect::new(rect.x + 18, rect.y + 18, 56, 56);
                 canvas.fill_rounded_rect(badge, 14, theme.accent.with_alpha(40));
-                draw_icon(canvas, theme, IconId::ArtanLogo, badge.x + 12, badge.y + 12, 32, 255);
+                draw_outline_icon(
+                    canvas,
+                    IconId::ArtanLogo,
+                    badge.x + 12,
+                    badge.y + 12,
+                    32,
+                    std_icon_color(theme),
+                    255,
+                );
                 let tx = badge.right() + 16;
                 let max_w = (rect.right() - 18 - tx).max(80);
                 let heading = format!("Artan OS {}", libartan::ARTAN_OS_VERSION);
@@ -4007,7 +6418,15 @@ impl SettingsWindow {
                 let badge = Rect::new(rect.x + 16, rect.y + (rect.h - 40) / 2, 40, 40);
                 canvas.fill_rounded_rect(badge, 11, theme.accent.with_alpha(44));
                 canvas.stroke_rounded_rect(badge, 11, theme.accent.with_alpha(96));
-                draw_icon(canvas, theme, IconId::Sparkles, badge.x + 10, badge.y + 10, 20, 255);
+                draw_outline_icon(
+                    canvas,
+                    IconId::Sparkles,
+                    badge.x + 10,
+                    badge.y + 10,
+                    20,
+                    std_icon_color(theme),
+                    255,
+                );
 
                 let tx = badge.right() + 14;
                 let max_w = (rect.right() - 16 - tx).max(100);
@@ -4133,15 +6552,20 @@ impl SettingsWindow {
                     },
                 );
                 let tile = Rect::new(rect.x + 12, rect.y + 10, 32, 32);
-                canvas.fill_rounded_rect(tile, 10, theme.accent.with_alpha(34));
-                canvas.stroke_rounded_rect(tile, 10, theme.accent.with_alpha(66));
-                draw_icon(
+                let meter_col = if *danger {
+                    theme.danger_red
+                } else {
+                    std_icon_color(theme)
+                };
+                canvas.fill_rounded_rect(tile, 10, meter_col.with_alpha(34));
+                canvas.stroke_rounded_rect(tile, 10, meter_col.with_alpha(66));
+                draw_outline_icon(
                     canvas,
-                    theme,
                     *icon,
                     tile.x + (32 - 18) / 2,
                     tile.y + (32 - 18) / 2,
                     18,
+                    meter_col,
                     255,
                 );
                 let text_x = tile.right() + 10;
@@ -4178,7 +6602,15 @@ impl SettingsWindow {
                         Color::rgba(255, 255, 255, 22)
                     },
                 );
-                draw_icon(canvas, theme, *icon, rect.x + 14, rect.y + 11, 18, 245);
+                draw_outline_icon(
+                    canvas,
+                    *icon,
+                    rect.x + 14,
+                    rect.y + 11,
+                    18,
+                    std_icon_color(theme),
+                    245,
+                );
                 canvas.draw_text(
                     rect.x + 40,
                     rect.y + 12,
@@ -4404,6 +6836,14 @@ fn draw_compact_switch(
     };
     let knob = Rect::new(knob_x, rect.y + 3, knob_d, knob_d);
     canvas.fill_rounded_rect(knob, knob_d / 2, Color::rgb(248, 250, 252));
+}
+
+fn std_icon_color(theme: &Theme) -> Color {
+    if theme.is_light {
+        theme.accent.darken(16)
+    } else {
+        theme.accent.lighten(24)
+    }
 }
 
 fn b_is_in_layout(rect: &Rect) -> bool {

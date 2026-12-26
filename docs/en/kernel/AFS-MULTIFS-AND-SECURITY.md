@@ -30,13 +30,15 @@ This document summarizes **Artan OS 1.0.0.2701**'s native journaled **`AFS` (Art
 ```
 
 - **Crash-Safe WAL Recovery:** Metadata transactions are staged into journal slots, committed with payload+header CRC32 and hardware `flush()`, checkpointed to home blocks, and cleared. Uncommitted transactions are safely discarded on mount; committed transactions are automatically replayed.
+- **Primary System Disk (`192 MiB` Hybrid UEFI + Native AFS):** `build/artan-disk.img` (built by `scripts/lib/afs_disk.py`) pairs a UEFI ESP boot partition with a native journaled **AFS** root volume for all system packages, drivers, and user data.
+- **Chunked Large-File & Rename Syscall (`SYS_FS_OP = 55`):** `STAT`, `RENAME`, `READ_RANGE`, and `WRITE_CHUNK` eliminate large-file copy freezes and power atomic `F2` inline renames in Desktop and File Manager.
 - **Boot Self-Test:** `afs::self_test()` validates formatting, nested directories, symlinks, `chmod`, simulated post-commit power-loss WAL replay, and `fsck` on every boot.
 
 ---
 
 ## 3. Capabilities & Memory Hardening (Phase 20B)
 
-- **`.artapp` Capability Model (`AppCapabilities`):** Every Ring 3 app is sandboxed to `/Data/Apps/{app.id}`, `/Data/Logs/{app.id}`, and `/Data/Temp` by default; `storage.write`, `network`, `audio`, `capture`, `process`, and `shell.exec` syscalls are gated in `syscall.rs` per manifest permissions.
+- **`.artapp` Capability Model (`AppCapabilities`):** Every Ring 3 app is sandboxed to `/Data/Apps/{app.id}`, `/Data/Logs/{app.id}`, and `/Data/Temp` by default; `storage.write`, `network`, `audio`, `capture`, `camera` (`AppCapabilities::CAMERA = 1 << 15`), `process`, and `shell.exec` syscalls are gated in `syscall.rs` per manifest permissions.
 - **Ring 3 ASLR:** Hardware-seeded CSPRNG (`crypto::rng`) randomizes each process's user stack (`16 MiB` window), heap (`64 MiB` window), and SHM (`64 MiB` window) virtual bases.
 - **Hardware Guard Pages:** Both Ring 3 user stacks and the `0xFFFF_FFFF_B000_0000` guarded kernel stack pool place a permanently unmapped 4 KiB guard page beneath every stack.
 - **Strict `W^X` Policy:** `elf_loader.rs` and `vmm::map_user_page_in` reject any Ring 3 mapping that is simultaneously Writable and Executable.
@@ -49,4 +51,4 @@ This document summarizes **Artan OS 1.0.0.2701**'s native journaled **`AFS` (Art
 - `mkfs afs <image_path> [kib] [label]` / `fsck [repair | afs <mount|image>]`
 - `stat <path>`, `chmod <octal> <path>`, `chown <user> <path>`, `ln -s <target> <link>`
 - `secinfo`, `caps [pid]`, `ver` / `uname`
-- Unified release version **`1.0.0.2701`** across `artan_shared`, kernel, locale packs, and all 18 `.artapp` packages.
+- Unified release version **`1.0.0.2701`** across `artan_shared`, kernel, locale packs, all 12 `.artdrv` drivers, and all **21 built-in `.artapp` packages** (18 GUI + 3 CLI).

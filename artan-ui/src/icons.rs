@@ -32,8 +32,14 @@ pub enum IconId {
     ShieldAdmin,
     Network,
     Wifi,
+    Vpn,
     Audio,
     AudioMuted,
+    Headphones,
+    Speaker,
+    Mic,
+    MicOff,
+    Camera,
     Bluetooth,
     Battery,
     Display,
@@ -46,6 +52,13 @@ pub enum IconId {
     Question,
     Calculator,
     Installer,
+    ArchiveApp,
+    CameraApp,
+    CaptureApp,
+    ClockApp,
+    MediaApp,
+    PhotosApp,
+    VideoApp,
     Home,
     Search,
     Trash,
@@ -181,6 +194,13 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Notes => ("tile_notes", None),
         IconId::Calculator => ("tile_calculator", None),
         IconId::Installer => ("tile_installer", None),
+        IconId::ArchiveApp => ("tile_archive", None),
+        IconId::CameraApp => ("tile_camera", None),
+        IconId::CaptureApp => ("tile_capture", None),
+        IconId::ClockApp => ("tile_clock", None),
+        IconId::MediaApp => ("tile_media", None),
+        IconId::PhotosApp => ("tile_photos", None),
+        IconId::VideoApp => ("tile_video", None),
         IconId::Folder => ("folder", Some(folder_gold)),
         IconId::FileText => ("file_text", None),
         IconId::FileBinary => ("package", Some(green)),
@@ -199,8 +219,14 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Network => ("ethernet", Some(accent)),
         IconId::Wifi => ("wifi", Some(fg)),
         IconId::WifiOff => ("wifi_off", Some(muted)),
+        IconId::Vpn => ("shield", Some(accent)),
         IconId::Audio => ("volume_high", Some(fg)),
         IconId::AudioMuted => ("volume_mute", Some(red)),
+        IconId::Headphones => ("headphones", Some(fg)),
+        IconId::Speaker => ("speaker", Some(fg)),
+        IconId::Mic => ("mic", Some(fg)),
+        IconId::MicOff => ("mic_off", Some(red)),
+        IconId::Camera => ("camera", Some(accent)),
         IconId::Bluetooth => ("bluetooth", Some(accent)),
         IconId::BluetoothOff => ("bluetooth_off", Some(muted)),
         IconId::Battery => ("battery", Some(green)),
@@ -271,7 +297,7 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
 /// Returns `None` when a dedicated crisp procedural vector outline should be drawn instead.
 pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
     match id {
-        IconId::ArtanLogo => Some("arrow_up_right"),
+        IconId::ArtanLogo => Some("artan"),
         IconId::Terminal => None,
         IconId::FileManager | IconId::Folder => Some("folder"),
         IconId::FolderPlus => Some("folder_plus"),
@@ -298,11 +324,18 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::User => Some("user"),
         IconId::UserSwitch => Some("user_switch"),
         IconId::ShieldAdmin => Some("shield_key"),
-        IconId::Network | IconId::Globe => Some("globe"),
+        IconId::Network => Some("ethernet"),
+        IconId::Globe => Some("globe"),
+        IconId::Vpn => Some("shield"),
         IconId::Wifi => Some("wifi"),
         IconId::WifiOff => Some("wifi_off"),
         IconId::Audio => Some("volume_high"),
         IconId::AudioMuted => Some("volume_mute"),
+        IconId::Headphones => Some("headphones"),
+        IconId::Speaker => Some("speaker"),
+        IconId::Mic => Some("mic"),
+        IconId::MicOff => Some("mic_off"),
+        IconId::Camera => Some("camera"),
         IconId::Bluetooth => Some("bluetooth"),
         IconId::BluetoothOff => Some("bluetooth_off"),
         IconId::Battery => Some("battery"),
@@ -316,6 +349,12 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::Question => Some("help"),
         IconId::Calculator => Some("calculator"),
         IconId::Installer | IconId::Download => Some("download"),
+        IconId::ArchiveApp => Some("package"),
+        IconId::CameraApp | IconId::CaptureApp => Some("camera"),
+        IconId::ClockApp => Some("clock"),
+        IconId::MediaApp => Some("volume_high"),
+        IconId::PhotosApp => Some("image"),
+        IconId::VideoApp => Some("video"),
         IconId::Home => Some("home"),
         IconId::Search => Some("search"),
         IconId::Trash => Some("trash"),
@@ -421,6 +460,12 @@ pub fn draw_outline_icon<P: UiPainter>(
                 painter.fill_rect(Rect::new(cx - 3 + k, cy - 2 + k, 1, 2), c);
                 painter.fill_rect(Rect::new(cx + 3 - k, cy - 2 + k, 1, 2), c);
             }
+        }
+        IconId::Vpn => {
+            let body = Rect::new(x + 3, y + 2, (size - 6).max(6), (size - 6).max(6));
+            painter.stroke_rounded_rect(body, 3, c);
+            let cx = x + size / 2;
+            painter.fill_rect(Rect::new(cx - 1, y + size / 2 - 2, 2, 4), c);
         }
         _ => {
             painter.stroke_rounded_rect(
@@ -600,6 +645,11 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 6, 10, 4, 2, 1, accent, alpha);
             icon_rect(painter, x, y, size, 7, 13, 2, 2, 1, green, alpha);
         }
+        IconId::Vpn => {
+            icon_rect(painter, x, y, size, 3, 2, 10, 8, 2, accent, alpha);
+            icon_rect(painter, x, y, size, 5, 10, 6, 4, 2, accent, alpha);
+            icon_rect(painter, x, y, size, 7, 5, 2, 5, 0, white, alpha);
+        }
         IconId::Audio => {
             icon_rect(painter, x, y, size, 2, 6, 4, 4, 1, fg, alpha);
             icon_rect(painter, x, y, size, 6, 4, 3, 8, 1, fg, alpha);
@@ -610,6 +660,35 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 2, 6, 4, 4, 1, muted, alpha);
             icon_rect(painter, x, y, size, 6, 4, 3, 8, 1, muted, alpha);
             icon_rect(painter, x, y, size, 11, 6, 4, 4, 1, red, alpha);
+        }
+        IconId::Headphones => {
+            icon_rect(painter, x, y, size, 3, 3, 10, 2, 1, fg, alpha);
+            icon_rect(painter, x, y, size, 2, 5, 2, 7, 1, fg, alpha);
+            icon_rect(painter, x, y, size, 12, 5, 2, 7, 1, fg, alpha);
+            icon_rect(painter, x, y, size, 3, 9, 3, 5, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 10, 9, 3, 5, 1, accent, alpha);
+        }
+        IconId::Speaker => {
+            icon_rect(painter, x, y, size, 4, 2, 8, 12, 2, fg, alpha);
+            icon_rect(painter, x, y, size, 6, 4, 4, 2, 1, theme.surface, alpha);
+            icon_rect(painter, x, y, size, 5, 8, 6, 4, 2, accent, alpha);
+        }
+        IconId::Mic => {
+            icon_rect(painter, x, y, size, 6, 2, 4, 7, 2, fg, alpha);
+            icon_rect(painter, x, y, size, 4, 7, 8, 3, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 7, 10, 2, 3, 0, fg, alpha);
+            icon_rect(painter, x, y, size, 5, 13, 6, 1, 0, fg, alpha);
+        }
+        IconId::MicOff => {
+            icon_rect(painter, x, y, size, 6, 2, 4, 7, 2, muted, alpha);
+            icon_rect(painter, x, y, size, 4, 7, 8, 3, 1, red, alpha);
+            icon_rect(painter, x, y, size, 7, 10, 2, 3, 0, muted, alpha);
+            icon_rect(painter, x, y, size, 5, 13, 6, 1, 0, muted, alpha);
+        }
+        IconId::Camera => {
+            icon_rect(painter, x, y, size, 5, 3, 6, 2, 1, accent, alpha);
+            icon_rect(painter, x, y, size, 2, 5, 12, 8, 2, accent, alpha);
+            icon_rect(painter, x, y, size, 6, 7, 4, 4, 2, white, alpha);
         }
         IconId::Bluetooth => {
             icon_rect(painter, x, y, size, 6, 2, 2, 12, 0, accent, alpha);
@@ -677,6 +756,42 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 7, 2, 2, 12, 1, accent, alpha);
             icon_rect(painter, x, y, size, 2, 7, 12, 2, 1, accent, alpha);
             icon_rect(painter, x, y, size, 5, 5, 6, 6, 2, white, alpha);
+        }
+        IconId::ArchiveApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, amber, alpha);
+            icon_rect(painter, x, y, size, 4, 4, 8, 2, 1, white, alpha);
+            icon_rect(painter, x, y, size, 4, 7, 8, 5, 1, white, scale_alpha(alpha, 4, 5));
+        }
+        IconId::CameraApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, accent, alpha);
+            icon_rect(painter, x, y, size, 3, 5, 10, 7, 2, white, alpha);
+            icon_rect(painter, x, y, size, 6, 7, 4, 4, 2, accent, alpha);
+        }
+        IconId::CaptureApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, red, alpha);
+            icon_rect(painter, x, y, size, 4, 4, 8, 8, 2, white, alpha);
+            icon_rect(painter, x, y, size, 6, 6, 4, 4, 2, red, alpha);
+        }
+        IconId::ClockApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, purple, alpha);
+            icon_rect(painter, x, y, size, 4, 4, 8, 8, 4, white, alpha);
+            icon_rect(painter, x, y, size, 7, 5, 2, 4, 0, purple, alpha);
+        }
+        IconId::MediaApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, red, alpha);
+            icon_rect(painter, x, y, size, 5, 4, 6, 2, 0, white, alpha);
+            icon_rect(painter, x, y, size, 5, 6, 2, 6, 0, white, alpha);
+            icon_rect(painter, x, y, size, 9, 6, 2, 5, 0, white, alpha);
+        }
+        IconId::PhotosApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, teal, alpha);
+            icon_rect(painter, x, y, size, 3, 4, 10, 8, 2, white, alpha);
+            icon_rect(painter, x, y, size, 5, 6, 2, 2, 1, teal, alpha);
+        }
+        IconId::VideoApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, purple, alpha);
+            icon_rect(painter, x, y, size, 3, 4, 10, 8, 2, white, alpha);
+            icon_rect(painter, x, y, size, 6, 6, 4, 4, 1, purple, alpha);
         }
         _ => {
             icon_rect(painter, x, y, size, 2, 2, 12, 12, 3, accent, alpha);

@@ -25,7 +25,7 @@ Run from the repository root using your preferred shell or Python 3:
 ### PowerShell (Windows)
 
 ```powershell
-# 1. Standard Release LTO build (boot + kernel + 18 .artapp packages + build\artan-disk.img)
+# 1. Standard Release LTO build (33 targets: boot + kernel + 21 .artapp + 12 .artdrv + 192 MiB Hybrid UEFI+AFS build\artan-disk.img)
 .\scripts\build.ps1 -Release
 
 # 2. Build and launch immediately in QEMU (OVMF UEFI + WHPX)
@@ -93,19 +93,21 @@ scripts\build.bat -BootOnly -Display sdl
 
 1. **UEFI Bootloader (`artan-boot`):** Built for `x86_64-unknown-uefi` and staged to `/EFI/BOOT/BOOTX64.EFI`.
 2. **64-bit Kernel (`artan-kernel`):** Built for `x86_64-unknown-none` using `kernel\.cargo\config.toml` and `kernel\linker.ld` (higher-half `0xFFFFFFFF80000000+`) and staged to `/Boot/kernel.elf`.
-3. **Standalone Ring 3 `.artapp` Applications:** Compiles 15 built-in system GUI apps (`calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `installer`, `capture`, `notepad`, `photos`, `clock`, `video`, `media`, `archive`) into `/System/Apps/*.artapp` and 3 CLI/diagnostic tools (`crashtest`, `sysinfo`, `listdir`) against `sdk/libartan` and `sdk/libartan-ui`, then packs them into CRC32-verified `.artapp` containers via `scripts/lib/artapp_packer.py` (or `scripts/dotnet/ArtAppPacker.cs` on Windows PowerShell).
-4. **System Asset Staging (`build\esp`):**
+3. **Standalone Ring 3 `.artapp` Applications (19 crates -> 21 packages):** Compiles **18 built-in GUI apps** (`desktop`, `shell`, `calculator`, `uikit`, `monitor`, `devices`, `filemanager`, `settings`, `terminal`, `installer`, `capture`, `notepad`, `photos`, `clock`, `video`, `media`, `archive`, `camera`) into `/System/Apps/*.artapp` and **3 CLI/diagnostic tools** (`crashtest`, `sysinfo`, `listdir` from `apps/artan_cli`) against `sdk/libartan` and `sdk/libartan-ui`, packed into CRC32 + Ed25519 signed `.artapp` containers via `scripts/lib/artapp_packer.py` (or `scripts/dotnet/ArtAppPacker.cs` on Windows PowerShell).
+4. **Modular Ring 3 `.artdrv` Drivers (12 crates -> 12 packages):** Compiles **11 Official System Drivers** (`audio_hda`, `battery`, `bluetooth`, `camera_uvc`, `display_modeset`, `gpu`, `net_e1000`, `net_rtl81xx`, `net_virtio`, `sys_telemetry`, `usb_xhci`) into `/System/Drivers/*.artdrv` and **1 3rd-Party reference driver** (`sample_vendor_gpu.artdrv`) into `/Artan/Drivers/` via `scripts/lib/artdrv_packer.py` / `ArtDrvPacker.cs` (**33 build targets** total).
+5. **System Asset Staging (`build\esp`):**
    - `assets\Images\*` -> `/System/ui/Images/`
    - `assets\Wallpapers\*` -> `/System/ui/Wallpapers/`
-   - `assets\Icons\*` (232 Artan SVG vector icons) -> `/System/ui/Icons/`
+   - `assets\Icons\*` (Artan SVG vector icon pack) -> `/System/ui/Icons/`
    - `assets\Fonts\*.ttf` and optional `assets\Fonts\local\*.ttf` -> `/System/Fonts/`
    - `assets\Languages\*.artloc` -> `/System/Languages/`
-5. **Clean Factory ISO & Persistent Local SATA Preservation:**
-   - **`build/artan-os.iso` (~30 MiB when `--iso` / `-Iso` is passed):** Built from the clean factory `build/esp` tree **before** preserving local disk files, guaranteeing zero test logs, modified settings, or local user artifacts inside the ISO.
-   - **`build/artan-disk.img` (64 MiB):** Unless `-ResetDisk` / `--reset-disk` is specified, existing `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System`, and `/System/Logs` subtrees are extracted from the prior `build/artan-disk.img` and carried into the local development disk image only.
-6. **Disk & ISO Image Packaging:**
-   - **`build/artan-disk.img` (64 MiB):** MBR (`0xEF` EFI System Partition at LBA `2048`) + VFAT LFN FAT16 disk image built by `scripts/lib/fat_disk.py` / `scripts/dotnet/FatDiskBuilder.cs`.
-   - **`build/artan-os.iso` (~30 MiB):** Standards-compliant ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optical image built by `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs`, embedding a 30 MiB raw FAT16 EFI partition containing `/Boot/live.flag`.
+6. **Clean Factory ISO & Persistent Local SATA Preservation:**
+   - **`build/artan-os.iso` (when `--iso` / `-Iso` is passed):** Built from the clean factory `build/esp` tree **before** preserving local disk files, guaranteeing zero test logs, modified settings, or local user artifacts inside the ISO.
+   - **`build/artan-disk.img` (192 MiB Hybrid UEFI + Native AFS):** Unless `-ResetDisk` / `--reset-disk` is specified, existing `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System`, and `/System/Logs` subtrees are carried over into the local development disk image only.
+7. **Disk & ISO Image Packaging:**
+   - **`build/artan-disk.img` (192 MiB):** **Hybrid UEFI ESP + Native Journaled AFS (Artan File System)** SATA disk image built by `scripts/lib/afs_disk.py`.
+   - **`build/artan-os.iso`:** Standards-compliant ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optical image built by `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs`, embedding `/Boot/live.flag`.
+   - **QEMU Audio & Hardware Configuration:** QEMU runners automatically attach `-device ich9-intel-hda -device hda-duplex` to expose full-duplex Intel HDA output (speakers/headphones) and Input Stream 0 microphone capture.
 
 ---
 

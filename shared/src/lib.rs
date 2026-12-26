@@ -288,6 +288,8 @@ pub mod syscall {
     pub const SYS_INPUT_POLL: u64 = 54;
     /// Extended VFS operations: `STAT`, `RENAME`, `READ_RANGE`, `WRITE_CHUNK` (`rdi=op`, `rsi=*mut FsOpDesc`).
     pub const SYS_FS_OP: u64 = 55;
+    /// Camera subsystem control, live viewfinder frame grab, photo PNG & video AVI recording (`rdi=op`, `rsi=*mut CameraOpDesc`).
+    pub const SYS_CAMERA_OP: u64 = 56;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -442,19 +444,34 @@ impl Default for VideoOpDesc {
     }
 }
 
-/// Operation IDs for `SYS_AUDIO_OP` (multi-format audio probing & DMA playback).
+/// Operation IDs for `SYS_AUDIO_OP` (multi-format audio probing, DMA playback, mixer & microphone).
 pub mod audio_op {
     pub const PROBE: u64 = 0;
     pub const PLAY_FILE: u64 = 1;
     pub const PLAY_TONE: u64 = 2;
+    pub const GET_MIXER: u64 = 3;
+    pub const SET_APP_VOL: u64 = 4;
+    pub const SET_OUTPUT: u64 = 5;
+    pub const SET_MIC: u64 = 6;
+    pub const MIC_START: u64 = 7;
+    pub const MIC_STOP: u64 = 8;
+    pub const MIC_SAVE_WAV: u64 = 9;
+    pub const GET_ENDPOINTS: u64 = 10;
 }
 
-/// Request/response descriptor for `SYS_AUDIO_OP` (`.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.aiff`, `.au`, `.m4a`, `.aac`, `.artau`).
+/// Request/response descriptor for `SYS_AUDIO_OP` (`.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.aiff`, `.au`, `.m4a`, `.aac`, `.artau`, mixer & mic).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AudioOpDesc {
     pub path_ptr: u64,
     pub path_len: u64,
+    pub out_ptr: u64,
+    pub out_cap: u64,
+    pub out_len: u64,
+    pub param0: u32,
+    pub param1: u32,
+    pub param2: u32,
+    pub param3: u32,
     pub freq_hz: u32,
     pub duration_ms_req: u32,
     pub sample_rate: u32,
@@ -479,6 +496,13 @@ impl Default for AudioOpDesc {
         Self {
             path_ptr: 0,
             path_len: 0,
+            out_ptr: 0,
+            out_cap: 0,
+            out_len: 0,
+            param0: 0,
+            param1: 0,
+            param2: 0,
+            param3: 0,
             freq_hz: 0,
             duration_ms_req: 0,
             sample_rate: 0,
@@ -496,6 +520,67 @@ impl Default for AudioOpDesc {
             title: [0u8; 48],
             artist_len: 0,
             artist: [0u8; 48],
+        }
+    }
+}
+
+/// Operation IDs for `SYS_CAMERA_OP` (live UVC/virtual camera preview, photo PNG & video AVI recording).
+pub mod camera_op {
+    pub const STATUS: u64 = 0;
+    pub const OPEN: u64 = 1;
+    pub const CLOSE: u64 = 2;
+    pub const GRAB_FRAME: u64 = 3;
+    pub const CAPTURE_PHOTO: u64 = 4;
+    pub const START_VIDEO: u64 = 5;
+    pub const STOP_VIDEO: u64 = 6;
+    pub const SET_CONFIG: u64 = 7;
+}
+
+/// Request/response descriptor for `SYS_CAMERA_OP (56)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CameraOpDesc {
+    pub out_pixels_ptr: u64,
+    /// Capacity of `out_pixels_ptr` in `u32` ARGB pixels (not bytes).
+    pub out_pixels_cap: u64,
+    pub out_text_ptr: u64,
+    pub out_text_cap: u64,
+    pub out_text_len: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub frame_seq: u32,
+    /// Bitflags: `bit0=driver_ready, bit1=hw_uvc, bit2=streaming, bit3=recording, bit4=mirror_x`.
+    pub flags: u32,
+    pub filter_id: u32,
+    pub res_mode: u32,
+    pub rec_frames: u32,
+    pub rec_elapsed_ms: u32,
+    pub device_name: [u8; 48],
+    pub device_name_len: u32,
+    pub _pad: u32,
+}
+
+impl Default for CameraOpDesc {
+    fn default() -> Self {
+        Self {
+            out_pixels_ptr: 0,
+            out_pixels_cap: 0,
+            out_text_ptr: 0,
+            out_text_cap: 0,
+            out_text_len: 0,
+            width: 320,
+            height: 240,
+            fps: 15,
+            frame_seq: 0,
+            flags: 0,
+            filter_id: 0,
+            res_mode: 0,
+            rec_frames: 0,
+            rec_elapsed_ms: 0,
+            device_name: [0u8; 48],
+            device_name_len: 0,
+            _pad: 0,
         }
     }
 }
@@ -750,6 +835,10 @@ pub mod net_op {
     pub const HTTP_GET: u64 = 9;
     pub const NTP_SYNC: u64 = 10;
     pub const CRYPTO_VERIFY_PKG: u64 = 11;
+    pub const IPV6_SLAAC: u64 = 12;
+    pub const IPV6_PING: u64 = 13;
+    pub const DNS_RESOLVE_AAAA: u64 = 14;
+    pub const TLS_CA_COUNT: u64 = 15;
 }
 
 /// Unified request/response descriptor passed to `SYS_NET_OP (50)`.

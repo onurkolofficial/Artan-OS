@@ -10,6 +10,7 @@ pub mod ata_ide;
 pub mod audio;
 pub mod battery;
 pub mod bluetooth;
+pub mod camera;
 pub mod cpu;
 pub mod display;
 pub mod gpu;
@@ -140,6 +141,7 @@ pub fn init(boot_info: &BootInfo) {
     crate::ui::boot_splash::pump_spinner_once();
     net::init();
     audio::init();
+    camera::init();
     crate::ui::boot_splash::pump_spinner_once();
     bluetooth::init();
     battery::init();

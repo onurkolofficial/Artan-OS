@@ -27,8 +27,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
-    SYS_CLIPBOARD_SET,
+    SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAMERA_OP, SYS_CAPTURE_CTL,
+    SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET,
     SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_FS_OP, SYS_GETPID,
     SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
     SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
@@ -39,13 +39,13 @@ pub use artan_shared::syscall::{
     SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
-    artcut, artdrv, audio_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind, dialog_op,
-    drv_op, fs_op, image_op, net_op, notify_tone, shell_action, shell_cmd, shell_op,
+    artcut, artdrv, audio_op, camera_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind,
+    dialog_op, drv_op, fs_op, image_op, net_op, notify_tone, shell_action, shell_cmd, shell_op,
     shell_region_flags, shell_region_style, video_op, win_ctl, win_event, win_flags, AudioOpDesc,
-    CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc,
-    NetOpDesc, NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo,
-    ShellOpDesc, ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc,
-    WinEvent, ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
+    CameraOpDesc, CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice, FsOpDesc,
+    ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics,
+    SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc,
+    WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -504,7 +504,7 @@ pub fn spawn_app(path: &str, args: &str) -> Option<u64> {
 
 /// Queries the active system/desktop configuration key=value text via `SYS_SYS_CONFIG`.
 pub fn sys_config() -> alloc::string::String {
-    let mut buf = vec![0u8; 2048];
+    let mut buf = vec![0u8; 4096];
     let n = syscall2(SYS_SYS_CONFIG, buf.as_mut_ptr() as u64, buf.len() as u64);
     if n == SYSCALL_ERR {
         return alloc::string::String::new();
@@ -1466,6 +1466,333 @@ pub fn audio_play_tone(freq_hz: u32, duration_ms: u32) -> bool {
         SYS_AUDIO_OP,
         audio_op::PLAY_TONE,
         (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+/// Live audio endpoint & microphone telemetry returned by [`audio_get_endpoints`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AudioEndpointStatus {
+    pub hp_plugged: bool,
+    pub mic_present: bool,
+    pub mic_muted: bool,
+    pub mic_recording: bool,
+    pub spk_present: bool,
+    pub active_is_hp: bool,
+    /// `0=Auto, 1=Speakers, 2=Headphones`
+    pub output_mode: u8,
+    pub mic_vol: u8,
+    pub mic_peak: u8,
+    pub master_vol: u8,
+    pub master_muted: bool,
+}
+
+/// Queries live headphone jack sense, active audio output, and microphone status.
+pub fn audio_get_endpoints() -> Option<AudioEndpointStatus> {
+    let mut desc = AudioOpDesc::default();
+    if syscall2(
+        SYS_AUDIO_OP,
+        audio_op::GET_ENDPOINTS,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+    {
+        Some(AudioEndpointStatus {
+            hp_plugged: (desc.param0 & 1) != 0,
+            mic_present: (desc.param0 & 2) != 0,
+            mic_muted: (desc.param0 & 4) != 0,
+            mic_recording: (desc.param0 & 8) != 0,
+            spk_present: (desc.param0 & 16) != 0,
+            active_is_hp: (desc.param1 & 0xFF) == 2,
+            output_mode: ((desc.param1 >> 8) & 0xFF) as u8,
+            mic_vol: (desc.param2 & 0xFF) as u8,
+            mic_peak: ((desc.param2 >> 8) & 0xFF) as u8,
+            master_vol: (desc.param3 & 0xFF) as u8,
+            master_muted: ((desc.param3 >> 8) & 1) != 0,
+        })
+    } else {
+        None
+    }
+}
+
+/// Queries active per-application audio mixer channels as lines `id|app_name|vol|muted|active\n`.
+pub fn audio_get_mixer() -> alloc::string::String {
+    let mut buf = vec![0u8; 2048];
+    let mut desc = AudioOpDesc {
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..AudioOpDesc::default()
+    };
+    if syscall2(
+        SYS_AUDIO_OP,
+        audio_op::GET_MIXER,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+    {
+        let n = (desc.out_len as usize).min(buf.len());
+        buf.truncate(n);
+        alloc::string::String::from_utf8(buf).unwrap_or_default()
+    } else {
+        alloc::string::String::new()
+    }
+}
+
+/// Sets per-application audio mixer volume (`0..=100`, `255` = unchanged) and mute (`0=unmute, 1=mute, 2=unchanged`).
+pub fn audio_set_app_vol(channel_id: u32, vol: u8, muted: u8) -> bool {
+    let mut desc = AudioOpDesc {
+        param0: channel_id,
+        param1: vol as u32,
+        param2: muted as u32,
+        ..AudioOpDesc::default()
+    };
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::SET_APP_VOL,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+/// Sets active audio output route (`0=Auto, 1=Speakers, 2=Headphones`).
+pub fn audio_set_output(mode: u8) -> bool {
+    let mut desc = AudioOpDesc {
+        param0: mode as u32,
+        ..AudioOpDesc::default()
+    };
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::SET_OUTPUT,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+/// Sets microphone gain (`0..=100`, `255`=unchanged) and mute (`0=unmute, 1=mute, 2=unchanged`).
+pub fn audio_set_mic(vol: u8, muted: u8) -> bool {
+    let mut desc = AudioOpDesc {
+        param0: vol as u32,
+        param1: muted as u32,
+        ..AudioOpDesc::default()
+    };
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::SET_MIC,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+/// Starts Intel HDA / virtual microphone PCM recording.
+pub fn audio_mic_start() -> bool {
+    let mut desc = AudioOpDesc::default();
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::MIC_START,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+/// Stops active microphone PCM recording (buffered samples remain ready to save via [`audio_mic_save_wav`]).
+pub fn audio_mic_stop() -> bool {
+    let mut desc = AudioOpDesc::default();
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::MIC_STOP,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+}
+
+/// Saves captured microphone audio as a 16 kHz mono PCM16 `.wav` file, returning the saved VFS path.
+pub fn audio_mic_save_wav(path_opt: Option<&str>) -> Option<alloc::string::String> {
+    let mut out = vec![0u8; 256];
+    let (pp, pl) = match path_opt {
+        Some(p) => (p.as_ptr() as u64, p.len() as u64),
+        None => (0, 0),
+    };
+    let mut desc = AudioOpDesc {
+        path_ptr: pp,
+        path_len: pl,
+        out_ptr: out.as_mut_ptr() as u64,
+        out_cap: out.len() as u64,
+        ..AudioOpDesc::default()
+    };
+    if syscall2(
+        SYS_AUDIO_OP,
+        audio_op::MIC_SAVE_WAV,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == 0
+    {
+        let n = (desc.out_len as usize).min(out.len());
+        out.truncate(n);
+        alloc::string::String::from_utf8(out).ok()
+    } else {
+        None
+    }
+}
+
+// ============================================================================
+// Camera Subsystem API (`SYS_CAMERA_OP = 56`)
+// ============================================================================
+
+/// Live camera hardware & session status returned by [`camera_status`].
+#[derive(Debug, Clone)]
+pub struct CameraStatus {
+    pub driver_ready: bool,
+    pub hw_uvc: bool,
+    pub streaming: bool,
+    pub recording: bool,
+    pub mirror_x: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub frame_seq: u32,
+    pub filter_id: u32,
+    pub res_mode: u32,
+    pub rec_frames: u32,
+    pub rec_elapsed_ms: u32,
+    pub device_name: alloc::string::String,
+    pub last_saved_path: alloc::string::String,
+}
+
+fn parse_camera_status(desc: &CameraOpDesc, path_buf: &[u8]) -> CameraStatus {
+    let dn = (desc.device_name_len as usize).min(desc.device_name.len());
+    let dev = core::str::from_utf8(&desc.device_name[..dn]).unwrap_or("Artan Camera");
+    let pn = (desc.out_text_len as usize).min(path_buf.len());
+    let path = core::str::from_utf8(&path_buf[..pn]).unwrap_or("");
+    CameraStatus {
+        driver_ready: (desc.flags & 1) != 0,
+        hw_uvc: (desc.flags & 2) != 0,
+        streaming: (desc.flags & 4) != 0,
+        recording: (desc.flags & 8) != 0,
+        mirror_x: (desc.flags & 16) != 0,
+        width: desc.width,
+        height: desc.height,
+        fps: desc.fps,
+        frame_seq: desc.frame_seq,
+        filter_id: desc.filter_id,
+        res_mode: desc.res_mode,
+        rec_frames: desc.rec_frames,
+        rec_elapsed_ms: desc.rec_elapsed_ms,
+        device_name: alloc::string::String::from(dev),
+        last_saved_path: alloc::string::String::from(path),
+    }
+}
+
+pub fn camera_status() -> Option<CameraStatus> {
+    let mut path_buf = vec![0u8; 256];
+    let mut desc = CameraOpDesc {
+        out_text_ptr: path_buf.as_mut_ptr() as u64,
+        out_text_cap: path_buf.len() as u64,
+        ..CameraOpDesc::default()
+    };
+    if syscall2(
+        SYS_CAMERA_OP,
+        camera_op::STATUS,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+    {
+        Some(parse_camera_status(&desc, &path_buf))
+    } else {
+        None
+    }
+}
+
+pub fn camera_open() -> bool {
+    let mut desc = CameraOpDesc::default();
+    syscall2(
+        SYS_CAMERA_OP,
+        camera_op::OPEN,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+}
+
+pub fn camera_close() -> bool {
+    let mut desc = CameraOpDesc::default();
+    syscall2(
+        SYS_CAMERA_OP,
+        camera_op::CLOSE,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+}
+
+/// Copies the latest processed ARGB32 frame into `out_pixels`, returning `Some((width, height, seq))`.
+pub fn camera_grab_frame(out_pixels: &mut [u32]) -> Option<(u32, u32, u32)> {
+    let mut desc = CameraOpDesc {
+        out_pixels_ptr: out_pixels.as_mut_ptr() as u64,
+        out_pixels_cap: out_pixels.len() as u64,
+        ..CameraOpDesc::default()
+    };
+    if syscall2(
+        SYS_CAMERA_OP,
+        camera_op::GRAB_FRAME,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+    {
+        Some((desc.width, desc.height, desc.frame_seq))
+    } else {
+        None
+    }
+}
+
+/// Captures a PNG photo from the active camera stream into `~/Pictures/`, returning the saved VFS path.
+pub fn camera_capture_photo() -> Option<alloc::string::String> {
+    let mut buf = vec![0u8; 256];
+    let mut desc = CameraOpDesc {
+        out_text_ptr: buf.as_mut_ptr() as u64,
+        out_text_cap: buf.len() as u64,
+        ..CameraOpDesc::default()
+    };
+    if syscall2(
+        SYS_CAMERA_OP,
+        camera_op::CAPTURE_PHOTO,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+    {
+        let n = (desc.out_text_len as usize).min(buf.len());
+        buf.truncate(n);
+        alloc::string::String::from_utf8(buf).ok()
+    } else {
+        None
+    }
+}
+
+pub fn camera_start_video() -> bool {
+    let mut desc = CameraOpDesc::default();
+    syscall2(
+        SYS_CAMERA_OP,
+        camera_op::START_VIDEO,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+}
+
+/// Stops camera AVI recording and saves to `~/Videos/`, returning the saved VFS path.
+pub fn camera_stop_video() -> Option<alloc::string::String> {
+    let mut buf = vec![0u8; 256];
+    let mut desc = CameraOpDesc {
+        out_text_ptr: buf.as_mut_ptr() as u64,
+        out_text_cap: buf.len() as u64,
+        ..CameraOpDesc::default()
+    };
+    if syscall2(
+        SYS_CAMERA_OP,
+        camera_op::STOP_VIDEO,
+        (&mut desc as *mut CameraOpDesc) as u64,
+    ) == 0
+    {
+        let n = (desc.out_text_len as usize).min(buf.len());
+        buf.truncate(n);
+        alloc::string::String::from_utf8(buf).ok()
+    } else {
+        None
+    }
+}
+
+pub fn camera_set_config(res_mode: u32, mirror_x: bool, filter_id: u32) -> bool {
+    let mut desc = CameraOpDesc {
+        res_mode,
+        flags: if mirror_x { 16 } else { 0 },
+        filter_id,
+        ..CameraOpDesc::default()
+    };
+    syscall2(
+        SYS_CAMERA_OP,
+        camera_op::SET_CONFIG,
+        (&mut desc as *mut CameraOpDesc) as u64,
     ) == 0
 }
 

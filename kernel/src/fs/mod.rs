@@ -121,9 +121,12 @@ pub struct VfsMetadata {
 #[derive(Debug, Clone)]
 pub struct MountInfo {
     pub mount_point: String,
+    pub label: String,
     pub source: String,
     pub fs_kind: FsKind,
     pub writable: bool,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
     pub summary: String,
 }
 
@@ -172,6 +175,30 @@ impl MountedVolume {
             Self::Fat(v) => v.summary_line(),
             Self::Ntfs(v) => v.summary_line(),
             Self::Ext4(v) => v.summary_line(),
+        }
+    }
+
+    fn capacity_bytes(&self) -> (u64, u64) {
+        match self {
+            Self::Afs(v) => v.capacity_bytes(),
+            Self::Fat(v) => v.capacity_bytes(),
+            Self::Ntfs(v) => v.capacity_bytes(),
+            Self::Ext4(v) => v.capacity_bytes(),
+        }
+    }
+
+    fn volume_label(&self) -> String {
+        let raw = match self {
+            Self::Afs(v) => v.volume_label(),
+            Self::Fat(v) => v.volume_label(),
+            Self::Ntfs(v) => v.volume_label(),
+            Self::Ext4(v) => v.volume_label(),
+        };
+        let t = raw.trim();
+        if t.is_empty() {
+            String::from(self.fs_kind().name())
+        } else {
+            String::from(t)
         }
     }
 
@@ -662,11 +689,16 @@ pub fn list_mounts() -> Vec<MountInfo> {
     {
         let root_afs = ROOT_AFS.lock();
         if let Some(ref r) = *root_afs {
+            let (total_bytes, free_bytes) = r.vol.capacity_bytes();
+            let lbl = r.vol.volume_label().trim();
             out.push(MountInfo {
                 mount_point: String::from("/"),
+                label: if lbl.is_empty() { String::from("ARTAN_OS") } else { String::from(lbl) },
                 source: r.source.clone(),
                 fs_kind: FsKind::Afs,
                 writable: true,
+                total_bytes,
+                free_bytes,
                 summary: r.vol.summary_line(),
             });
         } else if let Some(info) = fat::mount_info() {
@@ -675,13 +707,19 @@ pub fn list_mounts() -> Vec<MountInfo> {
                 fat::FatType::Fat16 => FsKind::Fat16,
                 fat::FatType::Fat32 { .. } => FsKind::Fat32,
             };
-            let total_kib = ((info.total_clusters as u64) * (info.bytes_per_cluster as u64)) / 1024;
-            let free_kib = ((info.free_clusters as u64) * (info.bytes_per_cluster as u64)) / 1024;
+            let total_bytes = (info.total_clusters as u64) * (info.bytes_per_cluster as u64);
+            let free_bytes = (info.free_clusters as u64) * (info.bytes_per_cluster as u64);
+            let total_kib = total_bytes / 1024;
+            let free_kib = free_bytes / 1024;
+            let lbl = info.volume_label.trim();
             out.push(MountInfo {
                 mount_point: String::from("/"),
+                label: if lbl.is_empty() { String::from("ARTAN_OS") } else { String::from(lbl) },
                 source: String::from(ahci::active_backend_label()),
                 fs_kind: kind,
                 writable: fat::is_writable_mounted(),
+                total_bytes,
+                free_bytes,
                 summary: format!(
                     "{} '{}' | {} KiB total ({} KiB free)",
                     kind.name(),
@@ -692,21 +730,30 @@ pub fn list_mounts() -> Vec<MountInfo> {
             });
         }
     }
+    let ramfs_cap: u64 = 16 * 1024 * 1024;
+    let ramfs_used = ramfs::temp_used_bytes();
     out.push(MountInfo {
         mount_point: String::from("/Data/Temp"),
+        label: String::from("Temp RAM"),
         source: String::from("kernel-ramfs"),
         fs_kind: FsKind::RamFs,
         writable: true,
+        total_bytes: ramfs_cap,
+        free_bytes: ramfs_cap.saturating_sub(ramfs_used),
         summary: String::from("RamFS ephemeral workspace"),
     });
 
     let mounts = MOUNTS.lock();
     for m in mounts.iter() {
+        let (total_bytes, free_bytes) = m.vol.capacity_bytes();
         out.push(MountInfo {
             mount_point: format!("/{}", m.mount_rel),
+            label: m.vol.volume_label(),
             source: m.source.clone(),
             fs_kind: m.vol.fs_kind(),
             writable: m.vol.is_writable(),
+            total_bytes,
+            free_bytes,
             summary: m.vol.summary_line(),
         });
     }

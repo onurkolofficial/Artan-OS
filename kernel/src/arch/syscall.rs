@@ -18,8 +18,8 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use artan_shared::syscall::{
-    SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAPTURE_CTL, SYS_CLIPBOARD_GET,
-    SYS_CLIPBOARD_SET,
+    SYSCALL_ERR, SYSCALL_ERR_PROTECTED, SYS_AUDIO_OP, SYS_BRK, SYS_CAMERA_OP, SYS_CAPTURE_CTL,
+    SYS_CLIPBOARD_GET, SYS_CLIPBOARD_SET,
     SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_FS_OP, SYS_GETPID,
     SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
     SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
@@ -30,10 +30,10 @@ pub use artan_shared::syscall::{
     SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    audio_op, capture_cmd, dialog_kind, dialog_op, drv_op, fs_op, image_op, net_op, shell_op,
-    video_op, win_flags, AudioOpDesc, CaptureActionDesc, CaptureStatusDesc, DrvOpDesc,
-    DrvPciDevice, FsOpDesc, ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState, RtcDateTime,
-    SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
+    audio_op, camera_op, capture_cmd, dialog_kind, dialog_op, drv_op, fs_op, image_op, net_op,
+    shell_op, video_op, win_flags, AudioOpDesc, CameraOpDesc, CaptureActionDesc, CaptureStatusDesc,
+    DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState,
+    RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
     SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
@@ -790,9 +790,36 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                         aud.volume,
                         if aud.muted { "Yes" } else { "No" }
                     ));
+                    out.push_str(&format!(
+                        "Audio Output: {} (Mode={}) | Headphones Jack={} | DAC=0x{:02X} HP=0x{:02X}\n",
+                        if aud.active_output_is_hp { "Headphones" } else { "Speakers" },
+                        aud.output_mode.as_str(),
+                        if aud.hp_plugged { "Plugged" } else { "Unplugged" },
+                        aud.dac_nid,
+                        aud.hp_pin_nid
+                    ));
+                    out.push_str(&format!(
+                        "Microphone: {} | Vol={}% | Muted={} | DMA={} | ADC=0x{:02X} MIC=0x{:02X}\n",
+                        if aud.mic_present { "Detected" } else { "Not Present" },
+                        aud.mic_volume,
+                        if aud.mic_muted { "Yes" } else { "No" },
+                        if aud.mic_dma_ready { "Ready" } else { "Software" },
+                        aud.adc_nid,
+                        aud.mic_pin_nid
+                    ));
                 }
                 2 => {
                     // Tab 2: Display & GPU
+                    let cam = crate::drivers::camera::snapshot();
+                    out.push_str(&format!(
+                        "Camera: {} | {}x{} @ {}FPS | Ready={} | Streaming={}\n",
+                        cam.device_name,
+                        cam.width,
+                        cam.height,
+                        cam.fps,
+                        if cam.driver_ready { "Yes" } else { "No" },
+                        if cam.streaming { "Yes" } else { "No" }
+                    ));
                     let d = crate::drivers::display::snapshot();
                     out.push_str(&format!(
                         "Display: {}x{} @ {}Hz ({}) | Brightness={}% | NightLight={}\n",
@@ -954,8 +981,9 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     .unwrap_or_else(|| String::from("medium"))
             };
             let (qs_fs, qs_cols) = crate::ui::shell_svc::quick_settings_config();
+            let aud_snap = crate::drivers::audio::snapshot();
             let out = format!(
-                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\nairplane={}\nhotspot={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\naudio_muted={}\nbrightness={}\nnight_light={}\ndnd={}\nwifi={}\nwifi_ssid={}\nbt={}\nbt_disc={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\ndesktop_icon_size={}\ncwd={}\n",
+                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\nairplane={}\nhotspot={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\naudio_muted={}\naudio_output={}\naudio_hp_plugged={}\naudio_active_hp={}\nmic_present={}\nmic_muted={}\nmic_vol={}\nmic_recording={}\nbrightness={}\nnight_light={}\ndisplay_scale={}\ndnd={}\nwifi={}\nwifi_ssid={}\nwifi_autoconnect={}\nwifi_rand_mac={}\nwifi_band={}\neth_metered={}\neth_auto_dhcp={}\nnet_dns={}\nvpn={}\nvpn_profile={}\nvpn_protocol={}\nvpn_killswitch={}\nvpn_autoconnect={}\nvpn_dns_protect={}\nbt={}\nbt_disc={}\nbt_autoconnect={}\nbt_profile={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\ndesktop_icon_size={}\nipv6_enabled={}\nipv6_slaac={}\nipv6_link_local={}\nipv6_global={}\nipv6_gateway={}\nipv6_dns={}\nipv6_ndp_count={}\ntls_strict_verify={}\nroot_ca_count={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 accent,
                 wp_cur,
@@ -993,15 +1021,37 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 user.role.label(),
                 crate::security::require_login_on_boot(),
                 crate::security::session_state().as_str(),
-                crate::drivers::audio::volume(),
-                crate::drivers::audio::is_muted(),
+                aud_snap.volume,
+                aud_snap.muted,
+                aud_snap.output_mode.as_str(),
+                aud_snap.hp_plugged,
+                aud_snap.active_output_is_hp,
+                aud_snap.mic_present,
+                aud_snap.mic_muted,
+                aud_snap.mic_volume,
+                aud_snap.mic_recording,
                 disp_snap.brightness,
                 disp_snap.night_light,
+                disp_snap.scale_pct,
                 crate::ui::notifications::is_dnd(),
                 net_snap.wifi_enabled,
                 net_snap.wifi_ssid,
+                net_snap.wifi_autoconnect,
+                net_snap.wifi_rand_mac,
+                net_snap.wifi_band,
+                net_snap.eth_metered,
+                net_snap.eth_auto_dhcp,
+                crate::drivers::net::fmt_ip(net_snap.dns),
+                net_snap.vpn_enabled,
+                net_snap.vpn_profile,
+                net_snap.vpn_protocol,
+                net_snap.vpn_killswitch,
+                net_snap.vpn_autoconnect,
+                net_snap.vpn_dns_protect,
                 bt_snap.powered,
                 bt_snap.discoverable,
+                bt_snap.auto_reconnect,
+                bt_snap.audio_profile,
                 crate::drivers::mouse::sensitivity_percent(),
                 crate::drivers::mouse::left_handed(),
                 crate::drivers::mouse::natural_scroll(),
@@ -1009,6 +1059,27 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 rtc::date_format().slug(),
                 rtc::time_format().slug(),
                 desk_icon_sz,
+                net_snap.ipv6.enabled,
+                net_snap.ipv6.slaac_enabled,
+                crate::drivers::net::ipv6::fmt_ipv6(net_snap.ipv6.link_local),
+                net_snap
+                    .ipv6
+                    .global_ip
+                    .map(crate::drivers::net::ipv6::fmt_ipv6)
+                    .unwrap_or_default(),
+                net_snap
+                    .ipv6
+                    .gateway
+                    .map(crate::drivers::net::ipv6::fmt_ipv6)
+                    .unwrap_or_default(),
+                net_snap
+                    .ipv6
+                    .dns
+                    .map(crate::drivers::net::ipv6::fmt_ipv6)
+                    .unwrap_or_default(),
+                net_snap.ipv6.ndp_count,
+                net_snap.tls_strict_verify,
+                net_snap.root_ca_count,
                 crate::shell::current_dir(),
             );
             let b = out.as_bytes();
@@ -1626,7 +1697,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_AUDIO_OP => {
-            if !require_cap(crate::security::AppCapabilities::AUDIO, "SYS_AUDIO_OP") {
+            if arg0 != audio_op::GET_ENDPOINTS
+                && arg0 != audio_op::GET_MIXER
+                && !require_cap(crate::security::AppCapabilities::AUDIO, "SYS_AUDIO_OP")
+            {
                 f.rax = SYSCALL_ERR;
                 return frame;
             }
@@ -1677,6 +1751,119 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             desc.codec_len = copy_tag(info.codec, &mut desc.codec);
                             desc.title_len = copy_tag(&info.title, &mut desc.title);
                             desc.artist_len = copy_tag(&info.artist, &mut desc.artist);
+                            unsafe {
+                                core::ptr::write_unaligned(arg1 as *mut AudioOpDesc, desc);
+                            }
+                            f.rax = 0;
+                        }
+                        Err(_) => {
+                            f.rax = SYSCALL_ERR;
+                        }
+                    }
+                }
+                audio_op::GET_ENDPOINTS => {
+                    let s = crate::drivers::audio::snapshot();
+                    desc.param0 = (if s.hp_plugged { 1 } else { 0 })
+                        | (if s.mic_present { 2 } else { 0 })
+                        | (if s.mic_muted { 4 } else { 0 })
+                        | (if s.mic_recording { 8 } else { 0 })
+                        | (if s.spk_present { 16 } else { 0 });
+                    desc.param1 = (if s.active_output_is_hp { 2 } else { 1 })
+                        | ((s.output_mode as u32) << 8);
+                    desc.param2 = (s.mic_volume as u32) | ((s.mic_peak_level as u32) << 8);
+                    desc.param3 = (s.volume as u32) | ((if s.muted { 1 } else { 0 }) << 8);
+                    unsafe {
+                        core::ptr::write_unaligned(arg1 as *mut AudioOpDesc, desc);
+                    }
+                    f.rax = 0;
+                }
+                audio_op::GET_MIXER => {
+                    let tbl = crate::drivers::audio::format_mixer_table();
+                    let cap = (desc.out_cap as usize).min(4096);
+                    let take = tbl.len().min(cap);
+                    if take > 0 && !vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                        f.rax = SYSCALL_ERR;
+                    } else {
+                        if take > 0 {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    tbl.as_ptr(),
+                                    desc.out_ptr as *mut u8,
+                                    take,
+                                );
+                            }
+                        }
+                        desc.out_len = take as u64;
+                        unsafe {
+                            core::ptr::write_unaligned(arg1 as *mut AudioOpDesc, desc);
+                        }
+                        f.rax = 0;
+                    }
+                }
+                audio_op::SET_APP_VOL => {
+                    let id = desc.param0;
+                    let mut ok = true;
+                    if desc.param1 <= 100 {
+                        ok &= crate::drivers::audio::set_channel_volume(id, desc.param1 as u8);
+                    }
+                    if desc.param2 == 0 || desc.param2 == 1 {
+                        ok &= crate::drivers::audio::set_channel_muted(id, desc.param2 != 0);
+                    }
+                    f.rax = if ok { 0 } else { SYSCALL_ERR };
+                }
+                audio_op::SET_OUTPUT => {
+                    let mode = crate::drivers::audio::AudioOutputMode::from_u8(desc.param0 as u8);
+                    crate::drivers::audio::set_output_mode(mode);
+                    f.rax = 0;
+                }
+                audio_op::SET_MIC => {
+                    if desc.param0 <= 100 {
+                        crate::drivers::audio::set_mic_volume(desc.param0 as u8);
+                    }
+                    if desc.param1 == 0 || desc.param1 == 1 {
+                        crate::drivers::audio::set_mic_muted(desc.param1 != 0);
+                    }
+                    f.rax = 0;
+                }
+                audio_op::MIC_START => {
+                    crate::drivers::audio::start_mic_recording();
+                    f.rax = 0;
+                }
+                audio_op::MIC_STOP => {
+                    crate::drivers::audio::stop_mic_recording();
+                    f.rax = 0;
+                }
+                audio_op::MIC_SAVE_WAV => {
+                    let opt_path = if desc.path_len > 0 && desc.path_ptr != 0 {
+                        let plen = (desc.path_len as usize).min(256);
+                        if vmm::is_user_range_accessible(desc.path_ptr, plen, false) {
+                            let pb = unsafe {
+                                core::slice::from_raw_parts(desc.path_ptr as *const u8, plen)
+                            };
+                            core::str::from_utf8(pb).ok().map(String::from)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    match crate::drivers::audio::save_mic_recording_wav(opt_path.as_deref()) {
+                        Ok((saved, bytes_len)) => {
+                            let cap = (desc.out_cap as usize).min(256);
+                            let take = saved.len().min(cap);
+                            if take > 0 && vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        saved.as_ptr(),
+                                        desc.out_ptr as *mut u8,
+                                        take,
+                                    );
+                                }
+                                desc.out_len = take as u64;
+                            } else {
+                                desc.out_len = 0;
+                            }
+                            desc.frames_played = bytes_len as u64;
                             unsafe {
                                 core::ptr::write_unaligned(arg1 as *mut AudioOpDesc, desc);
                             }
@@ -1890,6 +2077,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
         SYS_NET_OP => {
             if arg0 != net_op::STATUS
                 && arg0 != net_op::CRYPTO_VERIFY_PKG
+                && arg0 != net_op::TLS_CA_COUNT
                 && !require_cap(crate::security::AppCapabilities::NETWORK, "SYS_NET_OP")
             {
                 f.rax = SYSCALL_ERR;
@@ -2167,6 +2355,63 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             false
                         }
                     }
+                }
+                net_op::IPV6_SLAAC => match crate::drivers::net::ipv6::run_slaac() {
+                    Ok(msg) => {
+                        desc.info_len = copy_info(&msg, &mut desc.info);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                net_op::IPV6_PING => {
+                    let hlen = (desc.in_len as usize).min(128);
+                    if hlen == 0 || !vmm::is_user_range_accessible(desc.in_ptr, hlen, false) {
+                        false
+                    } else {
+                        let hb = unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, hlen) };
+                        if let Ok(target) = core::str::from_utf8(hb) {
+                            let resolved = match crate::drivers::net::ipv6::parse_ipv6(target) {
+                                Some(ip6) => Ok(ip6),
+                                None => crate::drivers::net::dns::resolve_aaaa(target).map(|(ip6, _, _)| ip6),
+                            };
+                            match resolved.and_then(crate::drivers::net::ipv6::ping6) {
+                                Ok(ms) => {
+                                    desc.timeout_or_rtt = ms as u32;
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                }
+                net_op::DNS_RESOLVE_AAAA => {
+                    let hlen = (desc.in_len as usize).min(253);
+                    if hlen == 0 || !vmm::is_user_range_accessible(desc.in_ptr, hlen, false) {
+                        false
+                    } else {
+                        let hb = unsafe { core::slice::from_raw_parts(desc.in_ptr as *const u8, hlen) };
+                        if let Ok(host) = core::str::from_utf8(hb) {
+                            match crate::drivers::net::dns::resolve_aaaa(host) {
+                                Ok((ip6, cached, rtt)) => {
+                                    let s = crate::drivers::net::ipv6::fmt_ipv6(ip6);
+                                    desc.flags = if cached { 1 } else { 0 };
+                                    desc.timeout_or_rtt = rtt as u32;
+                                    desc.info_len = copy_info(&s, &mut desc.info);
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                }
+                net_op::TLS_CA_COUNT => {
+                    desc.aux_i64 = crate::crypto::x509::root_ca_count() as i64;
+                    desc.flags = if crate::drivers::net::tls_strict_verify() { 1 } else { 0 };
+                    true
                 }
                 _ => false,
             };
@@ -2480,7 +2725,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     }
                 }
                 drv_op::COMPLETE_WORK => {
-                    let in_len = (desc.in_len as usize).min(2048);
+                    let in_len = (desc.in_len as usize).min(65_536);
                     if in_len > 0 && desc.in_ptr != 0 {
                         if !vmm::is_user_range_accessible(desc.in_ptr, in_len, false) {
                             false
@@ -3079,6 +3324,128 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     }
                 }
                 _ => f.rax = SYSCALL_ERR,
+            }
+            frame
+        }
+        SYS_CAMERA_OP => {
+            if arg0 != camera_op::STATUS
+                && !require_cap(crate::security::AppCapabilities::CAMERA, "SYS_CAMERA_OP")
+                && !require_cap(
+                    crate::security::AppCapabilities::VIDEO_CAPTURE,
+                    "SYS_CAMERA_OP",
+                )
+            {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            if !vmm::is_user_range_accessible(arg1, size_of::<CameraOpDesc>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const CameraOpDesc) };
+            let write_text = |d: &mut CameraOpDesc, s: &str| {
+                let cap = (d.out_text_cap as usize).min(256);
+                let take = s.len().min(cap);
+                if take > 0 && vmm::is_user_range_accessible(d.out_text_ptr, take, true) {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            s.as_ptr(),
+                            d.out_text_ptr as *mut u8,
+                            take,
+                        );
+                    }
+                    d.out_text_len = take as u64;
+                } else {
+                    d.out_text_len = 0;
+                }
+            };
+            let ok = match arg0 {
+                camera_op::STATUS => {
+                    let s = crate::drivers::camera::snapshot();
+                    desc.width = s.width;
+                    desc.height = s.height;
+                    desc.fps = s.fps;
+                    desc.frame_seq = s.frame_seq;
+                    desc.filter_id = s.filter_id;
+                    desc.res_mode = s.res_mode;
+                    desc.rec_frames = s.rec_frames;
+                    desc.rec_elapsed_ms = s.rec_elapsed_ms;
+                    desc.flags = (if s.driver_ready { 1 } else { 0 })
+                        | (if s.hw_uvc { 2 } else { 0 })
+                        | (if s.streaming { 4 } else { 0 })
+                        | (if s.recording { 8 } else { 0 })
+                        | (if s.mirror_x { 16 } else { 0 });
+                    let dn = s.device_name.as_bytes();
+                    let n = dn.len().min(desc.device_name.len());
+                    desc.device_name.fill(0);
+                    desc.device_name[..n].copy_from_slice(&dn[..n]);
+                    desc.device_name_len = n as u32;
+                    write_text(&mut desc, &s.last_saved_path);
+                    true
+                }
+                camera_op::OPEN => {
+                    crate::drivers::camera::open_session();
+                    true
+                }
+                camera_op::CLOSE => {
+                    crate::drivers::camera::close_session();
+                    true
+                }
+                camera_op::GRAB_FRAME => {
+                    let cap_px = (desc.out_pixels_cap as usize).min(640 * 480);
+                    let byte_len = cap_px.saturating_mul(4);
+                    if cap_px == 0
+                        || desc.out_pixels_ptr == 0
+                        || !vmm::is_user_range_accessible(desc.out_pixels_ptr, byte_len, true)
+                    {
+                        false
+                    } else {
+                        let out_slice = unsafe {
+                            core::slice::from_raw_parts_mut(desc.out_pixels_ptr as *mut u32, cap_px)
+                        };
+                        match crate::drivers::camera::grab_processed_frame(out_slice) {
+                            Ok((w, h, seq)) => {
+                                desc.width = w;
+                                desc.height = h;
+                                desc.frame_seq = seq;
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    }
+                }
+                camera_op::CAPTURE_PHOTO => match crate::drivers::camera::capture_photo() {
+                    Ok(path) => {
+                        write_text(&mut desc, &path);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                camera_op::START_VIDEO => crate::drivers::camera::start_video().is_ok(),
+                camera_op::STOP_VIDEO => match crate::drivers::camera::stop_video() {
+                    Ok(path) => {
+                        write_text(&mut desc, &path);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                camera_op::SET_CONFIG => {
+                    crate::drivers::camera::set_config(
+                        desc.res_mode,
+                        (desc.flags & 16) != 0,
+                        desc.filter_id,
+                    );
+                    true
+                }
+                _ => false,
+            };
+            if ok {
+                unsafe {
+                    core::ptr::write_unaligned(arg1 as *mut CameraOpDesc, desc);
+                }
+                f.rax = 0;
+            } else {
+                f.rax = SYSCALL_ERR;
             }
             frame
         }

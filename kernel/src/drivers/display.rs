@@ -9,7 +9,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 
 use artan_shared::{FramebufferInfo, PixelFormat, HHDM_OFFSET};
 
@@ -140,6 +140,7 @@ pub struct DisplaySnapshot {
     pub vram_kib: usize,
     pub brightness: u8,
     pub night_light: bool,
+    pub scale_pct: u16,
     pub modeset_backend: String,
     pub supports_modeset: bool,
 }
@@ -163,6 +164,7 @@ struct ModesetBridge {
 
 static BRIGHTNESS: AtomicU8 = AtomicU8::new(100);
 static NIGHT_LIGHT: AtomicBool = AtomicBool::new(false);
+static DISPLAY_SCALE_PCT: AtomicU16 = AtomicU16::new(100);
 static SUPPORTS_MODESET: AtomicBool = AtomicBool::new(false);
 static NATIVE_W: AtomicU32 = AtomicU32::new(1280);
 static NATIVE_H: AtomicU32 = AtomicU32::new(720);
@@ -197,6 +199,7 @@ static DISPLAY_INFO: IrqSpinLock<DisplaySnapshot> = IrqSpinLock::new(DisplaySnap
     vram_kib: 0,
     brightness: 100,
     night_light: false,
+    scale_pct: 100,
     modeset_backend: String::new(),
     supports_modeset: false,
 });
@@ -575,6 +578,10 @@ pub fn load_config() {
                         if let Ok(pm) = v.trim().parse::<u8>() {
                             TOPOLOGY.lock().primary_idx = if pm == 2 { 2 } else { 1 };
                         }
+                    } else if key == "scale" {
+                        if let Ok(sc) = v.trim().trim_end_matches('%').parse::<u16>() {
+                            DISPLAY_SCALE_PCT.store(normalize_scale_pct(sc), Ordering::Relaxed);
+                        }
                     }
                 }
             }
@@ -586,13 +593,14 @@ fn save_config() {
     let fb = *ACTIVE_FB.lock();
     let topo = *TOPOLOGY.lock();
     let body = format!(
-        "# Artan OS Display Settings (Phase 16D + Multi-Monitor)\n{}={}\n{}={}\nwidth={}\nheight={}\nlayout={}\nsecondary_connected={}\nsecondary_on_left={}\nsecondary_offset_y={}\nprimary_monitor={}\n",
+        "# Artan OS Display Settings (Phase 16D + Multi-Monitor + DPI Scaling)\n{}={}\n{}={}\nwidth={}\nheight={}\nscale={}\nlayout={}\nsecondary_connected={}\nsecondary_on_left={}\nsecondary_offset_y={}\nprimary_monitor={}\n",
         DRIVER.DISPLAY.KEY.BRIGHTNESS,
         brightness(),
         DRIVER.DISPLAY.KEY.NIGHT_LIGHT,
         night_light(),
         fb.width,
         fb.height,
+        scale_pct(),
         topo.layout.as_str(),
         topo.secondary_connected,
         topo.secondary_on_left,
@@ -600,6 +608,48 @@ fn save_config() {
         topo.primary_idx
     );
     let _ = fs::write_file(DISPLAY_CFG_PATH, body.as_bytes());
+}
+
+/// Snaps any requested DPI scale percentage to the nearest supported Artan OS step (`100..=200`).
+#[inline]
+pub fn normalize_scale_pct(pct: u16) -> u16 {
+    if pct < 113 {
+        100
+    } else if pct < 138 {
+        125
+    } else if pct < 163 {
+        150
+    } else if pct < 188 {
+        175
+    } else {
+        200
+    }
+}
+
+/// Returns the active Display Scaling percentage (`100`, `125`, `150`, `175`, or `200`).
+#[inline]
+pub fn scale_pct() -> u16 {
+    normalize_scale_pct(DISPLAY_SCALE_PCT.load(Ordering::Acquire))
+}
+
+/// Updates and persists the Display Scaling percentage, returning the normalized value.
+pub fn set_scale_pct(pct: u16) -> u16 {
+    let norm = normalize_scale_pct(pct);
+    DISPLAY_SCALE_PCT.store(norm, Ordering::Release);
+    save_config();
+    norm
+}
+
+/// Computes the logical desktop dimensions `(logical_w, logical_h)` for physical framebuffer `(phys_w, phys_h)`.
+#[inline]
+pub fn logical_dimensions(phys_w: u32, phys_h: u32) -> (u32, u32) {
+    let s = scale_pct() as u32;
+    if s <= 100 || phys_w <= 640 || phys_h <= 480 {
+        return (phys_w, phys_h);
+    }
+    let lw = (((phys_w * 100) / s).clamp(640, phys_w)) & !1;
+    let lh = (((phys_h * 100) / s).clamp(480, phys_h)) & !1;
+    (lw.max(640).min(phys_w), lh.max(480).min(phys_h))
 }
 
 #[inline]
@@ -626,5 +676,6 @@ pub fn snapshot() -> DisplaySnapshot {
     let mut s = DISPLAY_INFO.lock().clone();
     s.brightness = brightness();
     s.night_light = night_light();
+    s.scale_pct = scale_pct();
     s
 }

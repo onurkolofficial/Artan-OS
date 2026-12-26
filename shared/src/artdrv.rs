@@ -60,6 +60,7 @@ pub mod drv_class {
     pub const VIRTUAL: u32 = 9;
     pub const FILESYSTEM: u32 = 10;
     pub const POWER: u32 = 11;
+    pub const CAMERA: u32 = 12;
 
     pub const fn name(c: u32) -> &'static str {
         match c {
@@ -74,6 +75,7 @@ pub mod drv_class {
             VIRTUAL => "Virtual",
             FILESYSTEM => "Filesystem",
             POWER => "Power",
+            CAMERA => "Camera",
             _ => "Generic",
         }
     }
@@ -105,6 +107,11 @@ pub mod drv_class {
             || t.eq_ignore_ascii_case("acpi")
         {
             POWER
+        } else if t.eq_ignore_ascii_case("camera")
+            || t.eq_ignore_ascii_case("webcam")
+            || t.eq_ignore_ascii_case("uvc")
+        {
+            CAMERA
         } else {
             GENERIC
         }

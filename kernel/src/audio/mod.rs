@@ -17,8 +17,10 @@
 pub mod containers;
 pub mod flac;
 pub mod mp3;
+pub mod mp3_tables;
 pub mod ogg;
 pub mod pcm_containers;
+pub mod vorbis;
 pub mod wav;
 
 use alloc::string::String;
@@ -214,6 +216,12 @@ pub fn decode_audio(bytes: &[u8], name_hint: &str, max_seconds: u32) -> Result<D
     if bytes.len() >= 16 && &bytes[0..8] == b"ARTAU01\0" {
         return pcm_containers::decode_artau(bytes, max_secs);
     }
+    if (bytes.len() >= 3 && &bytes[0..3] == b"ID3")
+        || (bytes.len() >= 4 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+        || name_hint.to_ascii_lowercase().ends_with(".mp3")
+    {
+        return mp3::decode_mp3(bytes, max_secs);
+    }
 
     let info = probe_audio(bytes, name_hint)?;
     if !info.playable {
@@ -259,16 +267,23 @@ pub fn resample_to_48k_stereo(pcm: &DecodedPcm, volume_pct: u8) -> Vec<i16> {
     out
 }
 
-/// Decodes and plays any playable VFS audio file via hardware Intel HDA / AC'97 48 kHz Stereo DMA.
+/// Decodes and plays any playable VFS audio file via the per-application software PCM mixer & hardware DMA.
 pub fn play_audio_vfs(path: &str) -> Result<(AudioInfo, u64), &'static str> {
     let bytes = fs::read_file(path)?;
     let decoded = decode_audio(&bytes, path, 15)?;
-    let stereo_48k = resample_to_48k_stereo(&decoded, hw_audio::volume());
+    // Produce normalized full-scale 48kHz stereo; per-app & master volumes are applied live in the software mixer!
+    let stereo_48k = resample_to_48k_stereo(&decoded, 100);
     let frames = (stereo_48k.len() / 2) as u64;
     if frames == 0 {
         return Ok((decoded.info, 0));
     }
-    if hw_audio::play_stereo_48k_pcm(&stereo_48k) {
+    let (pid, app_name, _, _) = crate::task::current_task_meta();
+    let ok = if pid == 0 {
+        hw_audio::play_stereo_48k_pcm(&stereo_48k)
+    } else {
+        hw_audio::enqueue_stereo_48k_for_app(pid, &app_name, &stereo_48k)
+    };
+    if ok {
         Ok((decoded.info, frames))
     } else {
         Err("Audio: No DMA audio backend active or audio is muted")

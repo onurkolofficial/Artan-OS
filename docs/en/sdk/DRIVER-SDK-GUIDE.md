@@ -52,8 +52,8 @@ min_os_version=1.0.0.2701
 description=Reference 3rd-party .artdrv PCI display driver with BAR0 MMIO grant
 ```
 
-### Supported `class=` Values
-`generic`, `storage`, `network`, `display`, `audio`, `input`, `usb`, `bluetooth`, `power`, `sensor`, `virtual`.
+### Supported `class=` Values (`drv_class` `0..=12`)
+`generic`, `storage`, `network`, `display`, `audio`, `input`, `usb`, `bluetooth`, `power`, `sensor`, `virtual`, `camera` (`drv_class::CAMERA = 12`).
 
 ### Supported `pci_match=` Rules (comma-separated)
 - Exact Vendor:Device: `1234:1111`, `8086:100E`
@@ -66,6 +66,7 @@ The kernel enforces every hardware syscall (`SYS_DRV_OP = 51`) strictly against 
 - **MMIO BAR mapping:** Only BAR indices declared in `mmio_bars` (e.g. `0,2`) can be mapped (UC/NX, max 256 KiB per call).
 - **Contiguous DMA buffers:** Allocated physically `< 4 GiB`, zeroed, mapped UC/NX, capped by `dma_max_kib` (max 1024 KiB).
 - **I/O Port ranges:** Only ports explicitly whitelisted in `io_ports` (e.g. `0x02F8-0x02FF,0x0378`) are permitted. Unauthorized access is denied with an `[ARTDRV-SEC]` audit log.
+- **Class Bridge (`PUBLISH_STATE`, `POLL_WORK`, `COMPLETE_WORK`):** Enables Ring 3 drivers to push live telemetry/state and process kernel-dispatched work items with up to **`64 KiB` (`65_536` bytes)** per `COMPLETE_WORK` payload (used by `audio_hda.artdrv` for HDA jack sense + Input Stream 0 microphone capture and `camera_uvc.artdrv` for live video frame streaming).
 
 ---
 

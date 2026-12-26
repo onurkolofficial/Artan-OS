@@ -10,3 +10,6 @@ btn.capture=Capture PNG
 btn.record=Record
 btn.stop=Stop
 rec.meta={frames}f  |  {kb} KB  (AVI)
+voice.ready=Intel HDA Microphone (16 kHz WAV)
+voice.rec=Recording microphone audio...
+voice.saved=Voice recording saved to ~/Music

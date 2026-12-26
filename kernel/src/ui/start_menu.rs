@@ -639,7 +639,7 @@ impl StartMenu {
                 (
                     "capture record video screen ekran kayit goruntu prtsc",
                     "desktop.ctx.capture_app",
-                    IconId::Capture,
+                    IconId::CaptureApp,
                     "Screen Capture & Record",
                     DesktopAction::LaunchArtApp {
                         path: String::from("/System/Apps/capture.artapp"),

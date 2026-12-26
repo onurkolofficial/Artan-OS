@@ -336,6 +336,82 @@ pub fn sha512(data: &[u8]) -> [u8; 64] {
 }
 
 // ============================================================================
+// SHA-384 (FIPS 180-4 — truncated SHA-512 with distinct IV for TLS 1.3 & X.509)
+// ============================================================================
+
+/// Streaming FIPS 180-4 SHA-384 hasher reusing the SHA-512 compression engine.
+#[derive(Clone)]
+pub struct Sha384 {
+    inner: Sha512,
+}
+
+impl Sha384 {
+    pub const fn new() -> Self {
+        Self {
+            inner: Sha512 {
+                state: [
+                    0xcbbb9d5dc1059ed8,
+                    0x629a292a367cd507,
+                    0x9159015a3070dd17,
+                    0x152fecd8f70e5939,
+                    0x67332667ffc00b31,
+                    0x8eb44a8768581511,
+                    0xdb0c2e0d64f98fa7,
+                    0x47b5481dbefa4fa4,
+                ],
+                buf: [0u8; 128],
+                buf_len: 0,
+                total_len: 0,
+            },
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.inner.update(data);
+    }
+
+    pub fn finalize(self) -> [u8; 48] {
+        let full = self.inner.finalize();
+        let mut out = [0u8; 48];
+        out.copy_from_slice(&full[..48]);
+        out
+    }
+}
+
+/// One-shot SHA-384 helper.
+pub fn sha384(data: &[u8]) -> [u8; 48] {
+    let mut h = Sha384::new();
+    h.update(data);
+    h.finalize()
+}
+
+/// Supported FIPS 180-4 digest algorithms for RSA-PSS, RSA-PKCS#1 v1.5, and X.509.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashAlg {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl HashAlg {
+    pub const fn digest_len(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+
+    pub fn hash(self, data: &[u8]) -> alloc::vec::Vec<u8> {
+        match self {
+            Self::Sha256 => sha256(data).to_vec(),
+            Self::Sha384 => sha384(data).to_vec(),
+            Self::Sha512 => sha512(data).to_vec(),
+        }
+    }
+}
+
+// ============================================================================
 // HMAC-SHA256 (RFC 2104) & HKDF-SHA256 (RFC 5869 + RFC 8446 §7.1 TLS 1.3)
 // ============================================================================
 
@@ -426,6 +502,18 @@ pub fn self_test() -> bool {
         0x15, 0xad,
     ];
     if !ct_eq(&h256, &exp256) {
+        return false;
+    }
+
+    // FIPS 180-4 SHA-384("abc") full 48-byte check
+    let h384 = sha384(b"abc");
+    let exp384: [u8; 48] = [
+        0xcb, 0x00, 0x75, 0x3f, 0x45, 0xa3, 0x5e, 0x8b, 0xb5, 0xa0, 0x3d, 0x69, 0x9a, 0xc6, 0x50,
+        0x07, 0x27, 0x2c, 0x32, 0xab, 0x0e, 0xde, 0xd1, 0x63, 0x1a, 0x8b, 0x60, 0x5a, 0x43, 0xff,
+        0x5b, 0xed, 0x80, 0x86, 0x07, 0x2b, 0xa1, 0xe7, 0xcc, 0x23, 0x58, 0xba, 0xec, 0xa1, 0x34,
+        0xc8, 0x25, 0xa7,
+    ];
+    if !ct_eq(&h384, &exp384) {
         return false;
     }
 

@@ -703,6 +703,7 @@ impl AppCapabilities {
     pub const TELEMETRY: u32 = 1 << 12;
     pub const DRIVER_HW: u32 = 1 << 13;
     pub const SYSTEM_SHELL: u32 = 1 << 14;
+    pub const CAMERA: u32 = 1 << 15;
 
     /// Full unrestricted capability set (Ring 0 kernel tasks and legacy raw ELF binaries).
     pub const ALL: Self = Self(0xFFFF_FFFF);
@@ -739,10 +740,12 @@ impl AppCapabilities {
                 bits |= Self::AUDIO;
             } else if t.eq_ignore_ascii_case("capture") || t.eq_ignore_ascii_case("video") {
                 bits |= Self::VIDEO_CAPTURE;
+            } else if t.eq_ignore_ascii_case("camera") {
+                bits |= Self::CAMERA | Self::VIDEO_CAPTURE;
             } else if t.eq_ignore_ascii_case("hardware.read") || t.eq_ignore_ascii_case("hardware.control") {
                 bits |= Self::HARDWARE;
             } else if t.eq_ignore_ascii_case("system.config") {
-                bits |= Self::SYSTEM_CONFIG | Self::HARDWARE | Self::AUDIO | Self::STORAGE_READ;
+                bits |= Self::SYSTEM_CONFIG | Self::HARDWARE | Self::AUDIO | Self::CAMERA | Self::STORAGE_READ;
             } else if t.eq_ignore_ascii_case("process.spawn") || t.eq_ignore_ascii_case("process.kill") {
                 bits |= Self::PROCESS_CTRL;
             } else if t.eq_ignore_ascii_case("shell.exec") || t.eq_ignore_ascii_case("console.read") {
@@ -779,6 +782,7 @@ impl AppCapabilities {
             (Self::TELEMETRY, "telemetry"),
             (Self::DRIVER_HW, "driver.hw"),
             (Self::SYSTEM_SHELL, "sys.shell"),
+            (Self::CAMERA, "camera"),
         ];
         let mut out = String::new();
         for &(bit, name) in table {

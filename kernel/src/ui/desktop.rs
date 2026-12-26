@@ -1868,6 +1868,35 @@ impl ArtanDesktop {
                     "mute" => {
                         crate::drivers::audio::set_muted(!crate::drivers::audio::is_muted());
                     }
+                    "mic_mute" => {
+                        crate::drivers::audio::set_mic_muted(
+                            !crate::drivers::audio::is_mic_muted(),
+                        );
+                    }
+                    "mic_vol" => {
+                        if let Some(v) = sub.next().and_then(|s| s.parse::<u8>().ok()) {
+                            crate::drivers::audio::set_mic_volume(v.min(100));
+                        }
+                    }
+                    "audio_out" => {
+                        let m = crate::drivers::audio::AudioOutputMode::from_str(
+                            sub.next().unwrap_or("auto"),
+                        );
+                        crate::drivers::audio::set_output_mode(m);
+                    }
+                    "app_vol" => {
+                        if let (Some(id), Some(v)) = (
+                            sub.next().and_then(|s| s.parse::<u32>().ok()),
+                            sub.next().and_then(|s| s.parse::<u8>().ok()),
+                        ) {
+                            let _ = crate::drivers::audio::set_channel_volume(id, v.min(100));
+                        }
+                    }
+                    "app_mute" => {
+                        if let Some(id) = sub.next().and_then(|s| s.parse::<u32>().ok()) {
+                            let _ = crate::drivers::audio::toggle_channel_muted(id);
+                        }
+                    }
                     "bright" => {
                         if let Some(v) = sub.next().and_then(|s| s.parse::<u8>().ok()) {
                             crate::drivers::display::set_brightness(v.clamp(40, 100));
@@ -4401,18 +4430,20 @@ impl ArtanDesktop {
                         IconId::Notes
                     } else if low.contains("calculator") {
                         IconId::Calculator
-                    } else if low.contains("photos") || low.contains("image") {
-                        IconId::FileImage
+                    } else if low.contains("photos") {
+                        IconId::PhotosApp
                     } else if low.contains("clock") {
-                        IconId::Clock
+                        IconId::ClockApp
                     } else if low.contains("video") {
-                        IconId::FileVideo
-                    } else if low.contains("media") || low.contains("audio") {
-                        IconId::Audio
+                        IconId::VideoApp
+                    } else if low.contains("media") {
+                        IconId::MediaApp
                     } else if low.contains("archive") {
-                        IconId::Package
-                    } else if low.contains("capture") || low.contains("camera") {
-                        IconId::Capture
+                        IconId::ArchiveApp
+                    } else if low.contains("camera") {
+                        IconId::CameraApp
+                    } else if low.contains("capture") {
+                        IconId::CaptureApp
                     } else if low.contains("installer") {
                         IconId::Installer
                     } else {

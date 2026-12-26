@@ -1960,6 +1960,16 @@ impl AfsVolume {
         })
     }
 
+    pub fn capacity_bytes(&self) -> (u64, u64) {
+        let total = self.sb.total_blocks * (AFS_BLOCK_SIZE as u64);
+        let free = self.sb.free_blocks * (AFS_BLOCK_SIZE as u64);
+        (total, free)
+    }
+
+    pub fn volume_label(&self) -> &str {
+        &self.sb.label
+    }
+
     pub fn summary_line(&self) -> String {
         let total_kib = (self.sb.total_blocks * (AFS_BLOCK_SIZE as u64)) / 1024;
         let free_kib = (self.sb.free_blocks * (AFS_BLOCK_SIZE as u64)) / 1024;

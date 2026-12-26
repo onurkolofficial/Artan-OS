@@ -13,12 +13,18 @@ use alloc::vec::Vec;
 
 use crate::crypto::aes_gcm;
 use crate::crypto::chacha20;
+use crate::crypto::ed25519;
+use crate::crypto::p256;
 use crate::crypto::rng;
+use crate::crypto::rsa;
 use crate::crypto::sha256::{
-    ct_eq, hkdf_extract, hmac_sha256, sha256, tls13_derive_secret, tls13_hkdf_expand_label, Sha256,
+    ct_eq, hkdf_extract, hmac_sha256, sha256, tls13_derive_secret, tls13_hkdf_expand_label,
+    HashAlg, Sha256,
 };
 use crate::crypto::x25519::{x25519, x25519_public};
+use crate::crypto::x509::{self, OwnedPublicKey};
 use crate::drivers::net::{self, tcp};
+use crate::drivers::rtc;
 use crate::serial_println;
 
 const CT_CHANGE_CIPHER_SPEC: u8 = 20;
@@ -167,6 +173,8 @@ pub struct TlsStream {
     peer_closed: bool,
     pub cipher: TlsCipherSuite,
     pub peer_cert_cn: String,
+    pub cert_verified: bool,
+    pub verified_root_ca: String,
 }
 
 impl TlsStream {
@@ -228,7 +236,12 @@ impl TlsStream {
 
         // Process encrypted server handshake flight through Server Finished
         let mut peer_cert_cn = String::new();
+        let mut verified_root_ca = String::new();
+        let mut cert_verified = false;
+        let mut leaf_pub_key: Option<OwnedPublicKey> = None;
+        let mut got_cert_verify = false;
         let mut got_server_finished = false;
+        let strict_verify = net::tls_strict_verify();
 
         for _ in 0..16 {
             let (mtype, full_msg) = read_next_handshake(tcp_handle, Some(&mut s_hs_keys), &mut hs_buf)?;
@@ -238,14 +251,92 @@ impl TlsStream {
                 }
                 HS_CERTIFICATE => {
                     transcript.update(&full_msg);
-                    if let Some(cn) = extract_first_cert_cn(&full_msg[4..]) {
-                        peer_cert_cn = cn;
+                    let cert_chain = parse_tls13_certificate_list(&full_msg[4..])?;
+                    if let Some(first_der) = cert_chain.first() {
+                        if let Ok(parsed_leaf) = x509::parse_cert(first_der) {
+                            peer_cert_cn = parsed_leaf.subject_cn.clone();
+                            leaf_pub_key = Some(OwnedPublicKey::from(&parsed_leaf.public_key));
+                        }
+                    }
+                    if peer_cert_cn.is_empty() {
+                        if let Some(cn) = extract_first_cert_cn(&full_msg[4..]) {
+                            peer_cert_cn = cn;
+                        }
+                    }
+
+                    let now_utc = rtc::now_utc_epoch_secs();
+                    match x509::verify_chain(&cert_chain, server_name, now_utc) {
+                        Ok(info) => {
+                            cert_verified = true;
+                            if !info.leaf_cn.is_empty() {
+                                peer_cert_cn = info.leaf_cn;
+                            }
+                            verified_root_ca = info.root_name;
+                            leaf_pub_key = Some(info.leaf_key);
+                        }
+                        Err(e) => {
+                            if strict_verify {
+                                serial_println!(
+                                    "[TLS] X.509 verification FAILED for '{}': {}",
+                                    server_name,
+                                    e
+                                );
+                                return Err(e);
+                            }
+                            serial_println!(
+                                "[TLS] WARN: relaxed TLS verification bypassed X.509 error for '{}': {}",
+                                server_name,
+                                e
+                            );
+                        }
                     }
                 }
                 HS_CERTIFICATE_VERIFY => {
+                    // RFC 8446 §4.4.3: hash transcript BEFORE adding CertificateVerify!
+                    let transcript_before_cv = transcript.digest_cloned();
+                    let body = &full_msg[4..];
+                    if body.len() < 4 {
+                        return Err("TLS CertificateVerify truncated");
+                    }
+                    let scheme = u16::from_be_bytes([body[0], body[1]]);
+                    let sig_len = u16::from_be_bytes([body[2], body[3]]) as usize;
+                    if 4 + sig_len > body.len() {
+                        return Err("TLS CertificateVerify signature truncated");
+                    }
+                    let sig = &body[4..4 + sig_len];
+
+                    let mut signed_content = Vec::with_capacity(64 + 33 + 1 + 32);
+                    signed_content.extend_from_slice(&[0x20u8; 64]);
+                    signed_content.extend_from_slice(b"TLS 1.3, server CertificateVerify");
+                    signed_content.push(0x00);
+                    signed_content.extend_from_slice(&transcript_before_cv);
+
+                    let sig_ok = match &leaf_pub_key {
+                        Some(pk) => verify_tls13_cert_verify(scheme, pk, &signed_content, sig),
+                        None => false,
+                    };
+                    if !sig_ok {
+                        if strict_verify {
+                            serial_println!(
+                                "[TLS] CertificateVerify signature FAILED (scheme=0x{:04x}) for '{}'",
+                                scheme,
+                                server_name
+                            );
+                            return Err("TLS CertificateVerify signature verification failed");
+                        }
+                        cert_verified = false;
+                        serial_println!(
+                            "[TLS] WARN: relaxed mode bypassed CertificateVerify failure (scheme=0x{:04x})",
+                            scheme
+                        );
+                    }
+                    got_cert_verify = true;
                     transcript.update(&full_msg);
                 }
                 HS_FINISHED => {
+                    if strict_verify && !got_cert_verify {
+                        return Err("TLS server omitted CertificateVerify");
+                    }
                     let verify_data = &full_msg[4..];
                     let mut s_fin_key = [0u8; 32];
                     tls13_hkdf_expand_label(&s_hs_secret, b"finished", &[], &mut s_fin_key);
@@ -290,10 +381,12 @@ impl TlsStream {
         tcp::send(tcp_handle, 0, &flight)?;
 
         serial_println!(
-            "[TLS] TLS 1.3 connected to '{}' ({}, CN='{}')",
+            "[TLS] TLS 1.3 connected to '{}' ({}, CN='{}', verified={}, root='{}')",
             server_name,
             cipher.name(),
-            if peer_cert_cn.is_empty() { "-" } else { &peer_cert_cn }
+            if peer_cert_cn.is_empty() { "-" } else { &peer_cert_cn },
+            cert_verified,
+            if verified_root_ca.is_empty() { "-" } else { &verified_root_ca }
         );
 
         Ok(Self {
@@ -305,6 +398,8 @@ impl TlsStream {
             peer_closed: false,
             cipher,
             peer_cert_cn,
+            cert_verified,
+            verified_root_ca,
         })
     }
 
@@ -500,15 +595,17 @@ fn build_client_hello(
     // 3. supported_groups (0x000A): x25519 (0x001D)
     exts.extend_from_slice(&[0x00, 0x0A, 0x00, 0x04, 0x00, 0x02, 0x00, 0x1D]);
 
-    // 4. signature_algorithms (0x000D)
+    // 4. signature_algorithms (0x000D) — strictly advertising algorithms verified in Ring 0
     exts.extend_from_slice(&[
-        0x00, 0x0D, 0x00, 0x0E, 0x00, 0x0C,
+        0x00, 0x0D, 0x00, 0x12, 0x00, 0x10,
         0x04, 0x03, // ecdsa_secp256r1_sha256
-        0x08, 0x07, // ed25519
         0x08, 0x04, // rsa_pss_rsae_sha256
-        0x04, 0x01, // rsa_pkcs1_sha256
-        0x05, 0x03, // ecdsa_secp384r1_sha384
         0x08, 0x05, // rsa_pss_rsae_sha384
+        0x08, 0x06, // rsa_pss_rsae_sha512
+        0x08, 0x07, // ed25519
+        0x04, 0x01, // rsa_pkcs1_sha256 (X.509 cert chain)
+        0x05, 0x01, // rsa_pkcs1_sha384 (X.509 cert chain)
+        0x06, 0x01, // rsa_pkcs1_sha512 (X.509 cert chain)
     ]);
 
     // 5. key_share (0x0033): X25519 public key
@@ -592,6 +689,78 @@ fn parse_server_hello(body: &[u8]) -> Result<(TlsCipherSuite, [u8; 32]), &'stati
     }
     let pub_key = server_pub.ok_or("TLS server did not provide X25519 key_share")?;
     Ok((cipher, pub_key))
+}
+
+/// Parses all DER X.509 certificates from a TLS 1.3 `Certificate` handshake payload (RFC 8446 §4.4.2).
+fn parse_tls13_certificate_list(cert_body: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
+    if cert_body.len() < 4 {
+        return Err("TLS Certificate message too short");
+    }
+    let ctx_len = cert_body[0] as usize;
+    let mut off = 1 + ctx_len;
+    if off + 3 > cert_body.len() {
+        return Err("TLS Certificate list truncated");
+    }
+    let list_len = ((cert_body[off] as usize) << 16)
+        | ((cert_body[off + 1] as usize) << 8)
+        | (cert_body[off + 2] as usize);
+    off += 3;
+    let list_end = (off + list_len).min(cert_body.len());
+
+    let mut certs = Vec::new();
+    while off + 5 <= list_end && certs.len() < 12 {
+        let cert_len = ((cert_body[off] as usize) << 16)
+            | ((cert_body[off + 1] as usize) << 8)
+            | (cert_body[off + 2] as usize);
+        off += 3;
+        if off + cert_len + 2 > list_end {
+            return Err("TLS Certificate entry truncated");
+        }
+        certs.push(cert_body[off..off + cert_len].to_vec());
+        off += cert_len;
+        let ext_len = u16::from_be_bytes([cert_body[off], cert_body[off + 1]]) as usize;
+        off += 2;
+        if off + ext_len > list_end {
+            return Err("TLS Certificate entry extensions truncated");
+        }
+        off += ext_len;
+    }
+    if certs.is_empty() {
+        return Err("TLS server sent empty certificate chain");
+    }
+    Ok(certs)
+}
+
+/// Verifies RFC 8446 §4.4.3 `CertificateVerify` signature against the leaf X.509 public key.
+fn verify_tls13_cert_verify(
+    scheme: u16,
+    leaf_key: &OwnedPublicKey,
+    signed_content: &[u8],
+    sig: &[u8],
+) -> bool {
+    match (scheme, leaf_key) {
+        (0x0804, OwnedPublicKey::Rsa { n, e }) => {
+            rsa::verify_pss(n, e, HashAlg::Sha256, signed_content, sig, true)
+        }
+        (0x0805, OwnedPublicKey::Rsa { n, e }) => {
+            rsa::verify_pss(n, e, HashAlg::Sha384, signed_content, sig, true)
+        }
+        (0x0806, OwnedPublicKey::Rsa { n, e }) => {
+            rsa::verify_pss(n, e, HashAlg::Sha512, signed_content, sig, true)
+        }
+        (0x0403, OwnedPublicKey::EcP256(pub_bytes)) => {
+            p256::verify_ecdsa_p256_der(pub_bytes, signed_content, sig)
+        }
+        (0x0807, OwnedPublicKey::Ed25519(pk)) => {
+            if sig.len() != 64 {
+                return false;
+            }
+            let mut s64 = [0u8; 64];
+            s64.copy_from_slice(sig);
+            ed25519::verify(pk, signed_content, &s64)
+        }
+        _ => false,
+    }
 }
 
 /// Best-effort ASN.1 DER scan of the leaf certificate in a TLS 1.3 `Certificate` message

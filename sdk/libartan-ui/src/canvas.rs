@@ -681,39 +681,58 @@ impl<'a> Canvas<'a> {
         }
 
         if dw < sw || dh < sh {
-            // Premultiplied-alpha area-box downsampling for razor-sharp thumbnails & icons.
+            // Exact fixed-point Q8 fractional area-integration downsampling (zero edge shimmer).
+            let sw_u = sw as u64;
+            let sh_u = sh as u64;
+            let dw_u = dw as u64;
+            let dh_u = dh as u64;
             for py in y0..y1 {
-                let dy = (py - dst.y) as usize;
-                let sy0 = (dy * sh) / dh;
-                let sy1 = (((dy + 1) * sh + dh - 1) / dh).min(sh).max(sy0 + 1);
+                let dy = (py - dst.y) as u64;
+                let y0_q8 = (dy * sh_u * 256) / dh_u;
+                let y1_q8 = (((dy + 1) * sh_u * 256) / dh_u).max(y0_q8 + 1);
+                let sy_start = (y0_q8 >> 8) as usize;
+                let sy_end = (((y1_q8 - 1) >> 8) as usize).min(sh - 1);
                 for px in x0..x1 {
-                    let dx = (px - dst.x) as usize;
-                    let sx0 = (dx * sw) / dw;
-                    let sx1 = (((dx + 1) * sw + dw - 1) / dw).min(sw).max(sx0 + 1);
+                    let dx = (px - dst.x) as u64;
+                    let x0_q8 = (dx * sw_u * 256) / dw_u;
+                    let x1_q8 = (((dx + 1) * sw_u * 256) / dw_u).max(x0_q8 + 1);
+                    let sx_start = (x0_q8 >> 8) as usize;
+                    let sx_end = (((x1_q8 - 1) >> 8) as usize).min(sw - 1);
+
+                    let mut sw_tot = 0u64;
                     let mut sa = 0u64;
                     let mut sr = 0u64;
                     let mut sg = 0u64;
                     let mut sb = 0u64;
-                    let mut cnt = 0u64;
-                    for sy in sy0..sy1 {
+                    for sy in sy_start..=sy_end {
+                        let wy = y1_q8.min(((sy as u64) + 1) << 8) - y0_q8.max((sy as u64) << 8);
+                        if wy == 0 {
+                            continue;
+                        }
                         let row = sy * sw;
-                        for sx in sx0..sx1 {
+                        for sx in sx_start..=sx_end {
+                            let wx = x1_q8.min(((sx as u64) + 1) << 8) - x0_q8.max((sx as u64) << 8);
+                            if wx == 0 {
+                                continue;
+                            }
+                            let w = wx * wy;
                             let p = pixels[row + sx];
                             let a = ((p >> 24) & 0xFF) as u64;
-                            sa += a;
-                            sr += (((p >> 16) & 0xFF) as u64) * a;
-                            sg += (((p >> 8) & 0xFF) as u64) * a;
-                            sb += ((p & 0xFF) as u64) * a;
-                            cnt += 1;
+                            let aw = a * w;
+                            sw_tot += w;
+                            sa += aw;
+                            sr += (((p >> 16) & 0xFF) as u64) * aw;
+                            sg += (((p >> 8) & 0xFF) as u64) * aw;
+                            sb += ((p & 0xFF) as u64) * aw;
                         }
                     }
-                    let oa = (sa / cnt.max(1)) as u8;
+                    let oa = ((sa + sw_tot / 2) / sw_tot.max(1)).min(255) as u8;
                     if sa == 0 || oa == 0 {
                         continue;
                     }
-                    let r = (sr / sa).min(255) as u8;
-                    let g = (sg / sa).min(255) as u8;
-                    let b = (sb / sa).min(255) as u8;
+                    let r = ((sr + sa / 2) / sa).min(255) as u8;
+                    let g = ((sg + sa / 2) / sa).min(255) as u8;
+                    let b = ((sb + sa / 2) / sa).min(255) as u8;
                     if alpha_blend && oa < 255 {
                         self.blend_pixel(px, py, Color::rgba(r, g, b, oa));
                     } else {
@@ -785,32 +804,94 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Draws an integer Bresenham line of `thickness` pixels (`1..=5`) between `(x0, y0)` and `(x1, y1)`.
-    pub fn draw_line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, thickness: i32, color: Color) {
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut err = dx + dy;
+    /// Draws a smooth sub-pixel anti-aliased SDF capsule line of `thickness` pixels (`1..=5`)
+    /// between `(x0, y0)` and `(x1, y1)` using pure-integer `Q4` distance evaluation.
+    pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, thickness: i32, color: Color) {
+        if color.a() == 0 {
+            return;
+        }
         let t = thickness.clamp(1, 5);
         let half = t / 2;
-        loop {
-            if t == 1 {
-                self.blend_pixel(x0, y0, color);
-            } else {
-                self.fill_rect(Rect::new(x0 - half, y0 - half, t, t), color);
-            }
-            if x0 == x1 && y0 == y1 {
-                break;
-            }
-            let e2 = 2 * err;
-            if e2 >= dy {
-                err += dy;
-                x0 += sx;
-            }
-            if e2 <= dx {
-                err += dx;
-                y0 += sy;
+        if y0 == y1 {
+            let lx = x0.min(x1);
+            let w = (x0 - x1).abs() + 1;
+            self.fill_rect(Rect::new(lx, y0 - half, w, t), color);
+            return;
+        }
+        if x0 == x1 {
+            let ty = y0.min(y1);
+            let h = (y0 - y1).abs() + 1;
+            self.fill_rect(Rect::new(x0 - half, ty, t, h), color);
+            return;
+        }
+
+        let vx = (x1 - x0) as i64;
+        let vy = (y1 - y0) as i64;
+        let len2 = vx * vx + vy * vy;
+        if len2 == 0 {
+            self.fill_circle(x0, y0, (t + 1) / 2, color);
+            return;
+        }
+
+        let half_q4 = t * 8;
+        let max_q4 = half_q4 + 8;
+        let min_q4 = half_q4 - 8;
+        let pad = (t + 3) / 2 + 1;
+        let base_a = color.a() as u32;
+
+        let mut clip_x0 = 0;
+        let mut clip_y0 = 0;
+        let mut clip_x1 = self.width - 1;
+        let mut clip_y1 = self.height - 1;
+        if let Some(c) = self.clip {
+            clip_x0 = clip_x0.max(c.x);
+            clip_y0 = clip_y0.max(c.y);
+            clip_x1 = clip_x1.min(c.right() - 1);
+            clip_y1 = clip_y1.min(c.bottom() - 1);
+        }
+        if clip_x0 > clip_x1 || clip_y0 > clip_y1 {
+            return;
+        }
+
+        let min_y = (y0.min(y1) - pad).max(clip_y0);
+        let max_y = (y0.max(y1) + pad).min(clip_y1);
+        let bb_min_x = (x0.min(x1) - pad).max(clip_x0);
+        let bb_max_x = (x0.max(x1) + pad).min(clip_x1);
+        if min_y > max_y || bb_min_x > bb_max_x {
+            return;
+        }
+
+        let abs_vx = vx.abs();
+        let abs_vy = vy.abs().max(1);
+        let x_pad = (pad as i64 + (abs_vx * (pad as i64 + 1)) / abs_vy).min(abs_vx + pad as i64) as i32;
+
+        for py in min_y..=max_y {
+            let dy = (py - y0) as i64;
+            let x_mid = x0 + ((dy * vx) / vy) as i32;
+            let row_x0 = (x_mid - x_pad).max(bb_min_x);
+            let row_x1 = (x_mid + x_pad).min(bb_max_x);
+            for px in row_x0..=row_x1 {
+                let dx = (px - x0) as i64;
+                let dot = dx * vx + dy * vy;
+                let t_q12 = ((dot * 4096) / len2).clamp(0, 4096);
+                let dx_q4 = (dx * 16) - ((vx * t_q12 + 128) >> 8);
+                let dy_q4 = (dy * 16) - ((vy * t_q12 + 128) >> 8);
+                let dist_q4 = Self::isqrt_u64((dx_q4 * dx_q4 + dy_q4 * dy_q4) as u64) as i32;
+                if dist_q4 >= max_q4 {
+                    continue;
+                }
+                let cov = if dist_q4 <= min_q4 {
+                    255u32
+                } else {
+                    (((max_q4 - dist_q4) as u32) * 255 + 8) / 16
+                };
+                if cov == 0 {
+                    continue;
+                }
+                let eff_a = ((base_a * cov + 127) / 255) as u8;
+                if eff_a > 0 {
+                    self.blend_pixel(px, py, color.with_alpha(eff_a));
+                }
             }
         }
     }

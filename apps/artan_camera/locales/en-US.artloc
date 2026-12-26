@@ -1,0 +1,23 @@
+@format=artloc/1
+@locale=en-US
+@name=English
+
+[camera]
+title=Camera
+photo=Photo
+video=Video
+grid=Grid
+mirror=Mirror
+timer_off=Timer: Off
+timer_3s=3s
+timer_5s=5s
+filter_normal=Normal
+filter_gray=Grayscale
+filter_warm=Warm
+filter_cool=Cool
+filter_sepia=Sepia
+gallery=Open Last
+ready=Camera ready
+saved=Saved
+rec_started=Video recording started
+no_driver=Awaiting camera driver

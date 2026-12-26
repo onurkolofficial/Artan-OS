@@ -12,10 +12,13 @@
 pub mod aes_gcm;
 pub mod chacha20;
 pub mod ed25519;
+pub mod p256;
 pub mod pkg_sign;
 pub mod rng;
+pub mod rsa;
 pub mod sha256;
 pub mod x25519;
+pub mod x509;
 
 use crate::serial_println;
 
@@ -27,11 +30,21 @@ pub struct CryptoSelfTestReport {
     pub aes128_gcm: bool,
     pub x25519: bool,
     pub ed25519: bool,
+    pub rsa_pss: bool,
+    pub ecdsa_p256: bool,
+    pub x509: bool,
 }
 
 impl CryptoSelfTestReport {
     pub const fn all_ok(&self) -> bool {
-        self.sha_hkdf && self.chacha20_poly1305 && self.aes128_gcm && self.x25519 && self.ed25519
+        self.sha_hkdf
+            && self.chacha20_poly1305
+            && self.aes128_gcm
+            && self.x25519
+            && self.ed25519
+            && self.rsa_pss
+            && self.ecdsa_p256
+            && self.x509
     }
 }
 
@@ -43,14 +56,20 @@ pub fn run_self_tests() -> CryptoSelfTestReport {
         aes128_gcm: aes_gcm::self_test(),
         x25519: x25519::self_test(),
         ed25519: ed25519::self_test(),
+        rsa_pss: rsa::self_test(),
+        ecdsa_p256: p256::self_test(),
+        x509: x509::self_test(),
     };
     serial_println!(
-        "[CRYPTO] Self-tests: SHA/HKDF={} ChaCha20-Poly1305={} AES-128-GCM={} X25519={} Ed25519={} -> ok={}",
+        "[CRYPTO] Self-tests: SHA/HKDF={} ChaCha20-Poly1305={} AES-128-GCM={} X25519={} Ed25519={} RSA-PSS={} ECDSA-P256={} X509={} -> ok={}",
         report.sha_hkdf,
         report.chacha20_poly1305,
         report.aes128_gcm,
         report.x25519,
         report.ed25519,
+        report.rsa_pss,
+        report.ecdsa_p256,
+        report.x509,
         report.all_ok()
     );
     report

@@ -273,39 +273,58 @@ impl ImageBuffer {
         let mut out = vec![0u32; (dw as usize) * (dh as usize)];
 
         {
-            // Area/box averaging downsampler (produces crisp anti-aliased icons & thumbnails).
+            // Exact fixed-point Q8 fractional area-integration downsampler
+            // (eliminates beat-frequency stair-stepping and edge shimmer at non-integer ratios).
+            let sw_u = sw as u64;
+            let sh_u = sh as u64;
+            let dw_u = dw as u64;
+            let dh_u = dh as u64;
             for dy in 0..dh as usize {
-                let sy0 = (dy * sh) / (dh as usize);
-                let sy1 = (((dy + 1) * sh + (dh as usize) - 1) / (dh as usize)).min(sh).max(sy0 + 1);
+                let y0_q8 = ((dy as u64) * sh_u * 256) / dh_u;
+                let y1_q8 = ((((dy as u64) + 1) * sh_u * 256) / dh_u).max(y0_q8 + 1);
+                let sy_start = (y0_q8 >> 8) as usize;
+                let sy_end = (((y1_q8 - 1) >> 8) as usize).min(sh - 1);
                 for dx in 0..dw as usize {
-                    let sx0 = (dx * sw) / (dw as usize);
-                    let sx1 = (((dx + 1) * sw + (dw as usize) - 1) / (dw as usize)).min(sw).max(sx0 + 1);
+                    let x0_q8 = ((dx as u64) * sw_u * 256) / dw_u;
+                    let x1_q8 = ((((dx as u64) + 1) * sw_u * 256) / dw_u).max(x0_q8 + 1);
+                    let sx_start = (x0_q8 >> 8) as usize;
+                    let sx_end = (((x1_q8 - 1) >> 8) as usize).min(sw - 1);
 
+                    let mut sum_w = 0u64;
                     let mut sum_a = 0u64;
                     let mut sum_r = 0u64;
                     let mut sum_g = 0u64;
                     let mut sum_b = 0u64;
-                    let mut count = 0u64;
 
-                    for sy in sy0..sy1 {
+                    for sy in sy_start..=sy_end {
+                        let wy = y1_q8.min(((sy as u64) + 1) << 8) - y0_q8.max((sy as u64) << 8);
+                        if wy == 0 {
+                            continue;
+                        }
                         let row = &self.pixels[sy * sw..sy * sw + sw];
-                        for &px in &row[sx0..sx1] {
+                        for sx in sx_start..=sx_end {
+                            let wx = x1_q8.min(((sx as u64) + 1) << 8) - x0_q8.max((sx as u64) << 8);
+                            if wx == 0 {
+                                continue;
+                            }
+                            let w = wx * wy;
+                            let px = row[sx];
                             let a = ((px >> 24) & 0xFF) as u64;
-                            // Weight RGB by alpha so transparent fringes never bleed dark halos!
-                            sum_a += a;
-                            sum_r += (((px >> 16) & 0xFF) as u64) * a;
-                            sum_g += (((px >> 8) & 0xFF) as u64) * a;
-                            sum_b += ((px & 0xFF) as u64) * a;
-                            count += 1;
+                            let aw = a * w;
+                            sum_w += w;
+                            sum_a += aw;
+                            sum_r += (((px >> 16) & 0xFF) as u64) * aw;
+                            sum_g += (((px >> 8) & 0xFF) as u64) * aw;
+                            sum_b += ((px & 0xFF) as u64) * aw;
                         }
                     }
 
-                    let out_a = (sum_a / count.max(1)) as u32;
+                    let out_a = ((sum_a + sum_w / 2) / sum_w.max(1)).min(255) as u32;
                     let (out_r, out_g, out_b) = if sum_a > 0 {
                         (
-                            (sum_r / sum_a).min(255) as u32,
-                            (sum_g / sum_a).min(255) as u32,
-                            (sum_b / sum_a).min(255) as u32,
+                            ((sum_r + sum_a / 2) / sum_a).min(255) as u32,
+                            ((sum_g + sum_a / 2) / sum_a).min(255) as u32,
+                            ((sum_b + sum_a / 2) / sum_a).min(255) as u32,
                         )
                     } else {
                         (0, 0, 0)

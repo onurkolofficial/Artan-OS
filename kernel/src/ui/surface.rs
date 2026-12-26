@@ -171,10 +171,15 @@ impl DesktopSurface {
             "calculator" => return AppIcon::Pack(IconId::Calculator),
             "installer" => return AppIcon::Pack(IconId::Installer),
             "folder" => return AppIcon::Pack(IconId::Folder),
+            "photos" => return AppIcon::Pack(IconId::PhotosApp),
             "image" => return AppIcon::Pack(IconId::FileImage),
             "file" | "text" => return AppIcon::Pack(IconId::FileText),
-            "video" => return AppIcon::Pack(IconId::FileVideo),
-            "capture" | "camera" => return AppIcon::Pack(IconId::Capture),
+            "video" => return AppIcon::Pack(IconId::VideoApp),
+            "media" => return AppIcon::Pack(IconId::MediaApp),
+            "clock" => return AppIcon::Pack(IconId::ClockApp),
+            "archive" => return AppIcon::Pack(IconId::ArchiveApp),
+            "capture" => return AppIcon::Pack(IconId::CaptureApp),
+            "camera" => return AppIcon::Pack(IconId::CameraApp),
             _ => {}
         }
         if kind == ArtCutKind::Folder {

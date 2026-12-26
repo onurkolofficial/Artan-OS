@@ -5,7 +5,7 @@
 //! plus an accent-bar section heading.
 
 use crate::color::{Color, Rect, Theme};
-use crate::icons::{draw_icon, IconId};
+use crate::icons::{draw_outline_icon, IconId};
 use crate::painter::UiPainter;
 use crate::state::{PointerEvent, UiState, WidgetId};
 
@@ -147,13 +147,18 @@ pub fn draw_option_row<P: UiPainter>(
             10,
             theme.accent.with_alpha(if hovered { 48 } else { 28 }),
         );
-        draw_icon(
+        let icon_col = if theme.is_light {
+            theme.accent.darken(16)
+        } else {
+            theme.accent.lighten(24)
+        };
+        draw_outline_icon(
             painter,
-            theme,
             icon_id,
             tx + (tile_size - 20) / 2,
             ty + (tile_size - 20) / 2,
             20,
+            icon_col,
             255,
         );
         tx + tile_size + 12

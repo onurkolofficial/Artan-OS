@@ -9,4 +9,4 @@ description_key=app.capture.desc
 entry=capture
 min_os_version=1.0.0.2701
 icon=assets/icon.png
-permissions=capture,storage.write
+permissions=capture,audio,storage.write

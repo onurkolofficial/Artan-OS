@@ -36,7 +36,8 @@ use libartan_ui::{
     draw_sidebar_panel_styled, draw_sidebar_section_styled, keys, AppHandler, ArtanApp,
     ArtanWindow, Breadcrumb, BreadcrumbAction, BreadcrumbItem, ButtonVariant, Canvas, Color,
     ContextMenuState, CsdState, DragRegionState, GridAction, GridItem, GridView, IconId, MenuEntry,
-    ModalDialog, ModalResult, PointerEvent, Rect, SidebarStyle, SortDirection, TableAction,
+    ModalDialog, ModalResult, PointerEvent, Rect, ScrollState, SidebarStyle, SortDirection,
+    TableAction,
     TableColSpec, TableRowData, TableView, TextAlign, TextInput, TextTone, Theme, Tooltip, UiState,
     WidgetEvent, WidgetId, WindowConfig, CSD_HEADER_H,
 };
@@ -56,6 +57,7 @@ const ID_TAB_BASE: WidgetId = 30;
 const ID_TAB_CLOSE_BASE: WidgetId = 50;
 const ID_PLACE_BASE: WidgetId = 70;
 const ID_DRIVE_BASE: WidgetId = 90;
+const ID_SYSTEM_BASE: WidgetId = 110;
 
 const CTX_OPEN: u32 = 1;
 const CTX_NOTEPAD: u32 = 2;
@@ -127,6 +129,13 @@ fn parent_dir_of(path: &str) -> &str {
         Some(0) | None => "/",
         Some(i) => &clean[..i],
     }
+}
+
+fn is_hidden_system_volume(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ARTAN_EFI")
+        || name.eq_ignore_ascii_case("EFI")
+        || name.eq_ignore_ascii_case("ESP")
+        || name.eq_ignore_ascii_case("EFI_SYSTEM")
 }
 
 #[derive(Clone)]
@@ -238,6 +247,7 @@ struct FileManagerWindow {
     search: TextInput,
     thumb_cache: Vec<(String, u32, u32, Vec<u32>)>,
     drives: Vec<SidebarPlace>,
+    sidebar_scroll: ScrollState,
     ctx_menu: ContextMenuState,
     modal: ModalDialog,
     loc: LocaleCatalog,
@@ -294,6 +304,7 @@ impl FileManagerWindow {
             search,
             thumb_cache: Vec::new(),
             drives: Vec::new(),
+            sidebar_scroll: ScrollState::new(),
             ctx_menu: ContextMenuState::new(),
             modal: ModalDialog::new(),
             loc,
@@ -373,6 +384,26 @@ impl FileManagerWindow {
         ]
     }
 
+    fn system_places(&self) -> Vec<SidebarPlace> {
+        vec![SidebarPlace {
+            label: self.loc.tr("filemanager.drive.apps", "System Apps"),
+            path: String::from("/System/Apps"),
+            icon: IconId::Package,
+        }]
+    }
+
+    fn sidebar_content_height(&self) -> i32 {
+        let places_n = self.places().len() as i32;
+        let drives_n = self.drives.len() as i32;
+        let sys_n = self.system_places().len() as i32;
+        30 + places_n * 34 + 32 + drives_n * 34 + 32 + sys_n * 34 + 8
+    }
+
+    #[inline]
+    fn sidebar_scrollbar_track(side: Rect) -> Rect {
+        Rect::new(side.right() - 8, side.y + 4, 5, (side.h - 8).max(16))
+    }
+
     fn refresh_drives(&mut self) {
         self.drives.clear();
         self.drives.push(SidebarPlace {
@@ -381,7 +412,7 @@ impl FileManagerWindow {
             icon: IconId::Disk,
         });
         for ent in list_dir_entries("/Volumes") {
-            if ent.is_dir {
+            if ent.is_dir && !is_hidden_system_volume(&ent.name) {
                 self.drives.push(SidebarPlace {
                     label: ent.name.clone(),
                     path: format!("/Volumes/{}", ent.name),
@@ -389,11 +420,6 @@ impl FileManagerWindow {
                 });
             }
         }
-        self.drives.push(SidebarPlace {
-            label: self.loc.tr("filemanager.drive.apps", "System Apps"),
-            path: String::from("/System/Apps"),
-            icon: IconId::Package,
-        });
     }
 
     fn tab_display_name(&self, path: &str) -> String {
@@ -621,6 +647,7 @@ impl FileManagerWindow {
         let cur = String::from(self.cwd());
         let raw_entries = list_dir_entries(&cur);
         let in_trash = self.in_trash();
+        let in_volumes = cur.trim_end_matches('/').eq_ignore_ascii_case("/Volumes");
         let cut_paths: Vec<String> = match clipboard_get_files() {
             Some((paths, true)) => paths,
             _ => Vec::new(),
@@ -632,6 +659,9 @@ impl FileManagerWindow {
                 continue;
             }
             if !in_trash && !self.show_hidden && ent.name.starts_with('.') {
+                continue;
+            }
+            if in_volumes && !self.show_hidden && is_hidden_system_volume(&ent.name) {
                 continue;
             }
             let full = self.join_path(&ent.name);
@@ -991,25 +1021,28 @@ impl FileManagerWindow {
         if side_r.w <= 0 || !side_r.contains(x, y) {
             return None;
         }
-        let mut cy = side_r.y + 30;
+        let item_w = side_r.w - 20;
+        let mut cy = side_r.y - self.sidebar_scroll.offset + 30;
         for pl in self.places() {
-            let r = Rect::new(side_r.x + 10, cy, side_r.w - 20, 32);
-            if r.bottom() > side_r.bottom() - 6 {
-                break;
-            }
-            if r.contains(x, y) {
+            let r = Rect::new(side_r.x + 10, cy, item_w, 32);
+            if r.bottom() > side_r.y && r.y < side_r.bottom() && r.contains(x, y) {
                 return Some((pl.path, pl.label));
             }
             cy += 34;
         }
         cy += 32;
         for dr in &self.drives {
-            let r = Rect::new(side_r.x + 10, cy, side_r.w - 20, 32);
-            if r.bottom() > side_r.bottom() - 6 {
-                break;
-            }
-            if r.contains(x, y) {
+            let r = Rect::new(side_r.x + 10, cy, item_w, 32);
+            if r.bottom() > side_r.y && r.y < side_r.bottom() && r.contains(x, y) {
                 return Some((dr.path.clone(), dr.label.clone()));
+            }
+            cy += 34;
+        }
+        cy += 32;
+        for sp in self.system_places() {
+            let r = Rect::new(side_r.x + 10, cy, item_w, 32);
+            if r.bottom() > side_r.y && r.y < side_r.bottom() && r.contains(x, y) {
+                return Some((sp.path, sp.label));
             }
             cy += 34;
         }
@@ -2210,42 +2243,60 @@ impl FileManagerWindow {
             return true;
         }
 
-        // Left Sidebar (PLACES + DRIVES)
+        // Left Sidebar (PLACES + DRIVES + SYSTEM, scrollable)
         let side_r = self.sidebar_rect();
-        if side_r.w > 0 && side_r.contains(mx, my) {
-            let places = self.places();
-            let mut y = side_r.y + 30;
-            let mut clicked_path: Option<String> = None;
-            let mut side_btns = Vec::new();
-            for (i, pl) in places.iter().enumerate() {
-                let r = Rect::new(side_r.x + 10, y, side_r.w - 20, 32);
-                if r.bottom() > side_r.bottom() - 6 {
-                    break;
-                }
-                side_btns.push(r);
-                if self.ui.interact(ID_PLACE_BASE + i as WidgetId, r, ev) {
-                    clicked_path = Some(pl.path.clone());
-                }
-                y += 34;
-            }
-            y += 32; // DRIVES section heading
-            for (i, dr) in self.drives.iter().enumerate() {
-                let r = Rect::new(side_r.x + 10, y, side_r.w - 20, 32);
-                if r.bottom() > side_r.bottom() - 6 {
-                    break;
-                }
-                side_btns.push(r);
-                if self.ui.interact(ID_DRIVE_BASE + i as WidgetId, r, ev) {
-                    clicked_path = Some(dr.path.clone());
-                }
-                y += 34;
-            }
-            if let Some(p) = clicked_path {
-                self.navigate_to(p, true);
+        if side_r.w > 0 {
+            let total_h = self.sidebar_content_height();
+            self.sidebar_scroll.set_bounds(total_h, side_r.h);
+            let sb_track = Self::sidebar_scrollbar_track(side_r);
+            if self.sidebar_scroll.interact_scrollbar(sb_track, ev) {
                 acted = true;
-            } else if self.drag.interact(win, side_r, ev, &side_btns, false) {
-                let _ = self.ui.finish(ev);
-                return true;
+            } else if side_r.contains(mx, my) {
+                let places = self.places();
+                let sys_items = self.system_places();
+                let item_w = side_r.w - 20;
+                let mut y = side_r.y - self.sidebar_scroll.offset + 30;
+                let mut clicked_path: Option<String> = None;
+                let mut side_btns = Vec::new();
+                for (i, pl) in places.iter().enumerate() {
+                    let r = Rect::new(side_r.x + 10, y, item_w, 32);
+                    if r.bottom() > side_r.y && r.y < side_r.bottom() {
+                        side_btns.push(r);
+                        if self.ui.interact(ID_PLACE_BASE + i as WidgetId, r, ev) {
+                            clicked_path = Some(pl.path.clone());
+                        }
+                    }
+                    y += 34;
+                }
+                y += 32; // DRIVES section heading
+                for (i, dr) in self.drives.iter().enumerate() {
+                    let r = Rect::new(side_r.x + 10, y, item_w, 32);
+                    if r.bottom() > side_r.y && r.y < side_r.bottom() {
+                        side_btns.push(r);
+                        if self.ui.interact(ID_DRIVE_BASE + i as WidgetId, r, ev) {
+                            clicked_path = Some(dr.path.clone());
+                        }
+                    }
+                    y += 34;
+                }
+                y += 32; // SYSTEM section heading
+                for (i, sp) in sys_items.iter().enumerate() {
+                    let r = Rect::new(side_r.x + 10, y, item_w, 32);
+                    if r.bottom() > side_r.y && r.y < side_r.bottom() {
+                        side_btns.push(r);
+                        if self.ui.interact(ID_SYSTEM_BASE + i as WidgetId, r, ev) {
+                            clicked_path = Some(sp.path.clone());
+                        }
+                    }
+                    y += 34;
+                }
+                if let Some(p) = clicked_path {
+                    self.navigate_to(p, true);
+                    acted = true;
+                } else if self.drag.interact(win, side_r, ev, &side_btns, false) {
+                    let _ = self.ui.finish(ev);
+                    return true;
+                }
             }
         }
 
@@ -2594,68 +2645,68 @@ impl FileManagerWindow {
         );
     }
 
-    fn draw_sidebar(&self, canvas: &mut Canvas<'_>, theme: &Theme) {
+    fn draw_sidebar(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         let side = self.sidebar_rect();
         if side.w <= 0 {
             return;
         }
         draw_sidebar_panel_styled(canvas, theme, side, SidebarStyle::Docked);
 
-        let cur = self.cwd().trim_end_matches('/');
+        let total_h = self.sidebar_content_height();
+        self.sidebar_scroll.set_bounds(total_h, side.h);
+
+        let cur = String::from(self.cwd().trim_end_matches('/'));
         let drop_p = self
             .sidebar_drop_path
             .as_ref()
-            .map(|(p, _)| p.trim_end_matches('/'));
+            .map(|(p, _)| String::from(p.trim_end_matches('/')));
+        let places = self.places();
+        let sys_items = self.system_places();
+        let item_w = side.w - 20;
+
+        canvas.set_clip(Some(side));
+
+        let mut y = side.y - self.sidebar_scroll.offset;
         let places_hdr = self.loc.tr("filemanager.section.places", "PLACES");
-        draw_sidebar_section_styled(
-            canvas,
-            theme,
-            Rect::new(side.x + 10, side.y + 4, side.w - 20, 24),
-            &places_hdr,
-            SidebarStyle::Docked,
-        );
-        let mut y = side.y + 30;
-        for (i, pl) in self.places().iter().enumerate() {
-            let r = Rect::new(side.x + 10, y, side.w - 20, 32);
-            if r.bottom() > side.bottom() - 6 {
-                break;
+        let hdr_r = Rect::new(side.x + 10, y + 4, item_w, 24);
+        if hdr_r.bottom() > side.y && hdr_r.y < side.bottom() {
+            draw_sidebar_section_styled(canvas, theme, hdr_r, &places_hdr, SidebarStyle::Docked);
+        }
+        y += 30;
+        for (i, pl) in places.iter().enumerate() {
+            let r = Rect::new(side.x + 10, y, item_w, 32);
+            if r.bottom() > side.y && r.y < side.bottom() {
+                let p_clean = pl.path.trim_end_matches('/');
+                let active = cur.as_str() == p_clean;
+                let is_drop = drop_p.as_deref() == Some(p_clean);
+                draw_sidebar_item_styled(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_PLACE_BASE + i as WidgetId,
+                    r,
+                    &pl.label,
+                    pl.icon,
+                    active,
+                    is_drop,
+                    SidebarStyle::Docked,
+                );
             }
-            let p_clean = pl.path.trim_end_matches('/');
-            let active = cur == p_clean;
-            let is_drop = drop_p == Some(p_clean);
-            draw_sidebar_item_styled(
-                canvas,
-                theme,
-                &self.ui,
-                ID_PLACE_BASE + i as WidgetId,
-                r,
-                &pl.label,
-                pl.icon,
-                active,
-                is_drop,
-                SidebarStyle::Docked,
-            );
             y += 34;
         }
 
-        if y + 40 < side.bottom() {
-            let drv_hdr = self.loc.tr("filemanager.section.drives", "DRIVES");
-            draw_sidebar_section_styled(
-                canvas,
-                theme,
-                Rect::new(side.x + 10, y + 6, side.w - 20, 24),
-                &drv_hdr,
-                SidebarStyle::Docked,
-            );
-            y += 32;
-            for (i, dr) in self.drives.iter().enumerate() {
-                let r = Rect::new(side.x + 10, y, side.w - 20, 32);
-                if r.bottom() > side.bottom() - 6 {
-                    break;
-                }
+        let drv_hdr = self.loc.tr("filemanager.section.drives", "DRIVES");
+        let drv_hdr_r = Rect::new(side.x + 10, y + 6, item_w, 24);
+        if drv_hdr_r.bottom() > side.y && drv_hdr_r.y < side.bottom() {
+            draw_sidebar_section_styled(canvas, theme, drv_hdr_r, &drv_hdr, SidebarStyle::Docked);
+        }
+        y += 32;
+        for (i, dr) in self.drives.iter().enumerate() {
+            let r = Rect::new(side.x + 10, y, item_w, 32);
+            if r.bottom() > side.y && r.y < side.bottom() {
                 let p_clean = dr.path.trim_end_matches('/');
-                let active = cur == p_clean;
-                let is_drop = drop_p == Some(p_clean);
+                let active = cur.as_str() == p_clean;
+                let is_drop = drop_p.as_deref() == Some(p_clean);
                 draw_sidebar_item_styled(
                     canvas,
                     theme,
@@ -2668,9 +2719,41 @@ impl FileManagerWindow {
                     is_drop,
                     SidebarStyle::Docked,
                 );
-                y += 34;
             }
+            y += 34;
         }
+
+        let sys_hdr = self.loc.tr("filemanager.section.system", "SYSTEM");
+        let sys_hdr_r = Rect::new(side.x + 10, y + 6, item_w, 24);
+        if sys_hdr_r.bottom() > side.y && sys_hdr_r.y < side.bottom() {
+            draw_sidebar_section_styled(canvas, theme, sys_hdr_r, &sys_hdr, SidebarStyle::Docked);
+        }
+        y += 32;
+        for (i, sp) in sys_items.iter().enumerate() {
+            let r = Rect::new(side.x + 10, y, item_w, 32);
+            if r.bottom() > side.y && r.y < side.bottom() {
+                let p_clean = sp.path.trim_end_matches('/');
+                let active = cur.as_str() == p_clean;
+                let is_drop = drop_p.as_deref() == Some(p_clean);
+                draw_sidebar_item_styled(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_SYSTEM_BASE + i as WidgetId,
+                    r,
+                    &sp.label,
+                    sp.icon,
+                    active,
+                    is_drop,
+                    SidebarStyle::Docked,
+                );
+            }
+            y += 34;
+        }
+
+        canvas.set_clip(None);
+        let track = Self::sidebar_scrollbar_track(side);
+        self.sidebar_scroll.draw_scrollbar(canvas, theme, track);
     }
 
     fn draw_details_table(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
@@ -2765,6 +2848,12 @@ impl AppHandler for FileManagerWindow {
         self.width = width;
         self.height = height;
         self.table.scroll.clamp();
+        let side = self.sidebar_rect();
+        if side.w > 0 {
+            let total_h = self.sidebar_content_height();
+            self.sidebar_scroll.set_bounds(total_h, side.h);
+        }
+        self.sidebar_scroll.clamp();
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, left_held: bool) -> bool {
@@ -3050,9 +3139,15 @@ impl AppHandler for FileManagerWindow {
         self.dispatch_pointer(win, PointerEvent::Up { x, y, button })
     }
 
-    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
+    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
         if self.modal.open || self.ctx_menu.open {
             return false;
+        }
+        let side = self.sidebar_rect();
+        if side.w > 0 && side.contains(x, y) {
+            let total_h = self.sidebar_content_height();
+            self.sidebar_scroll.set_bounds(total_h, side.h);
+            return self.sidebar_scroll.scroll_wheel(delta_y, 34);
         }
         if self.view_grid {
             let grid_vp = self.grid_viewport();

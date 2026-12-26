@@ -1,0 +1,23 @@
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+
+[camera]
+title=Kamera
+photo=Fotoğraf
+video=Video
+grid=Izgara
+mirror=Ayna
+timer_off=Zamanlayıcı: Kapalı
+timer_3s=3 sn
+timer_5s=5 sn
+filter_normal=Normal
+filter_gray=Siyah-Beyaz
+filter_warm=Sıcak
+filter_cool=Soğuk
+filter_sepia=Sepya
+gallery=Son Çekimi Aç
+ready=Kamera hazır
+saved=Kaydedildi
+rec_started=Video kaydı başladı
+no_driver=Kamera sürücüsü bekleniyor

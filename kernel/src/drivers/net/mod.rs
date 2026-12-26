@@ -7,6 +7,7 @@
 
 pub mod dns;
 pub mod http;
+pub mod ipv6;
 pub mod ntp;
 pub mod tcp;
 pub mod tls;
@@ -26,6 +27,7 @@ pub const NET_CFG_PATH: &str = crate::constants::PATH.CFG.NETWORK;
 
 const ETH_TYPE_IPV4: u16 = 0x0800;
 const ETH_TYPE_ARP: u16 = 0x0806;
+const ETH_TYPE_IPV6: u16 = ipv6::ETH_TYPE_IPV6;
 const IP_PROTO_ICMP: u8 = 1;
 const IP_PROTO_TCP: u8 = 6;
 const IP_PROTO_UDP: u8 = 17;
@@ -77,6 +79,20 @@ pub struct NetSnapshot {
     pub dhcp_leased: bool,
     pub wifi_enabled: bool,
     pub wifi_ssid: String,
+    pub wifi_autoconnect: bool,
+    pub wifi_rand_mac: bool,
+    pub wifi_band: String,
+    pub eth_metered: bool,
+    pub eth_auto_dhcp: bool,
+    pub vpn_enabled: bool,
+    pub vpn_profile: String,
+    pub vpn_protocol: String,
+    pub vpn_killswitch: bool,
+    pub vpn_autoconnect: bool,
+    pub vpn_dns_protect: bool,
+    pub tls_strict_verify: bool,
+    pub root_ca_count: usize,
+    pub ipv6: ipv6::Ipv6Snapshot,
     pub tx_packets: u64,
     pub rx_packets: u64,
     pub tx_bytes: u64,
@@ -105,6 +121,18 @@ struct NetState {
     dhcp_leased: bool,
     wifi_enabled: bool,
     wifi_ssid: String,
+    wifi_autoconnect: bool,
+    wifi_rand_mac: bool,
+    wifi_band: String,
+    eth_metered: bool,
+    eth_auto_dhcp: bool,
+    vpn_enabled: bool,
+    vpn_profile: String,
+    vpn_protocol: String,
+    vpn_killswitch: bool,
+    vpn_autoconnect: bool,
+    vpn_dns_protect: bool,
+    tls_strict_verify: bool,
     arp_cache: Vec<ArpEntry>,
     ping_seq: u16,
     ip_id: u16,
@@ -124,6 +152,18 @@ impl NetState {
             dhcp_leased: false,
             wifi_enabled: false,
             wifi_ssid: String::new(),
+            wifi_autoconnect: true,
+            wifi_rand_mac: false,
+            wifi_band: String::new(),
+            eth_metered: false,
+            eth_auto_dhcp: true,
+            vpn_enabled: false,
+            vpn_profile: String::new(),
+            vpn_protocol: String::new(),
+            vpn_killswitch: false,
+            vpn_autoconnect: false,
+            vpn_dns_protect: true,
+            tls_strict_verify: true,
             arp_cache: Vec::new(),
             ping_seq: 1,
             ip_id: 1,
@@ -215,6 +255,9 @@ pub fn set_hotspot_enabled(enabled: bool) {
 pub fn init() {
     let mut st = NET.lock();
     st.wifi_ssid = String::from("Artan-WiFi-5G");
+    st.wifi_band = String::from("auto");
+    st.vpn_profile = String::from("Artan WireGuard");
+    st.vpn_protocol = String::from("wireguard");
     st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
     serial_println!(
         "[NET] TCP/IP stack ready (awaiting /System/Drivers/net_e1000|net_virtio|net_rtl81xx.artdrv)."
@@ -271,7 +314,57 @@ pub fn register_artdrv_nic(
             link_up,
             speed_mbps
         );
+        if let Some(rs_frame) = ipv6::on_nic_bound(mac) {
+            let _ = send_raw_eth_frame(&rs_frame);
+        }
     }
+}
+
+/// Enqueues a raw pre-built Ethernet II frame onto the bound `.artdrv` NIC TX queue.
+pub fn send_raw_eth_frame(frame: &[u8]) -> Result<(), &'static str> {
+    let mut st = NET.lock();
+    if let Some(nic) = &mut st.nic {
+        nic.enqueue_tx(frame)
+    } else {
+        Err("No active .artdrv NIC driver bound")
+    }
+}
+
+/// Allocates the next ephemeral UDP port shared by IPv4 and IPv6 clients.
+pub fn alloc_udp_ephemeral_port() -> u16 {
+    let mut st = NET.lock();
+    let p = st.udp_ephemeral;
+    st.udp_ephemeral = if st.udp_ephemeral >= 62_000 {
+        50_000
+    } else {
+        st.udp_ephemeral + 1
+    };
+    p
+}
+
+pub fn register_udp_waiter(local_port: u16) {
+    let mut waiters = UDP_WAITERS.lock();
+    waiters.retain(|w| w.local_port != local_port);
+    waiters.push(UdpWaiter {
+        local_port,
+        reply: None,
+    });
+}
+
+pub fn take_udp_waiter_reply(local_port: u16) -> Option<Vec<u8>> {
+    let mut waiters = UDP_WAITERS.lock();
+    if let Some(pos) = waiters
+        .iter()
+        .position(|w| w.local_port == local_port && w.reply.is_some())
+    {
+        waiters.remove(pos).reply
+    } else {
+        None
+    }
+}
+
+pub fn cancel_udp_waiter(local_port: u16) {
+    UDP_WAITERS.lock().retain(|w| w.local_port != local_port);
 }
 
 /// Drains one queued outgoing Ethernet frame into `out` for the bound `.artdrv` NIC driver (`POLL_WORK`).
@@ -363,6 +456,65 @@ pub fn load_config() {
                         }
                     } else if key == nk.WIFI_SSID {
                         st.wifi_ssid = String::from(v.trim());
+                    } else if key == nk.WIFI_AUTOCONNECT {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.wifi_autoconnect = on;
+                        }
+                    } else if key == nk.WIFI_RAND_MAC {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.wifi_rand_mac = on;
+                        }
+                    } else if key == nk.WIFI_BAND {
+                        let b = v.trim();
+                        if !b.is_empty() {
+                            st.wifi_band = String::from(b);
+                        }
+                    } else if key == nk.ETH_METERED {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.eth_metered = on;
+                        }
+                    } else if key == nk.ETH_AUTO_DHCP {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.eth_auto_dhcp = on;
+                        }
+                    } else if key == nk.VPN_ENABLED {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.vpn_enabled = on;
+                        }
+                    } else if key == nk.VPN_PROFILE {
+                        let p = v.trim();
+                        if !p.is_empty() {
+                            st.vpn_profile = String::from(p);
+                        }
+                    } else if key == nk.VPN_PROTOCOL {
+                        let p = v.trim();
+                        if !p.is_empty() {
+                            st.vpn_protocol = String::from(p);
+                        }
+                    } else if key == nk.VPN_KILLSWITCH {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.vpn_killswitch = on;
+                        }
+                    } else if key == nk.VPN_AUTOCONNECT {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.vpn_autoconnect = on;
+                        }
+                    } else if key == nk.VPN_DNS_PROTECT {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.vpn_dns_protect = on;
+                        }
+                    } else if key == nk.IPV6_ENABLED {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            ipv6::set_enabled(on);
+                        }
+                    } else if key == nk.IPV6_SLAAC {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            ipv6::set_slaac_enabled(on);
+                        }
+                    } else if key == nk.TLS_STRICT_VERIFY {
+                        if let Some(on) = crate::constants::parse_bool_flag(v) {
+                            st.tls_strict_verify = on;
+                        }
                     }
                 }
             }
@@ -372,8 +524,11 @@ pub fn load_config() {
 
 fn save_config_locked(st: &NetState) {
     let nk = &crate::constants::DRIVER.NET.KEY;
+    let band = if st.wifi_band.is_empty() { "auto" } else { st.wifi_band.as_str() };
+    let vprof = if st.vpn_profile.is_empty() { "Artan WireGuard" } else { st.vpn_profile.as_str() };
+    let vproto = if st.vpn_protocol.is_empty() { "wireguard" } else { st.vpn_protocol.as_str() };
     let body = format!(
-        "# Artan OS Network Configuration (Phase 18A)\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
+        "# Artan OS Network Configuration\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
         nk.IP,
         fmt_ip(st.ip),
         nk.GATEWAY,
@@ -383,9 +538,162 @@ fn save_config_locked(st: &NetState) {
         nk.WIFI_ENABLED,
         st.wifi_enabled,
         nk.WIFI_SSID,
-        st.wifi_ssid
+        st.wifi_ssid,
+        nk.WIFI_AUTOCONNECT,
+        st.wifi_autoconnect,
+        nk.WIFI_RAND_MAC,
+        st.wifi_rand_mac,
+        nk.WIFI_BAND,
+        band,
+        nk.ETH_METERED,
+        st.eth_metered,
+        nk.ETH_AUTO_DHCP,
+        st.eth_auto_dhcp,
+        nk.VPN_ENABLED,
+        st.vpn_enabled,
+        nk.VPN_PROFILE,
+        vprof,
+        nk.VPN_PROTOCOL,
+        vproto,
+        nk.VPN_KILLSWITCH,
+        st.vpn_killswitch,
+        nk.VPN_AUTOCONNECT,
+        st.vpn_autoconnect,
+        nk.VPN_DNS_PROTECT,
+        st.vpn_dns_protect,
+        nk.IPV6_ENABLED,
+        ipv6::is_enabled(),
+        nk.IPV6_SLAAC,
+        ipv6::slaac_enabled(),
+        nk.TLS_STRICT_VERIFY,
+        st.tls_strict_verify,
     );
     let _ = fs::write_file(NET_CFG_PATH, body.as_bytes());
+}
+
+/// Returns whether strict TLS 1.3 X.509 Root CA chain verification is enabled (default `true`).
+#[inline]
+pub fn tls_strict_verify() -> bool {
+    NET.lock().tls_strict_verify
+}
+
+/// Sets strict TLS 1.3 X.509 Root CA chain verification and persists `/Data/System/network.cfg`.
+pub fn set_tls_strict_verify(strict: bool) {
+    let mut st = NET.lock();
+    st.tls_strict_verify = strict;
+    save_config_locked(&st);
+}
+
+/// Enables or disables the IPv6 protocol stack and persists `/Data/System/network.cfg`.
+pub fn set_ipv6_enabled(enabled: bool) {
+    ipv6::set_enabled(enabled);
+    let st = NET.lock();
+    save_config_locked(&st);
+}
+
+/// Enables or disables IPv6 SLAAC autoconfiguration and persists `/Data/System/network.cfg`.
+pub fn set_ipv6_slaac(enabled: bool) {
+    ipv6::set_slaac_enabled(enabled);
+    let st = NET.lock();
+    save_config_locked(&st);
+}
+
+/// Updates the active DNS resolver IPv4 address and persists `/Data/System/network.cfg`.
+pub fn set_dns_server(dns: [u8; 4]) {
+    let mut st = NET.lock();
+    st.dns = dns;
+    save_config_locked(&st);
+}
+
+/// Toggles Wi-Fi auto-connect preference and persists `/Data/System/network.cfg`.
+pub fn set_wifi_autoconnect(enabled: bool) {
+    let mut st = NET.lock();
+    st.wifi_autoconnect = enabled;
+    save_config_locked(&st);
+}
+
+/// Toggles Wi-Fi randomized MAC privacy preference and persists `/Data/System/network.cfg`.
+pub fn set_wifi_rand_mac(enabled: bool) {
+    let mut st = NET.lock();
+    st.wifi_rand_mac = enabled;
+    save_config_locked(&st);
+}
+
+/// Sets preferred Wi-Fi frequency band (`"auto"`, `"5ghz"`, `"2.4ghz"`) and persists config.
+pub fn set_wifi_band(band: &str) {
+    let norm = match band.trim().to_ascii_lowercase().as_str() {
+        "5ghz" | "5g" | "5" => "5ghz",
+        "2.4ghz" | "2.4g" | "2.4" | "24ghz" => "2.4ghz",
+        _ => "auto",
+    };
+    let mut st = NET.lock();
+    st.wifi_band = String::from(norm);
+    save_config_locked(&st);
+}
+
+/// Toggles Ethernet metered-connection hint and persists `/Data/System/network.cfg`.
+pub fn set_eth_metered(enabled: bool) {
+    let mut st = NET.lock();
+    st.eth_metered = enabled;
+    save_config_locked(&st);
+}
+
+/// Toggles Ethernet automatic IPv4 (DHCP) mode and persists `/Data/System/network.cfg`.
+pub fn set_eth_auto_dhcp(enabled: bool) {
+    let mut st = NET.lock();
+    st.eth_auto_dhcp = enabled;
+    save_config_locked(&st);
+}
+
+/// Enables or disables the active VPN tunnel profile and persists `/Data/System/network.cfg`.
+pub fn set_vpn_enabled(enabled: bool) {
+    let mut st = NET.lock();
+    st.vpn_enabled = enabled;
+    save_config_locked(&st);
+}
+
+/// Selects and activates a VPN profile and persists `/Data/System/network.cfg`.
+pub fn set_vpn_profile(name: &str) {
+    let mut st = NET.lock();
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        st.vpn_profile = String::from(trimmed);
+    }
+    st.vpn_enabled = true;
+    save_config_locked(&st);
+}
+
+/// Selects the preferred VPN tunnel protocol (`"wireguard"`, `"ikev2"`, `"openvpn"`).
+pub fn set_vpn_protocol(proto: &str) {
+    let norm = match proto.trim().to_ascii_lowercase().as_str() {
+        "ikev2" | "ipsec" => "ikev2",
+        "openvpn" | "ovpn" => "openvpn",
+        _ => "wireguard",
+    };
+    let mut st = NET.lock();
+    st.vpn_protocol = String::from(norm);
+    save_config_locked(&st);
+}
+
+/// Toggles VPN Kill Switch protection and persists `/Data/System/network.cfg`.
+pub fn set_vpn_killswitch(enabled: bool) {
+    let mut st = NET.lock();
+    st.vpn_killswitch = enabled;
+    save_config_locked(&st);
+}
+
+/// Toggles VPN Auto-Connect on startup and persists `/Data/System/network.cfg`.
+pub fn set_vpn_autoconnect(enabled: bool) {
+    let mut st = NET.lock();
+    st.vpn_autoconnect = enabled;
+    save_config_locked(&st);
+}
+
+/// Toggles VPN DNS Leak Protection and persists `/Data/System/network.cfg`.
+pub fn set_vpn_dns_protect(enabled: bool) {
+    let mut st = NET.lock();
+    st.vpn_dns_protect = enabled;
+    save_config_locked(&st);
 }
 
 /// Toggles Wi-Fi adapter profile state and persists `/Data/System/network.cfg`.
@@ -450,6 +758,32 @@ pub fn snapshot() -> NetSnapshot {
         dhcp_leased: st.dhcp_leased,
         wifi_enabled: st.wifi_enabled,
         wifi_ssid: st.wifi_ssid.clone(),
+        wifi_autoconnect: st.wifi_autoconnect,
+        wifi_rand_mac: st.wifi_rand_mac,
+        wifi_band: if st.wifi_band.is_empty() {
+            String::from("auto")
+        } else {
+            st.wifi_band.clone()
+        },
+        eth_metered: st.eth_metered,
+        eth_auto_dhcp: st.eth_auto_dhcp,
+        vpn_enabled: st.vpn_enabled,
+        vpn_profile: if st.vpn_profile.is_empty() {
+            String::from("Artan WireGuard")
+        } else {
+            st.vpn_profile.clone()
+        },
+        vpn_protocol: if st.vpn_protocol.is_empty() {
+            String::from("wireguard")
+        } else {
+            st.vpn_protocol.clone()
+        },
+        vpn_killswitch: st.vpn_killswitch,
+        vpn_autoconnect: st.vpn_autoconnect,
+        vpn_dns_protect: st.vpn_dns_protect,
+        tls_strict_verify: st.tls_strict_verify,
+        root_ca_count: crate::crypto::x509::root_ca_count(),
+        ipv6: ipv6::snapshot(),
         tx_packets: tx_p,
         rx_packets: rx_p,
         tx_bytes: tx_b,
@@ -801,6 +1135,18 @@ fn process_rx_frame_locked(
                 }
             } else if proto == IP_PROTO_TCP && payload.len() >= 20 {
                 tcp_inbox.push((src_ip, payload.to_vec()));
+            }
+        }
+        ETH_TYPE_IPV6 => {
+            let my_mac = st.mac();
+            let (reply_opt, udp_opt) = ipv6::on_rx_ipv6_frame(frame, my_mac);
+            if let Some(reply) = reply_opt {
+                if let Some(nic) = &mut st.nic {
+                    let _ = nic.enqueue_tx(&reply);
+                }
+            }
+            if let Some(udp_pkt) = udp_opt {
+                udp_inbox.push(udp_pkt);
             }
         }
         _ => {}

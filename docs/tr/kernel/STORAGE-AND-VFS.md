@@ -1,25 +1,106 @@
-# Artan OS — Faz 5A: Depolama, AHCI SATA, FAT ve VFS
+# Artan OS — Depolama Denetleyicileri, Çoklu FS ve Birleşik VFS (`1.0.0.2701`)
 
-Bu belge, **Faz 5A** kapsamında sıfırdan geliştirilen PCI veri yolu tarayıcısını, **AHCI 1.3 SATA DMA** blok sürücüsünü, **FAT12/16/32** dosya sistemi okuyucusunu, yazılabilir **RamFS** bellekte dosya sistemini ve birleşik **VFS (Virtual File System)** katmanını açıklar.
+Bu belge, **Artan OS** çekirdeğindeki birleşik depolama blok katmanını (`AHCI SATA`, `PCIe NVMe`, `Legacy ATA/IDE`, `Live ISO RAM-Disk`, `Loopback`), çoklu dosya sistemi sürücülerini (`AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4`, `RamFS`), **`/Volumes/*` bağlama politikasını** ve harici/USB disk davranışını açıklar.
 
-## 1. PCI Tarayıcı ve AHCI SATA Blok Sürücüsü (`kernel/src/drivers/`)
+---
 
-- **PCI Tarayıcı (`pci.rs`):** `0xCF8` / `0xCFC` portları üzerinden PCI veri yolunu tarar, `class=0x01, subclass=0x06, prog_if=0x01` (AHCI 1.0 SATA HBA) denetleyicisini bulur, PCI Komut yazmacında **Bus Master DMA** ve **MMIO** bitlerini etkinleştirip `BAR5` (`ABAR`) fiziksel adresini döndürür.
-- **AHCI DMA Sürücüsü (`ahci.rs`):**
-  1. `vmm::ensure_mmio_mapped` ile HBA MMIO yazmaçlarını önbelleksiz (`PCD | PWT`) eşler ve `GHC.AE` bitini açar.
-  2. Aktif SATA disk portunu (`SATA_SIG_ATA = 0x00000101`) durdurup `CLB`, `FB` ve `CTBA` yapılarını PMM'den ayrılan taze `4 KiB` fiziksel çerçevelere taşır (UEFI tamponlarına bağımlılık kalmaz).
-  3. `IDENTIFY DEVICE` (`0xEC`) komutuyla disk modelini (`QEMU HARDDISK`), toplam sektör sayısını ve `LBA48` / `LBA28` desteğini okur.
-  4. `READ DMA EXT` (`0x25`) ve `READ DMA` (`0xC8`) komutlarıyla 512 baytlık sektörleri donanım DMA üzerinden okur.
+## 1. Depolama Denetleyicileri ve Birleşik `BlockDevice` Katmanı
 
-## 2. Dosya Sistemleri ve Birleşik VFS (`kernel/src/fs/`)
+`kernel/src/drivers/` ve `kernel/src/fs/block.rs` içindeki blok katmanı, tüm dosya sistemi sürücülerini alttaki donanım denetleyicisinden soyutlar:
 
-| Bağlama Noktası | Arka Uç | Özellikler |
+| Denetleyici / Arka Uç | Kaynak Dosya | Kısa Ad | Özellikler |
+| :--- | :--- | :--- | :--- |
+| **AHCI 1.3 SATA DMA** | `kernel/src/drivers/ahci.rs` | `sata0` | PCI `01:06:01` taraması, 64-bit Bus Master DMA, 16-PRDT scatter-gather (`64 KiB` dilim), `LBA48`/`LBA28` okuma/yazma ve `FLUSH CACHE` |
+| **PCIe NVMe** | `kernel/src/drivers/nvme.rs` | `nvme0` | PCI `01:08:02` Admin/I/O kuyrukları, Namespace 1 (`NSID 1`) blok okuma/yazma ve önbellek boşaltma |
+| **Legacy ATA / PIIX4 IDE** | `kernel/src/drivers/ata_ide.rs` | `ide0` | Birincil/ikincil kanal PIO `LBA28`/`LBA48` disk erişimi |
+| **Live ISO RAM-Disk** | `kernel/src/drivers/ahci.rs` | `ramdisk0` | Canlı ISO önyüklemesinde bellek destekli kök disk yedeği |
+| **Loopback / Bellek İmajı** | `kernel/src/fs/block.rs` | `loop` | Çalışma zamanında `mount <imaj> <yol>` ile bağlanan `.img` dosya imajları |
+| **USB Depolama (BOT/UAS)** | *Faz 25B (Planlanan)* | `usb*` | Tak-çalıştır USB bellekler ve harici USB diskler için `0x08` Mass Storage sınıfı (şu anda `usb_xhci.artdrv` xHCI + USB HID giriş aygıtlarını yönetir) |
+
+### Otomatik Bölüm ve Dosya Sistemi Tarama (`block::scan_all_partitions`)
+
+Açılış sırasında tüm algılanan fiziksel disklerde sırayla aşağıdaki bölüm tabloları taranır:
+
+1. **GPT (`EFI PART`, LBA 1):** 128 girdiye kadar tüm bölümler taranır; UTF-16LE GPT bölüm adı etiket yedeği olarak okunur.
+2. **MBR (`0x1BE..0x1FE`, LBA 0):** Tüm geçerli birincil bölümler algılanır.
+3. **Ham *Superfloppy*:** Bölüm tablosu olmadan doğrudan LBA 0'da başlayan dosya sistemleri tanınır.
+
+Her bölümün ilk `2 KiB` verisi (`probe_fs_and_label`) okunarak dosya sistemi imzası (`AFS`, `ext4`, `NTFS 3.x`, `FAT12/16/32`) otomatik sınıflandırılır.
+
+---
+
+## 2. Birleşik VFS Hiyerarşisi (`kernel/src/fs/mod.rs`)
+
+Artan OS, sürücü harfleri (`C:`, `D:`) yerine tek bir POSIX-uyumlu kök ağaç kullanır:
+
+| Bağlama Noktası | Arka Uç | Erişim | Amaç |
+| :--- | :--- | :--- | :--- |
+| `/` | Yerel Günlüklü **`AFS`** (`ARTAN_OS`) *(Live ISO'da FAT yedeği)* | **R/W** | Sistem (`/System`), kullanıcılar (`/Artan/Users`), uygulama verileri (`/Data/Apps`) ve loglar (`/Data/Logs`) |
+| `/Data/Temp` | **`RamFS`** (`ramfs.rs`) | **R/W (Geçici)** | Her yeniden başlatmada temizlenen bellek içi geçici çalışma alanı |
+| `/Volumes/<etiket>` | `AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4` | FS'e göre **R/W** veya **R/O** | Kök dışındaki tüm ikincil bölümler, ikinci sabit diskler, loopback imajları ve USB sürücüler |
+
+### `/Volumes/<etiket>` İsimlendirme Önceliği
+
+`auto_mount_secondary_partitions()` her ikincil bölüm için benzersiz bağlama adını şu sırayla belirler:
+
+1. **Dosya sistemi birim etiketi** (`AFS` süperblok etiketi, `FAT` BPB etiketi, `ext4` süperblok etiketi, `NTFS` `$VOLUME_NAME`).
+2. **GPT UTF-16LE bölüm adı** (dosya sistemi etiketi boşsa).
+3. **Denetleyici + bölüm yedeği:** `<denetleyici>p<bölüm>` (ör. `sata0p2`, `nvme0p1`, `ide0p1`).
+4. **Çakışma çözümü:** Aynı etikette ikinci bir birim varsa otomatik olarak `_<bölüm_no>` soneki eklenir (ör. `DATA_2`).
+
+---
+
+## 3. Harici Diskler, İkincil Sabit Diskler ve USB Bellekler
+
+**Evet — Artan OS'ta sisteme bağlanan tüm ikincil sabit diskler, harici diskler ve USB depolama birimleri `/Volumes/<etiket>` altında bağlanır** ve otomatik olarak:
+- **Dosya Yöneticisi** sol kenar çubuğundaki **`SÜRÜCÜLER`** kategorisinde,
+- **Sistem Ayarları → Depolama** sayfasındaki depolama birimi seçim kutusunda (`mount raw` telemetrisi üzerinden) görünür.
+
+### Güncel Durum (`1.0.0.2701`) vs Faz 25B Planı
+
+| Senaryo | `1.0.0.2701` Durumu | Bağlama Yolu |
 | :--- | :--- | :--- |
-| `/` | Sanal Kök | Aktif bağlama noktalarını (`/disk`, `/ram`) listeler. |
-| `/disk` | `fat.rs` (AHCI SATA) | MBR, GPT ve ham VBR bölümlerini algılar; **FAT12 / FAT16 / FAT32** ve hem `8.3` kısa adları hem **VFAT Uzun Dosya Adlarını (`LFN`)** destekler. |
-| `/ram` | `ramfs.rs` (Bellek İçi) | Hiyerarşik okuma/yazma/silme/dizin oluşturma (`write`, `mkdir`, `rm`) destekler. |
+| **Açılışta takılı farklı veri yolundaki ikinci disk** *(ör. SATA kök + NVMe veya ATA/IDE disk)* | **Etkin** — açılışta otomatik taranır ve bağlanır | `/Volumes/<etiket>` (veya `nvme0p1` / `ide0p1`) |
+| **Aynı diskteki ek bölümler** *(AFS, FAT32, NTFS, ext4)* | **Etkin** — açılışta otomatik bağlanır | `/Volumes/<etiket>` |
+| **Çalışma zamanı disk imajları (`.img`)** | **Etkin** — `mount <imaj> /Volumes/<ad>` ve `unmount` | `/Volumes/<ad>` |
+| **Tak-çalıştır USB Bellek / Harici USB Disk (BOT/UAS)** | **Faz 25B (Planlanan)** — `usb_xhci.artdrv` şu an xHCI + HID sürücüsünü sağlar; USB Mass Storage (`0x08`) ve sıcak tak-çıkar eklenecektir | `/Volumes/<etiket>` *(etiketsizse `/Volumes/USB*`)* + güvenli çıkar (`unmount` + `flush`) |
+| **Çok portlu SATA (`sata1`, `sata2`) ve sıcak disk yeniden tarama** | **Faz 25B (Planlanan)** — şu an her denetleyici türünde ilk aktif disk taranır | `/Volumes/<etiket>` |
 
-## 3. Kabuk Komutları ve Sistem Çağrıları
+---
 
-- **Kabuk (`shell.rs`):** `ls [yol]`, `cat <yol>`, `write /ram/<dosya> <metin>`, `mkdir /ram/<dizin>`, `rm /ram/<yol>` ve `disk` komutları eklendi.
-- **Sistem Çağrıları (`arch/syscall.rs`):** Faz 5B kullanıcı alanı ELF uygulamaları için `SYS_READ_FILE = 6` ve `SYS_WRITE_FILE = 7` eklendi.
+## 4. Gizli Önyükleme / Firmware Bölümleri (`ARTAN_EFI` Politikası)
+
+Hibrit UEFI + AFS sistem diskinde 1. bölüm UEFI önyükleyicisini (`\EFI\BOOT\BOOTX64.EFI`) barındıran FAT16 EFI Sistem Bölümüdür (`ARTAN_EFI`) ve çekirdek VFS tarafından `/Volumes/ARTAN_EFI` konumuna bağlanır:
+
+- **Çekirdek & Yönetim Araçları:** Önyükleyici bakımı, çekirdek güncellemesi ve kapasite denetimi için `/Volumes/ARTAN_EFI` VFS'te erişilebilir kalır; Terminal (`mount`, `ls /Volumes/ARTAN_EFI`) ve **Sistem Ayarları → Depolama** üzerinden incelenebilir.
+- **Dosya Yöneticisi (`filemanager.artapp`):** Kullanıcıların yanlışlıkla önyükleme dosyalarını silmesini önlemek için firmware/önyükleme bölümleri (`ARTAN_EFI`, `EFI`, `ESP`, `EFI_SYSTEM`) **varsayılan olarak gizlenir**:
+  - Sol kenar çubuğundaki **`SÜRÜCÜLER`** listesinde gösterilmez.
+  - `/Volumes` klasöründe yalnızca **Gizli Dosyaları Göster** seçeneği açıldığında görünür.
+- Dosya Yöneticisi kenar çubuğu üç ayrı kategoriye ayrılmıştır: **`KONUMLAR`** (kullanıcı klasörleri ve Çöp Kutusu), **`SÜRÜCÜLER`** (`Sistem Sürücüsü` `/` + kullanıcıya açık `/Volumes/*` diskleri) ve **`SİSTEM`** (`Sistem Uygulamaları` `/System/Apps`).
+
+---
+
+## 5. Desteklenen Dosya Sistemleri Özeti
+
+Detaylı disk yerleşimi, WAL günlük kurtarma ve güvenlik modeli için [`AFS-MULTIFS-AND-SECURITY.md`](AFS-MULTIFS-AND-SECURITY.md) belgesine bakın.
+
+| Dosya Sistemi | Modül | Erişim | Öne Çıkanlar |
+| :--- | :--- | :--- | :--- |
+| **`AFS`** | `kernel/src/fs/afs.rs` | **R/W (WAL)** | 4 KiB blok, CRC32 süperblok/inode, `AFSJRNL1` çökme kurtarma, extent + 128 B satır içi veri, POSIX `mode`/`uid`/`gid`, symlink |
+| **`FAT12 / 16 / 32`** | `fat.rs`, `fat_vol.rs` | **R/W** (FAT16/32) | VFAT UTF-16LE LFN, ikiz FAT tablo güncellemesi, FAT32 `FSInfo`, UEFI ESP desteği |
+| **`NTFS 3.x`** | `kernel/src/fs/ntfs.rs` | **R/O** | `$MFT` + USA onarımı, `$INDEX_ROOT`/`$INDEX_ALLOCATION`, resident/non-resident `$DATA`, UTF-16LE |
+| **`ext4` (ext2/3)** | `kernel/src/fs/ext4.rs` | **R/W** *(metadata_csum yoksa)* | 1/2/4 KiB blok, Extent Tree (`0xF30A`) + klasik bloklar, symlink, POSIX izinleri |
+| **`RamFS`** | `kernel/src/fs/ramfs.rs` | **R/W** | Bellek içi `/Data/Temp` geçici alanı |
+
+---
+
+## 6. Kabuk Komutları ve VFS Sistem Çağrıları
+
+- **Kabuk (`kernel/src/shell.rs`):**
+  - `mount [list | raw | <imaj_yolu> <bağlama_noktası>]` — bağlı birimleri listeler (`mount raw` Ayarlar uygulaması için `MOUNT|yol|etiket|fs|rw/ro|toplam|boş|kaynak` çıktısı verir) veya disk imajı bağlar.
+  - `unmount <bağlama_noktası>` — önbelleği boşaltıp birimi güvenle ayırır.
+  - `mkfs afs <imaj_yolu> [kib] [etiket]`, `fsck [repair | afs <birim|imaj>]`, `sync`, `disk`
+  - `ls [yol]`, `cat <yol>`, `write <yol> <metin>`, `mkdir <yol>`, `rm <yol>`, `stat <yol>`, `chmod`, `chown`, `ln -s`
+- **Sistem Çağrıları (`kernel/src/arch/syscall.rs`):**
+  - `SYS_READ_FILE (6)`, `SYS_WRITE_FILE (7)`, `SYS_MKDIR (9)`, `SYS_REMOVE (10)`, `SYS_SYNC (11)`
+  - `SYS_FS_OP (55)` — `STAT`, atomik `RENAME`, büyük dosyalar için parçalı `READ_RANGE` ve `WRITE_CHUNK`

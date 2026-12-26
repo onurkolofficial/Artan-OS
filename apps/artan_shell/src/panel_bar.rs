@@ -223,7 +223,10 @@ impl PanelLayout {
         // Auto-sized Clock & System Tray pills (larger 18px reactive icons + compact 13px text)
         let clock_w = (Canvas::measure_text("00:00:00  -  00.00.0000", 1) + 28).max(166);
         let tray_txt = format!("%{} {}", st.bat_pct, st.kbd_badge);
-        let tray_w = (Canvas::measure_text_px(&tray_txt, 13) + 114).max(182);
+        let show_mic_ind = st.mic_active || st.mic_muted || st.mic_present;
+        let show_cam_ind = st.cam_active;
+        let extra_ind_w = (if show_mic_ind { 23 } else { 0 }) + (if show_cam_ind { 23 } else { 0 });
+        let tray_w = (Canvas::measure_text_px(&tray_txt, 13) + 114 + extra_ind_w).max(182 + extra_ind_w);
 
         // Dual mode (`TopAndBottom`): centered Clock, right-aligned [REC?] [AppTray...] [Tray] [Bell]
         // Single-panel mode (`TopOnly` / `BottomOnly`): far-right Clock -> [REC?] [AppTray...] [Tray] [Bell] [Clock]
@@ -540,28 +543,67 @@ impl PanelLayout {
         );
         tx += 23;
 
-        // Reactive Volume icon (mute / low / medium / high)
-        let vol_name = if st.audio_muted || st.audio_vol == 0 {
-            "volume_mute"
-        } else if st.audio_vol <= 33 {
-            "volume_low"
-        } else if st.audio_vol <= 66 {
-            "volume_medium"
+        // Reactive Audio Output icon (Headphones when plugged/selected, else reactive Volume)
+        if st.active_out_hp {
+            let hp_alpha = if st.audio_muted || st.audio_vol == 0 { 135 } else { 255 };
+            if !UiPainter::draw_named_icon(canvas, "headphones", tx, ty, 18, Some(icon_fg), hp_alpha) {
+                draw_icon(canvas, theme, IconId::Headphones, tx, ty, 18, hp_alpha);
+            }
+            if st.audio_muted {
+                canvas.fill_circle(tx + 15, ty + 14, 3, theme.danger_red);
+            }
         } else {
-            "volume_high"
-        };
-        if !UiPainter::draw_named_icon(canvas, vol_name, tx, ty, 18, Some(icon_fg), 255) {
-            draw_icon(
-                canvas,
-                theme,
-                if st.audio_muted || st.audio_vol == 0 { IconId::AudioMuted } else { IconId::Audio },
-                tx,
-                ty,
-                18,
-                255,
-            );
+            let vol_name = if st.audio_muted || st.audio_vol == 0 {
+                "volume_mute"
+            } else if st.audio_vol <= 33 {
+                "volume_low"
+            } else if st.audio_vol <= 66 {
+                "volume_medium"
+            } else {
+                "volume_high"
+            };
+            if !UiPainter::draw_named_icon(canvas, vol_name, tx, ty, 18, Some(icon_fg), 255) {
+                draw_icon(
+                    canvas,
+                    theme,
+                    if st.audio_muted || st.audio_vol == 0 { IconId::AudioMuted } else { IconId::Audio },
+                    tx,
+                    ty,
+                    18,
+                    255,
+                );
+            }
         }
         tx += 24;
+
+        // Reactive Microphone indicator (shows mic status + live green dot when capturing)
+        if st.mic_active || st.mic_muted || st.mic_present {
+            let mic_ic = if st.mic_muted { IconId::MicOff } else { IconId::Mic };
+            let mic_col = if st.mic_muted {
+                theme.danger_red
+            } else if st.mic_active {
+                theme.ok_green
+            } else {
+                icon_fg
+            };
+            let mic_name = if st.mic_muted { "mic_off" } else { "mic" };
+            if !UiPainter::draw_named_icon(canvas, mic_name, tx, ty, 18, Some(mic_col), if st.mic_active || st.mic_muted { 255 } else { 195 }) {
+                draw_icon(canvas, theme, mic_ic, tx, ty, 18, 255);
+            }
+            if st.mic_active && !st.mic_muted {
+                canvas.fill_circle(tx + 15, ty + 3, 3, theme.ok_green);
+            }
+            tx += 23;
+        }
+
+        // Live Camera privacy indicator when camera is actively streaming
+        if st.cam_active {
+            if !UiPainter::draw_named_icon(canvas, "camera", tx, ty, 18, Some(theme.ok_green), 255) {
+                draw_icon(canvas, theme, IconId::Camera, tx, ty, 18, 255);
+            }
+            canvas.fill_circle(tx + 15, ty + 3, 3, theme.danger_red);
+            tx += 23;
+        }
 
         // Dynamic vector Battery icon proportional to `bat_pct` + charging bolt!
         let by = self.tray_rect.y + (self.tray_rect.h - 12) / 2;

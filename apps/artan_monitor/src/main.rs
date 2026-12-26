@@ -1468,31 +1468,62 @@ impl MonitorWindow {
             let gw = (plot.w - 44).max(20);
             let gy_top = plot.y + 18;
             let gh = (plot.h - 26).max(20);
+            let base_y = gy_top + gh;
             let count = samples_tenths.len();
             let start_slot = HIST_LEN.saturating_sub(count);
-            let fill_col = accent.with_alpha(if theme.is_light { 36 } else { 44 });
-            let step_w = ((gw as i64) / (HIST_LEN - 1) as i64).max(2) as i32;
-            let mut prev_pt: Option<(i32, i32)> = None;
-            let mut last_pt: Option<(i32, i32)> = None;
+            let mut pts: Vec<(i32, i32)> = Vec::with_capacity(count);
 
             for (i, &val_t) in samples_tenths.iter().enumerate() {
                 let slot = start_slot + i;
                 let px = gx0 + ((slot as i64 * gw as i64) / (HIST_LEN - 1) as i64) as i32;
                 let clamped = (val_t as i64).min(1000);
-                let py = gy_top + gh - ((gh as i64 * clamped) / 1000) as i32;
-                let bh = (gy_top + gh - py).max(0);
-                if bh > 0 {
-                    canvas.fill_rect(Rect::new(px, py, step_w, bh), fill_col);
-                }
-                if let Some((lx, ly)) = prev_pt {
-                    canvas.draw_line(lx, ly, px, py, 2, accent);
-                }
-                prev_pt = Some((px, py));
-                last_pt = Some((px, py));
+                let py = base_y - ((gh as i64 * clamped) / 1000) as i32;
+                pts.push((px, py));
             }
-            if let Some((ex, ey)) = last_pt {
-                canvas.fill_circle(ex, ey, 5, accent.with_alpha(96));
+
+            // Seamless column-by-column linearly interpolated vertical gradient area fill (zero 1px gaps)
+            let top_a: i32 = if theme.is_light { 48 } else { 64 };
+            let bot_a: i32 = 6;
+            let fill_col_grad = |canvas: &mut Canvas<'_>, cx: i32, cy: i32| {
+                let bh = (base_y - cy).max(0);
+                if bh <= 0 {
+                    return;
+                }
+                let bands = 4.min(bh);
+                for b in 0..bands {
+                    let y0 = cy + (bh * b) / bands;
+                    let y1 = cy + (bh * (b + 1)) / bands;
+                    let seg_h = (y1 - y0).max(1);
+                    let a = (top_a - ((top_a - bot_a) * b) / bands.max(1)).clamp(bot_a, top_a) as u8;
+                    canvas.fill_rect(Rect::new(cx, y0, 1, seg_h), accent.with_alpha(a));
+                }
+            };
+
+            if pts.len() == 1 {
+                fill_col_grad(canvas, pts[0].0, pts[0].1);
+            } else {
+                for seg in pts.windows(2) {
+                    let (x0, y0) = seg[0];
+                    let (x1, y1) = seg[1];
+                    let span = (x1 - x0).max(1);
+                    for cx in x0..x1 {
+                        let cy = y0 + ((y1 - y0) * (cx - x0)) / span;
+                        fill_col_grad(canvas, cx, cy);
+                    }
+                }
+                if let Some(&(ex, ey)) = pts.last() {
+                    fill_col_grad(canvas, ex, ey);
+                }
+                // Crisp SDF anti-aliased curve stroke on top of the gradient fill
+                for seg in pts.windows(2) {
+                    canvas.draw_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, 2, accent);
+                }
+            }
+
+            if let Some(&(ex, ey)) = pts.last() {
+                canvas.fill_circle(ex, ey, 6, accent.with_alpha(64));
                 canvas.fill_circle(ex, ey, 3, accent);
+                canvas.fill_circle(ex, ey, 1, Color::rgb(255, 255, 255));
             }
         }
 

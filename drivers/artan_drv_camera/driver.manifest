@@ -1,0 +1,15 @@
+id=artan.drv.camera_uvc
+name=Artan USB UVC Camera Driver
+version=1.0.0.2701
+vendor=Artan OS Core Team
+class=camera
+bus=virtual
+pci_match=
+mmio_bars=0
+pci_io_bars=0
+io_ports=
+dma_max_kib=64
+autoload=true
+api_version=1
+min_os_version=1.0.0.2701
+description=Official modular .artdrv USB Video Class (UVC) and Virtual HD Camera streaming driver

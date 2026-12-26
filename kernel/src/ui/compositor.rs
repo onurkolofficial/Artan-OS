@@ -421,6 +421,7 @@ pub struct Compositor {
     backbuffer: Vec<u32>,
     vram_shadow: Vec<u32>,
     blur_scratch: Vec<u32>,
+    scale_row_buf: Vec<u32>,
     clip: Option<Rect>,
     dirty: DirtyRegion,
     fps_window_start: u64,
@@ -430,8 +431,9 @@ pub struct Compositor {
 impl Compositor {
     /// Allocates the RAM backbuffer, scene/VRAM diff caches, and pre-renders the Artan UI wallpaper.
     pub fn new(info: FramebufferInfo, initial_theme: ThemeMode) -> Self {
-        let width = info.width as i32;
-        let height = info.height as i32;
+        let (lw, lh) = crate::drivers::display::logical_dimensions(info.width, info.height);
+        let width = lw as i32;
+        let height = lh as i32;
         let total_pixels = (width as usize) * (height as usize);
 
         let mut comp = Self {
@@ -444,6 +446,7 @@ impl Compositor {
             backbuffer: vec![0u32; total_pixels],
             vram_shadow: vec![u32::MAX; total_pixels],
             blur_scratch: Vec::with_capacity((width as usize) * 64),
+            scale_row_buf: vec![0u32; info.width.max(1) as usize],
             clip: None,
             dirty: DirtyRegion::new(),
             fps_window_start: timer::ticks(),
@@ -453,7 +456,7 @@ impl Compositor {
         comp
     }
 
-    /// Dynamically reallocates all offscreen surfaces for a live Phase 16D hardware resolution change.
+    /// Dynamically reallocates all offscreen surfaces for a live Phase 16D hardware resolution or DPI scale change.
     pub fn resize(&mut self, info: FramebufferInfo, theme: ThemeMode) {
         // Release previous buffers first so peak heap stays well within limits at 1920x1080.
         self.wallpaper = Vec::new();
@@ -461,9 +464,11 @@ impl Compositor {
         self.backbuffer = Vec::new();
         self.vram_shadow = Vec::new();
         self.blur_scratch = Vec::new();
+        self.scale_row_buf = Vec::new();
 
-        let width = info.width as i32;
-        let height = info.height as i32;
+        let (lw, lh) = crate::drivers::display::logical_dimensions(info.width, info.height);
+        let width = lw as i32;
+        let height = lh as i32;
         let total_pixels = (width as usize) * (height as usize);
 
         self.info = info;
@@ -475,6 +480,7 @@ impl Compositor {
         self.backbuffer = vec![0u32; total_pixels];
         self.vram_shadow = vec![u32::MAX; total_pixels];
         self.blur_scratch = Vec::with_capacity((width as usize) * 64);
+        self.scale_row_buf = vec![0u32; info.width.max(1) as usize];
         self.clip = None;
         self.dirty.mark_full();
         self.reset_procedural_wallpaper(theme);
@@ -1510,7 +1516,6 @@ impl Compositor {
         let dst_stride = self.width as usize;
         let src_stride = src_w as usize;
         let rad = corner_radius.max(0).min(draw_w / 2).min(draw_h / 2);
-        let r2 = rad * rad;
 
         for ry in 0..draw_h {
             let py = dst_y + ry;
@@ -1522,32 +1527,29 @@ impl Compositor {
                 break;
             }
             let dst_row = (py as usize) * dst_stride;
+            let in_corner_band = rad > 0 && (ry < rad || ry >= draw_h - rad);
 
-            // Corner horizontal inset for rounded CSD windows.
-            let mut rx_start = 0;
-            let mut rx_end = draw_w;
-            if rad > 0 && (ry < rad || ry >= draw_h - rad) {
-                let dy = if ry < rad { rad - 1 - ry } else { ry - (draw_h - rad) };
-                let dy2 = dy * dy;
-                while rx_start < rad {
-                    let dx = rad - 1 - rx_start;
-                    if dx * dx + dy2 < r2 {
-                        break;
-                    }
-                    rx_start += 1;
-                }
-                rx_end = (draw_w - rx_start).max(rx_start);
-            }
-
-            for rx in rx_start..rx_end {
+            for rx in 0..draw_w {
                 let px = dst_x + rx;
                 if px < 0 || px >= self.width {
                     continue;
                 }
                 let argb = pixels[src_row + (rx as usize)];
-                let a = (argb >> 24) & 0xFF;
+                let mut a = (argb >> 24) & 0xFF;
                 if a == 0 {
                     continue;
+                }
+                if in_corner_band && (rx < rad || rx >= draw_w - rad) {
+                    let cov = effects::rounded_fill_coverage(rx, ry, draw_w, draw_h, rad);
+                    if cov == 0 {
+                        continue;
+                    }
+                    if cov < 255 {
+                        a = (a * cov + 127) / 255;
+                        if a == 0 {
+                            continue;
+                        }
+                    }
                 }
                 let sr = (argb >> 16) & 0xFF;
                 let sg = (argb >> 8) & 0xFF;
@@ -1823,6 +1825,120 @@ impl Compositor {
         span_len as u32
     }
 
+    #[inline]
+    fn is_scaled(&self) -> bool {
+        self.width != self.info.width as i32 || self.height != self.info.height as i32
+    }
+
+    /// Scales dirty logical rectangle `lr` from `backbuffer` (`logical_w x logical_h`) into physical
+    /// GOP VRAM (`phys_w x phys_h`) using crisp 2x integer replication (at 200%) or pure-integer
+    /// fixed-point `Q8` bilinear interpolation (at 125%/150%/175%) with fast burst row copies.
+    fn present_scaled_rect(&mut self, lr: Rect) -> u32 {
+        let lw = self.width.max(1) as usize;
+        let lh = self.height.max(1) as usize;
+        let phys_w = self.info.width.max(1) as usize;
+        let phys_h = self.info.height.max(1) as usize;
+        let dst_stride = self.info.pixels_per_scanline as usize;
+        let vram_ptr = self.info.base_address as *mut u32;
+
+        // Expand by 1 logical pixel on each edge to keep bilinear taps seamless across dirty rects.
+        let lx0 = (lr.x - 1).clamp(0, self.width) as usize;
+        let ly0 = (lr.y - 1).clamp(0, self.height) as usize;
+        let lx1 = (lr.right() + 1).clamp(0, self.width) as usize;
+        let ly1 = (lr.bottom() + 1).clamp(0, self.height) as usize;
+        if lx1 <= lx0 || ly1 <= ly0 {
+            return 0;
+        }
+
+        let px0 = ((lx0 * phys_w) / lw).min(phys_w);
+        let py0 = ((ly0 * phys_h) / lh).min(phys_h);
+        let px1 = ((lx1 * phys_w + lw - 1) / lw).min(phys_w);
+        let py1 = ((ly1 * phys_h + lh - 1) / lh).min(phys_h);
+        if px1 <= px0 || py1 <= py0 {
+            return 0;
+        }
+
+        let span = px1 - px0;
+        if self.scale_row_buf.len() < span {
+            self.scale_row_buf.resize(span, 0);
+        }
+
+        let exact_2x = phys_w == lw * 2 && phys_h == lh * 2;
+        let sm1_x = lw.saturating_sub(1);
+        let sm1_y = lh.saturating_sub(1);
+        let dm1_x = phys_w.saturating_sub(1).max(1);
+        let dm1_y = phys_h.saturating_sub(1).max(1);
+        let mut written = 0u32;
+
+        for py in py0..py1 {
+            if exact_2x {
+                let sy = (py >> 1).min(sm1_y);
+                let row_off = sy * lw;
+                for px in px0..px1 {
+                    self.scale_row_buf[px - px0] = self.backbuffer[row_off + (px >> 1).min(sm1_x)];
+                }
+            } else {
+                let fy = (py * sm1_y * 256) / dm1_y;
+                let iy0 = (fy >> 8).min(sm1_y);
+                let iy1 = (iy0 + 1).min(sm1_y);
+                let wy = (fy & 0xFF) as u32;
+                let iwy = 256 - wy;
+                let row0 = iy0 * lw;
+                let row1 = iy1 * lw;
+                for px in px0..px1 {
+                    let fx = (px * sm1_x * 256) / dm1_x;
+                    let ix0 = (fx >> 8).min(sm1_x);
+                    let ix1 = (ix0 + 1).min(sm1_x);
+                    let wx = (fx & 0xFF) as u32;
+                    let iwx = 256 - wx;
+
+                    let w00 = iwx * iwy;
+                    let w10 = wx * iwy;
+                    let w01 = iwx * wy;
+                    let w11 = wx * wy;
+
+                    let p00 = self.backbuffer[row0 + ix0];
+                    let p10 = self.backbuffer[row0 + ix1];
+                    let p01 = self.backbuffer[row1 + ix0];
+                    let p11 = self.backbuffer[row1 + ix1];
+
+                    let c2 = (((p00 >> 16) & 0xFF) * w00
+                        + ((p10 >> 16) & 0xFF) * w10
+                        + ((p01 >> 16) & 0xFF) * w01
+                        + ((p11 >> 16) & 0xFF) * w11
+                        + 32768)
+                        >> 16;
+                    let c1 = (((p00 >> 8) & 0xFF) * w00
+                        + ((p10 >> 8) & 0xFF) * w10
+                        + ((p01 >> 8) & 0xFF) * w01
+                        + ((p11 >> 8) & 0xFF) * w11
+                        + 32768)
+                        >> 16;
+                    let c0 = ((p00 & 0xFF) * w00
+                        + (p10 & 0xFF) * w10
+                        + (p01 & 0xFF) * w01
+                        + (p11 & 0xFF) * w11
+                        + 32768)
+                        >> 16;
+                    self.scale_row_buf[px - px0] = (c2 << 16) | (c1 << 8) | c0;
+                }
+            }
+
+            let dst_off = py * dst_stride + px0;
+            if (dst_off + span) * 4 <= self.info.size_bytes {
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        self.scale_row_buf.as_ptr(),
+                        vram_ptr.add(dst_off),
+                        span,
+                    );
+                }
+                written = written.saturating_add(span as u32);
+            }
+        }
+        written
+    }
+
     /// Phase 16D Dirty-Rect partial blitter: inspects and blits ONLY queued dirty rectangles
     /// (falling back to full-screen 64-bit diff scan when `dirty.is_full()` or when disabled).
     pub fn present_dirty(&mut self) {
@@ -1835,6 +1951,7 @@ impl Compositor {
         }
 
         let dirty_mode = DIRTY_RECT_ENABLED.load(Ordering::Relaxed);
+        let scaled = self.is_scaled();
         let mut pixels_written = 0u32;
         let rect_count: u32;
 
@@ -1846,15 +1963,24 @@ impl Compositor {
             rect_count = n as u32;
 
             for r in &local_rects[..n] {
-                let x0 = r.x.clamp(0, self.width) as usize;
-                let y0 = r.y.clamp(0, self.height) as usize;
-                let x1 = r.right().clamp(0, self.width) as usize;
-                let y1 = r.bottom().clamp(0, self.height) as usize;
-                for py in y0..y1 {
-                    pixels_written = pixels_written.saturating_add(self.present_row_band(py, x0, x1));
+                if scaled {
+                    pixels_written = pixels_written.saturating_add(self.present_scaled_rect(*r));
+                } else {
+                    let x0 = r.x.clamp(0, self.width) as usize;
+                    let y0 = r.y.clamp(0, self.height) as usize;
+                    let x1 = r.right().clamp(0, self.width) as usize;
+                    let y1 = r.bottom().clamp(0, self.height) as usize;
+                    for py in y0..y1 {
+                        pixels_written =
+                            pixels_written.saturating_add(self.present_row_band(py, x0, x1));
+                    }
                 }
             }
             STAT_DIRTY_FRAMES.fetch_add(1, Ordering::Relaxed);
+        } else if scaled {
+            rect_count = 1;
+            let full = Rect::new(0, 0, self.width, self.height);
+            pixels_written = self.present_scaled_rect(full);
         } else {
             let w = self.width as usize;
             let h = self.height as usize;

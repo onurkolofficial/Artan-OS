@@ -28,35 +28,35 @@ Artan OS spans the entire stack from firmware handoff to daily desktop applicati
 ### Kernel, SMP & Security
 - **Custom UEFI Bootloader (`artan-boot`):** Pure Rust `x86_64-unknown-uefi` loader supporting GOP linear framebuffers, ACPI `RSDP` v1.0/v2.0 discovery, 4-level paging (`HHDM` + higher-half ELF64), and **El Torito UEFI Live ISO** RAM-disk preloading.
 - **Multi-Core SMP & Hardware Timers:** ACPI `MADT` parsing, Local APIC / x2APIC, I/O APIC, HPET monotonic nanosecond timer, and true `INIT-SIPI-SIPI` SMP bring-up supporting up to **16 logical CPU cores** (`MAX_CPUS = 16`).
-- **Memory & Isolation:** Physical bitmap frame allocator (4 KiB), dynamic kernel heap (`1 MiB → 128 MiB`), `W^X` page enforcement, hardware `NX/XD`, 4 KiB stack guard pages, ASLR, shared-memory IPC, and **53 defined syscalls** (`SYS_WRITE`..`SYS_EXIT`, including `SYS_DIALOG = 53` and `SYS_INPUT_POLL = 54`).
+- **Memory & Isolation:** Physical bitmap frame allocator (4 KiB), dynamic kernel heap (`1 MiB → 128 MiB`), `W^X` page enforcement, hardware `NX/XD`, 4 KiB stack guard pages, ASLR, shared-memory IPC, and **56 defined syscalls** (`SYS_WRITE`..`SYS_CAMERA_OP = 56`, including `SYS_DIALOG = 53`, `SYS_INPUT_POLL = 54`, `SYS_FS_OP = 55`, `SYS_CAMERA_OP = 56`, and extended multi-channel `SYS_AUDIO_OP = 47`).
 - **Recovery & Safety:** Multi-user authentication, **Run as Administrator (UAC)** password verification, Safe Mode (`F8`) and Recovery Environment (`F9`), animated Boot/Welcome/Power screens, and crash-log persistence (`/Data/Logs/System/`).
 
 ### Storage, Networking & Cryptography
-- **Multi-Filesystem VFS:** Native journaled **AFS** (WAL replay, CRC32 superblocks/inodes, extents, POSIX permissions, `mkfs`/`fsck`), R/W **FAT12/16/32** (VFAT LFN), R/W **ext4**, R/O **NTFS 3.x**, ephemeral **RamFS**, and per-user `.Trash`.
+- **Multi-Filesystem VFS:** Native journaled **AFS** primary disk (`192 MiB` Hybrid UEFI+AFS image with WAL replay, CRC32 superblocks/inodes, extents, POSIX permissions, `mkfs`/`fsck`, chunked `SYS_FS_OP`), R/W **FAT12/16/32** (VFAT LFN), R/W **ext4**, R/O **NTFS 3.x**, ephemeral **RamFS**, and per-user `.Trash`.
 - **Storage Controllers:** AHCI SATA (LBA48), PCIe NVMe, and Legacy ATA/IDE with automatic `/Volumes/<label>` discovery.
 - **TCP/IP & Pure-Rust Crypto:** IPv4, ARP, ICMP, DHCP, DNS, stateful TCP, SNTP, SHA-256/512, ChaCha20-Poly1305, AES-128-GCM, X25519, **TLS 1.3 HTTPS**, and **Ed25519** package/driver signing.
 
 ### Artan UI & Hybrid Desktop Shell
 - **Frosted-Glass Desktop:** Independent blur & transparency controls for Panels, Windows, and Launcher; Light/Dark themes with live custom Accent Colors (`ColorPicker`); Power Saver mode automatically disables heavy effects.
-- **Hybrid Ring 3 Shell (`desktop.artapp` + `shell.artapp`):** Configurable Top/Bottom/Dual panels, Floating/Content/Full-width dock with drag-to-reorder and multi-window grouping, 2-mode Launcher (Panel & Fullscreen, Grid/List, icon sizes), **44px Context Menus everywhere**, **Panel System Tray API**, and reactive **Quick Settings** capsule with inline submenus (`Wi-Fi`, `Bluetooth`, `Power`) & long-press direct toggle.
-- **Unified `artan-ui` Toolkit (25+ Controls):** `Button`, `Tile`, `OptionRow`, `GridView`, `ListView`, `TableView`, `Slider`, `ColorPicker`, `ToggleSwitch`, `SegmentedControl`, `TabBar`, `Sidebar`, `ScrollView`, `ProgressBar`, `TextBox`, `TextInput`, `TextView`, `Label`, `Card`, `ImageView`, `ContextMenu`, `ModalDialog`, `SnapFlyout`, `Toast`.
-- **Typography, Icons & Media:** 5-weight **Artan Sans** TrueType default font (full Turkish UTF-8), **231** Artan Vector Pack icons, premultiplied-alpha image scaling, native codecs for **PNG/JPEG/BMP/GIF/WebP**, **RIFF AVI MJPEG** recording/playback, async non-freezing compressed PNG screenshots, and **F11 Fullscreen** + **Game Input Foundation** (`SYS_INPUT_POLL` + Pointer Lock).
+- **Hybrid Ring 3 Shell (`desktop.artapp` + `shell.artapp`):** Configurable Top/Bottom/Dual panels, Floating/Content/Full-width dock with drag-to-reorder and multi-window grouping, 2-mode Launcher (Panel & Fullscreen, Grid/A-Z List), **`40px` outline SVG Context Menus everywhere**, **Layer 5 `Fn+` Volume/Brightness OSD**, **Tooltips** across panels/windows, **Panel System Tray API**, **F2 inline rename & cross-app DnD**, live Headphones/Mic/Camera privacy indicators in the status capsule, and customizable **Quick Settings** (1/2/3 columns, `Wi-Fi`, `Bluetooth`, `Display`, `Power`, and **`Audio & Mixer`** submenus).
+- **Unified `artan-ui` Toolkit (32 Widget Modules):** `Breadcrumb`, `Button`, `Card`, `ColorPicker`, `ContextMenu`, `Dialog`, `GridView`, `ImageView`, `Label`, `Layout`, `ListView`, `ModalDialog`, `OptionList`, `OptionRow`, `OsdOverlay`, `ProgressBar`, `ScrollView`, `SegmentedControl`, `SelectBox`, `Sidebar` (`Card` & `Dock`), `Slider`, `SnapFlyout` (standard + CSD), `SubPage`, `TabBar`, `TableView`, `TextBox`, `TextInput`, `TextView`, `Tile`, `Toast`, `ToggleSwitch`, `Tooltip`.
+- **Typography, Icons & Media:** 5-weight **Artan Sans** TrueType default font (full Turkish UTF-8), **98 semantic `IconId`s** + theme-adaptive `draw_outline_icon` + Artan Vector Pack icons, premultiplied-alpha image scaling, native codecs for **PNG/JPEG/BMP/GIF/WebP**, **RIFF AVI MJPEG** recording/playback, real fixed-point **`MP3` Layer III & `Ogg Vorbis I`** audio playback, **8-channel per-app PCM mixer**, **Intel HDA headphone/mic jack sense & Input Stream 0 DMA mic capture**, live **Camera (`camera_uvc.artdrv` + `camera.artapp`)**, and **F11 Fullscreen** + **Game Input Foundation** (`SYS_INPUT_POLL` + Pointer Lock).
 
 ---
 
 ## Built-in Applications & Modular Drivers
 
-### Ring 3 `.artapp` Applications (20 packages)
+### Ring 3 `.artapp` Applications (21 packages: 18 GUI + 3 CLI)
 | Category | Applications |
 | :--- | :--- |
-| **Shell & System Services** | `desktop.artapp` (Layer 1 workspace), `shell.artapp` (Panel, Dock, Launcher & Popups), `installer.artapp` (Package Installer) |
-| **System Management** | `settings.artapp` (Settings), `monitor.artapp` (System Monitor & `[SVC]` Manager), `devices.artapp` (Hardware Manager), `terminal.artapp` (Pipes `\|`, `>`, `>>`, Tab completion, history) |
-| **Productivity** | `filemanager.artapp` (Search, GridView thumbnails, Trash), `notepad.artapp`, `calculator.artapp`, `clock.artapp`, `archive.artapp` |
-| **Media & Capture** | `capture.artapp` (Screenshot & Screen Video Recorder), `photos.artapp`, `video.artapp`, `media.artapp` |
+| **Shell & System Services** | `desktop.artapp` (Layer 1 workspace, `F2` rename, DnD), `shell.artapp` (Panel, Dock, Launcher & Quick Settings Mixer), `installer.artapp` (Package Installer) |
+| **System Management** | `settings.artapp` (System Settings with `SubPage`, `OptionList`, Multi-Monitor & Audio Mixer), `monitor.artapp` (System Monitor `TableView` & `[SVC]` Manager), `devices.artapp` (Hardware Manager), `terminal.artapp` (Pipes `\|`, `>`, `>>`, Tab completion, history) |
+| **Productivity** | `filemanager.artapp` (Multi-tab, `Breadcrumb`, Marquee selection, `F2` rename, cross-app DnD, Trash), `notepad.artapp`, `calculator.artapp`, `clock.artapp`, `archive.artapp` |
+| **Media & Capture** | `capture.artapp` (3-Mode Photo PNG / Screen Video AVI + Mic / Voice Mic WAV), `camera.artapp` (Live Camera Photo & Video), `photos.artapp`, `video.artapp`, `media.artapp` (WAV/FLAC/MP3/Ogg Vorbis) |
 | **UI Showcase & CLI Tools** | `uikit.artapp`, `sysinfo.artapp`, `listdir.artapp`, `crashtest.artapp` (Crash Isolation test in `/Artan/Apps/`) |
 
-### Ring 3 `.artdrv` Drivers (11 packages)
-- **System Drivers (`/System/Drivers/`):** `display_modeset.artdrv`, `gpu.artdrv`, `audio_hda.artdrv`, `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`, `usb_xhci.artdrv`, `battery.artdrv`, `bluetooth.artdrv`, `sys_telemetry.artdrv` *(+ embedded `telemetry.fw`)*
+### Ring 3 `.artdrv` Drivers (12 packages: 11 System + 1 3rd-Party)
+- **System Drivers (`/System/Drivers/`):** `display_modeset.artdrv`, `gpu.artdrv`, `audio_hda.artdrv` *(HDA jack sense + Input Stream 0 mic DMA)*, `camera_uvc.artdrv` *(`drv_class::CAMERA = 12`)*, `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`, `usb_xhci.artdrv`, `battery.artdrv`, `bluetooth.artdrv`, `sys_telemetry.artdrv` *(+ embedded `telemetry.fw`)*
 - **3rd-Party Reference (`/Artan/Drivers/`):** `sample_vendor_gpu.artdrv` (capability-sandboxed probe demonstrating unauthorized I/O denial)
 
 ---
@@ -108,8 +108,8 @@ Artan OS Core/
 ├── shared/       # Zero-alloc ABI types, syscall IDs, .artapp & .artdrv formats
 ├── artan-ui/     # Single-source UI widget toolkit shared by Ring 0 and Ring 3
 ├── sdk/          # libartan, libartan-ui, and libartan-drv developer SDK crates
-├── apps/         # 18 standalone Ring 3 application crates (20 .artapp packages)
-├── drivers/      # 11 standalone Ring 3 .artdrv driver crates
+├── apps/         # 19 standalone Ring 3 application crates (21 .artapp packages)
+├── drivers/      # 12 standalone Ring 3 .artdrv driver crates (11 System + 1 3rd-Party)
 ├── assets/       # Artan Sans/OFL fonts, 231 vector icons, wallpapers, .artloc packs
 ├── scripts/      # Cross-platform builders (build.py, .ps1, .sh, .bat, build-app.*)
 ├── tools/        # Native artapp-pack CLI packer

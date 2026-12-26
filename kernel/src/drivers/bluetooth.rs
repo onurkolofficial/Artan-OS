@@ -28,6 +28,8 @@ pub struct BluetoothSnapshot {
     pub hardware_present: bool,
     pub powered: bool,
     pub discoverable: bool,
+    pub auto_reconnect: bool,
+    pub audio_profile: String,
     pub devices: Vec<BluetoothDevice>,
 }
 
@@ -43,6 +45,8 @@ static BT: IrqSpinLock<BluetoothState> = IrqSpinLock::new(BluetoothState {
         hardware_present: false,
         powered: false,
         discoverable: false,
+        auto_reconnect: true,
+        audio_profile: String::new(),
         devices: Vec::new(),
     },
 });
@@ -51,6 +55,7 @@ static BT: IrqSpinLock<BluetoothState> = IrqSpinLock::new(BluetoothState {
 pub fn init() {
     let mut st = BT.lock();
     st.snap.controller_name = String::from(DRIVER.BLUETOOTH.VIRTUAL_CONTROLLER);
+    st.snap.audio_profile = String::from("a2dp");
     serial_println!("[BT] Class subsystem ready (awaiting /System/Drivers/bluetooth.artdrv).");
 }
 
@@ -99,6 +104,15 @@ pub fn load_config() {
                         if let Some(d) = parse_bool_flag(v) {
                             st.snap.discoverable = d;
                         }
+                    } else if key == DRIVER.BLUETOOTH.KEY.AUTO_RECONNECT {
+                        if let Some(ar) = parse_bool_flag(v) {
+                            st.snap.auto_reconnect = ar;
+                        }
+                    } else if key == DRIVER.BLUETOOTH.KEY.AUDIO_PROFILE {
+                        let p = v.trim();
+                        if !p.is_empty() {
+                            st.snap.audio_profile = String::from(p);
+                        }
                     } else if key == DRIVER.BLUETOOTH.KEY.DEVICE {
                         let mut parts = v.split('|');
                         if let (Some(name), Some(addr), Some(kind), Some(conn)) =
@@ -119,9 +133,21 @@ pub fn load_config() {
 }
 
 fn save_locked(bt: &BluetoothSnapshot) {
+    let prof = if bt.audio_profile.is_empty() {
+        "a2dp"
+    } else {
+        bt.audio_profile.as_str()
+    };
     let mut out = format!(
-        "# Artan OS Bluetooth HCI (Phase 13C)\n{}={}\n{}={}\n",
-        DRIVER.BLUETOOTH.KEY.POWERED, bt.powered, DRIVER.BLUETOOTH.KEY.DISCOVERABLE, bt.discoverable
+        "# Artan OS Bluetooth HCI\n{}={}\n{}={}\n{}={}\n{}={}\n",
+        DRIVER.BLUETOOTH.KEY.POWERED,
+        bt.powered,
+        DRIVER.BLUETOOTH.KEY.DISCOVERABLE,
+        bt.discoverable,
+        DRIVER.BLUETOOTH.KEY.AUTO_RECONNECT,
+        bt.auto_reconnect,
+        DRIVER.BLUETOOTH.KEY.AUDIO_PROFILE,
+        prof
     );
     for d in &bt.devices {
         out.push_str(&format!(
@@ -133,7 +159,11 @@ fn save_locked(bt: &BluetoothSnapshot) {
 }
 
 pub fn snapshot() -> BluetoothSnapshot {
-    BT.lock().snap.clone()
+    let mut s = BT.lock().snap.clone();
+    if s.audio_profile.is_empty() {
+        s.audio_profile = String::from("a2dp");
+    }
+    s
 }
 
 pub fn set_powered(on: bool) {
@@ -171,5 +201,30 @@ pub fn pair_device(name: &str, address: &str, kind: &str) {
             connected: true,
         });
     }
+    save_locked(&st.snap);
+}
+
+/// Toggles automatic reconnection for previously paired Bluetooth peripherals.
+pub fn set_auto_reconnect(on: bool) {
+    let mut st = BT.lock();
+    st.snap.auto_reconnect = on;
+    save_locked(&st.snap);
+}
+
+/// Selects the active Bluetooth audio profile (`"a2dp"` or `"hfp"`).
+pub fn set_audio_profile(profile: &str) {
+    let norm = match profile.trim().to_ascii_lowercase().as_str() {
+        "hfp" | "handsfree" => "hfp",
+        _ => "a2dp",
+    };
+    let mut st = BT.lock();
+    st.snap.audio_profile = String::from(norm);
+    save_locked(&st.snap);
+}
+
+/// Removes all paired peripherals from the persistent Bluetooth HCI registry.
+pub fn clear_devices() {
+    let mut st = BT.lock();
+    st.snap.devices.clear();
     save_locked(&st.snap);
 }

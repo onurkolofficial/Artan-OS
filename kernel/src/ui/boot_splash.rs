@@ -328,9 +328,7 @@ impl BootSplash {
         let w = info.width as i32;
         let h = info.height as i32;
         let len = (w.max(1) as usize) * (h.max(1) as usize);
-        let logo_icon = ImageBuffer::decode_bounded(EMBEDDED_ARTAN_ICON_PNG, 128, 128)
-            .ok()
-            .map(|raw| raw.scale_smooth(96, 96));
+        let logo_icon = ImageBuffer::decode_bounded(EMBEDDED_ARTAN_ICON_PNG, 96, 96).ok();
         Self {
             info,
             w,
@@ -507,12 +505,28 @@ impl BootSplash {
         let span_ticks = duration_ticks.max(20);
 
         let mut last_frame_tick = start_tick;
+        // Paint the full static boot frame once, then animate ONLY the 47x47 spinner box
+        // to eliminate full-screen un-vsynced VRAM tearing/shimmer across the logo.
+        self.render_boot_frame(None, None);
+        let spinner_col = if self.safe_mode {
+            RgbColor::new(251, 191, 36)
+        } else {
+            RgbColor::new(241, 245, 249)
+        };
         loop {
             let now = timer::ticks();
             let elapsed = now.saturating_sub(start_tick);
             if elapsed >= span_ticks {
                 self.progress_pct = 100;
-                self.render_boot_frame(None, None);
+                self.update_spinner_only(
+                    self.w / 2,
+                    self.h / 2 + 54,
+                    19,
+                    24,
+                    spinner_col,
+                    RgbColor::new(0, 0, 0),
+                    250,
+                );
                 break;
             }
             if now.saturating_sub(last_frame_tick) >= 2 {
@@ -530,7 +544,15 @@ impl BootSplash {
                     self.wait_ticks(24);
                     return;
                 }
-                self.render_boot_frame(None, None);
+                self.update_spinner_only(
+                    self.w / 2,
+                    self.h / 2 + 54,
+                    19,
+                    24,
+                    spinner_col,
+                    RgbColor::new(0, 0, 0),
+                    250,
+                );
             } else {
                 arch::enable_interrupts_and_halt();
             }
@@ -661,8 +683,14 @@ impl BootSplash {
         }
 
         let is_light = DesktopConfig::load().theme_mode == ThemeMode::Light;
+        let (min_bg, min_spinner_col) = if is_light {
+            (RgbColor::new(238, 243, 250), RgbColor::new(37, 99, 235))
+        } else {
+            (RgbColor::new(10, 14, 24), RgbColor::new(241, 245, 249))
+        };
         let start_tick = timer::ticks();
         let mut last_f = 0u64;
+        let mut full_painted = false;
         let span = duration_ticks.max(30);
 
         loop {
@@ -683,7 +711,22 @@ impl BootSplash {
                 last_f = now;
                 self.anim_step = self.anim_step.wrapping_add(1);
                 let fade = ((elapsed.min(20) * 255) / 20) as u8;
-                self.render_minimal_status_frame(primary, sub_badge, is_light, fade);
+                if fade == 255 && full_painted {
+                    self.update_spinner_only(
+                        self.w / 2,
+                        self.h / 2 - 26,
+                        20,
+                        24,
+                        min_spinner_col,
+                        min_bg,
+                        255,
+                    );
+                } else {
+                    self.render_minimal_status_frame(primary, sub_badge, is_light, fade);
+                    if fade == 255 {
+                        full_painted = true;
+                    }
+                }
             } else {
                 arch::enable_interrupts_and_halt();
             }
@@ -1071,6 +1114,60 @@ impl BootSplash {
                 );
             }
         }
+    }
+
+    /// Blits only a dirty sub-rectangle `(rx, ry, rw, rh)` to linear GOP VRAM (eliminates logo tearing).
+    fn present_rect(&self, rx: i32, ry: i32, rw: i32, rh: i32) {
+        if !self.info.is_available() || rw <= 0 || rh <= 0 {
+            return;
+        }
+        let x0 = rx.clamp(0, self.w) as usize;
+        let y0 = ry.clamp(0, self.h) as usize;
+        let x1 = (rx + rw).clamp(0, self.w) as usize;
+        let y1 = (ry + rh).clamp(0, self.h) as usize;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let fb_ptr = self.info.base_address as *mut u32;
+        let pps = self.info.pixels_per_scanline as usize;
+        let w = self.w as usize;
+        let span = x1 - x0;
+        unsafe {
+            for y in y0..y1 {
+                core::ptr::copy_nonoverlapping(
+                    self.frame.as_ptr().add(y * w + x0),
+                    fb_ptr.add(y * pps + x0),
+                    span,
+                );
+            }
+        }
+    }
+
+    /// Redraws and presents ONLY the rotating spinner bounding box without touching the static logo/text.
+    #[allow(clippy::too_many_arguments)]
+    fn update_spinner_only(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        radius: i32,
+        stroke_half_q4: i32,
+        fg: RgbColor,
+        bg: RgbColor,
+        opacity: u8,
+    ) {
+        let bound = radius + 5;
+        let x0 = (cx - bound).clamp(0, self.w);
+        let y0 = (cy - bound).clamp(0, self.h);
+        let x1 = (cx + bound + 1).clamp(0, self.w);
+        let y1 = (cy + bound + 1).clamp(0, self.h);
+        let bg_px = self.encode(bg);
+        let stride = self.w as usize;
+        for py in y0..y1 {
+            let row = (py as usize) * stride;
+            self.frame[row + (x0 as usize)..row + (x1 as usize)].fill(bg_px);
+        }
+        self.draw_ring_spinner(cx, cy, radius, stroke_half_q4, fg, opacity);
+        self.present_rect(x0, y0, x1 - x0, y1 - y0);
     }
 
     /// Renders a single frame of the pure-black Boot Animation (or System Update screen).

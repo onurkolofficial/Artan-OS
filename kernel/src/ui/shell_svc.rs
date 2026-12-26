@@ -478,13 +478,14 @@ pub fn format_shell_state_snapshot() -> String {
         clean(&net_s.wifi_ssid)
     };
     let mirror_on = display::topology().layout == display::DisplayLayoutMode::Mirror;
+    let aud_s = audio::snapshot();
     out.push_str(&format!(
-        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
         if net_s.wifi_enabled { 1 } else { 0 },
         if net_s.link_up { 1 } else { 0 },
         if bt_s.powered { 1 } else { 0 },
-        audio::volume(),
-        if audio::is_muted() { 1 } else { 0 },
+        aud_s.volume,
+        if aud_s.muted { 1 } else { 0 },
         bat_s.percent,
         if bat_s.ac_online { 1 } else { 0 },
         if battery::is_power_saver() { 1 } else { 0 },
@@ -506,7 +507,27 @@ pub fn format_shell_state_snapshot() -> String {
         if net::airplane_mode() { 1 } else { 0 },
         if net::hotspot_enabled() { 1 } else { 0 },
         if mirror_on { 1 } else { 0 },
+        if aud_s.hp_plugged { 1 } else { 0 },
+        if aud_s.active_output_is_hp { 1 } else { 0 },
+        aud_s.output_mode.as_str(),
+        if aud_s.mic_present { 1 } else { 0 },
+        if aud_s.mic_muted { 1 } else { 0 },
+        aud_s.mic_volume,
+        if aud_s.mic_recording { 1 } else { 0 },
+        aud_s.mic_peak_level,
+        if crate::drivers::camera::is_active() { 1u8 } else { 0u8 },
     ));
+
+    for (mid, mname, mvol, mmuted, mact) in audio::mixer_snapshot() {
+        out.push_str(&format!(
+            "MX|{}|{}|{}|{}|{}\n",
+            mid,
+            clean(&mname),
+            mvol,
+            if mmuted { 1 } else { 0 },
+            if mact { 1 } else { 0 },
+        ));
+    }
 
     for t in &SHELL_SVC.lock().tray_icons {
         out.push_str(&format!(

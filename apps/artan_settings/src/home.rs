@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan_ui::{
-    draw_icon, Color, IconId, PointerEvent, Rect, Theme, Tile, WidgetId,
+    draw_outline_icon, Color, IconId, PointerEvent, Rect, Theme, Tile, WidgetId,
     CSD_HEADER_H, TILE_HEIGHT,
 };
 
@@ -156,13 +156,13 @@ impl SettingsWindow {
         );
         canvas.fill_rounded_rect(badge, 18, theme.accent.with_alpha(236));
         canvas.stroke_rounded_rect(badge, 18, Color::rgb(255, 255, 255).with_alpha(48));
-        draw_icon(
+        draw_outline_icon(
             canvas,
-            theme,
             IconId::Settings,
             badge.x + (badge_sz - 32) / 2,
             badge.y + (badge_sz - 32) / 2,
             32,
+            Color::rgb(255, 255, 255),
             255,
         );
 

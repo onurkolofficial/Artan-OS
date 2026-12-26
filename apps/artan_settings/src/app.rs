@@ -1,5 +1,7 @@
 //! Main Artan Settings window shell: lifecycle, navigation, top bar, search, and event routing.
 
+use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -10,12 +12,177 @@ use libartan::{
     query_hw, sys_config, SystemInfoSnapshot,
 };
 use libartan_ui::{
-    draw_icon, AppHandler, ArtanWindow, Canvas, Color, ColorPicker, CsdState, DragRegionState,
-    GridItem, GridView, IconId, PointerEvent, Rect, ScrollState, SelectBox, TextInput, Theme,
-    UiState, WidgetEvent, WindowConfig, CSD_HEADER_H,
+    draw_outline_icon, AppHandler, ArtanWindow, Canvas, Color, ColorPicker, CsdState,
+    DragRegionState, GridItem, GridView, IconId, PointerEvent, Rect, ScrollState, SelectBox,
+    TextInput, Theme, UiState, WidgetEvent, WindowConfig, CSD_HEADER_H,
 };
 
 use crate::model::*;
+
+pub(crate) const STOR_CAT_COUNT: usize = 9;
+pub(crate) const STOR_CAT_APPS: usize = 0;
+pub(crate) const STOR_CAT_SYSTEM: usize = 1;
+pub(crate) const STOR_CAT_IMAGES: usize = 2;
+pub(crate) const STOR_CAT_VIDEOS: usize = 3;
+pub(crate) const STOR_CAT_AUDIO: usize = 4;
+pub(crate) const STOR_CAT_DOCS: usize = 5;
+pub(crate) const STOR_CAT_ARCHIVES: usize = 6;
+pub(crate) const STOR_CAT_TEMP: usize = 7;
+pub(crate) const STOR_CAT_OTHER: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StorageVolumeInfo {
+    pub mount_point: String,
+    pub label: String,
+    pub fs_kind: String,
+    pub writable: bool,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub source: String,
+}
+
+pub(crate) struct StorageScanState {
+    pub mount_point: String,
+    pub queue: VecDeque<(String, u8)>,
+    pub other_mount_prefixes: Vec<String>,
+    pub scanning: bool,
+    pub done: bool,
+    pub dirs_scanned: u32,
+    pub files_scanned: u32,
+    pub cat_bytes: [u64; STOR_CAT_COUNT],
+    pub cat_files: [u32; STOR_CAT_COUNT],
+    pub total_scanned_bytes: u64,
+    pub last_tick_ms: u64,
+}
+
+impl StorageScanState {
+    pub fn new() -> Self {
+        Self {
+            mount_point: String::new(),
+            queue: VecDeque::new(),
+            other_mount_prefixes: Vec::new(),
+            scanning: false,
+            done: false,
+            dirs_scanned: 0,
+            files_scanned: 0,
+            cat_bytes: [0; STOR_CAT_COUNT],
+            cat_files: [0; STOR_CAT_COUNT],
+            total_scanned_bytes: 0,
+            last_tick_ms: 0,
+        }
+    }
+}
+
+pub(crate) fn format_bytes_human(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        let tenths = (bytes * 10) / (1024 * 1024 * 1024);
+        format!("{}.{} GiB", tenths / 10, tenths % 10)
+    } else if bytes >= 1024 * 1024 {
+        let tenths = (bytes * 10) / (1024 * 1024);
+        format!("{}.{} MiB", tenths / 10, tenths % 10)
+    } else if bytes >= 1024 {
+        let tenths = (bytes * 10) / 1024;
+        format!("{}.{} KiB", tenths / 10, tenths % 10)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+fn parse_entry_size_bytes(size_label: &str) -> u64 {
+    let s = size_label.trim();
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let Ok(n) = digits.parse::<u64>() else {
+        return 0;
+    };
+    let rest = s[digits.len()..].trim().to_ascii_lowercase();
+    if rest.starts_with("gb") || rest.starts_with("gib") {
+        n.saturating_mul(1024 * 1024 * 1024)
+    } else if rest.starts_with("mb") || rest.starts_with("mib") {
+        n.saturating_mul(1024 * 1024)
+    } else if rest.starts_with("kb") || rest.starts_with("kib") {
+        n.saturating_mul(1024)
+    } else {
+        n
+    }
+}
+
+fn classify_storage_file(full_path: &str, name: &str) -> usize {
+    let path_low = full_path.to_ascii_lowercase();
+    let name_low = name.to_ascii_lowercase();
+    let ext = name_low.rsplit('.').next().unwrap_or("");
+
+    if path_low.contains("/.trash")
+        || path_low.starts_with("/data/temp")
+        || path_low.starts_with("/data/logs")
+        || path_low.starts_with("/system/logs")
+        || matches!(ext, "tmp" | "log" | "trashinfo")
+    {
+        return STOR_CAT_TEMP;
+    }
+    if ext == "artapp"
+        || path_low.starts_with("/system/apps/")
+        || path_low.starts_with("/artan/apps/")
+        || path_low.starts_with("/data/apps/")
+    {
+        return STOR_CAT_APPS;
+    }
+    if matches!(ext, "artdrv" | "elf" | "efi" | "ttf" | "artloc" | "ca" | "fw" | "cur")
+        || path_low.starts_with("/boot/")
+        || path_low.starts_with("/efi/")
+        || path_low.starts_with("/system/drivers/")
+        || path_low.starts_with("/system/fonts/")
+        || path_low.starts_with("/system/languages/")
+        || path_low.starts_with("/system/security/")
+        || path_low.starts_with("/system/ui/")
+    {
+        return STOR_CAT_SYSTEM;
+    }
+    if matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tga" | "pnm" | "ppm" | "svg"
+    ) {
+        return STOR_CAT_IMAGES;
+    }
+    if matches!(
+        ext,
+        "avi" | "mp4" | "mkv" | "webm" | "mov" | "mjpeg" | "mjpg" | "y4m" | "artvid"
+    ) {
+        return STOR_CAT_VIDEOS;
+    }
+    if matches!(
+        ext,
+        "mp3" | "ogg" | "wav" | "flac" | "opus" | "aac" | "m4a" | "aiff" | "au" | "artau"
+    ) {
+        return STOR_CAT_AUDIO;
+    }
+    if matches!(
+        ext,
+        "txt"
+            | "md"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "csv"
+            | "cfg"
+            | "json"
+            | "toml"
+            | "rs"
+            | "py"
+            | "c"
+            | "h"
+            | "sh"
+            | "ps1"
+            | "artcut"
+    ) {
+        return STOR_CAT_DOCS;
+    }
+    if matches!(ext, "zip" | "tar" | "gz" | "bz2" | "xz" | "7z") {
+        return STOR_CAT_ARCHIVES;
+    }
+    STOR_CAT_OTHER
+}
 
 pub(crate) struct SettingsWindow {
     pub(crate) ui: UiState,
@@ -32,10 +199,13 @@ pub(crate) struct SettingsWindow {
     pub(crate) raw_cfg: String,
     pub(crate) audio_vol: u8,
     pub(crate) audio_muted: bool,
+    pub(crate) mixer_channels: Vec<(u32, String, u8, bool, bool)>,
     pub(crate) display_info: String,
     pub(crate) audio_info: String,
     pub(crate) hw_tabs: Vec<Vec<String>>,
     pub(crate) net_lines: Vec<String>,
+    pub(crate) ndp_lines: Vec<String>,
+    pub(crate) ca_lines: Vec<String>,
     pub(crate) bt_lines: Vec<String>,
     pub(crate) last_sync_ms: u64,
     pub(crate) status: String,
@@ -54,8 +224,11 @@ pub(crate) struct SettingsWindow {
     pub(crate) active_slider_id: Option<u32>,
     pub(crate) active_slider_val: i32,
     pub(crate) res_select: SelectBox,
-    pub(crate) font_select: SelectBox,
     pub(crate) tz_select: SelectBox,
+    pub(crate) drive_select: SelectBox,
+    pub(crate) storage_volumes: Vec<StorageVolumeInfo>,
+    pub(crate) storage_scan: StorageScanState,
+    pub(crate) anim_tick_ms: u64,
     pub(crate) disp_modes: Vec<String>,
     pub(crate) disp_native: String,
     pub(crate) disp_layout: u8, // 0 = Single, 1 = Extend, 2 = Mirror
@@ -101,10 +274,13 @@ impl SettingsWindow {
             raw_cfg: String::new(),
             audio_vol: 80,
             audio_muted: false,
+            mixer_channels: Vec::new(),
             display_info: String::from("1280x720"),
             audio_info: String::from("Hardware DMA Audio"),
             hw_tabs: Vec::new(),
             net_lines: Vec::new(),
+            ndp_lines: Vec::new(),
+            ca_lines: Vec::new(),
             bt_lines: Vec::new(),
             last_sync_ms: 0,
             status,
@@ -123,8 +299,11 @@ impl SettingsWindow {
             active_slider_id: None,
             active_slider_val: 0,
             res_select: SelectBox::new(1),
-            font_select: SelectBox::new(0),
             tz_select: SelectBox::new(4),
+            drive_select: SelectBox::new(0),
+            storage_volumes: Vec::new(),
+            storage_scan: StorageScanState::new(),
+            anim_tick_ms: 0,
             disp_modes: vec![
                 String::from("1024x768"),
                 String::from("1280x720"),
@@ -288,14 +467,21 @@ impl SettingsWindow {
         if am == "true" || am == "false" {
             self.audio_muted = am == "true";
         }
-        let fid = self.get("font_id").trim();
-        self.font_select.selected = match fid {
-            "artan-light" => 1,
-            "artan-medium" => 2,
-            "artan-semibold" => 3,
-            "artan-bold" => 4,
-            _ => 0,
-        };
+        self.mixer_channels.clear();
+        for line in libartan::audio_get_mixer().lines() {
+            let p: Vec<&str> = line.split('|').collect();
+            if p.len() >= 5 {
+                if let Ok(id) = p[0].parse::<u32>() {
+                    self.mixer_channels.push((
+                        id,
+                        String::from(p[1]),
+                        p[2].parse().unwrap_or(100),
+                        p[3] == "1",
+                        p[4] == "1",
+                    ));
+                }
+            }
+        }
         let tz = self.get_i32("tz_mins", 180);
         self.tz_select.selected = match tz {
             -480 => 0,
@@ -467,6 +653,28 @@ impl SettingsWindow {
             changed = true;
         }
 
+        let ndp_raw = exec_shell("net ndp");
+        let ndp_lines: Vec<String> = ndp_raw
+            .lines()
+            .map(|l| String::from(l.trim()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if ndp_lines != self.ndp_lines {
+            self.ndp_lines = ndp_lines;
+            changed = true;
+        }
+
+        let ca_raw = exec_shell("crypto ca list");
+        let ca_lines: Vec<String> = ca_raw
+            .lines()
+            .map(|l| String::from(l.trim()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if ca_lines != self.ca_lines {
+            self.ca_lines = ca_lines;
+            changed = true;
+        }
+
         let bt_raw = exec_shell("bt list");
         let bt_lines: Vec<String> = bt_raw
             .lines()
@@ -486,6 +694,44 @@ impl SettingsWindow {
             .collect();
         if mount_lines != self.mount_lines {
             self.mount_lines = mount_lines;
+            changed = true;
+        }
+
+        let mnt_raw_struct = exec_shell("mount raw");
+        let mut vols = Vec::new();
+        for line in mnt_raw_struct.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("MOUNT|") {
+                let p: Vec<&str> = rest.split('|').collect();
+                if p.len() >= 7 {
+                    vols.push(StorageVolumeInfo {
+                        mount_point: String::from(p[0]),
+                        label: String::from(p[1]),
+                        fs_kind: String::from(p[2]),
+                        writable: p[3] == "rw",
+                        total_bytes: p[4].parse::<u64>().unwrap_or(0),
+                        free_bytes: p[5].parse::<u64>().unwrap_or(0),
+                        source: String::from(p[6]),
+                    });
+                }
+            }
+        }
+        if vols.is_empty() {
+            vols.push(StorageVolumeInfo {
+                mount_point: String::from("/"),
+                label: String::from("ARTAN_OS"),
+                fs_kind: String::from("AFS"),
+                writable: true,
+                total_bytes: 192 * 1024 * 1024,
+                free_bytes: 128 * 1024 * 1024,
+                source: String::from("AHCI SATA"),
+            });
+        }
+        if vols != self.storage_volumes {
+            self.storage_volumes = vols;
+            if self.drive_select.selected >= self.storage_volumes.len() {
+                self.drive_select.selected = 0;
+            }
             changed = true;
         }
 
@@ -550,6 +796,8 @@ impl SettingsWindow {
             || cmd.starts_with("power")
             || cmd.starts_with("bt")
             || cmd.starts_with("wifi")
+            || cmd.starts_with("net")
+            || cmd.starts_with("vpn")
             || cmd.starts_with("dhcp")
             || cmd.starts_with("ping")
             || cmd.starts_with("ntp")
@@ -580,6 +828,50 @@ impl SettingsWindow {
         );
     }
 
+    pub(crate) fn sub_screen_title(&self, sub: SubScreen) -> String {
+        match sub {
+            SubScreen::None => String::new(),
+            SubScreen::HardwareSpecs => {
+                self.loc.tr("settings.about.hw_section", "Hardware Specifications")
+            }
+            SubScreen::WifiAdvanced => {
+                self.loc.tr("settings.wifi.advanced", "Advanced Wi-Fi Settings")
+            }
+            SubScreen::WifiHardware => {
+                self.loc.tr("settings.common.hw_info", "Hardware Information")
+            }
+            SubScreen::EthernetAdvanced => {
+                self.loc.tr("settings.ethernet.advanced", "Advanced Ethernet Settings")
+            }
+            SubScreen::EthernetHardware => {
+                self.loc.tr("settings.common.hw_info", "Hardware Information")
+            }
+            SubScreen::TlsCertificates => {
+                self.loc.tr("settings.tls.title", "TLS Certificates & Root CAs")
+            }
+            SubScreen::VpnAdvanced => {
+                self.loc.tr("settings.vpn.advanced", "Advanced VPN Settings")
+            }
+            SubScreen::VpnHardware => {
+                self.loc.tr("settings.common.hw_info", "Hardware Information")
+            }
+            SubScreen::BluetoothAdvanced => {
+                self.loc.tr("settings.bluetooth.advanced", "Advanced Bluetooth Settings")
+            }
+            SubScreen::StorageMaintenance => {
+                self.loc.tr("settings.storage.maint", "Storage Maintenance")
+            }
+            SubScreen::BluetoothHardware
+            | SubScreen::DisplayHardware
+            | SubScreen::SoundHardware
+            | SubScreen::MouseHardware
+            | SubScreen::PowerHardware
+            | SubScreen::StorageHardware => {
+                self.loc.tr("settings.common.hw_info", "Hardware Information")
+            }
+        }
+    }
+
     pub(crate) fn page_title(&self) -> String {
         if self.page == PAGE_HOME {
             self.loc.tr("settings.home.page", "Home Page")
@@ -587,11 +879,7 @@ impl SettingsWindow {
             let base = category_title(&self.loc, self.page);
             match self.sub_screen {
                 SubScreen::None => base,
-                SubScreen::HardwareSpecs => alloc::format!(
-                    "{} / {}",
-                    base,
-                    self.loc.tr("settings.about.hw_section", "Hardware Specifications")
-                ),
+                sub => alloc::format!("{} / {}", base, self.sub_screen_title(sub)),
             }
         }
     }
@@ -635,8 +923,8 @@ impl SettingsWindow {
         self.search.clear();
         self.search.focused = false;
         self.res_select.open = false;
-        self.font_select.open = false;
         self.tz_select.open = false;
+        self.drive_select.open = false;
         self.mon_drag_idx = None;
         self.reload();
         if page == PAGE_APPEARANCE {
@@ -644,9 +932,132 @@ impl SettingsWindow {
             self.sync_wallpaper_selection();
             self.sync_accent_from_cfg();
         }
-        if is_live_page(page) || sub == SubScreen::HardwareSpecs {
+        if is_live_page(page)
+            || matches!(
+                sub,
+                SubScreen::HardwareSpecs
+                    | SubScreen::WifiHardware
+                    | SubScreen::EthernetHardware
+                    | SubScreen::TlsCertificates
+                    | SubScreen::VpnHardware
+                    | SubScreen::BluetoothHardware
+                    | SubScreen::DisplayHardware
+                    | SubScreen::SoundHardware
+                    | SubScreen::MouseHardware
+                    | SubScreen::PowerHardware
+                    | SubScreen::StorageMaintenance
+                    | SubScreen::StorageHardware
+            )
+        {
             self.refresh_hw_status();
         }
+        if page == PAGE_STORAGE && sub == SubScreen::None {
+            let want_mp = self
+                .selected_storage_volume()
+                .map(|v| v.mount_point.clone())
+                .unwrap_or_else(|| String::from("/"));
+            if !self.storage_scan.done || self.storage_scan.mount_point != want_mp {
+                self.start_storage_scan();
+            }
+        }
+    }
+
+    pub(crate) fn selected_storage_volume(&self) -> Option<&StorageVolumeInfo> {
+        self.storage_volumes
+            .get(self.drive_select.selected)
+            .or_else(|| self.storage_volumes.first())
+    }
+
+    pub(crate) fn storage_drive_labels(&self) -> Vec<String> {
+        self.storage_volumes
+            .iter()
+            .map(|v| {
+                let cap = format_bytes_human(v.total_bytes);
+                format!("{} ({}) · {} · {}", v.label, v.mount_point, v.fs_kind, cap)
+            })
+            .collect()
+    }
+
+    pub(crate) fn start_storage_scan(&mut self) {
+        let mp = self
+            .selected_storage_volume()
+            .map(|v| v.mount_point.clone())
+            .unwrap_or_else(|| String::from("/"));
+        let mut excludes = Vec::new();
+        if mp == "/" {
+            for v in &self.storage_volumes {
+                if v.mount_point != "/" {
+                    excludes.push(v.mount_point.clone());
+                }
+            }
+        }
+        let mut scan = StorageScanState::new();
+        scan.mount_point = mp.clone();
+        scan.other_mount_prefixes = excludes;
+        scan.queue.push_back((mp, 0));
+        scan.scanning = true;
+        scan.done = false;
+        scan.last_tick_ms = 0;
+        self.storage_scan = scan;
+        // Run a tiny 2-directory seed batch immediately so the first frame already shows live data.
+        self.step_storage_scan(2);
+    }
+
+    pub(crate) fn step_storage_scan(&mut self, max_dirs: usize) -> bool {
+        if !self.storage_scan.scanning {
+            return false;
+        }
+        let mut processed = 0usize;
+        while processed < max_dirs && self.storage_scan.dirs_scanned < 512 {
+            let Some((dir, depth)) = self.storage_scan.queue.pop_front() else {
+                self.storage_scan.scanning = false;
+                self.storage_scan.done = true;
+                return true;
+            };
+            self.storage_scan.dirs_scanned += 1;
+            processed += 1;
+
+            let entries = list_dir_entries(&dir);
+            for ent in entries {
+                if ent.name == "." || ent.name == ".." {
+                    continue;
+                }
+                let child = if dir == "/" {
+                    format!("/{}", ent.name)
+                } else {
+                    format!("{}/{}", dir.trim_end_matches('/'), ent.name)
+                };
+                if self
+                    .storage_scan
+                    .other_mount_prefixes
+                    .iter()
+                    .any(|ex| child.eq_ignore_ascii_case(ex))
+                {
+                    continue;
+                }
+                if ent.is_dir {
+                    if depth < 12 && self.storage_scan.queue.len() < 512 {
+                        self.storage_scan.queue.push_back((child, depth + 1));
+                    }
+                } else {
+                    let sz = parse_entry_size_bytes(&ent.size_label);
+                    let cat = classify_storage_file(&child, &ent.name);
+                    self.storage_scan.cat_bytes[cat] =
+                        self.storage_scan.cat_bytes[cat].saturating_add(sz);
+                    self.storage_scan.cat_files[cat] =
+                        self.storage_scan.cat_files[cat].saturating_add(1);
+                    self.storage_scan.total_scanned_bytes =
+                        self.storage_scan.total_scanned_bytes.saturating_add(sz);
+                    self.storage_scan.files_scanned =
+                        self.storage_scan.files_scanned.saturating_add(1);
+                }
+            }
+        }
+        if self.storage_scan.queue.is_empty() || self.storage_scan.dirs_scanned >= 512 {
+            self.storage_scan.scanning = false;
+            self.storage_scan.done = true;
+        }
+        true
     }
 
     pub(crate) fn navigate(&mut self, page: usize) {
@@ -922,13 +1333,13 @@ impl SettingsWindow {
         } else {
             theme.text_primary.mix(theme.text_muted, 50)
         };
-        draw_icon(
+        draw_outline_icon(
             canvas,
-            theme,
             IconId::Home,
             rect.x + (rect.w - 16) / 2,
             rect.y + (rect.h - 16) / 2,
             16,
+            tint,
             255,
         );
         if active {
@@ -1088,16 +1499,33 @@ impl AppHandler for SettingsWindow {
     }
 
     fn onTick(&mut self, _win: &mut ArtanWindow, uptime: u64) -> bool {
+        self.anim_tick_ms = uptime;
         let interactive_busy = self.active_slider_id.is_some()
             || self.mon_drag_idx.is_some()
             || self.res_select.open
-            || self.font_select.open
-            || self.tz_select.open;
+            || self.tz_select.open
+            || self.drive_select.open;
+
+        let mut dirty = false;
+        if self.page == PAGE_STORAGE
+            && self.sub_screen == SubScreen::None
+            && self.storage_scan.scanning
+            && !self.drive_select.open
+            && uptime.saturating_sub(self.storage_scan.last_tick_ms) >= 60
+        {
+            self.storage_scan.last_tick_ms = uptime;
+            if self.step_storage_scan(4) {
+                dirty = true;
+            }
+        }
+
         if !interactive_busy && uptime.saturating_sub(self.last_sync_ms) >= 3000 {
             self.last_sync_ms = uptime;
-            return self.reload();
+            if self.reload() {
+                dirty = true;
+            }
         }
-        false
+        dirty
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
