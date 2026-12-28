@@ -11,7 +11,8 @@ use libartan::{
     InstalledAppInfo, WorkAreaInfo,
 };
 use libartan_ui::{
-    keys, AppHandler, ArtanApp, ArtanWindow, Canvas, PointerEvent, Theme, ViewTree, WindowConfig,
+    ctrl_held, keys, shift_held, AppHandler, ArtanApp, ArtanWindow, Canvas, PointerEvent, Theme,
+    ViewTree, WindowConfig,
 };
 
 use crate::data::shortcut_store::is_same_or_descendant;
@@ -30,8 +31,10 @@ pub(crate) struct DesktopShell {
     pub(crate) hovered: Option<usize>,
     pub(crate) drag: Option<DragState>,
     pub(crate) inline_rename: Option<DesktopInlineRename>,
+    pub(crate) pending_deletes: Vec<String>,
     pub(crate) last_menu_pos: Option<(i32, i32)>,
     pub(crate) last_click: Option<(usize, u64)>,
+    pub(crate) selection_anchor: Option<usize>,
     pub(crate) last_gens: (u64, u64, u64),
     pub(crate) last_fop_gen: u64,
     pub(crate) last_poll_ms: u64,
@@ -55,8 +58,10 @@ impl DesktopShell {
             hovered: None,
             drag: None,
             inline_rename: None,
+            pending_deletes: Vec::new(),
             last_menu_pos: None,
             last_click: None,
+            selection_anchor: None,
             last_gens: (u64::MAX, u64::MAX, u64::MAX),
             last_fop_gen: file_op_status().map(|s| s.1).unwrap_or(0),
             last_poll_ms: 0,
@@ -146,7 +151,7 @@ impl AppHandler for DesktopShell {
                 self.paste_clipboard_to_desktop(win, pos)
             }
             shell_cmd::RENAME_SELECTED => self.begin_inline_rename_selected(),
-            shell_cmd::DELETE_SELECTED => self.delete_selected_items(),
+            shell_cmd::DELETE_SELECTED => self.prompt_delete_selected(win),
             shell_cmd::PROPERTIES_SELECTED => {
                 if let Some(sc) = self.shortcuts.iter().find(|s| s.selected) {
                     let _ = win.propertiesDialog(10, &sc.source_file);
@@ -161,8 +166,10 @@ impl AppHandler for DesktopShell {
                 true
             }
             shell_cmd::RELOAD_DESKTOP => {
+                let prev_user = self.username.clone();
                 self.refresh_user_and_apps();
-                self.sync_from_desktop_dir(true);
+                self.load_icon_size();
+                self.sync_from_desktop_dir(prev_user != self.username);
                 true
             }
             shell_cmd::DND_SOURCE_REFRESH => {
@@ -178,6 +185,23 @@ impl AppHandler for DesktopShell {
             }
             _ => false,
         }
+    }
+
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        _value: &str,
+    ) -> bool {
+        if tag == 12 {
+            if accepted {
+                return self.confirm_delete_pending();
+            }
+            self.pending_deletes.clear();
+        }
+        false
     }
 
     fn onTick(&mut self, _win: &mut ArtanWindow, now_ms: u64) -> bool {
@@ -250,7 +274,14 @@ impl AppHandler for DesktopShell {
         if left_held {
             if let Some(mut drag) = self.drag.take() {
                 let dirty = match &mut drag {
-                    DragState::Marquee { x0, y0, x1, y1 } => {
+                    DragState::Marquee {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        additive,
+                        base_selected,
+                    } => {
                         if *x1 != x || *y1 != y {
                             *x1 = x;
                             *y1 = y;
@@ -259,7 +290,16 @@ impl AppHandler for DesktopShell {
                                 let cr = self
                                     .cell_rect(self.shortcuts[i].col, self.shortcuts[i].row)
                                     .inset(6, 6);
-                                self.shortcuts[i].selected = Self::rects_intersect(mbox, cr);
+                                let hit = Self::rects_intersect(mbox, cr);
+                                self.shortcuts[i].selected = if *additive {
+                                    base_selected.contains(&i) || hit
+                                } else {
+                                    hit
+                                };
+                            }
+                            if self.selection_anchor.is_none() {
+                                self.selection_anchor =
+                                    self.shortcuts.iter().position(|s| s.selected);
                             }
                             true
                         } else {
@@ -416,7 +456,43 @@ impl AppHandler for DesktopShell {
         }
 
         let now = uptime_ms();
+        let ctrl = ctrl_held();
+        let shift = shift_held();
         if let Some(idx) = hit {
+            if shift {
+                let anchor = self
+                    .selection_anchor
+                    .filter(|&a| a < self.shortcuts.len())
+                    .or_else(|| self.shortcuts.iter().position(|s| s.selected))
+                    .unwrap_or(idx);
+                self.selection_anchor = Some(anchor);
+                let mut order: Vec<usize> = (0..self.shortcuts.len()).collect();
+                order.sort_by_key(|&i| (self.shortcuts[i].col, self.shortcuts[i].row));
+                let pos_a = order.iter().position(|&i| i == anchor).unwrap_or(0);
+                let pos_b = order.iter().position(|&i| i == idx).unwrap_or(pos_a);
+                let (lo, hi) = (pos_a.min(pos_b), pos_a.max(pos_b));
+                if !ctrl {
+                    for sc in &mut self.shortcuts {
+                        sc.selected = false;
+                    }
+                }
+                for &si in &order[lo..=hi] {
+                    self.shortcuts[si].selected = true;
+                }
+                self.last_click = None;
+                self.drag = None;
+                return true;
+            }
+            if ctrl {
+                self.shortcuts[idx].selected = !self.shortcuts[idx].selected;
+                if self.shortcuts[idx].selected {
+                    self.selection_anchor = Some(idx);
+                }
+                self.last_click = None;
+                self.drag = None;
+                return true;
+            }
+
             let sel_count = self.shortcuts.iter().filter(|s| s.selected).count();
             let collapse_on_release = self.shortcuts[idx].selected && sel_count > 1;
             if !self.shortcuts[idx].selected {
@@ -424,6 +500,7 @@ impl AppHandler for DesktopShell {
                     sc.selected = i == idx;
                 }
             }
+            self.selection_anchor = Some(idx);
 
             if let Some((prev_idx, prev_ms)) = self.last_click {
                 if prev_idx == idx && now.saturating_sub(prev_ms) <= DOUBLE_CLICK_MS {
@@ -456,14 +533,28 @@ impl AppHandler for DesktopShell {
             true
         } else {
             self.last_click = None;
-            for sc in &mut self.shortcuts {
-                sc.selected = false;
-            }
+            let additive = ctrl || shift;
+            let base_selected: Vec<usize> = if additive {
+                self.shortcuts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.selected)
+                    .map(|(i, _)| i)
+                    .collect()
+            } else {
+                for sc in &mut self.shortcuts {
+                    sc.selected = false;
+                }
+                self.selection_anchor = None;
+                Vec::new()
+            };
             self.drag = Some(DragState::Marquee {
                 x0: x,
                 y0: y,
                 x1: x,
                 y1: y,
+                additive,
+                base_selected,
             });
             true
         }
@@ -649,6 +740,8 @@ impl AppHandler for DesktopShell {
             }
             keys::F2 => self.begin_inline_rename_selected(),
             keys::F5 => {
+                self.refresh_user_and_apps();
+                self.load_icon_size();
                 self.sync_from_desktop_dir(false);
                 true
             }
@@ -672,7 +765,7 @@ impl AppHandler for DesktopShell {
                 }
                 !self.shortcuts.is_empty()
             }
-            keys::DELETE => self.delete_selected_items(),
+            keys::DELETE => self.prompt_delete_selected(win),
             _ => false,
         }
     }

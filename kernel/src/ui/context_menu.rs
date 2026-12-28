@@ -89,6 +89,7 @@ pub enum ContextMenuCommand {
     DesktopPropertiesSelected,
     NewDesktopFolder,
     NewDesktopTextFile,
+    DesktopRefresh,
     DesktopPaste,
     SetDesktopIconSize(u8),
     SetThemeMode(ThemeMode),

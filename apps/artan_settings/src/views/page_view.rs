@@ -5,10 +5,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan_ui::{
-    draw_button, draw_card, draw_icon, draw_option_list, draw_option_row, draw_outline_icon,
-    draw_progress_bar, draw_section_header, draw_segmented_control, draw_slider, draw_spinner,
-    draw_stacked_bar, draw_subpage_nav_row, BarSegment, ButtonVariant, Canvas, Color, IconId,
-    OptionListItem, Rect, SubPage, Theme, CSD_HEADER_H,
+    draw_button, draw_button_styled, draw_card, draw_icon, draw_option_list, draw_option_row,
+    draw_outline_icon, draw_progress_bar, draw_section_header, draw_segmented_control, draw_slider,
+    draw_spinner, draw_stacked_bar, draw_subpage_nav_row, BarSegment, ButtonVariant, Canvas, Color,
+    IconId, OptionListItem, Rect, SubPage, Theme, CSD_HEADER_H,
 };
 
 use crate::app::SettingsWindow;
@@ -37,7 +37,9 @@ impl SettingsWindow {
                 | SubScreen::EthernetAdvanced
                 | SubScreen::VpnAdvanced
                 | SubScreen::BluetoothAdvanced => IconId::Sliders,
+                SubScreen::WifiSavedNetworks | SubScreen::WifiNetworkDetail => IconId::Wifi,
                 SubScreen::AppDetail => IconId::GridView,
+                SubScreen::PermissionsHub | SubScreen::AppPermissions => IconId::ShieldAdmin,
                 _ => IconId::Cpu,
             };
             let crumb = format!("{}  /  {}", category_title(&self.loc, self.page), sub_title);
@@ -145,21 +147,63 @@ impl SettingsWindow {
                 title,
                 desc,
                 icon,
+                app_icon,
                 checked,
                 ..
             } => {
-                draw_option_row(
-                    canvas,
-                    theme,
-                    &self.ui,
-                    *id,
-                    *rect,
-                    title,
-                    desc,
-                    Some(*icon),
-                    54,
-                    true,
-                );
+                if *app_icon {
+                    let hovered = self.ui.is_hovered(*id);
+                    let pressed = self.ui.is_active(*id);
+                    let bg = if pressed {
+                        theme.accent.with_alpha(46)
+                    } else if hovered {
+                        if theme.is_light {
+                            Color::rgb(255, 255, 255).mix(theme.accent, 14).with_alpha(190)
+                        } else {
+                            theme.surface_alt.lighten(10).with_alpha(138)
+                        }
+                    } else if theme.is_light {
+                        Color::rgb(255, 255, 255).mix(theme.surface, 30).with_alpha(150)
+                    } else {
+                        theme.surface_alt.mix(theme.surface, 95).with_alpha(86)
+                    };
+                    canvas.fill_rounded_rect(*rect, 12, bg);
+                    let rim = if hovered {
+                        theme.accent.with_alpha(if theme.is_light { 122 } else { 114 })
+                    } else if theme.is_light {
+                        theme.border.with_alpha(52)
+                    } else {
+                        Color::rgba(255, 255, 255, 18)
+                    };
+                    canvas.stroke_rounded_rect(*rect, 12, rim);
+
+                    draw_icon(
+                        canvas,
+                        theme,
+                        *icon,
+                        rect.x + 14,
+                        rect.y + (rect.h - 34) / 2,
+                        34,
+                        255,
+                    );
+                    let tx = rect.x + 60;
+                    let max_tw = (rect.right() - 14 - 48 - 14 - tx).max(60);
+                    canvas.draw_text(tx, rect.y + 12, title, theme.text_primary, max_tw);
+                    canvas.draw_text_px(tx, rect.y + 36, desc, theme.text_muted, 13, max_tw);
+                } else {
+                    draw_option_row(
+                        canvas,
+                        theme,
+                        &self.ui,
+                        *id,
+                        *rect,
+                        title,
+                        desc,
+                        Some(*icon),
+                        54,
+                        true,
+                    );
+                }
                 let sw = Rect::new(
                     rect.right() - 14 - 48,
                     rect.y + (rect.h - 26) / 2,
@@ -757,7 +801,7 @@ impl SettingsWindow {
                     255,
                 );
 
-                let badge_w = (Canvas::measure_text(badge, 1) + 20).clamp(64, 124);
+                let badge_w = (Canvas::measure_text(badge, 1) + 20).clamp(64, 176);
                 let badge_r = Rect::new(
                     rect.right() - 32 - badge_w,
                     rect.y + (rect.h - 24) / 2,
@@ -815,48 +859,343 @@ impl SettingsWindow {
                 running_pid,
                 is_critical,
                 signature,
+                actions,
             } => {
                 let bg = if theme.is_light {
-                    Color::rgb(255, 255, 255).mix(theme.accent, 14).with_alpha(170)
+                    Color::rgb(255, 255, 255).mix(theme.accent, 12).with_alpha(172)
                 } else {
-                    theme.surface_alt.mix(theme.accent, 22).with_alpha(112)
+                    theme.surface_alt.mix(theme.accent, 16).with_alpha(108)
+                };
+                let rim = if theme.is_light {
+                    theme.accent.with_alpha(78)
+                } else {
+                    Color::rgba(255, 255, 255, 28)
                 };
                 canvas.fill_rounded_rect(*rect, 14, bg);
-                canvas.stroke_rounded_rect(*rect, 14, theme.accent.with_alpha(90));
-                let badge = Rect::new(rect.x + 18, rect.y + 18, 58, 58);
-                canvas.fill_rounded_rect(badge, 14, theme.accent.with_alpha(32));
-                draw_icon(canvas, theme, *icon, badge.x + 7, badge.y + 7, 44, 255);
+                canvas.stroke_rounded_rect(*rect, 14, rim);
+
+                let badge = Rect::new(rect.x + 18, rect.y + 18, 60, 60);
+                canvas.fill_rounded_rect(badge, 14, theme.accent.with_alpha(30));
+                canvas.stroke_rounded_rect(badge, 14, theme.accent.with_alpha(86));
+                draw_icon(canvas, theme, *icon, badge.x + 8, badge.y + 8, 44, 255);
 
                 let tx = badge.right() + 16;
                 let max_w = (rect.right() - 18 - tx).max(80);
                 canvas.draw_text_scaled(tx, rect.y + 14, name, theme.text_primary, 2, max_w);
-                let meta = format!(
-                    "{}  ·  v{}  ·  {}{}",
-                    app_id,
-                    version,
-                    signature,
-                    if *is_critical { "  ·  System" } else { "" }
-                );
-                canvas.draw_text_px(tx, rect.y + 50, &meta, theme.text_muted, 13, max_w);
-                let run_line = if *running_pid > 0 {
-                    self.loc.tr_fmt(
-                        "settings.apps.running_pid",
-                        "Currently running (PID {pid})",
+                let meta = format!("{}  ·  v{}  ·  {}", app_id, version, signature);
+                canvas.draw_text_px(tx, rect.y + 44, &meta, theme.text_muted, 13, max_w);
+
+                // Two sleek status pills: Running/Stopped + System/User Application
+                let pill_y = rect.y + 64;
+                let pill_h = 22;
+                let (st_lbl, st_bg, st_rim, st_fg, st_running) = if *running_pid > 0 {
+                    let lbl = self.loc.tr_fmt(
+                        "settings.apps.status_running_pill",
+                        "Running (PID {pid})",
                         &[("pid", &format!("{}", running_pid))],
-                    )
-                } else {
-                    self.loc.tr("settings.apps.stopped", "Not currently running")
-                };
-                let run_col = if *running_pid > 0 {
-                    if theme.is_light {
+                    );
+                    let fg = if theme.is_light {
                         Color::rgb(21, 128, 61)
                     } else {
                         Color::rgb(134, 239, 172)
-                    }
+                    };
+                    (
+                        lbl,
+                        Color::rgb(34, 197, 94).with_alpha(if theme.is_light { 34 } else { 42 }),
+                        Color::rgb(34, 197, 94).with_alpha(110),
+                        fg,
+                        true,
+                    )
                 } else {
-                    theme.text_muted
+                    let lbl = self.loc.tr("settings.apps.status_stopped", "Stopped");
+                    (
+                        lbl,
+                        if theme.is_light {
+                            Color::rgba(0, 0, 0, 12)
+                        } else {
+                            Color::rgba(255, 255, 255, 16)
+                        },
+                        if theme.is_light {
+                            theme.border.with_alpha(80)
+                        } else {
+                            Color::rgba(255, 255, 255, 34)
+                        },
+                        theme.text_muted,
+                        false,
+                    )
                 };
-                canvas.draw_text_px(tx, rect.y + 70, &run_line, run_col, 13, max_w);
+                let st_w = (Canvas::measure_text(&st_lbl, 1) + 28).clamp(72, 184);
+                let st_r = Rect::new(tx, pill_y, st_w, pill_h);
+                canvas.fill_rounded_rect(st_r, 6, st_bg);
+                canvas.stroke_rounded_rect(st_r, 6, st_rim);
+                let dot_r = Rect::new(st_r.x + 8, st_r.y + (pill_h - 7) / 2, 7, 7);
+                if st_running {
+                    canvas.fill_rounded_rect(dot_r, 3, st_fg);
+                } else {
+                    canvas.stroke_rounded_rect(dot_r, 3, st_fg);
+                }
+                canvas.draw_text_px(
+                    st_r.x + 19,
+                    st_r.y + 4,
+                    &st_lbl,
+                    st_fg,
+                    12,
+                    (st_r.w - 24).max(20),
+                );
+
+                let (ty_lbl, ty_bg, ty_rim, ty_fg) = if *is_critical {
+                    let lbl = self
+                        .loc
+                        .tr("settings.apps.system_app_pill", "System Application");
+                    let fg = if theme.is_light {
+                        theme.accent.darken(18)
+                    } else {
+                        theme.accent.lighten(28)
+                    };
+                    (
+                        lbl,
+                        theme.accent.with_alpha(if theme.is_light { 28 } else { 36 }),
+                        theme.accent.with_alpha(112),
+                        fg,
+                    )
+                } else {
+                    let lbl = self
+                        .loc
+                        .tr("settings.apps.user_app_pill", "User Application");
+                    (
+                        lbl,
+                        if theme.is_light {
+                            Color::rgba(99, 102, 241, 24)
+                        } else {
+                            Color::rgba(129, 140, 248, 32)
+                        },
+                        Color::rgba(129, 140, 248, 96),
+                        if theme.is_light {
+                            Color::rgb(67, 56, 202)
+                        } else {
+                            Color::rgb(199, 210, 254)
+                        },
+                    )
+                };
+                let ty_w = (Canvas::measure_text(&ty_lbl, 1) + 18).clamp(84, 188);
+                let ty_x = st_r.right() + 8;
+                if ty_x + ty_w <= rect.right() - 14 {
+                    let ty_r = Rect::new(ty_x, pill_y, ty_w, pill_h);
+                    canvas.fill_rounded_rect(ty_r, 6, ty_bg);
+                    canvas.stroke_rounded_rect(ty_r, 6, ty_rim);
+                    canvas.draw_text_px(
+                        ty_r.x + 9,
+                        ty_r.y + 4,
+                        &ty_lbl,
+                        ty_fg,
+                        12,
+                        (ty_r.w - 16).max(20),
+                    );
+                }
+
+                // Inline horizontal action pills
+                for act in actions {
+                    let hov_t = if !act.disabled && self.ui.is_hovered(act.id) {
+                        255
+                    } else {
+                        0
+                    };
+                    let active = !act.disabled && self.ui.is_active(act.id);
+                    draw_button_styled(
+                        canvas,
+                        theme,
+                        act.rect,
+                        "",
+                        act.variant,
+                        1,
+                        hov_t,
+                        active,
+                        act.disabled,
+                        255,
+                    );
+                    let base_fg = match act.variant {
+                        ButtonVariant::Primary => {
+                            if theme.is_light {
+                                Color::rgb(255, 255, 255)
+                            } else {
+                                Color::rgb(8, 16, 28)
+                            }
+                        }
+                        ButtonVariant::Operator => {
+                            theme.accent.lighten(if theme.is_light { 0 } else { 24 })
+                        }
+                        ButtonVariant::Danger => {
+                            theme.danger_red.lighten(if theme.is_light { 0 } else { 64 })
+                        }
+                        ButtonVariant::Standard | ButtonVariant::Subtle => theme.text_primary,
+                    };
+                    let fg = if act.disabled {
+                        base_fg.with_alpha(115)
+                    } else {
+                        base_fg
+                    };
+                    let tw = Canvas::measure_text(&act.label, 1);
+                    let icon_sz = 14;
+                    let gap = 6;
+                    let content_w = (icon_sz + gap + tw).min(act.rect.w - 12);
+                    let sx = act.rect.x + ((act.rect.w - content_w) / 2).max(8);
+                    let y_off = if active && !act.disabled { 1 } else { 0 };
+                    draw_outline_icon(
+                        canvas,
+                        act.icon,
+                        sx,
+                        act.rect.y + (act.rect.h - icon_sz) / 2 + y_off,
+                        icon_sz,
+                        fg,
+                        fg.a(),
+                    );
+                    let text_max = (act.rect.right() - 8 - (sx + icon_sz + gap)).max(20);
+                    canvas.draw_text(
+                        sx + icon_sz + gap,
+                        act.rect.y + (act.rect.h - 16) / 2 + y_off,
+                        &act.label,
+                        fg,
+                        text_max,
+                    );
+                }
+            }
+            Block::DetailCard {
+                rect,
+                rows,
+                buttons,
+            } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 36).with_alpha(152)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 104).with_alpha(84)
+                };
+                let rim = if theme.is_light {
+                    theme.border.with_alpha(64)
+                } else {
+                    Color::rgba(255, 255, 255, 22)
+                };
+                let div_col = if theme.is_light {
+                    theme.border.with_alpha(52)
+                } else {
+                    Color::rgba(255, 255, 255, 18)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(*rect, 12, rim);
+
+                let row_h = 56;
+                let tx = rect.x + 16;
+                let max_w = (rect.w - 32).max(60);
+                for (i, row) in rows.iter().enumerate() {
+                    let ry = rect.y + (i as i32) * row_h;
+                    canvas.draw_text(tx, ry + 10, &row.label, theme.text_primary, max_w);
+                    let val_col = match row.value_accent {
+                        Some(c) if theme.is_light => c.darken(36),
+                        Some(c) => c,
+                        None => theme.text_muted,
+                    };
+                    canvas.draw_text_px(tx, ry + 32, &row.value, val_col, 13, max_w);
+                    if i + 1 < rows.len() || !buttons.is_empty() {
+                        canvas.fill_rect(Rect::new(rect.x + 16, ry + row_h - 1, rect.w - 32, 1), div_col);
+                    }
+                }
+                for btn in buttons {
+                    draw_button(
+                        canvas,
+                        theme,
+                        &self.ui,
+                        btn.id,
+                        btn.rect,
+                        &btn.label,
+                        btn.variant,
+                        1,
+                    );
+                }
+            }
+            Block::ActionGroupCard { rect, rows } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 36).with_alpha(152)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 104).with_alpha(84)
+                };
+                let rim = if theme.is_light {
+                    theme.border.with_alpha(64)
+                } else {
+                    Color::rgba(255, 255, 255, 22)
+                };
+                let div_col = if theme.is_light {
+                    theme.border.with_alpha(52)
+                } else {
+                    Color::rgba(255, 255, 255, 18)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                canvas.stroke_rounded_rect(*rect, 12, rim);
+
+                let row_h = 68;
+                let tx = rect.x + 16;
+                for (i, row) in rows.iter().enumerate() {
+                    let ry = rect.y + (i as i32) * row_h;
+                    let hovered = self.ui.is_hovered(row.id);
+                    let pressed = self.ui.is_active(row.id);
+                    if pressed || hovered {
+                        let inner = row.row_rect.inset(2, 2);
+                        let hl = if pressed {
+                            theme.accent.with_alpha(if theme.is_light { 38 } else { 44 })
+                        } else if theme.is_light {
+                            Color::rgba(0, 0, 0, 10)
+                        } else {
+                            Color::rgba(255, 255, 255, 14)
+                        };
+                        canvas.fill_rounded_rect(inner, 10, hl);
+                    }
+
+                    let stat_w = (Canvas::measure_text(&row.stat_label, 1) + 22).clamp(72, 168);
+                    let stat_r = Rect::new(
+                        rect.right() - 32 - stat_w,
+                        ry + (row_h - 26) / 2,
+                        stat_w,
+                        26,
+                    );
+                    let (sbg, srim, sfg) = match row.stat_color {
+                        Some(c) => (
+                            c.with_alpha(if theme.is_light { 30 } else { 40 }),
+                            c.with_alpha(if theme.is_light { 96 } else { 104 }),
+                            if theme.is_light { c.darken(32) } else { c.lighten(44) },
+                        ),
+                        None => (
+                            if theme.is_light {
+                                Color::rgba(0, 0, 0, 12)
+                            } else {
+                                Color::rgba(255, 255, 255, 18)
+                            },
+                            if theme.is_light {
+                                theme.border.with_alpha(72)
+                            } else {
+                                Color::rgba(255, 255, 255, 32)
+                            },
+                            theme.text_muted,
+                        ),
+                    };
+                    canvas.fill_rounded_rect(stat_r, 8, sbg);
+                    canvas.stroke_rounded_rect(stat_r, 8, srim);
+                    canvas.draw_text_centered(stat_r, &row.stat_label, sfg, 1);
+
+                    // Chevron `>`
+                    canvas.draw_text(
+                        rect.right() - 22,
+                        ry + (row_h - 16) / 2,
+                        ">",
+                        theme.text_muted,
+                        16,
+                    );
+
+                    let max_w = (stat_r.x - 14 - tx).max(60);
+                    canvas.draw_text(tx, ry + 13, &row.title, theme.text_primary, max_w);
+                    canvas.draw_text_px(tx, ry + 38, &row.desc, theme.text_muted, 13, max_w);
+
+                    if i + 1 < rows.len() {
+                        canvas.fill_rect(Rect::new(rect.x + 16, ry + row_h - 1, rect.w - 32, 1), div_col);
+                    }
+                }
             }
             Block::SubNavRow {
                 rect,
@@ -1106,49 +1445,112 @@ impl SettingsWindow {
                 let bg = if theme.is_light {
                     Color::rgb(255, 255, 255)
                         .mix(theme.surface, 36)
-                        .with_alpha(142)
+                        .with_alpha(152)
                 } else {
                     theme
                         .surface_alt
-                        .mix(theme.surface, 108)
-                        .with_alpha(74)
+                        .mix(theme.surface, 104)
+                        .with_alpha(84)
+                };
+                let rim = if theme.is_light {
+                    theme.border.with_alpha(64)
+                } else {
+                    Color::rgba(255, 255, 255, 22)
+                };
+                let div_col = if theme.is_light {
+                    theme.border.with_alpha(52)
+                } else {
+                    Color::rgba(255, 255, 255, 18)
                 };
                 canvas.fill_rounded_rect(*rect, 12, bg);
-                canvas.stroke_rounded_rect(
-                    *rect,
-                    12,
-                    if theme.is_light {
-                        theme.border.with_alpha(64)
-                    } else {
-                        Color::rgba(255, 255, 255, 22)
-                    },
-                );
-                draw_outline_icon(
-                    canvas,
-                    *icon,
-                    rect.x + 14,
-                    rect.y + 11,
-                    18,
-                    std_icon_color(theme),
-                    245,
-                );
-                canvas.draw_text(
-                    rect.x + 40,
-                    rect.y + 12,
-                    title,
-                    theme.accent,
-                    (rect.w - 54).max(40),
-                );
-                let mut ly = rect.y + 36;
-                for line in lines {
-                    canvas.draw_text(
-                        rect.x + 14,
-                        ly,
-                        line,
-                        theme.text_primary.mix(theme.text_muted, 26),
-                        (rect.w - 28).max(40),
+                canvas.stroke_rounded_rect(*rect, 12, rim);
+
+                let mut ly = if !title.is_empty() {
+                    draw_outline_icon(
+                        canvas,
+                        *icon,
+                        rect.x + 16,
+                        rect.y + 11,
+                        18,
+                        std_icon_color(theme),
+                        245,
                     );
-                    ly += 18;
+                    canvas.draw_text(
+                        rect.x + 42,
+                        rect.y + 12,
+                        title,
+                        theme.accent,
+                        (rect.w - 58).max(40),
+                    );
+                    canvas.fill_rect(
+                        Rect::new(rect.x + 16, rect.y + 38, (rect.w - 32).max(12), 1),
+                        div_col,
+                    );
+                    rect.y + 48
+                } else {
+                    rect.y + 14
+                };
+
+                let lbl_col = if theme.is_light {
+                    theme.text_muted.darken(12)
+                } else {
+                    theme.text_muted.lighten(16)
+                };
+                let val_col = theme.text_primary;
+                let col_w = ((rect.w - 60) / 2).max(160);
+                let lx = rect.x + 18;
+                let rx = lx + col_w + 24;
+                let rows = parse_info_rows(lines, rect.w);
+
+                for row in &rows {
+                    match row {
+                        InfoGridRow::Pair {
+                            l_key,
+                            l_val,
+                            r_key,
+                            r_val,
+                        } => {
+                            let lk = format!("{}:", l_key);
+                            let rk = format!("{}:", r_key);
+                            canvas.draw_text(lx, ly, &lk, lbl_col, INFO_LBL_MAX_W);
+                            canvas.draw_text(
+                                lx + INFO_VAL_OFFSET,
+                                ly,
+                                l_val,
+                                val_col,
+                                (col_w - INFO_VAL_OFFSET).max(60),
+                            );
+                            canvas.draw_text(rx, ly, &rk, lbl_col, INFO_LBL_MAX_W);
+                            canvas.draw_text(
+                                rx + INFO_VAL_OFFSET,
+                                ly,
+                                r_val,
+                                val_col,
+                                (col_w - INFO_VAL_OFFSET).max(60),
+                            );
+                        }
+                        InfoGridRow::SingleKv { key, val } => {
+                            let fk = format!("{}:", key);
+                            canvas.draw_text(lx, ly, &fk, lbl_col, INFO_LBL_MAX_W);
+                            canvas.draw_text(
+                                lx + INFO_VAL_OFFSET,
+                                ly,
+                                val,
+                                val_col,
+                                (rect.w - 36 - INFO_VAL_OFFSET).max(80),
+                            );
+                        }
+                        InfoGridRow::Plain(text) => {
+                            canvas.draw_text(
+                                lx,
+                                ly,
+                                text,
+                                theme.text_primary.mix(theme.text_muted, 18),
+                                (rect.w - 36).max(80),
+                            );
+                        }
+                    }
+                    ly += 28;
                 }
             }
             Block::Note { rect, text } => {

@@ -1043,7 +1043,8 @@ impl Compositor {
         color: RgbColor,
         alpha: u8,
     ) {
-        effects::stroke_rounded_glass_border(
+        let clip = self.effective_clip();
+        effects::stroke_rounded_glass_border_clipped(
             &mut self.backbuffer,
             self.width as usize,
             self.width,
@@ -1057,6 +1058,7 @@ impl Compositor {
             color,
             alpha,
             0,
+            clip,
         );
     }
 

@@ -6,37 +6,23 @@
 use libartan_ui::{Rect, ViewTree, CSD_HEADER_H};
 
 use crate::id;
-use crate::models::file_model::{FOOTER_H, MAX_TABS, SIDEBAR_W, TOOLBAR_H};
+use crate::models::file_model::{FOOTER_H, SIDEBAR_W, TOOLBAR_H};
 
 pub struct FmLayout;
 
 impl FmLayout {
-    pub fn build(tree: &mut ViewTree, width: i32, height: i32, in_trash: bool, tab_count: usize) {
+    pub fn build(tree: &mut ViewTree, width: i32, height: i32, in_trash: bool) {
         tree.beginLayout();
 
         tree.register(id::TOP_BAR, Rect::new(0, 0, width.max(0), CSD_HEADER_H));
 
-        // 1. Multi-tab CSD strip
-        let left_x = 46;
-        let right_lim = (width - 122).max(left_x + 80);
-        let n = tab_count.max(1) as i32;
-        let avail = (right_lim - left_x - 36).max(60);
-        let tab_w = (avail / n).clamp(96, 174);
-        let mut x = left_x;
-        for i in 0..tab_count {
-            let r = Rect::new(x, 6, tab_w - 4, CSD_HEADER_H - 12);
-            let cr = Rect::new(r.right() - 22, r.y + (r.h - 18) / 2, 18, 18);
-            tree.register(id::tab_id(i), r).focusable();
-            tree.setVisible(id::tab_close_id(i), tab_count > 1);
-            tree.register(id::tab_close_id(i), cr).focusable().with_z(2);
-            x += tab_w;
-        }
-        let show_plus = tab_count < MAX_TABS;
-        tree.setVisible(id::BTN_TAB_NEW, show_plus);
-        if show_plus {
-            tree.register(id::BTN_TAB_NEW, Rect::new((x + 2).min(right_lim - 28), 8, 28, 28))
-                .focusable();
-        }
+        // 1. Scrollable multi-tab CSD strip zone (managed by Artan UI `TabStrip`)
+        let start_x = 44;
+        let right_lim = (width - 124).max(start_x + 64);
+        tree.register(
+            id::TAB_STRIP,
+            Rect::new(start_x, 0, (right_lim - start_x).max(64), CSD_HEADER_H),
+        );
 
         // 2. Toolbar (nav, breadcrumb/path, search, optional Empty Trash, view/more toggles)
         let bar = Rect::new(0, CSD_HEADER_H, width.max(0), TOOLBAR_H);

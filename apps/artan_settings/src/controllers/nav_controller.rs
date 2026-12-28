@@ -69,6 +69,15 @@ impl SettingsWindow {
             .find(|u| u.username.eq_ignore_ascii_case(&self.selected_user))
     }
 
+    pub(crate) fn selected_wifi_profile(&self) -> Option<&WifiProfileRecord> {
+        if self.selected_wifi_ssid.is_empty() {
+            return None;
+        }
+        self.wifi_profiles
+            .iter()
+            .find(|p| p.ssid.eq_ignore_ascii_case(&self.selected_wifi_ssid))
+    }
+
     pub(crate) fn open_user_detail(&mut self, username: &str) {
         let clean = username.trim();
         if clean.is_empty() {
@@ -131,6 +140,17 @@ impl SettingsWindow {
             SubScreen::WifiHardware => {
                 self.loc.tr("settings.common.hw_info", "Hardware Information")
             }
+            SubScreen::WifiSavedNetworks => {
+                self.loc.tr("settings.network.profiles", "Saved Wireless Networks")
+            }
+            SubScreen::WifiNetworkDetail => {
+                let det = self.loc.tr("settings.wifi.detail_title", "Network Details");
+                if self.selected_wifi_ssid.is_empty() {
+                    det
+                } else {
+                    alloc::format!("{} — {}", self.selected_wifi_ssid, det)
+                }
+            }
             SubScreen::EthernetAdvanced => {
                 self.loc.tr("settings.ethernet.advanced", "Advanced Ethernet Settings")
             }
@@ -156,6 +176,16 @@ impl SettingsWindow {
                 .selected_app()
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| self.loc.tr("settings.apps.detail", "Application Details")),
+            SubScreen::PermissionsHub => {
+                self.loc.tr("settings.apps.perms_hub_title", "App Permissions")
+            }
+            SubScreen::AppPermissions => {
+                let perms_lbl = self.loc.tr("settings.apps.perms_title", "Permissions");
+                match self.selected_app() {
+                    Some(a) => alloc::format!("{} — {}", a.name, perms_lbl),
+                    None => perms_lbl,
+                }
+            }
             SubScreen::UserDetail => self
                 .selected_user_record()
                 .map(|u| u.display_name.clone())
@@ -218,7 +248,6 @@ impl SettingsWindow {
         self.page = page;
         self.sub_screen = sub;
         self.page_scroll.offset = 0;
-        self.sidebar_scroll.offset = 0;
         self.home_scroll.offset = 0;
         self.search.clear();
         self.search.focused = false;
@@ -237,6 +266,7 @@ impl SettingsWindow {
                 sub,
                 SubScreen::HardwareSpecs
                     | SubScreen::WifiHardware
+                    | SubScreen::WifiNetworkDetail
                     | SubScreen::EthernetHardware
                     | SubScreen::TlsCertificates
                     | SubScreen::VpnHardware
@@ -252,9 +282,14 @@ impl SettingsWindow {
         {
             self.refresh_hw_status();
         }
-        if page == PAGE_APPS || page == PAGE_NOTIFICATIONS {
+        if page == PAGE_WIFI {
+            self.refresh_wifi_profiles();
+        }
+        if page == PAGE_APPS || page == PAGE_NOTIFICATIONS || page == PAGE_PERMISSIONS {
             self.refresh_apps();
             self.refresh_notif_policy();
+            self.refresh_loc_policy();
+            self.refresh_perm_overrides();
         }
         if page == PAGE_LOCATION {
             self.refresh_apps();
@@ -298,7 +333,11 @@ impl SettingsWindow {
 
     pub(crate) fn leave_sub_screen(&mut self) {
         if self.sub_screen != SubScreen::None {
-            self.navigate(self.page);
+            if self.router.can_back() {
+                self.go_back();
+            } else {
+                self.navigate(self.page);
+            }
         }
     }
 

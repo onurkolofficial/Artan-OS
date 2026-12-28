@@ -5,7 +5,7 @@ use libartan_ui::{Color, IconId, Rect, Theme, WidgetId};
 use alloc::string::String;
 
 // ── Navigation widget IDs ──────────────────────────────────────────────────
-pub const ID_HOME_CARD_BASE: WidgetId = 200;
+pub const ID_HOME_CARD_BASE: WidgetId = 900;
 pub const ID_SIDEBAR_HOME: WidgetId = 220;
 pub const ID_SIDEBAR_NAV_BASE: WidgetId = 230;
 
@@ -62,6 +62,10 @@ pub const TAG_USER_PASSWD: u32 = 106;
 pub const TAG_USER_DELETE: u32 = 107;
 pub const TAG_ADMIN_TEST: u32 = 108;
 pub const TAG_ADMIN_RESET_PERM: u32 = 109;
+pub const TAG_WIFI_ADD_SSID: u32 = 110;
+pub const TAG_WIFI_FORGET: u32 = 111;
+pub const TAG_HOTSPOT_SSID: u32 = 112;
+pub const TAG_HOTSPOT_PASS: u32 = 113;
 
 // ── Applications Manager ───────────────────────────────────────────────────
 pub const ID_APPS_REFRESH: WidgetId = 480;
@@ -70,11 +74,21 @@ pub const ID_APP_STOP: WidgetId = 482;
 pub const ID_APP_CLEAR_DATA: WidgetId = 483;
 pub const ID_APP_CLEAR_CACHE: WidgetId = 484;
 pub const ID_APP_UNINSTALL: WidgetId = 485;
-pub const ID_APP_NOTIF_TOG: WidgetId = 486;
+pub const ID_APPS_PERMS_NAV: WidgetId = 487;
+pub const ID_APP_PERMS_RESET: WidgetId = 489;
+pub const ID_PERM_HUB_RESET_ALL: WidgetId = 490;
+pub const ID_APP_HERO_NOTIF: WidgetId = 491;
+pub const ID_APP_HERO_PERMS: WidgetId = 492;
+pub const ID_APP_CARD_NOTIF_BTN: WidgetId = 493;
+pub const ID_APP_CARD_PERMS_BTN: WidgetId = 494;
 pub const ID_APP_ROW_BASE: WidgetId = 500;
 pub const ID_NOTIF_DND_TOG: WidgetId = 655;
 pub const ID_NOTIF_RESET_ALL: WidgetId = 656;
 pub const ID_NOTIF_APP_TOG_BASE: WidgetId = 660;
+pub const ID_APP_PERM_LOC_TOG: WidgetId = 738;
+pub const ID_APP_PERM_NOTIF_TOG: WidgetId = 739;
+pub const ID_APP_PERM_TOG_BASE: WidgetId = 740;
+pub const ID_PERM_HUB_ROW_BASE: WidgetId = 780;
 
 // ── Users & Administrator Settings ─────────────────────────────────────────
 pub const ID_USER_ADD: WidgetId = 600;
@@ -97,6 +111,15 @@ pub struct UserRecord {
     pub home_dir: String,
     pub has_password: bool,
     pub is_active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WifiProfileRecord {
+    pub ssid: String,
+    pub security: String,
+    pub band: String,
+    pub signal_pct: u8,
+    pub autoconnect: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -151,9 +174,6 @@ pub const ID_QUICK_TOGGLE: WidgetId = 130;
 pub const ID_QUICK_NOTIF: WidgetId = 131;
 pub const ID_QUICK_CLEAR: WidgetId = 133;
 pub const ID_WIFI_TOG: WidgetId = 135;
-pub const ID_WIFI_P1: WidgetId = 136;
-pub const ID_WIFI_P2: WidgetId = 137;
-pub const ID_WIFI_P3: WidgetId = 138;
 pub const ID_NET_DHCP: WidgetId = 139;
 pub const ID_NET_PING: WidgetId = 140;
 pub const ID_NET_NTP: WidgetId = 141;
@@ -182,12 +202,25 @@ pub const ID_SEG_QS_COLS: WidgetId = 300;
 
 // ── Connections: Wi-Fi, Ethernet, VPN, Bluetooth Advanced & Hardware ───────
 pub const ID_WIFI_AIRPLANE_TOG: WidgetId = 320;
-pub const ID_WIFI_HOTSPOT_TOG: WidgetId = 321;
 pub const ID_WIFI_AUTOCONN_TOG: WidgetId = 322;
 pub const ID_WIFI_RANDMAC_TOG: WidgetId = 323;
 pub const ID_SEG_WIFI_BAND: WidgetId = 325;
 pub const ID_WIFI_ADV_SUB: WidgetId = 330;
 pub const ID_WIFI_HW_SUB: WidgetId = 331;
+pub const ID_WIFI_SAVED_SUB: WidgetId = 820;
+pub const ID_WIFI_ADD_BTN: WidgetId = 821;
+pub const ID_WIFI_HOTSPOT_NAV: WidgetId = 822;
+pub const ID_WIFI_DETAIL_CONN: WidgetId = 823;
+pub const ID_WIFI_DETAIL_AUTO: WidgetId = 824;
+pub const ID_WIFI_DETAIL_FORGET: WidgetId = 825;
+pub const ID_WIFI_SAVED_ROW_BASE: WidgetId = 830;
+pub const ID_HOTSPOT_TOG: WidgetId = 850;
+pub const ID_HOTSPOT_SSID_BTN: WidgetId = 851;
+pub const ID_HOTSPOT_PASS_BTN: WidgetId = 852;
+pub const ID_SEG_HOTSPOT_BAND: WidgetId = 853;
+pub const ID_SEG_HOTSPOT_SEC: WidgetId = 856;
+pub const ID_SEG_HOTSPOT_SRC: WidgetId = 860;
+pub const ID_SEG_HOTSPOT_MAX: WidgetId = 863;
 
 pub const ID_ETH_METERED_TOG: WidgetId = 335;
 pub const ID_ETH_AUTODHCP_TOG: WidgetId = 336;
@@ -241,6 +274,8 @@ pub enum SubScreen {
     HardwareSpecs,
     WifiAdvanced,
     WifiHardware,
+    WifiSavedNetworks,
+    WifiNetworkDetail,
     EthernetAdvanced,
     EthernetHardware,
     TlsCertificates,
@@ -256,32 +291,36 @@ pub enum SubScreen {
     StorageMaintenance,
     StorageHardware,
     AppDetail,
+    PermissionsHub,
+    AppPermissions,
     UserDetail,
 }
 
 pub const PAGE_WIFI: usize = 0;
 pub const PAGE_ETHERNET: usize = 1;
 pub const PAGE_VPN: usize = 2;
-pub const PAGE_BLUETOOTH: usize = 3;
-pub const PAGE_LOCATION: usize = 4;
-pub const PAGE_DISPLAY: usize = 5;
-pub const PAGE_SOUND: usize = 6;
-pub const PAGE_MOUSE: usize = 7;
-pub const PAGE_POWER: usize = 8;
-pub const PAGE_STORAGE: usize = 9;
-pub const PAGE_APPEARANCE: usize = 10;
-pub const PAGE_DESKTOP: usize = 11;
-pub const PAGE_QUICK: usize = 12;
-pub const PAGE_APPS: usize = 13;
-pub const PAGE_NOTIFICATIONS: usize = 14;
-pub const PAGE_USERS: usize = 15;
-pub const PAGE_ADMIN: usize = 16;
-pub const PAGE_LANGUAGE: usize = 17;
-pub const PAGE_KEYBOARD: usize = 18;
-pub const PAGE_FONTS: usize = 19;
-pub const PAGE_RECOVERY: usize = 20;
-pub const PAGE_ABOUT: usize = 21;
-pub const PAGE_COUNT: usize = 22;
+pub const PAGE_HOTSPOT: usize = 3;
+pub const PAGE_BLUETOOTH: usize = 4;
+pub const PAGE_LOCATION: usize = 5;
+pub const PAGE_DISPLAY: usize = 6;
+pub const PAGE_SOUND: usize = 7;
+pub const PAGE_MOUSE: usize = 8;
+pub const PAGE_POWER: usize = 9;
+pub const PAGE_STORAGE: usize = 10;
+pub const PAGE_APPEARANCE: usize = 11;
+pub const PAGE_DESKTOP: usize = 12;
+pub const PAGE_QUICK: usize = 13;
+pub const PAGE_FONTS: usize = 14;
+pub const PAGE_APPS: usize = 15;
+pub const PAGE_NOTIFICATIONS: usize = 16;
+pub const PAGE_PERMISSIONS: usize = 17;
+pub const PAGE_USERS: usize = 18;
+pub const PAGE_ADMIN: usize = 19;
+pub const PAGE_LANGUAGE: usize = 20;
+pub const PAGE_KEYBOARD: usize = 21;
+pub const PAGE_RECOVERY: usize = 22;
+pub const PAGE_ABOUT: usize = 23;
+pub const PAGE_COUNT: usize = 24;
 pub const PAGE_HOME: usize = PAGE_COUNT;
 
 #[derive(Debug, Clone, Copy)]
@@ -328,6 +367,14 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         desc_key: "settings.cat.vpn.desc",
         desc_def: "Encrypted tunnels, WireGuard and kill switch",
         icon: IconId::Vpn,
+    },
+    CategoryDef {
+        group: 0,
+        title_key: "settings.cat.hotspot.title",
+        title_def: "Hotspot",
+        desc_key: "settings.cat.hotspot.desc",
+        desc_def: "Share internet connection, SSID, security and band",
+        icon: IconId::Hotspot,
     },
     CategoryDef {
         group: 0,
@@ -411,6 +458,14 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         desc_def: "Quick Settings panel layout, columns and shortcuts",
         icon: IconId::Sliders,
     },
+    CategoryDef {
+        group: 2,
+        title_key: "settings.cat.fonts.title",
+        title_def: "Fonts & Typography",
+        desc_key: "settings.cat.fonts.desc",
+        desc_def: "System font family and text size",
+        icon: IconId::Font,
+    },
     // Apps & Notifications
     CategoryDef {
         group: 3,
@@ -427,6 +482,14 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         desc_key: "settings.cat.notifications.desc",
         desc_def: "Do Not Disturb, Notification Center and per-app permissions",
         icon: IconId::Bell,
+    },
+    CategoryDef {
+        group: 3,
+        title_key: "settings.cat.permissions.title",
+        title_def: "Permissions",
+        desc_key: "settings.cat.permissions.desc",
+        desc_def: "App capabilities, location, camera and privacy rules",
+        icon: IconId::ShieldAdmin,
     },
     // Users
     CategoryDef {
@@ -461,14 +524,6 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         desc_key: "settings.cat.keyboard.desc",
         desc_def: "Keyboard layouts and input devices",
         icon: IconId::Keyboard,
-    },
-    CategoryDef {
-        group: 5,
-        title_key: "settings.cat.fonts.title",
-        title_def: "Fonts & Typography",
-        desc_key: "settings.cat.fonts.desc",
-        desc_def: "System font family and text size",
-        icon: IconId::Font,
     },
     CategoryDef {
         group: 5,
@@ -567,6 +622,7 @@ pub fn is_live_page(page: usize) -> bool {
         PAGE_WIFI
             | PAGE_ETHERNET
             | PAGE_VPN
+            | PAGE_HOTSPOT
             | PAGE_BLUETOOTH
             | PAGE_LOCATION
             | PAGE_DISPLAY

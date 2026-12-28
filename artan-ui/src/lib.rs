@@ -47,7 +47,8 @@ pub use kit::{
     LayoutDirection, ListAction, ListItem, ListView, MenuEntry, ModalDialog, ModalKind,
     ModalResult, OptionListItem, OptionRow, OsdKind, RadioButton, ScrollState, SectionHeader,
     SegmentedControl, SelectBox, Sidebar, SidebarStyle, Slider, SnapTile, SnapZone, SortDirection,
-    SplitOrientation, SplitPane, SubPage, SubPageAction, TabBar, TableAction, TableColSpec,
+    SplitOrientation, SplitPane, SubPage, SubPageAction, TabBar, TabStrip, TabStripAction,
+    TabStripItem, TabStripLayout, TableAction, TableColSpec,
     TableColumn, TableRowData, TableView, TextBox, TextInput, TextView, Tile, ToastTone,
     ToggleSwitch, Tooltip, TooltipPlacement, ARTAN_ACCENT_SWATCHES, BREADCRUMB_HEIGHT,
     BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT, BUTTON_HEIGHT_LARGE, CHECKBOX_HEIGHT,
@@ -56,7 +57,8 @@ pub use kit::{
     SELECT_BOX_HEIGHT, SELECT_BOX_ITEM_HEIGHT,
     SIDEBAR_ITEM_HEIGHT, SIDEBAR_SECTION_HEIGHT, SIDEBAR_WIDTH, SLIDER_HEIGHT, SNAP_FLYOUT_H,
     SNAP_FLYOUT_W, SNAP_TILE_COUNT, SUBPAGE_HEADER_HEIGHT, TABLE_COMPACT_ROW_HEIGHT,
-    TABLE_HEADER_HEIGHT, TABLE_ROW_HEIGHT, TAB_BAR_HEIGHT, TILE_HEIGHT, TOGGLE_HEIGHT,
+    TABLE_HEADER_HEIGHT, TABLE_ROW_HEIGHT, TAB_BAR_HEIGHT, TAB_STRIP_GAP, TAB_STRIP_MAX_W,
+    TAB_STRIP_MIN_W, TILE_HEIGHT, TOGGLE_HEIGHT,
     TOOLTIP_DELAY_MS, TOOLTIP_PAD_X, TOOLTIP_PAD_Y, TOOLTIP_RADIUS,
 };
 pub use painter::{NoopCursorHost, UiCursorHost, UiPainter};

@@ -1195,7 +1195,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             let loc_fix = if loc_allowed { loc_snap.has_fix } else { false };
             let loc_last = if loc_allowed { loc_snap.last_access_app.as_str() } else { "" };
             let out = format!(
-                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\npanel_show_kbd={}\npanel_show_battery_pct={}\nairplane={}\nhotspot={}\nlocation_enabled={}\nlocation_mode={}\nlocation_preset={}\nlocation_lat={}\nlocation_lon={}\nlocation_alt={}\nlocation_acc={}\nlocation_sats={}\nlocation_fix={}\nlocation_provider={}\nlocation_last_app={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\ndisplay_name={}\nrole={}\nadmin_active={}\nboot_login={}\nsession={}\nuac_mode={}\nperm_count={}\nvolume={}\naudio_muted={}\naudio_output={}\naudio_hp_plugged={}\naudio_active_hp={}\nmic_present={}\nmic_muted={}\nmic_vol={}\nmic_recording={}\nbrightness={}\nnight_light={}\ndisplay_scale={}\ndnd={}\nwifi={}\nwifi_ssid={}\nwifi_autoconnect={}\nwifi_rand_mac={}\nwifi_band={}\neth_metered={}\neth_auto_dhcp={}\nnet_dns={}\nvpn={}\nvpn_profile={}\nvpn_protocol={}\nvpn_killswitch={}\nvpn_autoconnect={}\nvpn_dns_protect={}\nbt={}\nbt_disc={}\nbt_autoconnect={}\nbt_profile={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\nclock_show_seconds={}\ndesktop_icon_size={}\nipv6_enabled={}\nipv6_slaac={}\nipv6_link_local={}\nipv6_global={}\nipv6_gateway={}\nipv6_dns={}\nipv6_ndp_count={}\ntls_strict_verify={}\nroot_ca_count={}\nlauncher_mode={}\nlauncher_view={}\ncwd={}\n",
+                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\npanel_show_kbd={}\npanel_show_battery_pct={}\nairplane={}\nhotspot={}\nhotspot_ssid={}\nhotspot_password={}\nhotspot_band={}\nhotspot_security={}\nhotspot_share_from={}\nhotspot_max_clients={}\nlocation_enabled={}\nlocation_mode={}\nlocation_preset={}\nlocation_lat={}\nlocation_lon={}\nlocation_alt={}\nlocation_acc={}\nlocation_sats={}\nlocation_fix={}\nlocation_provider={}\nlocation_last_app={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\ndisplay_name={}\nrole={}\nadmin_active={}\nboot_login={}\nsession={}\nuac_mode={}\nperm_count={}\nvolume={}\naudio_muted={}\naudio_output={}\naudio_hp_plugged={}\naudio_active_hp={}\nmic_present={}\nmic_muted={}\nmic_vol={}\nmic_recording={}\nbrightness={}\nnight_light={}\ndisplay_scale={}\ndnd={}\nwifi={}\nwifi_ssid={}\nwifi_autoconnect={}\nwifi_rand_mac={}\nwifi_band={}\neth_metered={}\neth_auto_dhcp={}\nnet_dns={}\nvpn={}\nvpn_profile={}\nvpn_protocol={}\nvpn_killswitch={}\nvpn_autoconnect={}\nvpn_dns_protect={}\nbt={}\nbt_disc={}\nbt_autoconnect={}\nbt_profile={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\nclock_show_seconds={}\ndesktop_icon_size={}\nipv6_enabled={}\nipv6_slaac={}\nipv6_link_local={}\nipv6_global={}\nipv6_gateway={}\nipv6_dns={}\nipv6_ndp_count={}\ntls_strict_verify={}\nroot_ca_count={}\nlauncher_mode={}\nlauncher_view={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 accent,
                 wp_cur,
@@ -1210,6 +1210,12 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 crate::ui::panel_show_battery_pct(),
                 crate::drivers::net::airplane_mode(),
                 crate::drivers::net::hotspot_enabled(),
+                net_snap.hotspot_ssid,
+                net_snap.hotspot_password,
+                net_snap.hotspot_band,
+                net_snap.hotspot_security,
+                net_snap.hotspot_share_from,
+                net_snap.hotspot_max_clients,
                 loc_snap.enabled,
                 loc_snap.mode.slug(),
                 loc_preset,
@@ -3329,7 +3335,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                         };
                         let title = read_str(desc.title_ptr, desc.title_len, 160);
                         let body = read_str(desc.body_ptr, desc.body_len, 512);
-                        let init = read_str(desc.init_ptr, desc.init_len, 256);
+                        let init = read_str(desc.init_ptr, desc.init_len, 4096);
                         let tag = format!("app_{}", desc.tag);
                         let req = match desc.kind {
                             dialog_kind::CONFIRM => DialogRequest::Confirm {
@@ -3416,6 +3422,18 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             dialog_kind::OPEN_WITH => DialogRequest::OpenWith {
                                 tag,
                                 path: body,
+                            },
+                            dialog_kind::DELETE_CONFIRM => DialogRequest::DeleteConfirm {
+                                tag,
+                                title,
+                                body,
+                                paths: init
+                                    .lines()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(String::from)
+                                    .collect(),
+                                permanent: desc.color_rgb != 0,
                             },
                             _ => DialogRequest::Message {
                                 tag,

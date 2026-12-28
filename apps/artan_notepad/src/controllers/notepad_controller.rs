@@ -26,6 +26,16 @@ const CTX_COPY: u32 = 2;
 const CTX_PASTE: u32 = 3;
 const CTX_SELECT_ALL: u32 = 4;
 const CTX_SAVE: u32 = 5;
+const CTX_NEW_TAB: u32 = 6;
+const CTX_OPEN: u32 = 7;
+const CTX_SAVE_AS: u32 = 8;
+const CTX_CLOSE_TAB: u32 = 9;
+const CTX_UNDO: u32 = 10;
+const CTX_REDO: u32 = 11;
+const CTX_FIND: u32 = 12;
+const CTX_LINE_NUMS: u32 = 13;
+const CTX_WORD_WRAP: u32 = 14;
+const CTX_CASE_SENSITIVE: u32 = 15;
 
 #[derive(Clone)]
 pub enum NotepadAction {
@@ -53,6 +63,9 @@ pub enum NotepadAction {
     Paste,
     SelectAll,
     OpenContextMenu { x: i32, y: i32, win_w: i32, win_h: i32 },
+    OpenFileMenu { x: i32, y: i32, win_w: i32, win_h: i32 },
+    OpenEditMenu { x: i32, y: i32, win_w: i32, win_h: i32 },
+    OpenSettingsMenu { right_x: i32, y: i32, win_w: i32, win_h: i32 },
 }
 
 pub struct NotepadController {
@@ -196,6 +209,23 @@ impl NotepadController {
                 self.open_context_menu(x, y, win_w, win_h);
                 true
             }
+            NotepadAction::OpenFileMenu { x, y, win_w, win_h } => {
+                self.open_file_menu(x, y, win_w, win_h);
+                true
+            }
+            NotepadAction::OpenEditMenu { x, y, win_w, win_h } => {
+                self.open_edit_menu(x, y, win_w, win_h);
+                true
+            }
+            NotepadAction::OpenSettingsMenu {
+                right_x,
+                y,
+                win_w,
+                win_h,
+            } => {
+                self.open_settings_menu(right_x, y, win_w, win_h);
+                true
+            }
         }
     }
 
@@ -206,6 +236,16 @@ impl NotepadController {
             CTX_PASTE => NotepadAction::Paste,
             CTX_SELECT_ALL => NotepadAction::SelectAll,
             CTX_SAVE => NotepadAction::SaveCurrent,
+            CTX_NEW_TAB => NotepadAction::NewTab,
+            CTX_OPEN => NotepadAction::PromptOpen,
+            CTX_SAVE_AS => NotepadAction::PromptSaveAs,
+            CTX_CLOSE_TAB => NotepadAction::RequestCloseTab(self.model.active_tab),
+            CTX_UNDO => NotepadAction::Undo,
+            CTX_REDO => NotepadAction::Redo,
+            CTX_FIND => NotepadAction::ToggleFind,
+            CTX_LINE_NUMS => NotepadAction::ToggleLineNumbers,
+            CTX_WORD_WRAP => NotepadAction::ToggleWordWrap,
+            CTX_CASE_SENSITIVE => NotepadAction::ToggleCaseSensitive,
             _ => return false,
         };
         self.dispatch(win, act)
@@ -532,13 +572,13 @@ impl NotepadController {
             win_h,
             vec![
                 MenuEntry::item(CTX_CUT, &l_cut)
-                    .with_icon(IconId::FileText)
+                    .with_icon(IconId::Cut)
                     .with_shortcut("Ctrl+X"),
                 MenuEntry::item(CTX_COPY, &l_copy)
-                    .with_icon(IconId::FileText)
+                    .with_icon(IconId::Copy)
                     .with_shortcut("Ctrl+C"),
                 MenuEntry::item(CTX_PASTE, &l_paste)
-                    .with_icon(IconId::Notes)
+                    .with_icon(IconId::Paste)
                     .with_shortcut("Ctrl+V"),
                 MenuEntry::item(CTX_SELECT_ALL, &l_selall)
                     .with_icon(IconId::CheckCircle)
@@ -547,6 +587,113 @@ impl NotepadController {
                 MenuEntry::item(CTX_SAVE, &l_save)
                     .with_icon(IconId::Download)
                     .with_shortcut("Ctrl+S"),
+            ],
+        );
+    }
+
+    fn open_file_menu(&mut self, x: i32, y: i32, win_w: i32, win_h: i32) {
+        let l_new = self.loc.tr("notepad.new_tab", "New Tab");
+        let l_open = self.loc.tr("notepad.open", "Open");
+        let l_save = self.loc.tr("notepad.save", "Save");
+        let l_save_as = self.loc.tr("notepad.save_as", "Save As");
+        let l_close = self.loc.tr("notepad.close_tab", "Close Tab");
+        let can_close = self.model.tabs.len() > 1;
+        self.ctx_menu.show(
+            x,
+            y,
+            win_w,
+            win_h,
+            vec![
+                MenuEntry::item(CTX_NEW_TAB, &l_new)
+                    .with_icon(IconId::FilePlus)
+                    .with_shortcut("Ctrl+N"),
+                MenuEntry::item(CTX_OPEN, &l_open)
+                    .with_icon(IconId::Folder)
+                    .with_shortcut("Ctrl+O"),
+                MenuEntry::item(CTX_SAVE, &l_save)
+                    .with_icon(IconId::Download)
+                    .with_shortcut("Ctrl+S")
+                    .with_divider(),
+                MenuEntry::item(CTX_SAVE_AS, &l_save_as).with_icon(IconId::Edit),
+                MenuEntry::item(CTX_CLOSE_TAB, &l_close)
+                    .with_icon(IconId::Close)
+                    .with_shortcut("Ctrl+W")
+                    .with_divider()
+                    .with_disabled(!can_close),
+            ],
+        );
+    }
+
+    fn open_edit_menu(&mut self, x: i32, y: i32, win_w: i32, win_h: i32) {
+        let l_undo = self.loc.tr("notepad.undo", "Undo");
+        let l_redo = self.loc.tr("notepad.redo", "Redo");
+        let l_cut = self.loc.tr("common.cut", "Cut");
+        let l_copy = self.loc.tr("common.copy", "Copy");
+        let l_paste = self.loc.tr("common.paste", "Paste");
+        let l_selall = self.loc.tr("common.select_all", "Select All");
+        let l_find = self.loc.tr("notepad.find_replace", "Find & Replace");
+        self.ctx_menu.show(
+            x,
+            y,
+            win_w,
+            win_h,
+            vec![
+                MenuEntry::item(CTX_UNDO, &l_undo)
+                    .with_icon(IconId::Refresh)
+                    .with_shortcut("Ctrl+Z"),
+                MenuEntry::item(CTX_REDO, &l_redo)
+                    .with_icon(IconId::Refresh)
+                    .with_shortcut("Ctrl+Y"),
+                MenuEntry::item(CTX_CUT, &l_cut)
+                    .with_icon(IconId::Cut)
+                    .with_shortcut("Ctrl+X")
+                    .with_divider(),
+                MenuEntry::item(CTX_COPY, &l_copy)
+                    .with_icon(IconId::Copy)
+                    .with_shortcut("Ctrl+C"),
+                MenuEntry::item(CTX_PASTE, &l_paste)
+                    .with_icon(IconId::Paste)
+                    .with_shortcut("Ctrl+V"),
+                MenuEntry::item(CTX_SELECT_ALL, &l_selall)
+                    .with_icon(IconId::CheckCircle)
+                    .with_shortcut("Ctrl+A"),
+                MenuEntry::item(CTX_FIND, &l_find)
+                    .with_icon(IconId::Search)
+                    .with_shortcut("Ctrl+F")
+                    .with_divider(),
+            ],
+        );
+    }
+
+    fn open_settings_menu(&mut self, right_x: i32, y: i32, win_w: i32, win_h: i32) {
+        let show_ln = self.model.cur().editor.show_line_numbers;
+        let word_wrap = self.model.cur().editor.word_wrap;
+        let case_sens = self.model.cur().editor.case_sensitive;
+        let l_ln = self.loc.tr("notepad.show_line_nums", "Show Line Numbers");
+        let l_wrap = self.loc.tr("notepad.word_wrap", "Word Wrap");
+        let l_case = self
+            .loc
+            .tr("notepad.case_sensitive", "Case-Sensitive Search");
+        let l_find = self.loc.tr("notepad.find_replace", "Find & Replace");
+        self.ctx_menu.show_anchored_right(
+            right_x,
+            y,
+            win_w,
+            win_h,
+            vec![
+                MenuEntry::item(CTX_LINE_NUMS, &l_ln)
+                    .with_icon(IconId::ListView)
+                    .with_checked(show_ln),
+                MenuEntry::item(CTX_WORD_WRAP, &l_wrap)
+                    .with_icon(IconId::Sliders)
+                    .with_checked(word_wrap),
+                MenuEntry::item(CTX_CASE_SENSITIVE, &l_case)
+                    .with_icon(IconId::Search)
+                    .with_checked(case_sens),
+                MenuEntry::item(CTX_FIND, &l_find)
+                    .with_icon(IconId::Search)
+                    .with_shortcut("Ctrl+F")
+                    .with_divider(),
             ],
         );
     }

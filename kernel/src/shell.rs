@@ -3387,11 +3387,175 @@ fn execute_single_command(
                         if next { "On" } else { "Off" }
                     );
                 }
+                Some("saved") => {
+                    let profiles = crate::drivers::net::saved_wifi_profiles();
+                    for p in profiles {
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "WIFI|{}|{}|{}|{}|{}",
+                            p.ssid,
+                            p.security,
+                            p.band,
+                            p.signal_pct,
+                            if p.autoconnect { 1 } else { 0 }
+                        );
+                    }
+                }
+                Some("disconnect") => {
+                    crate::drivers::net::disconnect_wifi();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Disconnected from Wi-Fi network.");
+                }
+                Some("forget") => {
+                    let ssid = rest.trim().strip_prefix("forget").unwrap_or("").trim();
+                    if ssid.is_empty() {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: wifi forget <ssid>");
+                    } else if crate::drivers::net::forget_wifi_profile(ssid) {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Forgot Wi-Fi network '{}'.", ssid);
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Saved Wi-Fi network '{}' not found.", ssid);
+                    }
+                }
+                Some("profile_auto") => {
+                    let after = rest.trim().strip_prefix("profile_auto").unwrap_or("").trim();
+                    let mut sp = after.splitn(2, char::is_whitespace);
+                    let flag_s = sp.next().unwrap_or("");
+                    let ssid = sp.next().unwrap_or("").trim();
+                    if let (Some(on), false) = (crate::constants::parse_bool_flag(flag_s), ssid.is_empty()) {
+                        if crate::drivers::net::set_wifi_profile_autoconnect(ssid, on) {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Auto-connect for '{}': {}",
+                                ssid,
+                                if on { "On" } else { "Off" }
+                            );
+                        } else {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Saved Wi-Fi network '{}' not found.", ssid);
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: wifi profile_auto <on|off> <ssid>");
+                    }
+                }
+                Some("add") => {
+                    let ssid = rest.trim().strip_prefix("add").unwrap_or("").trim();
+                    if ssid.is_empty() {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: wifi add <ssid>");
+                    } else {
+                        let _ = crate::drivers::net::add_wifi_profile(ssid, "WPA3-SAE", "5 GHz");
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Saved and connected to Wi-Fi '{}'.", ssid);
+                    }
+                }
                 Some(other) => {
                     sink.set_color(warn_amber);
                     let _ = writeln!(
                         SinkWriter(sink),
-                        "Unknown wifi option '{}'. Usage: wifi <on|off|toggle|connect <ssid>|autoconnect|randmac|band|airplane|hotspot>",
+                        "Unknown wifi option '{}'. Usage: wifi <on|off|toggle|connect <ssid>|disconnect|saved|add <ssid>|forget <ssid>|profile_auto <on|off> <ssid>|autoconnect|randmac|band|airplane|hotspot>",
+                        other
+                    );
+                }
+            }
+        }
+        "hotspot" => {
+            let mut it = rest.split_whitespace();
+            match it.next() {
+                None => {
+                    let on = crate::drivers::net::hotspot_enabled();
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Hotspot: {} | SSID: {} | Security: {} | Band: {} | Gateway: 192.168.137.1/24 | Source: {} | Max Clients: {}",
+                        if on { "On" } else { "Off" },
+                        s.hotspot_ssid,
+                        s.hotspot_security,
+                        s.hotspot_band,
+                        s.hotspot_share_from,
+                        s.hotspot_max_clients
+                    );
+                }
+                Some("on") | Some("enable") => {
+                    crate::drivers::net::set_hotspot_enabled(true);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Mobile hotspot enabled.");
+                }
+                Some("off") | Some("disable") => {
+                    crate::drivers::net::set_hotspot_enabled(false);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Mobile hotspot disabled.");
+                }
+                Some("toggle") => {
+                    let next = !crate::drivers::net::hotspot_enabled();
+                    crate::drivers::net::set_hotspot_enabled(next);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Mobile hotspot: {}",
+                        if next { "On" } else { "Off" }
+                    );
+                }
+                Some("ssid") => {
+                    let name = rest.trim().strip_prefix("ssid").unwrap_or("").trim();
+                    if name.is_empty() {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: hotspot ssid <name>");
+                    } else {
+                        crate::drivers::net::set_hotspot_ssid(name);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Hotspot SSID set to '{}'.", name);
+                    }
+                }
+                Some("password") | Some("pass") => {
+                    let after = rest
+                        .trim()
+                        .strip_prefix("password")
+                        .or_else(|| rest.trim().strip_prefix("pass"))
+                        .unwrap_or("")
+                        .trim();
+                    crate::drivers::net::set_hotspot_password(after);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Hotspot password updated.");
+                }
+                Some("band") => {
+                    let b = it.next().unwrap_or("5ghz");
+                    crate::drivers::net::set_hotspot_band(b);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Hotspot frequency band: {}", s.hotspot_band);
+                }
+                Some("security") | Some("sec") => {
+                    let sec = it.next().unwrap_or("wpa3");
+                    crate::drivers::net::set_hotspot_security(sec);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Hotspot security: {}", s.hotspot_security);
+                }
+                Some("share") | Some("source") => {
+                    let src = it.next().unwrap_or("ethernet");
+                    crate::drivers::net::set_hotspot_share_from(src);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Hotspot internet source: {}", s.hotspot_share_from);
+                }
+                Some("maxclients") | Some("max") => {
+                    let n = it.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(8);
+                    crate::drivers::net::set_hotspot_max_clients(n);
+                    let s = crate::drivers::net::snapshot();
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Hotspot max clients: {}", s.hotspot_max_clients);
+                }
+                Some(other) => {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Unknown hotspot option '{}'. Usage: hotspot <on|off|toggle|ssid <name>|password <pass>|band <2.4ghz|5ghz>|security <wpa3|wpa2|open>|share <ethernet|wifi>|maxclients <1-16>>",
                         other
                     );
                 }
@@ -5803,7 +5967,17 @@ fn execute_single_command(
         }
         "perm" => {
             let args: Vec<&str> = rest.split_whitespace().collect();
-            if args.is_empty() || args[0].eq_ignore_ascii_case("list") {
+            if args.first().map(|s| s.eq_ignore_ascii_case("list_raw")).unwrap_or(false) {
+                for (app, cap, allow) in security::list_runtime_permissions() {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "PERM|{}|{}|{}",
+                        app,
+                        cap,
+                        if allow { 1 } else { 0 }
+                    );
+                }
+            } else if args.is_empty() || args[0].eq_ignore_ascii_case("list") {
                 let rules = security::list_runtime_permissions();
                 sink.set_color(dir_cyan);
                 let _ = writeln!(

@@ -21,16 +21,6 @@ use crate::id;
 use crate::models::file_model::*;
 
 impl FileManagerWindow {
-    pub(crate) fn tab_strip_rects(&self) -> (Vec<Rect>, Vec<Rect>, Rect) {
-        let mut tabs = Vec::with_capacity(self.tabs.len());
-        let mut closes = Vec::with_capacity(self.tabs.len());
-        for i in 0..self.tabs.len() {
-            tabs.push(self.tree.rawRectOf(id::tab_id(i)));
-            closes.push(self.tree.rawRectOf(id::tab_close_id(i)));
-        }
-        (tabs, closes, self.tree.rectOf(id::BTN_TAB_NEW))
-    }
-
     pub(crate) fn toolbar_rects(&self) -> (Rect, [Rect; 4], Rect, Rect, [Rect; 3], Option<Rect>) {
         let bar = self.tree.rectOf(id::TOOLBAR);
         let nav = [
@@ -291,6 +281,9 @@ impl FileManagerWindow {
         self.grid.selected = None;
         self.grid.multi_selected.clear();
         self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
         self.refresh();
     }
 
@@ -311,6 +304,9 @@ impl FileManagerWindow {
         self.grid.selected = self.tabs[idx].selected;
         self.grid.multi_selected = self.table.multi_selected.clone();
         self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
         self.refresh();
     }
 
@@ -335,6 +331,9 @@ impl FileManagerWindow {
         self.grid.selected = self.tabs[self.active_tab].selected;
         self.grid.multi_selected = self.table.multi_selected.clone();
         self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
         self.refresh();
     }
 

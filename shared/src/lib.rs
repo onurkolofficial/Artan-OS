@@ -1169,6 +1169,7 @@ pub mod dialog_kind {
     pub const COLOR_PICKER: u32 = 6;
     pub const PROPERTIES: u32 = 7;
     pub const OPEN_WITH: u32 = 8;
+    pub const DELETE_CONFIRM: u32 = 9;
 }
 
 /// Descriptor passed to `SYS_DIALOG (53)` (`OPEN` and `TAKE_RESULT`).

@@ -149,6 +149,9 @@ impl SettingsWindow {
             PageAction::OpenSubScreen(sub) => {
                 self.open_sub_screen(sub);
             }
+            PageAction::NavigatePage(target_page) => {
+                self.navigate(target_page);
+            }
             PageAction::GenerateSystemReport => {
                 self.refresh_hw_status();
                 let docs_dir = format!("{}/Documents", self.active_user_home_dir());
@@ -250,6 +253,7 @@ impl SettingsWindow {
                 let ok_lbl = self.loc.tr("settings.apps.clear_btn", "Clear");
                 if !win.confirmDialog(TAG_APP_CLEAR_DATA, 1, &title, &body, &ok_lbl) {
                     let _ = exec_shell(&format!("artapp clear_data {}", app_id));
+                    let _ = exec_shell(&format!("artapp clear_cache {}", app_id));
                     self.refresh_apps();
                     self.status = self
                         .loc
@@ -335,7 +339,7 @@ impl SettingsWindow {
                 let title = self
                     .loc
                     .tr("uac.title", "Administrator Authentication");
-                let prompt = if self.get("uac_mode").eq_ignore_ascii_case("confirm") {
+                let prompt = if !self.get("uac_mode").eq_ignore_ascii_case("password") {
                     self.loc.tr(
                         "uac.confirm_prompt",
                         "Allow this operation to proceed with administrator privileges?",
@@ -416,6 +420,91 @@ impl SettingsWindow {
                     "All application location permissions reset",
                 );
             }
+            PageAction::OpenAppPermissions(app_id) => {
+                self.selected_app_id = app_id;
+                self.sub_hide_sidebar = false;
+                self.open_sub_screen(SubScreen::AppPermissions);
+            }
+            PageAction::ToggleAppCap(app_id, cap, allow) => {
+                let cmd = if allow {
+                    format!("perm grant {} {}", app_id, cap)
+                } else {
+                    format!("perm revoke {} {}", app_id, cap)
+                };
+                let _ = exec_shell(&cmd);
+                self.refresh_perm_overrides();
+                self.reload();
+                self.status = self.loc.tr(
+                    "settings.apps.perms_updated",
+                    "Application permission updated",
+                );
+            }
+            PageAction::ResetSingleAppPerms(app_id) => {
+                let _ = exec_shell(&format!("perm reset {}", app_id));
+                let _ = exec_shell(&format!("notify allow {}", app_id));
+                let _ = exec_shell(&format!("location allow {}", app_id));
+                self.refresh_perm_overrides();
+                self.refresh_notif_policy();
+                self.refresh_loc_policy();
+                self.reload();
+                self.status = self.loc.tr(
+                    "settings.apps.perms_app_reset",
+                    "Application permissions restored to defaults",
+                );
+            }
+            PageAction::OpenWifiNetworkDetail(ssid) => {
+                self.selected_wifi_ssid = ssid;
+                self.sub_hide_sidebar = false;
+                self.open_sub_screen(SubScreen::WifiNetworkDetail);
+            }
+            PageAction::WifiAddPrompt => {
+                let title = self.loc.tr("settings.wifi.add_network", "Add Wireless Network");
+                let prompt = self.loc.tr(
+                    "settings.wifi.add_prompt",
+                    "Enter the wireless network name (SSID) to save and connect:",
+                );
+                let _ = win.inputDialog(TAG_WIFI_ADD_SSID, 4, &title, &prompt, "");
+            }
+            PageAction::WifiForgetConfirm(ssid) => {
+                self.selected_wifi_ssid = ssid.clone();
+                let title = self.loc.tr("settings.wifi.forget_title", "Forget Wireless Network");
+                let body = self.loc.tr_fmt(
+                    "settings.wifi.forget_confirm",
+                    "Remove '{ssid}' from saved wireless networks?",
+                    &[("ssid", &ssid)],
+                );
+                let ok_lbl = self.loc.tr("settings.wifi.forget_btn", "Forget");
+                if !win.confirmDialog(TAG_WIFI_FORGET, 1, &title, &body, &ok_lbl) {
+                    let _ = exec_shell(&format!("wifi forget {}", ssid));
+                    self.selected_wifi_ssid.clear();
+                    self.refresh_wifi_profiles();
+                    self.reload();
+                    self.leave_sub_screen();
+                    self.status = self
+                        .loc
+                        .tr("settings.wifi.forgotten_status", "Wireless network forgotten");
+                }
+            }
+            PageAction::HotspotEditSsidPrompt => {
+                let title = self.loc.tr("settings.hotspot.ssid_title", "Network Name (SSID)");
+                let prompt = self.loc.tr(
+                    "settings.hotspot.ssid_prompt",
+                    "Enter the broadcast name (SSID) for your Mobile Hotspot:",
+                );
+                let cur = {
+                    let s = self.get("hotspot_ssid");
+                    if s.is_empty() { "Artan-Hotspot" } else { s }
+                };
+                let _ = win.inputDialog(TAG_HOTSPOT_SSID, 4, &title, &prompt, cur);
+            }
+            PageAction::HotspotEditPassPrompt => {
+                let title = self.loc.tr("settings.hotspot.pass_title", "Hotspot Password");
+                let prompt = self.loc.tr(
+                    "settings.hotspot.pass_prompt",
+                    "Enter a new hotspot password (minimum 8 characters for WPA2/WPA3):",
+                );
+                let _ = win.passwordDialog(TAG_HOTSPOT_PASS, 4, &title, &prompt);
+            }
         }
     }
 
@@ -444,6 +533,7 @@ impl SettingsWindow {
         } else if tag == TAG_APP_CLEAR_DATA && accepted && !self.selected_app_id.is_empty() {
             let id = self.selected_app_id.clone();
             let _ = exec_shell(&format!("artapp clear_data {}", id));
+            let _ = exec_shell(&format!("artapp clear_cache {}", id));
             self.refresh_apps();
             self.status = self.loc.tr(
                 "settings.apps.data_cleared",
@@ -554,11 +644,54 @@ impl SettingsWindow {
             return true;
         } else if tag == TAG_ADMIN_RESET_PERM && accepted {
             let _ = exec_shell("perm reset");
+            self.refresh_perm_overrides();
             self.reload();
             self.status = self.loc.tr(
                 "settings.admin.perms_reset",
                 "Saved application permissions reset",
             );
+            return true;
+        } else if tag == TAG_WIFI_ADD_SSID && accepted {
+            let ssid = value.trim();
+            if !ssid.is_empty() {
+                let _ = exec_shell(&format!("wifi add {}", ssid));
+                self.refresh_wifi_profiles();
+                self.reload();
+                self.status = self.loc.tr_fmt(
+                    "settings.wifi.added_status",
+                    "Saved wireless network '{ssid}'",
+                    &[("ssid", ssid)],
+                );
+            }
+            return true;
+        } else if tag == TAG_WIFI_FORGET && accepted && !self.selected_wifi_ssid.is_empty() {
+            let ssid = self.selected_wifi_ssid.clone();
+            let _ = exec_shell(&format!("wifi forget {}", ssid));
+            self.selected_wifi_ssid.clear();
+            self.refresh_wifi_profiles();
+            self.reload();
+            self.leave_sub_screen();
+            self.status = self
+                .loc
+                .tr("settings.wifi.forgotten_status", "Wireless network forgotten");
+            return true;
+        } else if tag == TAG_HOTSPOT_SSID && accepted {
+            let name = value.trim();
+            if !name.is_empty() {
+                self.apply(&format!("hotspot ssid {}", name));
+            }
+            return true;
+        } else if tag == TAG_HOTSPOT_PASS && accepted {
+            let pass = value.trim();
+            let sec = self.get("hotspot_security");
+            if sec != "open" && pass.len() < 8 {
+                self.status = self.loc.tr(
+                    "settings.hotspot.pass_short_err",
+                    "Password must be at least 8 characters for WPA2/WPA3",
+                );
+            } else {
+                self.apply(&format!("hotspot password {}", pass));
+            }
             return true;
         }
         false

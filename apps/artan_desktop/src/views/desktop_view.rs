@@ -145,7 +145,7 @@ impl DesktopShell {
                     }
                 }
             }
-            Some(DragState::Marquee { x0, y0, x1, y1 }) => {
+            Some(DragState::Marquee { x0, y0, x1, y1, .. }) => {
                 let m = Self::marquee_rect(*x0, *y0, *x1, *y1);
                 if m.w > 3 || m.h > 3 {
                     canvas.fill_rounded_rect(m, 6, theme.accent.with_alpha(64));

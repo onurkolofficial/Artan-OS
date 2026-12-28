@@ -667,9 +667,13 @@ impl ArtanDesktop {
                         }
                         security::clear_pending_prompt(app_id, cap_name);
                         notifications::push(
-                            "Security",
-                            "Permission Granted",
-                            &alloc::format!("Allowed '{}' for {}", cap_name, app_id),
+                            &crate::i18n::tr("perm.sec_app", "Security"),
+                            &crate::i18n::tr("perm.granted_title", "Permission Granted"),
+                            &crate::i18n::tr_fmt(
+                                "perm.granted_body",
+                                "Allowed '{cap}' for {app}",
+                                &[("cap", cap_name), ("app", app_id)],
+                            ),
                             NotifyTone::Success,
                         );
                     }
@@ -911,9 +915,13 @@ impl ArtanDesktop {
                         }
                         security::clear_pending_prompt(app_id, cap_name);
                         notifications::push(
-                            "Security",
-                            "Permission Granted",
-                            &alloc::format!("Allowed '{}' for {}", cap_name, app_id),
+                            &crate::i18n::tr("perm.sec_app", "Security"),
+                            &crate::i18n::tr("perm.granted_title", "Permission Granted"),
+                            &crate::i18n::tr_fmt(
+                                "perm.granted_body",
+                                "Allowed '{cap}' for {app}",
+                                &[("cap", cap_name), ("app", app_id)],
+                            ),
                             NotifyTone::Success,
                         );
                     }
@@ -929,9 +937,13 @@ impl ArtanDesktop {
                         }
                         security::clear_pending_prompt(app_id, cap_name);
                         notifications::push(
-                            "Security",
-                            "Permission Denied",
-                            &alloc::format!("Denied '{}' for {}", cap_name, app_id),
+                            &crate::i18n::tr("perm.sec_app", "Security"),
+                            &crate::i18n::tr("perm.denied_title", "Permission Denied"),
+                            &crate::i18n::tr_fmt(
+                                "perm.denied_body",
+                                "Denied '{cap}' for {app}",
+                                &[("cap", cap_name), ("app", app_id)],
+                            ),
                             NotifyTone::Warning,
                         );
                     }
@@ -2551,6 +2563,9 @@ impl ArtanDesktop {
                 if crate::ui::shell_svc::is_desktop_shell_active() {
                     crate::ui::shell_svc::forward_key(ch);
                     false
+                } else if ch == crate::drivers::keyboard::KEY_F5 {
+                    self.surface.sync_from_desktop_dir();
+                    true
                 } else {
                     let (dirty, actions) = self.surface.onKey(ch);
                     self.process_actions(actions);
@@ -3949,6 +3964,11 @@ impl ArtanDesktop {
                 crate::i18n::tr("desktop.ctx.new_text_file", "New Text File"),
                 ContextMenuCommand::NewDesktopTextFile,
             ));
+            items.push(ContextMenuItem::action(
+                IconId::Refresh,
+                crate::i18n::tr("common.refresh", "Refresh"),
+                ContextMenuCommand::DesktopRefresh,
+            ));
             items.push(ContextMenuItem::Separator);
             items.push(
                 ContextMenuItem::action(
@@ -4545,6 +4565,13 @@ impl ArtanDesktop {
                         password: false,
                         ok_label: crate::i18n::tr("common.ok", "OK"),
                     });
+                }
+            }
+            ContextMenuCommand::DesktopRefresh => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::RELOAD_DESKTOP);
+                } else {
+                    self.surface.sync_from_desktop_dir();
                 }
             }
             ContextMenuCommand::DesktopPaste => {

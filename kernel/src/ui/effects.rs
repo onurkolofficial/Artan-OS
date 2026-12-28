@@ -883,7 +883,50 @@ pub fn stroke_rounded_glass_border(
     alpha: u8,
     highlight_alpha: u8,
 ) {
+    stroke_rounded_glass_border_clipped(
+        buf,
+        stride,
+        screen_w,
+        screen_h,
+        fmt,
+        x,
+        y,
+        w,
+        h,
+        radius,
+        color,
+        alpha,
+        highlight_alpha,
+        (0, 0, screen_w, screen_h),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stroke_rounded_glass_border_clipped(
+    buf: &mut [u32],
+    stride: usize,
+    screen_w: i32,
+    screen_h: i32,
+    fmt: PixelFormat,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+    color: RgbColor,
+    alpha: u8,
+    highlight_alpha: u8,
+    clip: (i32, i32, i32, i32),
+) {
     if w <= 1 || h <= 1 || (alpha == 0 && highlight_alpha == 0) {
+        return;
+    }
+
+    let cx0 = clip.0.max(0);
+    let cy0 = clip.1.max(0);
+    let cx1 = clip.2.min(screen_w);
+    let cy1 = clip.3.min(screen_h);
+    if cx0 >= cx1 || cy0 >= cy1 {
         return;
     }
 
@@ -895,10 +938,10 @@ pub fn stroke_rounded_glass_border(
 
     if a > 0 {
         // 1. Flat top & bottom edges (`x + r .. x + w - r`)
-        let flat_x0 = (x + r).max(0);
-        let flat_x1 = (x + w - r).min(screen_w);
+        let flat_x0 = (x + r).max(cx0);
+        let flat_x1 = (x + w - r).min(cx1);
         if flat_x0 < flat_x1 {
-            if y >= 0 && y < screen_h {
+            if y >= cy0 && y < cy1 {
                 let row_base = (y as usize) * stride;
                 for px in flat_x0..flat_x1 {
                     let idx = row_base + (px as usize);
@@ -906,7 +949,7 @@ pub fn stroke_rounded_glass_border(
                 }
             }
             let by = y + h - 1;
-            if by > y && by >= 0 && by < screen_h {
+            if by > y && by >= cy0 && by < cy1 {
                 let row_base = (by as usize) * stride;
                 for px in flat_x0..flat_x1 {
                     let idx = row_base + (px as usize);
@@ -916,18 +959,18 @@ pub fn stroke_rounded_glass_border(
         }
 
         // 2. Flat left & right edges (`y + r .. y + h - r`)
-        let flat_y0 = (y + r).max(0);
-        let flat_y1 = (y + h - r).min(screen_h);
+        let flat_y0 = (y + r).max(cy0);
+        let flat_y1 = (y + h - r).min(cy1);
         if flat_y0 < flat_y1 {
             let lx = x;
             let rx = x + w - 1;
             for py in flat_y0..flat_y1 {
                 let row_base = (py as usize) * stride;
-                if lx >= 0 && lx < screen_w {
+                if lx >= cx0 && lx < cx1 {
                     let idx = row_base + (lx as usize);
                     buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
                 }
-                if rx > lx && rx >= 0 && rx < screen_w {
+                if rx > lx && rx >= cx0 && rx < cx1 {
                     let idx = row_base + (rx as usize);
                     buf[idx] = blend_pixel(buf[idx], sr, sg, sb, a, fmt);
                 }
@@ -940,8 +983,8 @@ pub fn stroke_rounded_glass_border(
                 let dy2 = 2 * r - (2 * ky + 1);
                 let top_py = y + ky;
                 let bot_py = y + h - 1 - ky;
-                let top_ok = top_py >= 0 && top_py < screen_h;
-                let bot_ok = bot_py > top_py && bot_py >= 0 && bot_py < screen_h;
+                let top_ok = top_py >= cy0 && top_py < cy1;
+                let bot_ok = bot_py > top_py && bot_py >= cy0 && bot_py < cy1;
                 if !top_ok && !bot_ok {
                     continue;
                 }
@@ -959,19 +1002,19 @@ pub fn stroke_rounded_glass_border(
                     let rx = x + w - 1 - kx;
                     if top_ok {
                         let rb = (top_py as usize) * stride;
-                        if lx >= 0 && lx < screen_w {
+                        if lx >= cx0 && lx < cx1 {
                             buf[rb + lx as usize] = blend_pixel(buf[rb + lx as usize], sr, sg, sb, eff_a, fmt);
                         }
-                        if rx > lx && rx >= 0 && rx < screen_w {
+                        if rx > lx && rx >= cx0 && rx < cx1 {
                             buf[rb + rx as usize] = blend_pixel(buf[rb + rx as usize], sr, sg, sb, eff_a, fmt);
                         }
                     }
                     if bot_ok {
                         let rb = (bot_py as usize) * stride;
-                        if lx >= 0 && lx < screen_w {
+                        if lx >= cx0 && lx < cx1 {
                             buf[rb + lx as usize] = blend_pixel(buf[rb + lx as usize], sr, sg, sb, eff_a, fmt);
                         }
-                        if rx > lx && rx >= 0 && rx < screen_w {
+                        if rx > lx && rx >= cx0 && rx < cx1 {
                             buf[rb + rx as usize] = blend_pixel(buf[rb + rx as usize], sr, sg, sb, eff_a, fmt);
                         }
                     }
@@ -983,9 +1026,9 @@ pub fn stroke_rounded_glass_border(
     // 4. Subtle inner top specular sheen along `y + 1` spanning flat top strip
     if highlight_alpha > 0 && h > 2 {
         let hy = y + 1;
-        if hy >= 0 && hy < screen_h {
-            let hx0 = (x + r.max(1)).max(0);
-            let hx1 = (x + w - r.max(1)).min(screen_w);
+        if hy >= cy0 && hy < cy1 {
+            let hx0 = (x + r.max(1)).max(cx0);
+            let hx1 = (x + w - r.max(1)).min(cx1);
             if hx0 < hx1 {
                 let rb = (hy as usize) * stride;
                 let ha = highlight_alpha as u32;

@@ -35,7 +35,7 @@ use crate::ui::shell_svc;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_JOBS: usize = 16;
 const MAX_DEPTH: u8 = 16;
-const DONE_LINGER_TICKS: u64 = 700; // ~7 seconds @ 100 Hz before auto-pruning finished cards
+const DONE_LINGER_TICKS: u64 = 5 * 60 * timer::TIMER_HZ; // 5 minutes @ 100 Hz before auto-pruning finished cards
 const PROGRESS_NOTIFY_INTERVAL_TICKS: u64 = 15; // ~150 ms
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,20 +322,6 @@ fn resolve_unique_dest(
     fallback
 }
 
-fn format_bytes_short(b: u64) -> String {
-    if b < 1024 {
-        format!("{} B", b)
-    } else if b < 1024 * 1024 {
-        format!("{} KiB", (b + 512) / 1024)
-    } else if b < 1024 * 1024 * 1024 {
-        let tenths = (b.saturating_mul(10)) / (1024 * 1024);
-        format!("{}.{} MiB", tenths / 10, tenths % 10)
-    } else {
-        let tenths = (b.saturating_mul(10)) / (1024 * 1024 * 1024);
-        format!("{}.{} GiB", tenths / 10, tenths % 10)
-    }
-}
-
 fn plan_copy_tree(
     src: &str,
     dst: &str,
@@ -477,36 +463,10 @@ fn ensure_worker_started() {
     }
 }
 
-fn emit_start_notification(kind: FileOpKind, first_name: &str, source_count: u32, dest_label: &str) {
-    let title = match kind {
-        FileOpKind::Copy => i18n::tr("fop.notif.copying", "Copying..."),
-        FileOpKind::Move => i18n::tr("fop.notif.moving", "Moving..."),
-        FileOpKind::Trash => i18n::tr("fop.notif.trashing", "Moving to Trash..."),
-        FileOpKind::Delete => i18n::tr("fop.notif.deleting", "Deleting..."),
-    };
-    let items_word = i18n::tr("fop.items", "items");
-    let subject = if source_count > 1 {
-        format!("{} {}", source_count, items_word)
-    } else {
-        String::from(first_name)
-    };
-    let body = match kind {
-        FileOpKind::Copy | FileOpKind::Move if !dest_label.is_empty() => {
-            format!("{} -> {}", subject, dest_label)
-        }
-        _ => subject,
-    };
-    notifications::push("Files", &title, &body, NotifyTone::Info);
-}
-
-fn emit_finish_notification(
-    kind: FileOpKind,
-    state: FileOpState,
+fn emit_error_notification(
     first_name: &str,
     source_count: u32,
     done_items: u32,
-    done_bytes: u64,
-    dest_label: &str,
     error_msg: &str,
 ) {
     let items_word = i18n::tr("fop.items", "items");
@@ -515,40 +475,13 @@ fn emit_finish_notification(
     } else {
         String::from(first_name)
     };
-    match state {
-        FileOpState::Completed => {
-            let title = match kind {
-                FileOpKind::Copy => i18n::tr("fop.notif.done_copy", "Copy Complete"),
-                FileOpKind::Move => i18n::tr("fop.notif.done_move", "Move Complete"),
-                FileOpKind::Trash => i18n::tr("fop.notif.done_trash", "Moved to Trash"),
-                FileOpKind::Delete => i18n::tr("fop.notif.done_delete", "Delete Complete"),
-            };
-            let body = if done_bytes > 0 && !dest_label.is_empty() && matches!(kind, FileOpKind::Copy | FileOpKind::Move) {
-                format!("{} ({}) -> {}", subject, format_bytes_short(done_bytes), dest_label)
-            } else if done_bytes > 0 {
-                format!("{} ({})", subject, format_bytes_short(done_bytes))
-            } else if !dest_label.is_empty() && matches!(kind, FileOpKind::Copy | FileOpKind::Move) {
-                format!("{} -> {}", subject, dest_label)
-            } else {
-                subject
-            };
-            notifications::push("Files", &title, &body, NotifyTone::Success);
-        }
-        FileOpState::Cancelled => {
-            let title = i18n::tr("fop.notif.cancelled", "Operation Cancelled");
-            notifications::push("Files", &title, &subject, NotifyTone::Warning);
-        }
-        FileOpState::Failed => {
-            let title = i18n::tr("fop.notif.failed", "File Operation Failed");
-            let body = if error_msg.is_empty() {
-                subject
-            } else {
-                format!("{} — {}", subject, error_msg)
-            };
-            notifications::push("Files", &title, &body, NotifyTone::Error);
-        }
-        _ => {}
-    }
+    let title = i18n::tr("fop.notif.failed", "File Operation Failed");
+    let body = if error_msg.is_empty() {
+        subject
+    } else {
+        format!("{} — {}", subject, error_msg)
+    };
+    notifications::push("Files", &title, &body, NotifyTone::Error);
 }
 
 /// Plans and submits a new non-blocking asynchronous file operation job.
@@ -753,7 +686,6 @@ pub fn submit_job(
     };
 
     ensure_worker_started();
-    emit_start_notification(kind, &first_name, valid_sources, &dest_label);
     shell_svc::notify_panel_state_changed();
     serial_println!(
         "[FILEOPS] Job #{} submitted (kind={}, sources={}, items={}, bytes={}).",
@@ -769,7 +701,7 @@ pub fn submit_job(
 /// Controls an active/paused/finished background file operation job.
 pub fn control_job(id: u64, ctl: u32) -> bool {
     let mut partial_cleanup: Option<String> = None;
-    let mut cancel_notif: Option<(FileOpKind, String, u32)> = None;
+    let mut was_cancelled = false;
     let mut changed = false;
 
     {
@@ -806,7 +738,7 @@ pub fn control_job(id: u64, ctl: u32) -> bool {
                         job.state = FileOpState::Cancelled;
                         job.finished_tick = Some(timer::ticks());
                         job.reserved_paths.clear();
-                        cancel_notif = Some((job.kind, job.first_name.clone(), job.source_count));
+                        was_cancelled = true;
                         changed = true;
                     }
                 }
@@ -825,9 +757,8 @@ pub fn control_job(id: u64, ctl: u32) -> bool {
         let _ = fs::remove(&partial);
         let _ = fs::sync();
     }
-    if let Some((kind, fname, scnt)) = cancel_notif {
+    if was_cancelled {
         COMPLETED_GEN.fetch_add(1, Ordering::AcqRel);
-        emit_finish_notification(kind, FileOpState::Cancelled, &fname, scnt, 0, 0, "", "");
     }
     if changed {
         shell_svc::notify_panel_state_changed();
@@ -874,6 +805,11 @@ pub fn snapshot() -> Vec<FileOpSnapshot> {
             dest_label: j.dest_label.clone(),
         });
     }
+    out.sort_by(|a, b| {
+        let a_active = matches!(a.state, fop_state::RUNNING | fop_state::PAUSED);
+        let b_active = matches!(b.state, fop_state::RUNNING | fop_state::PAUSED);
+        b_active.cmp(&a_active).then_with(|| b.id.cmp(&a.id))
+    });
     out
 }
 
@@ -1222,17 +1158,13 @@ fn worker_loop() {
         }
 
         // 3. Commit progress under lock & detect completion/cancellation/error
+        enum FinishOutcome {
+            Completed,
+            Failed(String, u32, u32, String),
+        }
+
         let mut was_cancelled_mid_chunk = false;
-        let mut finish_event: Option<(
-            FileOpKind,
-            FileOpState,
-            String,
-            u32,
-            u32,
-            u64,
-            String,
-            String,
-        )> = None;
+        let mut finish_event: Option<FinishOutcome> = None;
 
         {
             let mut mgr = FILEOPS.lock();
@@ -1244,14 +1176,10 @@ fn worker_loop() {
                     job.error_msg = String::from(err);
                     job.finished_tick = Some(timer::ticks());
                     job.reserved_paths.clear();
-                    finish_event = Some((
-                        job.kind,
-                        FileOpState::Failed,
+                    finish_event = Some(FinishOutcome::Failed(
                         job.first_name.clone(),
                         job.source_count,
                         job.done_items,
-                        job.done_bytes,
-                        job.dest_label.clone(),
                         job.error_msg.clone(),
                     ));
                 } else {
@@ -1271,16 +1199,7 @@ fn worker_loop() {
                         job.done_items = job.total_items;
                         job.finished_tick = Some(timer::ticks());
                         job.reserved_paths.clear();
-                        finish_event = Some((
-                            job.kind,
-                            FileOpState::Completed,
-                            job.first_name.clone(),
-                            job.source_count,
-                            job.done_items,
-                            job.done_bytes,
-                            job.dest_label.clone(),
-                            String::new(),
-                        ));
+                        finish_event = Some(FinishOutcome::Completed);
                     }
                 }
             }
@@ -1293,10 +1212,12 @@ fn worker_loop() {
             }
         }
 
-        if let Some((kind, st, fname, scnt, ditems, dbytes, dlabel, emsg)) = finish_event {
+        if let Some(outcome) = finish_event {
             let _ = fs::sync();
             COMPLETED_GEN.fetch_add(1, Ordering::AcqRel);
-            emit_finish_notification(kind, st, &fname, scnt, ditems, dbytes, &dlabel, &emsg);
+            if let FinishOutcome::Failed(fname, scnt, ditems, emsg) = outcome {
+                emit_error_notification(&fname, scnt, ditems, &emsg);
+            }
             shell_svc::notify_panel_state_changed();
             last_notify_tick = timer::ticks();
         } else {

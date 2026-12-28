@@ -330,6 +330,12 @@ pub struct NetKeyConstants {
     pub IPV6_ENABLED: &'static str,
     pub IPV6_SLAAC: &'static str,
     pub TLS_STRICT_VERIFY: &'static str,
+    pub HOTSPOT_SSID: &'static str,
+    pub HOTSPOT_PASSWORD: &'static str,
+    pub HOTSPOT_BAND: &'static str,
+    pub HOTSPOT_SECURITY: &'static str,
+    pub HOTSPOT_SHARE_FROM: &'static str,
+    pub HOTSPOT_MAX_CLIENTS: &'static str,
 }
 
 pub struct NetDriverConstants {
@@ -504,6 +510,12 @@ pub const DRIVER: DriverConstants = DriverConstants {
             IPV6_ENABLED: "ipv6_enabled",
             IPV6_SLAAC: "ipv6_slaac",
             TLS_STRICT_VERIFY: "tls_strict_verify",
+            HOTSPOT_SSID: "hotspot_ssid",
+            HOTSPOT_PASSWORD: "hotspot_password",
+            HOTSPOT_BAND: "hotspot_band",
+            HOTSPOT_SECURITY: "hotspot_security",
+            HOTSPOT_SHARE_FROM: "hotspot_share_from",
+            HOTSPOT_MAX_CLIENTS: "hotspot_max_clients",
         },
         FALLBACK_LOOPBACK: "Virtual Loopback (No NIC)",
     },

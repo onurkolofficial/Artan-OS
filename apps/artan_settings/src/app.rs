@@ -89,6 +89,9 @@ pub(crate) struct SettingsWindow {
     pub(crate) pending_new_user: String,
     pub(crate) blocked_notif_apps: Vec<String>,
     pub(crate) blocked_loc_apps: Vec<String>,
+    pub(crate) perm_overrides: Vec<(String, String, bool)>,
+    pub(crate) wifi_profiles: Vec<WifiProfileRecord>,
+    pub(crate) selected_wifi_ssid: String,
 }
 
 impl SettingsWindow {
@@ -191,6 +194,9 @@ impl SettingsWindow {
             pending_new_user: String::new(),
             blocked_notif_apps: Vec::new(),
             blocked_loc_apps: Vec::new(),
+            perm_overrides: Vec::new(),
+            wifi_profiles: Vec::new(),
+            selected_wifi_ssid: String::new(),
         };
         s.rebuild_layout();
         s.reload();
@@ -234,6 +240,7 @@ impl AppHandler for SettingsWindow {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
+        self.locales = available_locales();
         self.reload();
         self.update_search_placeholder();
         self.app_search.placeholder = self
@@ -246,6 +253,10 @@ impl AppHandler for SettingsWindow {
         self.status = self
             .loc
             .tr("settings.status.synced", "Settings synced with Artan OS");
+    }
+
+    fn onResume(&mut self, _win: &mut ArtanWindow) {
+        let _ = self.reload();
     }
 
     fn onOpenArgs(&mut self, _win: &mut ArtanWindow, args: &str) -> bool {
@@ -306,7 +317,10 @@ impl AppHandler for SettingsWindow {
     }
 
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
-        if self.page == PAGE_APPS && self.sub_screen == SubScreen::None && self.app_search.focused {
+        if (self.page == PAGE_APPS || self.page == PAGE_PERMISSIONS)
+            && self.sub_screen == SubScreen::None
+            && self.app_search.focused
+        {
             match self.app_search.handle_key_ex(None, ch) {
                 WidgetEvent::TextChanged => {
                     self.page_scroll.offset = 0;
@@ -353,7 +367,11 @@ impl AppHandler for SettingsWindow {
             }
         }
 
-        if !interactive_busy && uptime.saturating_sub(self.last_sync_ms) >= 3000 {
+        let live_telemetry_page = matches!(self.page, PAGE_POWER | PAGE_LOCATION | PAGE_SOUND);
+        if live_telemetry_page
+            && !interactive_busy
+            && uptime.saturating_sub(self.last_sync_ms) >= 5000
+        {
             self.last_sync_ms = uptime;
             if self.reload() {
                 dirty = true;

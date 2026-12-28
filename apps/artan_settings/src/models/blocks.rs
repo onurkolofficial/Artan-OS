@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan_ui::{
-    option_list_height, ButtonVariant, Color, IconId, Rect, WidgetId,
+    option_list_height, ButtonVariant, Canvas, Color, IconId, Rect, WidgetId,
 };
 
 use crate::models::settings_model::*;
@@ -32,6 +32,7 @@ pub(crate) enum PageAction {
     DndToggle,
     NotificationsClear,
     OpenSubScreen(SubScreen),
+    NavigatePage(usize),
     GenerateSystemReport,
     RefreshApps,
     OpenAppDetail(String),
@@ -51,6 +52,14 @@ pub(crate) enum PageAction {
     ResetAppNotifs,
     ToggleAppLocation(String, bool),
     ResetAppLocations,
+    OpenAppPermissions(String),
+    ToggleAppCap(String, String, bool),
+    ResetSingleAppPerms(String),
+    OpenWifiNetworkDetail(String),
+    WifiAddPrompt,
+    WifiForgetConfirm(String),
+    HotspotEditSsidPrompt,
+    HotspotEditPassPrompt,
 }
 
 pub(crate) const FONT_FAMILIES: [(&str, &str); 5] = [
@@ -89,6 +98,40 @@ pub(crate) struct ListEntry {
     pub(crate) action: PageAction,
 }
 
+pub(crate) struct HeroAction {
+    pub(crate) id: WidgetId,
+    pub(crate) rect: Rect,
+    pub(crate) icon: IconId,
+    pub(crate) label: String,
+    pub(crate) variant: ButtonVariant,
+    pub(crate) disabled: bool,
+    pub(crate) action: PageAction,
+}
+
+pub(crate) struct DetailRow {
+    pub(crate) label: String,
+    pub(crate) value: String,
+    pub(crate) value_accent: Option<Color>,
+}
+
+pub(crate) struct CardInlineBtn {
+    pub(crate) id: WidgetId,
+    pub(crate) rect: Rect,
+    pub(crate) label: String,
+    pub(crate) variant: ButtonVariant,
+    pub(crate) action: PageAction,
+}
+
+pub(crate) struct ActionGroupRow {
+    pub(crate) id: WidgetId,
+    pub(crate) row_rect: Rect,
+    pub(crate) title: String,
+    pub(crate) desc: String,
+    pub(crate) stat_label: String,
+    pub(crate) stat_color: Option<Color>,
+    pub(crate) action: PageAction,
+}
+
 pub(crate) enum Block {
     Section {
         rect: Rect,
@@ -101,6 +144,7 @@ pub(crate) enum Block {
         title: String,
         desc: String,
         icon: IconId,
+        app_icon: bool,
         checked: bool,
         action: PageAction,
     },
@@ -215,6 +259,7 @@ pub(crate) enum Block {
         running: bool,
         is_critical: bool,
         app_id: String,
+        action: PageAction,
     },
     AppHero {
         rect: Rect,
@@ -225,6 +270,16 @@ pub(crate) enum Block {
         running_pid: u64,
         is_critical: bool,
         signature: String,
+        actions: Vec<HeroAction>,
+    },
+    DetailCard {
+        rect: Rect,
+        rows: Vec<DetailRow>,
+        buttons: Vec<CardInlineBtn>,
+    },
+    ActionGroupCard {
+        rect: Rect,
+        rows: Vec<ActionGroupRow>,
     },
     SubNavRow {
         rect: Rect,
@@ -291,6 +346,8 @@ pub(crate) fn block_rect(block: &Block) -> Rect {
         | Block::AppSearchBar { rect, .. }
         | Block::AppRow { rect, .. }
         | Block::AppHero { rect, .. }
+        | Block::DetailCard { rect, .. }
+        | Block::ActionGroupCard { rect, .. }
         | Block::SubNavRow { rect, .. }
         | Block::DeveloperCredits { rect, .. }
         | Block::AiNotice { rect }
@@ -355,7 +412,19 @@ pub(crate) fn block_matches(block: &Block, query: &str) -> bool {
             app_id,
             ..
         } => hit(name) || hit(subtitle) || hit(app_id),
-        Block::AppHero { name, app_id, .. } => hit(name) || hit(app_id),
+        Block::AppHero {
+            name,
+            app_id,
+            actions,
+            ..
+        } => hit(name) || hit(app_id) || actions.iter().any(|a| hit(&a.label)),
+        Block::DetailCard { rows, buttons, .. } => {
+            rows.iter().any(|r| hit(&r.label) || hit(&r.value))
+                || buttons.iter().any(|b| hit(&b.label))
+        }
+        Block::ActionGroupCard { rows, .. } => rows
+            .iter()
+            .any(|r| hit(&r.title) || hit(&r.desc) || hit(&r.stat_label)),
         Block::MonitorArrange { .. } => {
             hit("monitor") || hit("ekran") || hit("mirror") || hit("extend") || hit("yansit") || hit("genislet")
         }
@@ -374,6 +443,199 @@ pub(crate) fn block_matches(block: &Block, query: &str) -> bool {
         Block::Info { title, lines, .. } => hit(title) || lines.iter().any(|l| hit(l)),
         Block::Note { text, .. } => hit(text),
     }
+}
+
+pub(crate) const INFO_LBL_MAX_W: i32 = 142;
+pub(crate) const INFO_VAL_OFFSET: i32 = 148;
+
+pub(crate) enum InfoGridRow {
+    Pair {
+        l_key: String,
+        l_val: String,
+        r_key: String,
+        r_val: String,
+    },
+    SingleKv {
+        key: String,
+        val: String,
+    },
+    Plain(String),
+}
+
+fn split_kv_segment(seg: &str) -> Option<(String, String)> {
+    let s = seg.trim();
+    if s.is_empty() || s.starts_with('[') || s.starts_with('/') || s.starts_with('-') || s.starts_with('•') {
+        return None;
+    }
+    if let Some(idx) = s.find(':') {
+        let k = s[..idx].trim();
+        let v = s[idx + 1..].trim();
+        let valid_key = !k.is_empty()
+            && k.len() <= 26
+            && !v.is_empty()
+            && !k.contains('[')
+            && !k.contains(']')
+            && !k.contains('(')
+            && !k.contains(')')
+            && !k.contains('/')
+            && !(k.len() == 2 && k.chars().all(|c| c.is_ascii_hexdigit()));
+        if valid_key {
+            return Some((String::from(k), String::from(v)));
+        }
+    }
+    if let Some(eq) = s.find('=') {
+        let k = s[..eq].trim();
+        let v = s[eq + 1..].trim();
+        let valid_key = !k.is_empty()
+            && k.len() <= 22
+            && !v.is_empty()
+            && !k.contains(' ')
+            && !k.contains('[')
+            && !k.contains(']')
+            && !k.contains('(')
+            && !k.contains(')')
+            && !k.contains('/')
+            && !v.contains('=');
+        if valid_key {
+            return Some((String::from(k), String::from(v)));
+        }
+    }
+    None
+}
+
+/// Parses raw/pipe-delimited telemetry lines into structured 2-column KV pairs and full-width rows.
+pub(crate) fn parse_info_rows(lines: &[String], card_w: i32) -> Vec<InfoGridRow> {
+    enum RawItem {
+        Kv(String, String),
+        Plain(String),
+    }
+    let mut items: Vec<RawItem> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains('|')
+            && !trimmed.starts_with('[')
+            && !trimmed.starts_with('/')
+            && !trimmed.starts_with('-')
+        {
+            let parts: Vec<&str> = trimmed.split('|').collect();
+            let any_kv = parts.iter().any(|p| split_kv_segment(p).is_some());
+            if any_kv {
+                let mut emitted_from_line = false;
+                for p in parts {
+                    if let Some((k, v)) = split_kv_segment(p) {
+                        if k == "IPv4" {
+                            if let Some((ip_p, mask_p)) = v.split_once(" / ") {
+                                items.push(RawItem::Kv(
+                                    String::from("IPv4 Address"),
+                                    String::from(ip_p.trim()),
+                                ));
+                                items.push(RawItem::Kv(
+                                    String::from("Subnet Mask"),
+                                    String::from(mask_p.trim()),
+                                ));
+                                emitted_from_line = true;
+                                continue;
+                            }
+                        }
+                        items.push(RawItem::Kv(k, v));
+                        emitted_from_line = true;
+                    } else if !p.trim().is_empty() {
+                        let frag = p.trim();
+                        if emitted_from_line {
+                            if let Some(RawItem::Kv(_, prev_v)) = items.last_mut() {
+                                prev_v.push_str(" · ");
+                                prev_v.push_str(frag);
+                                continue;
+                            }
+                        }
+                        items.push(RawItem::Plain(String::from(frag)));
+                        emitted_from_line = true;
+                    }
+                }
+                continue;
+            }
+        }
+        if let Some((k, v)) = split_kv_segment(trimmed) {
+            items.push(RawItem::Kv(k, v));
+        } else {
+            items.push(RawItem::Plain(String::from(trimmed)));
+        }
+    }
+
+    let two_col = card_w >= 460;
+    let col_w = ((card_w - 60) / 2).max(160);
+    let max_lbl_w = INFO_LBL_MAX_W;
+    let max_val_w = (col_w - INFO_VAL_OFFSET).max(100);
+
+    let mut rows: Vec<InfoGridRow> = Vec::new();
+    let mut pending: Option<(String, String)> = None;
+
+    for item in items {
+        match item {
+            RawItem::Kv(k, v) => {
+                let k_px = Canvas::measure_text(&format!("{}:", k), 1);
+                let v_px = Canvas::measure_text(&v, 1);
+                let compact = two_col && k_px <= max_lbl_w && v_px <= max_val_w;
+                if compact {
+                    if let Some((lk, lv)) = pending.take() {
+                        rows.push(InfoGridRow::Pair {
+                            l_key: lk,
+                            l_val: lv,
+                            r_key: k,
+                            r_val: v,
+                        });
+                    } else {
+                        pending = Some((k, v));
+                    }
+                } else {
+                    if let Some((lk, lv)) = pending.take() {
+                        rows.push(InfoGridRow::SingleKv { key: lk, val: lv });
+                    }
+                    rows.push(InfoGridRow::SingleKv { key: k, val: v });
+                }
+            }
+            RawItem::Plain(text) => {
+                if let Some((lk, lv)) = pending.take() {
+                    rows.push(InfoGridRow::SingleKv { key: lk, val: lv });
+                }
+                rows.push(InfoGridRow::Plain(text));
+            }
+        }
+    }
+    if let Some((lk, lv)) = pending.take() {
+        rows.push(InfoGridRow::SingleKv { key: lk, val: lv });
+    }
+    rows
+}
+
+/// Computes the exact pixel height for a spacious 2-column `Block::Info` card.
+pub(crate) fn info_card_height(title: &str, lines: &[String], card_w: i32) -> i32 {
+    let header_h = if title.is_empty() { 14 } else { 48 };
+    let row_count = parse_info_rows(lines, card_w).len().max(1) as i32;
+    header_h + row_count * 28 + 12
+}
+
+/// Pushes a structured 2-column `Block::Info` card with exact computed height.
+pub(crate) fn push_info_card(
+    blocks: &mut Vec<Block>,
+    x: i32,
+    w: i32,
+    y: &mut i32,
+    title: String,
+    icon: IconId,
+    lines: Vec<String>,
+) {
+    let h = info_card_height(&title, &lines, w);
+    blocks.push(Block::Info {
+        rect: Rect::new(x, *y, w, h),
+        title,
+        icon,
+        lines,
+    });
+    *y += h + BLOCK_GAP;
 }
 
 pub(crate) fn push_section(
@@ -412,6 +674,33 @@ pub(crate) fn push_toggle(
         title,
         desc,
         icon,
+        app_icon: false,
+        checked,
+        action,
+    });
+    *y += ROW_H + BLOCK_GAP;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_app_toggle(
+    blocks: &mut Vec<Block>,
+    x: i32,
+    w: i32,
+    y: &mut i32,
+    id: WidgetId,
+    title: String,
+    desc: String,
+    icon: IconId,
+    checked: bool,
+    action: PageAction,
+) {
+    blocks.push(Block::Toggle {
+        rect: Rect::new(x, *y, w, ROW_H),
+        id,
+        title,
+        desc,
+        icon,
+        app_icon: true,
         checked,
         action,
     });

@@ -406,12 +406,22 @@ impl FileManagerWindow {
             return self.tooltip.clear();
         }
         let now = uptime_ms();
-        let (_, _, plus_r) = self.tab_strip_rects();
-        if plus_r.w > 0 && plus_r.contains(mx, my) {
-            let txt = self.loc.tr("filemanager.tip.new_tab", "New Tab");
-            return self
-                .tooltip
-                .set_hover(id::BTN_TAB_NEW, plus_r, &txt, Some("Ctrl+T"), now);
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        if let Some(plus_r) = self
+            .tab_strip
+            .layout(zone, self.tabs.len(), self.tabs.len() < MAX_TABS)
+            .plus_btn
+        {
+            if plus_r.contains(mx, my) {
+                let txt = self.loc.tr("filemanager.tip.new_tab", "New Tab");
+                return self.tooltip.set_hover(
+                    self.tab_strip.id_new_tab(),
+                    plus_r,
+                    &txt,
+                    Some("Ctrl+T"),
+                    now,
+                );
+            }
         }
         let (_, nav, _, _, right_btns, _) = self.toolbar_rects();
         let targets: [(WidgetId, Rect, &str, &str, Option<&str>); 7] = [
@@ -550,23 +560,59 @@ impl FileManagerWindow {
             return false;
         }
         self.pending_deletes = entries.iter().map(|e| self.join_path(&e.name)).collect();
-        let (title, body, ok_lbl) = if self.in_trash() {
-            let msg = if entries.len() == 1 {
-                format!("Permanently delete '{}'?", entries[0].name)
+        let permanent = self.in_trash();
+        let cnt_s = format!("{}", entries.len());
+        let (title, body, ok_lbl) = if permanent {
+            let t = if entries.len() == 1 {
+                self.loc.tr("dialog.delete.perm_one", "Delete Permanently")
             } else {
-                format!("Permanently delete {} selected items?", entries.len())
+                self.loc.tr_fmt(
+                    "dialog.delete.perm_many",
+                    "Delete {count} Items Permanently",
+                    &[("count", &cnt_s)],
+                )
             };
-            ("Delete Permanently", msg, "Delete")
+            let b = if entries.len() == 1 {
+                self.loc.tr_fmt(
+                    "dialog.delete.perm_body_one",
+                    "Are you sure you want to permanently delete '{name}'? This cannot be undone.",
+                    &[("name", &entries[0].name)],
+                )
+            } else {
+                self.loc.tr_fmt(
+                    "dialog.delete.perm_body_many",
+                    "Are you sure you want to permanently delete {count} selected items? This cannot be undone.",
+                    &[("count", &cnt_s)],
+                )
+            };
+            (t, b, self.loc.tr("common.delete", "Delete"))
         } else {
-            let msg = if entries.len() == 1 {
-                format!("Move '{}' to Trash?", entries[0].name)
+            let t = if entries.len() == 1 {
+                self.loc.tr("dialog.delete.trash_one", "Move to Trash")
             } else {
-                format!("Move {} selected items to Trash?", entries.len())
+                self.loc.tr_fmt(
+                    "dialog.delete.trash_many",
+                    "Move {count} Items to Trash",
+                    &[("count", &cnt_s)],
+                )
             };
-            ("Move to Trash", msg, "Move to Trash")
+            let b = if entries.len() == 1 {
+                self.loc.tr_fmt(
+                    "dialog.delete.trash_body_one",
+                    "Move '{name}' to Trash?",
+                    &[("name", &entries[0].name)],
+                )
+            } else {
+                self.loc.tr_fmt(
+                    "dialog.delete.trash_body_many",
+                    "Move {count} selected items to Trash?",
+                    &[("count", &cnt_s)],
+                )
+            };
+            (t, b, self.loc.tr("dialog.delete.move_trash", "Move to Trash"))
         };
-        if !win.confirmDialog(TAG_DELETE, 1, title, &body, ok_lbl) {
-            self.modal.open_confirm(TAG_DELETE, title, &body, ok_lbl);
+        if !win.deleteConfirmDialog(TAG_DELETE, permanent, &title, &body, &self.pending_deletes) {
+            self.modal.open_confirm(TAG_DELETE, &title, &body, &ok_lbl);
         }
         true
     }
@@ -714,6 +760,9 @@ impl FileManagerWindow {
             MenuEntry::item(CTX_NEW_TEXT, &l_new_txt)
                 .with_icon(IconId::FilePlus)
                 .with_disabled(in_tr),
+            MenuEntry::item(CTX_REFRESH, &l_ref)
+                .with_icon(IconId::Refresh)
+                .with_shortcut("F5"),
             MenuEntry::item(CTX_CUT, &l_cut)
                 .with_icon(IconId::Cut)
                 .with_shortcut("Ctrl+X")
@@ -727,10 +776,6 @@ impl FileManagerWindow {
                 .with_icon(IconId::Paste)
                 .with_shortcut("Ctrl+V")
                 .with_disabled(in_tr || !has_clip),
-            MenuEntry::item(CTX_REFRESH, &l_ref)
-                .with_icon(IconId::Refresh)
-                .with_shortcut("F5")
-                .with_divider(),
             MenuEntry::item(CTX_OPEN_TERMINAL, &l_term)
                 .with_icon(IconId::Terminal)
                 .with_divider(),

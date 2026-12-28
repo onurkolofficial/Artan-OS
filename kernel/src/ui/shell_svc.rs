@@ -1484,6 +1484,7 @@ fn forward_mouse_to(
     };
 
     let buttons = (if mouse.left { 1 } else { 0 }) | (if mouse.right { 2 } else { 0 });
+    let mods = crate::drivers::keyboard::modifiers_mask() as i32;
     if moved {
         ipc::push_event(
             handle,
@@ -1492,6 +1493,7 @@ fn forward_mouse_to(
                 a: lx,
                 b: ly,
                 c: buttons,
+                d: mods,
                 ..WinEvent::default()
             },
         );
@@ -1504,6 +1506,7 @@ fn forward_mouse_to(
                 a: lx,
                 b: ly,
                 c: (if just_pressed { 1 } else { 0 }) | (if just_right_pressed { 2 } else { 0 }),
+                d: mods,
                 ..WinEvent::default()
             },
         );
@@ -1516,6 +1519,7 @@ fn forward_mouse_to(
                 a: lx,
                 b: ly,
                 c: 1,
+                d: mods,
                 ..WinEvent::default()
             },
         );
@@ -1612,6 +1616,7 @@ pub fn forward_key(ch: char) -> bool {
         WinEvent {
             kind: win_event::KEY_CHAR,
             a: (ch as u32) as i32,
+            c: crate::drivers::keyboard::modifiers_mask() as i32,
             ..WinEvent::default()
         },
     );
@@ -1627,6 +1632,7 @@ pub fn forward_panel_key(ch: char) -> bool {
         WinEvent {
             kind: win_event::KEY_CHAR,
             a: (ch as u32) as i32,
+            c: crate::drivers::keyboard::modifiers_mask() as i32,
             ..WinEvent::default()
         },
     );

@@ -99,6 +99,216 @@ impl SettingsWindow {
                         ],
                     );
                     self.push_net_diag_choice(&mut blocks, x, w, &mut y);
+                } else if self.sub_screen == SubScreen::WifiSavedNetworks {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.network.profiles", "Saved Wireless Networks"),
+                        Some(self.loc.tr(
+                            "settings.wifi.saved_sub_desc",
+                            "Select a saved network to inspect details, toggle auto-connect, or forget it",
+                        )),
+                    );
+
+                    if self.wifi_profiles.is_empty() {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 40),
+                            text: self.loc.tr(
+                                "settings.wifi.saved_empty",
+                                "No saved wireless networks.",
+                            ),
+                        });
+                        y += 40 + BLOCK_GAP;
+                    } else {
+                        let conn_lbl = self.loc.tr("settings.common.connected", "Connected");
+                        let act_row_h = 68;
+                        let mut rows = Vec::with_capacity(self.wifi_profiles.len());
+                        for (idx, prof) in self.wifi_profiles.iter().enumerate() {
+                            let is_conn =
+                                wifi_on && cur_ssid.eq_ignore_ascii_case(&prof.ssid);
+                            let desc = format!(
+                                "{}  ·  {}  ·  {}%",
+                                prof.security, prof.band, prof.signal_pct
+                            );
+                            let (stat_label, stat_color) = if is_conn {
+                                (conn_lbl.clone(), Some(Color::rgb(34, 197, 94)))
+                            } else {
+                                (prof.band.clone(), None)
+                            };
+                            rows.push(ActionGroupRow {
+                                id: ID_WIFI_SAVED_ROW_BASE + idx as WidgetId,
+                                row_rect: Rect::new(
+                                    x,
+                                    y + (idx as i32) * act_row_h,
+                                    w,
+                                    act_row_h,
+                                ),
+                                title: prof.ssid.clone(),
+                                desc,
+                                stat_label,
+                                stat_color,
+                                action: PageAction::OpenWifiNetworkDetail(prof.ssid.clone()),
+                            });
+                        }
+                        let card_h = (rows.len() as i32) * act_row_h;
+                        blocks.push(Block::ActionGroupCard {
+                            rect: Rect::new(x, y, w, card_h),
+                            rows,
+                        });
+                        y += card_h + BLOCK_GAP + 4;
+                    }
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_WIFI_ADD_BTN,
+                        self.loc.tr("settings.wifi.add_network", "Add Wireless Network"),
+                        self.loc.tr(
+                            "settings.wifi.add_network_desc",
+                            "Save a new wireless SSID and connect to it immediately",
+                        ),
+                        IconId::Wifi,
+                        self.loc.tr("settings.wifi.add_btn", "Add"),
+                        ButtonVariant::Primary,
+                        PageAction::WifiAddPrompt,
+                    );
+                } else if self.sub_screen == SubScreen::WifiNetworkDetail {
+                    if let Some(prof) = self.selected_wifi_profile().cloned() {
+                        let is_conn =
+                            wifi_on && cur_ssid.eq_ignore_ascii_case(&prof.ssid);
+                        let mut det_lines = vec![
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.wifi.ssid_lbl", "Network Name (SSID)"),
+                                prof.ssid
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.wifi.status_lbl", "Status"),
+                                if is_conn {
+                                    self.loc.tr("settings.common.connected", "Connected")
+                                } else {
+                                    self.loc.tr("settings.wifi.saved_status", "Saved")
+                                }
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.wifi.security_lbl", "Security"),
+                                prof.security
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.wifi.band_lbl", "Frequency Band"),
+                                prof.band
+                            ),
+                            format!(
+                                "{}: {}%",
+                                self.loc.tr("settings.wifi.signal_lbl", "Signal Strength"),
+                                prof.signal_pct
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.wifi.autoconnect", "Auto-Connect"),
+                                if prof.autoconnect {
+                                    self.loc.tr("settings.common.on", "On")
+                                } else {
+                                    self.loc.tr("settings.common.off", "Off")
+                                }
+                            ),
+                        ];
+                        if is_conn {
+                            det_lines.extend(self.structured_net_kv_lines("WI-FI"));
+                        }
+                        push_info_card(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc.tr("settings.wifi.detail_card", "Wireless Network Details"),
+                            IconId::Wifi,
+                            det_lines,
+                        );
+
+                        if is_conn {
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_WIFI_DETAIL_CONN,
+                                self.loc.tr("settings.wifi.disconnect_action", "Disconnect Network"),
+                                format!(
+                                    "{}: {}",
+                                    self.loc.tr("settings.network.connected_ssid", "Connected SSID"),
+                                    prof.ssid
+                                ),
+                                IconId::WifiOff,
+                                self.loc.tr("settings.wifi.disconnect_btn", "Disconnect"),
+                                ButtonVariant::Standard,
+                                PageAction::Command(String::from("wifi disconnect")),
+                            );
+                        } else {
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_WIFI_DETAIL_CONN,
+                                self.loc.tr("settings.wifi.connect_action", "Connect to Network"),
+                                format!("{} · {}", prof.security, prof.band),
+                                IconId::Wifi,
+                                self.loc.tr("settings.wifi.connect_btn", "Connect"),
+                                ButtonVariant::Primary,
+                                PageAction::Command(format!("wifi connect {}", prof.ssid)),
+                            );
+                        }
+
+                        push_toggle(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_WIFI_DETAIL_AUTO,
+                            self.loc.tr("settings.wifi.net_autoconnect", "Auto-Connect to This Network"),
+                            self.loc.tr(
+                                "settings.wifi.net_autoconnect_desc",
+                                "Join this network automatically whenever it is in range",
+                            ),
+                            IconId::Refresh,
+                            prof.autoconnect,
+                            PageAction::Command(format!(
+                                "wifi profile_auto {} {}",
+                                if prof.autoconnect { "off" } else { "on" },
+                                prof.ssid
+                            )),
+                        );
+
+                        push_button(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_WIFI_DETAIL_FORGET,
+                            self.loc.tr("settings.wifi.forget_title", "Forget Wireless Network"),
+                            self.loc.tr(
+                                "settings.wifi.forget_desc",
+                                "Remove this profile and saved credentials from Artan OS",
+                            ),
+                            IconId::Trash,
+                            self.loc.tr("settings.wifi.forget_btn", "Forget"),
+                            ButtonVariant::Danger,
+                            PageAction::WifiForgetConfirm(prof.ssid.clone()),
+                        );
+                    } else {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 40),
+                            text: self.loc.tr("settings.wifi.saved_empty", "No saved wireless networks."),
+                        });
+                    }
                 } else if self.sub_screen == SubScreen::WifiHardware {
                     push_section(
                         &mut blocks,
@@ -111,17 +321,23 @@ impl SettingsWindow {
                             "Wireless interface configuration, IPv4 lease and kernel driver telemetry",
                         )),
                     );
-                    let mut lines = self.net_info_lines();
+                    let mut lines = self.structured_net_kv_lines("WI-FI");
                     lines.push(format!(
-                        "{}: {} | {}: {} | {}: {}",
+                        "{}: {}",
                         self.loc.tr("settings.wifi.band", "Preferred Frequency Band"),
-                        band_badge,
+                        band_badge
+                    ));
+                    lines.push(format!(
+                        "{}: {}",
                         self.loc.tr("settings.wifi.autoconnect", "Auto-Connect"),
                         if wifi_auto {
                             self.loc.tr("settings.common.on", "On")
                         } else {
                             self.loc.tr("settings.common.off", "Off")
-                        },
+                        }
+                    ));
+                    lines.push(format!(
+                        "{}: {}",
                         self.loc.tr("settings.wifi.rand_mac_short", "Random MAC"),
                         if wifi_rand_mac {
                             self.loc.tr("settings.common.on", "On")
@@ -129,24 +345,26 @@ impl SettingsWindow {
                             self.loc.tr("settings.common.off", "Off")
                         }
                     ));
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.wifi.hw_card", "Wireless & Network Stack"),
-                        icon: IconId::Wifi,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.wifi.hw_card", "Wireless & Network Stack"),
+                        IconId::Wifi,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     let hw_lines = self.net_hw_lines();
-                    let hh = 38 + hw_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, hh),
-                        title: self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
-                        icon: IconId::Cpu,
-                        lines: hw_lines,
-                    });
-                    y += hh + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
+                        IconId::Cpu,
+                        hw_lines,
+                    );
 
                     push_button(
                         &mut blocks,
@@ -202,60 +420,24 @@ impl SettingsWindow {
                         PageAction::Command(String::from(if wifi_on { "wifi off" } else { "wifi on" })),
                     );
 
-                    push_section(
-                        &mut blocks,
-                        x,
-                        w,
-                        &mut y,
-                        self.loc.tr("settings.network.profiles", "Saved Wireless Networks"),
-                        Some(self.loc.tr(
-                            "settings.network.profiles_desc",
-                            "Select a wireless network to connect or switch instantly",
-                        )),
-                    );
-                    let conn_badge = self.loc.tr("settings.common.connected", "Connected");
-                    let wifi_entries = vec![
-                        ListEntry {
-                            id: ID_WIFI_P1,
-                            title: String::from("Artan-5G"),
-                            subtitle: self.loc.tr("settings.wifi.prof_5g", "WPA3 · 5 GHz · High Speed"),
-                            badge: if wifi_on && cur_ssid == "Artan-5G" {
-                                conn_badge.clone()
-                            } else {
-                                String::from("5 GHz")
-                            },
-                            icon: Some(IconId::Wifi),
-                            selected: wifi_on && cur_ssid == "Artan-5G",
-                            action: PageAction::Command(String::from("wifi connect Artan-5G")),
-                        },
-                        ListEntry {
-                            id: ID_WIFI_P2,
-                            title: String::from("Artan-Office"),
-                            subtitle: self.loc.tr("settings.wifi.prof_office", "WPA2/WPA3 · 5 GHz · Enterprise"),
-                            badge: if wifi_on && cur_ssid == "Artan-Office" {
-                                conn_badge.clone()
-                            } else {
-                                String::from("5 GHz")
-                            },
-                            icon: Some(IconId::Wifi),
-                            selected: wifi_on && cur_ssid == "Artan-Office",
-                            action: PageAction::Command(String::from("wifi connect Artan-Office")),
-                        },
-                        ListEntry {
-                            id: ID_WIFI_P3,
-                            title: String::from("Artan-Guest"),
-                            subtitle: self.loc.tr("settings.wifi.prof_guest", "WPA2 · 2.4 GHz · Guest Network"),
-                            badge: if wifi_on && cur_ssid == "Artan-Guest" {
-                                conn_badge
-                            } else {
-                                String::from("2.4 GHz")
-                            },
-                            icon: Some(IconId::Wifi),
-                            selected: wifi_on && cur_ssid == "Artan-Guest",
-                            action: PageAction::Command(String::from("wifi connect Artan-Guest")),
-                        },
-                    ];
-                    push_option_list(&mut blocks, x, w, &mut y, wifi_entries);
+                    let saved_badge = if wifi_on && !cur_ssid.is_empty() {
+                        format!("{} · {}", cur_ssid, self.wifi_profiles.len())
+                    } else {
+                        format!("{}", self.wifi_profiles.len())
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_WIFI_SAVED_SUB,
+                        title: self.loc.tr("settings.network.profiles", "Saved Wireless Networks"),
+                        desc: self.loc.tr(
+                            "settings.wifi.saved_sub_desc",
+                            "Select a saved network to inspect details, toggle auto-connect, or forget it",
+                        ),
+                        badge: saved_badge,
+                        icon: IconId::Wifi,
+                        sub: SubScreen::WifiSavedNetworks,
+                    });
+                    y += ROW_H + BLOCK_GAP;
 
                     let airplane = self.get("airplane") == "true";
                     push_toggle(
@@ -278,25 +460,35 @@ impl SettingsWindow {
                         })),
                     );
 
-                    let hotspot = self.get("hotspot") == "true";
-                    push_toggle(
+                    let hotspot_on = self.get("hotspot") == "true";
+                    let hs_ssid = {
+                        let s = self.get("hotspot_ssid");
+                        if s.is_empty() { "Artan-Hotspot" } else { s }
+                    };
+                    let hs_desc = if hotspot_on {
+                        format!(
+                            "{} · {}",
+                            self.loc.tr("settings.hotspot.status_on", "Active (Broadcasting)"),
+                            hs_ssid
+                        )
+                    } else {
+                        self.loc.tr(
+                            "settings.wifi.hotspot_desc",
+                            "Share your Artan OS internet connection with nearby devices",
+                        )
+                    };
+                    push_button(
                         &mut blocks,
                         x,
                         w,
                         &mut y,
-                        ID_WIFI_HOTSPOT_TOG,
+                        ID_WIFI_HOTSPOT_NAV,
                         self.loc.tr("settings.wifi.hotspot", "Mobile Hotspot"),
-                        self.loc.tr(
-                            "settings.wifi.hotspot_desc",
-                            "Share your Artan OS internet connection with nearby devices",
-                        ),
+                        hs_desc,
                         IconId::Hotspot,
-                        hotspot,
-                        PageAction::Command(String::from(if hotspot {
-                            "wifi hotspot off"
-                        } else {
-                            "wifi hotspot on"
-                        })),
+                        self.loc.tr("settings.apps.configure_btn", "Configure"),
+                        ButtonVariant::Standard,
+                        PageAction::NavigatePage(PAGE_HOTSPOT),
                     );
 
                     push_section(
@@ -433,18 +625,21 @@ impl SettingsWindow {
                         })),
                     );
                     let v6_lines = vec![
-                        format!("Link-Local : {}", ipv6_ll),
+                        format!("Link-Local: {}", ipv6_ll),
                         format!("Global IPv6: {} (SLAAC)", ipv6_glob),
-                        format!("Router GW  : {} | RDNSS: {} | NDP: {}", ipv6_gw, ipv6_dns, ipv6_ndp),
+                        format!("Router GW: {}", ipv6_gw),
+                        format!("RDNSS: {}", ipv6_dns),
+                        format!("NDP Neighbors: {}", ipv6_ndp),
                     ];
-                    let v6h = 38 + v6_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, v6h),
-                        title: self.loc.tr("settings.ethernet.ipv6_card", "IPv6 SLAAC & NDP State"),
-                        icon: IconId::Globe,
-                        lines: v6_lines,
-                    });
-                    y += v6h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.ethernet.ipv6_card", "IPv6 SLAAC & NDP State"),
+                        IconId::Globe,
+                        v6_lines,
+                    );
 
                     push_toggle(
                         &mut blocks,
@@ -520,39 +715,42 @@ impl SettingsWindow {
                             "Wired NIC hardware state, MAC address, IPv4/IPv6 routes and NDP neighbors",
                         )),
                     );
-                    let lines = self.net_info_lines();
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.network.adapter", "Network Adapter & Dual-Stack State"),
-                        icon: IconId::Network,
+                    let lines = self.structured_net_kv_lines("ETHERNET");
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.network.adapter", "Network Adapter & Dual-Stack State"),
+                        IconId::Network,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     let ndp_lines = if self.ndp_lines.is_empty() {
                         vec![String::from("No IPv6 NDP neighbors cached")]
                     } else {
                         compact_str(&self.ndp_lines, 8)
                     };
-                    let nh = 38 + ndp_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, nh),
-                        title: self.loc.tr("settings.ethernet.ndp_card", "IPv6 NDP Neighbor Table"),
-                        icon: IconId::Globe,
-                        lines: ndp_lines,
-                    });
-                    y += nh + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.ethernet.ndp_card", "IPv6 NDP Neighbor Table"),
+                        IconId::Globe,
+                        ndp_lines,
+                    );
 
                     let hw_lines = self.net_hw_lines();
-                    let hh = 38 + hw_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, hh),
-                        title: self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
-                        icon: IconId::Cpu,
-                        lines: hw_lines,
-                    });
-                    y += hh + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
+                        IconId::Cpu,
+                        hw_lines,
+                    );
 
                     push_button(
                         &mut blocks,
@@ -639,8 +837,6 @@ impl SettingsWindow {
                             "net metered on"
                         })),
                     );
-
-                    self.push_net_diag_choice(&mut blocks, x, w, &mut y);
 
                     push_section(
                         &mut blocks,
@@ -876,24 +1072,26 @@ impl SettingsWindow {
                             if vpn_auto { &on_str } else { &off_str }
                         ),
                     ];
-                    let vh = 38 + vpn_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, vh),
-                        title: self.loc.tr("settings.vpn.hw_card", "Virtual VPN Tunnel Interface"),
-                        icon: IconId::Vpn,
-                        lines: vpn_lines,
-                    });
-                    y += vh + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.vpn.hw_card", "Virtual VPN Tunnel Interface"),
+                        IconId::Vpn,
+                        vpn_lines,
+                    );
 
-                    let lines = self.net_info_lines();
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.vpn.underlying_nic", "Underlying Network Interface"),
-                        icon: IconId::Network,
+                    let lines = self.structured_net_kv_lines("VPN");
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.vpn.underlying_nic", "Underlying Network Interface"),
+                        IconId::Network,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     push_button(
                         &mut blocks,
@@ -1066,6 +1264,269 @@ impl SettingsWindow {
                     });
                 }
             }
+            PAGE_HOTSPOT => {
+                let hs_on = self.get("hotspot") == "true";
+                let hs_ssid = {
+                    let s = self.get("hotspot_ssid");
+                    if s.is_empty() { "Artan-Hotspot" } else { s }
+                };
+                let hs_pass = self.get("hotspot_password");
+                let hs_band = self.get("hotspot_band");
+                let band_idx = if hs_band == "2.4ghz" { 0 } else { 1 };
+                let band_disp = if band_idx == 0 { "2.4 GHz" } else { "5 GHz" };
+                let hs_sec = self.get("hotspot_security");
+                let sec_idx = match hs_sec {
+                    "wpa2" => 1,
+                    "open" => 2,
+                    _ => 0,
+                };
+                let sec_disp = match sec_idx {
+                    1 => String::from("WPA2-PSK"),
+                    2 => self.loc.tr("settings.hotspot.sec_open", "Open"),
+                    _ => String::from("WPA3-SAE"),
+                };
+                let hs_src = self.get("hotspot_share_from");
+                let src_idx = if hs_src == "wifi" { 1 } else { 0 };
+                let src_disp = if src_idx == 1 {
+                    self.loc.tr("settings.cat.wifi.title", "Wi-Fi")
+                } else {
+                    self.loc.tr("settings.cat.ethernet.title", "Ethernet")
+                };
+                let hs_max: u8 = self.get("hotspot_max_clients").parse::<u8>().unwrap_or(8);
+                let max_idx = match hs_max {
+                    1..=4 => 0,
+                    5..=10 => 1,
+                    _ => 2,
+                };
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.hotspot.section", "Mobile Hotspot"),
+                    Some(self.loc.tr(
+                        "settings.hotspot.subtitle",
+                        "Share your Artan OS internet connection as a local wireless access point",
+                    )),
+                );
+
+                let tog_desc = if hs_on {
+                    self.loc.tr_fmt(
+                        "settings.hotspot.broadcasting_desc",
+                        "Broadcasting '{ssid}' ({band}) · Gateway 192.168.137.1",
+                        &[("ssid", hs_ssid), ("band", band_disp)],
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.wifi.hotspot_desc",
+                        "Share your Artan OS internet connection with nearby devices",
+                    )
+                };
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_HOTSPOT_TOG,
+                    self.loc.tr("settings.hotspot.enable_title", "Turn on Mobile Hotspot"),
+                    tog_desc,
+                    IconId::Hotspot,
+                    hs_on,
+                    PageAction::Command(String::from(if hs_on {
+                        "hotspot off"
+                    } else {
+                        "hotspot on"
+                    })),
+                );
+
+                let hs_info = vec![
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.wifi.status_lbl", "Status"),
+                        if hs_on {
+                            self.loc.tr("settings.hotspot.status_on", "Active (Broadcasting)")
+                        } else {
+                            self.loc.tr("settings.hotspot.status_off", "Off")
+                        }
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.wifi.ssid_lbl", "Network Name (SSID)"),
+                        hs_ssid
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.wifi.security_lbl", "Security"),
+                        sec_disp
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.wifi.band_lbl", "Frequency Band"),
+                        band_disp
+                    ),
+                    format!(
+                        "{}: 192.168.137.1",
+                        self.loc.tr("settings.hotspot.gateway_lbl", "Hotspot Gateway")
+                    ),
+                    format!(
+                        "{}: 255.255.255.0",
+                        self.loc.tr("settings.hotspot.subnet_lbl", "Subnet Mask")
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc.tr("settings.hotspot.source_lbl", "Internet Source"),
+                        src_disp
+                    ),
+                    format!(
+                        "{}: 0 / {}",
+                        self.loc.tr("settings.hotspot.clients_lbl", "Connected Devices"),
+                        hs_max
+                    ),
+                ];
+                push_info_card(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.hotspot.status_card", "Hotspot Status & Gateway"),
+                    IconId::Hotspot,
+                    hs_info,
+                );
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.hotspot.config_section", "Hotspot Configuration"),
+                    None,
+                );
+
+                push_button(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_HOTSPOT_SSID_BTN,
+                    self.loc.tr("settings.hotspot.ssid_title", "Network Name (SSID)"),
+                    String::from(hs_ssid),
+                    IconId::Wifi,
+                    self.loc.tr("settings.hotspot.edit_btn", "Edit"),
+                    ButtonVariant::Standard,
+                    PageAction::HotspotEditSsidPrompt,
+                );
+
+                let pass_desc = if sec_idx == 2 {
+                    self.loc.tr("settings.hotspot.pass_open", "Open network (no password required)")
+                } else if hs_pass.is_empty() {
+                    String::from("••••••••")
+                } else {
+                    format!("•••••••• ({} chars)", hs_pass.len())
+                };
+                push_button(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_HOTSPOT_PASS_BTN,
+                    self.loc.tr("settings.hotspot.pass_title", "Hotspot Password"),
+                    pass_desc,
+                    IconId::Lock,
+                    self.loc.tr("settings.hotspot.change_btn", "Change"),
+                    ButtonVariant::Standard,
+                    PageAction::HotspotEditPassPrompt,
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_HOTSPOT_BAND,
+                    self.loc.tr("settings.hotspot.band_title", "Frequency Band"),
+                    self.loc.tr(
+                        "settings.hotspot.band_desc",
+                        "5 GHz offers higher speed; 2.4 GHz provides wider range",
+                    ),
+                    IconId::Sliders,
+                    vec![String::from("2.4 GHz"), String::from("5 GHz")],
+                    Some(band_idx),
+                    vec![
+                        PageAction::Command(String::from("hotspot band 2.4ghz")),
+                        PageAction::Command(String::from("hotspot band 5ghz")),
+                    ],
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_HOTSPOT_SEC,
+                    self.loc.tr("settings.hotspot.sec_title", "Security Mode"),
+                    self.loc.tr(
+                        "settings.hotspot.sec_desc",
+                        "Choose encryption protocol for connected hotspot clients",
+                    ),
+                    IconId::ShieldAdmin,
+                    vec![
+                        String::from("WPA3"),
+                        String::from("WPA2"),
+                        self.loc.tr("settings.hotspot.sec_open", "Open"),
+                    ],
+                    Some(sec_idx),
+                    vec![
+                        PageAction::Command(String::from("hotspot security wpa3")),
+                        PageAction::Command(String::from("hotspot security wpa2")),
+                        PageAction::Command(String::from("hotspot security open")),
+                    ],
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_HOTSPOT_SRC,
+                    self.loc.tr("settings.hotspot.src_title", "Share Connection From"),
+                    self.loc.tr(
+                        "settings.hotspot.src_desc",
+                        "Select upstream network interface to share with hotspot clients",
+                    ),
+                    IconId::Network,
+                    vec![
+                        self.loc.tr("settings.cat.ethernet.title", "Ethernet"),
+                        self.loc.tr("settings.cat.wifi.title", "Wi-Fi"),
+                    ],
+                    Some(src_idx),
+                    vec![
+                        PageAction::Command(String::from("hotspot share ethernet")),
+                        PageAction::Command(String::from("hotspot share wifi")),
+                    ],
+                );
+
+                push_segmented(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_SEG_HOTSPOT_MAX,
+                    self.loc.tr("settings.hotspot.max_title", "Maximum Connected Devices"),
+                    self.loc.tr(
+                        "settings.hotspot.max_desc",
+                        "Limit the number of simultaneous wireless clients",
+                    ),
+                    IconId::User,
+                    vec![String::from("4"), String::from("8"), String::from("16")],
+                    Some(max_idx),
+                    vec![
+                        PageAction::Command(String::from("hotspot maxclients 4")),
+                        PageAction::Command(String::from("hotspot maxclients 8")),
+                        PageAction::Command(String::from("hotspot maxclients 16")),
+                    ],
+                );
+            }
             PAGE_BLUETOOTH => {
                 let is_on = self.bluetooth_on();
                 let disc = self.get("bt_disc") == "true";
@@ -1175,24 +1636,26 @@ impl SettingsWindow {
                         )),
                     );
                     let lines = self.bt_info_lines();
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.bluetooth.adapter", "Bluetooth HCI"),
-                        icon: IconId::Bluetooth,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.bluetooth.adapter", "Bluetooth HCI"),
+                        IconId::Bluetooth,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     let hw_lines = self.bt_hw_lines();
-                    let hh = 38 + hw_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, hh),
-                        title: self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
-                        icon: IconId::Cpu,
-                        lines: hw_lines,
-                    });
-                    y += hh + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_driver_card", "PCI Adapter & .artdrv Driver"),
+                        IconId::Cpu,
+                        hw_lines,
+                    );
 
                     push_button(
                         &mut blocks,
@@ -1401,14 +1864,15 @@ impl SettingsWindow {
                         format!("{}: {}  |  {}: +-{} m", lbl_alt, alt, lbl_acc, acc),
                         format!("{}: {}", lbl_last, last_val),
                     ];
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.location.hw_card", "GNSS / GPS Receiver Hardware"),
-                        icon: IconId::Location,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.location.hw_card", "GNSS / GPS Receiver Hardware"),
+                        IconId::Location,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     push_button(
                         &mut blocks,
@@ -1477,14 +1941,15 @@ impl SettingsWindow {
                             format!("{}: {}", lbl_last, last_val),
                         ]
                     };
-                    let info_h = 38 + pos_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, info_h),
-                        title: self.loc.tr("settings.location.current_pos", "Current GPS Position"),
-                        icon: IconId::Location,
-                        lines: pos_lines,
-                    });
-                    y += info_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.location.current_pos", "Current GPS Position"),
+                        IconId::Location,
+                        pos_lines,
+                    );
 
                     push_button(
                         &mut blocks,
@@ -1614,7 +2079,7 @@ impl SettingsWindow {
                         } else {
                             self.loc.tr("settings.location.app_blocked", "Location access blocked")
                         };
-                        push_toggle(
+                        push_app_toggle(
                             &mut blocks,
                             x,
                             w,

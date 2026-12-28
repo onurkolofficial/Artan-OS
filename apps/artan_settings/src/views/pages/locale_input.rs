@@ -347,13 +347,15 @@ impl SettingsWindow {
                         cur_fsize
                     ),
                 ];
-                let prev_h = 38 + prev_lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, prev_h),
-                    title: self.loc.tr("settings.fonts.preview", "Live Typography Preview"),
-                    icon: IconId::Font,
-                    lines: prev_lines,
-                });
+                push_info_card(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.fonts.preview", "Live Typography Preview"),
+                    IconId::Font,
+                    prev_lines,
+                );
             }
             _ => {}
         }

@@ -3,16 +3,12 @@
 use libartan_ui::artan_ids;
 
 artan_ids! {
-    TOOLBAR         = "notepad.toolbar",
-    BTN_NEW         = "notepad.btn.new",
-    BTN_OPEN        = "notepad.btn.open",
-    BTN_SAVE        = "notepad.btn.save",
-    BTN_SAVE_AS     = "notepad.btn.save_as",
-    BTN_UNDO        = "notepad.btn.undo",
-    BTN_REDO        = "notepad.btn.redo",
+    HEADER          = "notepad.header",
+    TAB_STRIP       = "notepad.tab_strip",
+    BTN_MENU_FILE   = "notepad.menu.file",
+    BTN_MENU_EDIT   = "notepad.menu.edit",
     BTN_FIND        = "notepad.btn.find",
-    BTN_LINE_NUMS   = "notepad.btn.line_nums",
-    BTN_WORD_WRAP   = "notepad.btn.word_wrap",
+    BTN_SETTINGS    = "notepad.btn.settings",
 
     FIND_BAR        = "notepad.find_bar",
     INPUT_FIND      = "notepad.input.find",

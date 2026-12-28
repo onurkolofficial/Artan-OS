@@ -138,3 +138,6 @@ Tüm kategorilere ayrılmış belgeler için [`docs/README.md`](docs/README.md) 
 - **Kaynak Kod:** **MIT Lisansı** kapsamındadır — bkz. [`LICENSE`](LICENSE).
 - **Marka Varlıkları:** `assets/Images/logo.png` ve `assets/Images/artan-icon.png` Artan OS projesine ait tescilli görsellerdir (Tüm Hakları Saklıdır).
 - **Yazı Tipleri ve Duvar Kağıtları:** Gömülü `.ttf` yazı tipleri **SIL Open Font License 1.1** (`assets/Fonts/OFL.txt`), duvar kağıtları ise **Unsplash Lisansı** kapsamındadır. Tam atıflar için [`docs/LICENSES.md`](docs/LICENSES.md) dosyasına bakın.
+
+
+.

@@ -36,7 +36,7 @@ pub const TAG_EMPTY_TRASH: u32 = 4;
 pub const TAG_PROPERTIES: u32 = 5;
 pub const TAG_OPEN_WITH: u32 = 6;
 
-pub const MAX_TABS: usize = 6;
+pub const MAX_TABS: usize = 32;
 pub const TOOLBAR_H: i32 = 44;
 pub const SIDEBAR_W: i32 = 176;
 pub const FOOTER_H: i32 = 28;

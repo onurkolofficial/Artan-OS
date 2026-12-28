@@ -959,13 +959,50 @@ impl DesktopShell {
         self.begin_inline_rename_selected()
     }
 
-    pub(crate) fn delete_selected_items(&mut self) -> bool {
-        let targets: Vec<String> = self
+    pub(crate) fn prompt_delete_selected(&mut self, win: &ArtanWindow) -> bool {
+        let selected_items: Vec<(String, String)> = self
             .shortcuts
             .iter()
             .filter(|sc| sc.selected && sc.id != "sys:trash" && !sc.source_file.is_empty())
-            .map(|sc| sc.source_file.clone())
+            .map(|sc| (sc.source_file.clone(), self.display_label(sc)))
             .collect();
+        if selected_items.is_empty() {
+            return false;
+        }
+        let targets: Vec<String> = selected_items.iter().map(|(p, _)| p.clone()).collect();
+        self.pending_deletes = targets.clone();
+        let count_s = format!("{}", targets.len());
+        let (title, body) = if targets.len() == 1 {
+            let name = &selected_items[0].1;
+            let t = translate_system("dialog.delete.desktop_one")
+                .unwrap_or_else(|| String::from("Delete Item"));
+            let b = translate_system("dialog.delete.desktop_body_one")
+                .unwrap_or_else(|| {
+                    String::from("Are you sure you want to remove '{name}' from the desktop?")
+                })
+                .replace("{name}", name);
+            (t, b)
+        } else {
+            let t = translate_system("dialog.delete.desktop_many")
+                .unwrap_or_else(|| String::from("Delete {count} Items"))
+                .replace("{count}", &count_s);
+            let b = translate_system("dialog.delete.desktop_body_many")
+                .unwrap_or_else(|| {
+                    String::from(
+                        "Are you sure you want to remove {count} selected items from the desktop?",
+                    )
+                })
+                .replace("{count}", &count_s);
+            (t, b)
+        };
+        if !win.deleteConfirmDialog(12, true, &title, &body, &targets) {
+            return self.confirm_delete_pending();
+        }
+        false
+    }
+
+    pub(crate) fn confirm_delete_pending(&mut self) -> bool {
+        let targets = core::mem::take(&mut self.pending_deletes);
         if targets.is_empty() {
             return false;
         }

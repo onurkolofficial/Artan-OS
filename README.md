@@ -138,3 +138,6 @@ Browse the full categorized index in [`docs/README.md`](docs/README.md):
 - **Source Code:** Licensed under the **MIT License** — see [`LICENSE`](LICENSE).
 - **Branding Marks:** `assets/Images/logo.png` and `assets/Images/artan-icon.png` are proprietary marks of the Artan OS project (All Rights Reserved).
 - **Fonts & Wallpapers:** Bundled `.ttf` fonts use **SIL Open Font License 1.1** (`assets/Fonts/OFL.txt`); wallpapers use the **Unsplash License**. See [`docs/LICENSES.md`](docs/LICENSES.md) for full attribution.
+
+
+.

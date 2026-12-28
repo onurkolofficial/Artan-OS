@@ -15,7 +15,7 @@ use crate::icons::{draw_icon, IconId};
 use crate::keys;
 use crate::kit::scrollview::ScrollState;
 use crate::painter::UiPainter;
-use crate::runtime::uptime_ms;
+use crate::runtime::{ctrl_held, shift_held, uptime_ms};
 use crate::state::{PointerEvent, WidgetEvent};
 
 /// Standard legacy table row height (`44px`).
@@ -219,7 +219,11 @@ pub struct TableView {
     pub drop_target_row: Option<usize>,
     pub empty_text: String,
     last_click: Option<(usize, u64)>,
+    selection_anchor: Option<usize>,
+    pending_collapse: Option<usize>,
     marquee: Option<(i32, i32, i32, i32)>,
+    marquee_base: Vec<usize>,
+    marquee_additive: bool,
 }
 
 impl Default for TableView {
@@ -245,7 +249,11 @@ impl TableView {
             drop_target_row: None,
             empty_text: String::new(),
             last_click: None,
+            selection_anchor: None,
+            pending_collapse: None,
             marquee: None,
+            marquee_base: Vec::new(),
+            marquee_additive: false,
         }
     }
 
@@ -273,6 +281,12 @@ impl TableView {
             }
         }
         self.multi_selected.retain(|&i| i < len);
+        if let Some(a) = self.selection_anchor {
+            if a >= len {
+                self.selection_anchor = None;
+            }
+        }
+        self.pending_collapse = None;
         if let Some(h) = self.hovered_row {
             if h >= len {
                 self.hovered_row = None;
@@ -322,6 +336,7 @@ impl TableView {
     pub fn select_single(&mut self, idx: usize) {
         if idx < self.rows.len() {
             self.selected = Some(idx);
+            self.selection_anchor = Some(idx);
             self.multi_selected.clear();
             if self.multi_select_enabled {
                 self.multi_selected.push(idx);
@@ -335,11 +350,20 @@ impl TableView {
             self.multi_selected.push(i);
         }
         self.selected = if self.rows.is_empty() { None } else { Some(0) };
+        self.selection_anchor = self.selected;
     }
 
     pub fn clear_selection(&mut self) {
         self.selected = None;
+        self.selection_anchor = None;
+        self.pending_collapse = None;
         self.multi_selected.clear();
+    }
+
+    /// Cancels deferred single-row collapse (e.g., when a multi-selection drag begins).
+    #[inline]
+    pub fn cancel_pending_collapse(&mut self) {
+        self.pending_collapse = None;
     }
 
     #[inline]
@@ -472,19 +496,28 @@ impl TableView {
                     let cy = my.clamp(rows_r.y, rows_r.bottom());
                     self.marquee = Some((x0, y0, cx, cy));
                     let mbox = normalized_marquee(x0, y0, cx, cy);
-                    self.multi_selected.clear();
+                    self.multi_selected = if self.marquee_additive {
+                        self.marquee_base.clone()
+                    } else {
+                        Vec::new()
+                    };
                     for i in 0..self.rows.len() {
                         let ry = rows_r.y + (i as i32) * self.row_height - self.scroll.offset;
                         let rr = Rect::new(rows_r.x + 6, ry + 2, (rows_r.w - 20).max(40), self.row_height - 4);
-                        if rects_overlap(mbox, rr) {
+                        if rects_overlap(mbox, rr) && !self.multi_selected.contains(&i) {
                             self.multi_selected.push(i);
                         }
                     }
-                    self.selected = self.multi_selected.first().copied();
+                    self.selected = self.multi_selected.last().copied();
+                    if self.selection_anchor.is_none() {
+                        self.selection_anchor = self.multi_selected.first().copied();
+                    }
                     return TableAction::SelectionChanged;
                 }
                 PointerEvent::Up { .. } => {
                     self.marquee = None;
+                    self.marquee_base.clear();
+                    self.marquee_additive = false;
                     return TableAction::SelectionChanged;
                 }
                 _ => {}
@@ -518,33 +551,90 @@ impl TableView {
 
         match ev {
             PointerEvent::Down { x, y, button: 1 } => {
+                let ctrl = ctrl_held();
+                let shift = shift_held();
                 if let Some(idx) = self.row_at(bounds, x, y) {
                     let now = uptime_ms();
-                    let is_dbl = self
-                        .last_click
-                        .map(|(p, t)| p == idx && now.saturating_sub(t) <= DOUBLE_CLICK_MS)
-                        .unwrap_or(false);
+                    let is_dbl = !ctrl
+                        && !shift
+                        && self
+                            .last_click
+                            .map(|(p, t)| p == idx && now.saturating_sub(t) <= DOUBLE_CLICK_MS)
+                            .unwrap_or(false);
                     if is_dbl {
                         self.last_click = None;
+                        self.pending_collapse = None;
                         self.select_single(idx);
                         return TableAction::Activated(idx);
                     }
-                    self.last_click = Some((idx, now));
-                    if !(self.multi_select_enabled
-                        && self.multi_selected.len() > 1
-                        && self.multi_selected.contains(&idx))
-                    {
-                        self.select_single(idx);
-                    } else {
+                    if self.multi_select_enabled && shift {
+                        let anchor = self.selection_anchor.or(self.selected).unwrap_or(idx);
+                        self.selection_anchor = Some(anchor);
+                        let (lo, hi) = (anchor.min(idx), anchor.max(idx));
+                        if !ctrl {
+                            self.multi_selected.clear();
+                        }
+                        for i in lo..=hi {
+                            if !self.multi_selected.contains(&i) {
+                                self.multi_selected.push(i);
+                            }
+                        }
                         self.selected = Some(idx);
+                        self.last_click = None;
+                        self.pending_collapse = None;
+                        return TableAction::SelectionChanged;
+                    }
+                    if self.multi_select_enabled && ctrl {
+                        if self.multi_selected.is_empty() {
+                            if let Some(prev) = self.selected {
+                                self.multi_selected.push(prev);
+                            }
+                        }
+                        if let Some(pos) = self.multi_selected.iter().position(|&v| v == idx) {
+                            self.multi_selected.remove(pos);
+                            self.selected = self.multi_selected.last().copied();
+                        } else {
+                            self.multi_selected.push(idx);
+                            self.selected = Some(idx);
+                            self.selection_anchor = Some(idx);
+                        }
+                        self.last_click = None;
+                        self.pending_collapse = None;
+                        return TableAction::SelectionChanged;
+                    }
+                    self.last_click = Some((idx, now));
+                    if self.multi_select_enabled
+                        && self.multi_selected.len() > 1
+                        && self.multi_selected.contains(&idx)
+                    {
+                        self.selected = Some(idx);
+                        self.pending_collapse = Some(idx);
+                    } else {
+                        self.select_single(idx);
+                        self.pending_collapse = None;
                     }
                     return TableAction::Selected(idx);
                 } else if rows_r.contains(x, y) && x < rows_r.right() - 10 {
-                    self.clear_selection();
+                    let additive = self.multi_select_enabled && (ctrl || shift);
+                    if additive {
+                        self.marquee_base = self.selected_indices();
+                        self.marquee_additive = true;
+                    } else {
+                        self.clear_selection();
+                        self.marquee_base.clear();
+                        self.marquee_additive = false;
+                    }
                     self.last_click = None;
+                    self.pending_collapse = None;
                     if self.multi_select_enabled {
                         self.marquee = Some((x, y, x, y));
                     }
+                    return TableAction::SelectionChanged;
+                }
+            }
+            PointerEvent::Up { button: 1, .. } => {
+                if let Some(idx) = self.pending_collapse.take() {
+                    self.select_single(idx);
                     return TableAction::SelectionChanged;
                 }
             }

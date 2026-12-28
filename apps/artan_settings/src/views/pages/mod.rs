@@ -80,6 +80,92 @@ impl SettingsWindow {
         }
     }
 
+    fn structured_net_kv_lines(&self, conn_type: &str) -> Vec<String> {
+        let mut ipv4 = String::from("-");
+        let mut subnet = String::from("255.255.255.0");
+        let mut gateway = String::from("-");
+        let mut dns = {
+            let d = self.get("net_dns");
+            if d.is_empty() { String::from("-") } else { String::from(d) }
+        };
+        let mut mac = String::from("-");
+        let mut adapter = String::from("-");
+        let mut speed = String::from("-");
+
+        for line in &self.net_lines {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("Adapter") {
+                if let Some((_, v)) = rest.split_once(':') {
+                    let clean = v.split(" (hw=").next().unwrap_or(v).trim();
+                    if !clean.is_empty() {
+                        adapter = String::from(clean);
+                    }
+                }
+            } else if trimmed.starts_with("MAC") {
+                for seg in trimmed.split('|') {
+                    if let Some((k, v)) = seg.split_once(':') {
+                        let kt = k.trim();
+                        let vt = v.trim();
+                        if kt == "MAC" && !vt.is_empty() {
+                            mac = String::from(vt);
+                        } else if kt == "Speed" && !vt.is_empty() {
+                            speed = String::from(vt);
+                        }
+                    }
+                }
+            } else if trimmed.starts_with("IPv4") {
+                for seg in trimmed.split('|') {
+                    if let Some((k, v)) = seg.split_once(':') {
+                        let kt = k.trim();
+                        let vt = v.trim();
+                        if kt == "IPv4" {
+                            if let Some((ip_p, m_p)) = vt.split_once(" / ") {
+                                ipv4 = String::from(ip_p.trim());
+                                subnet = String::from(m_p.trim());
+                            } else if !vt.is_empty() {
+                                ipv4 = String::from(vt);
+                            }
+                        } else if kt == "GW" && !vt.is_empty() {
+                            gateway = String::from(vt);
+                        } else if kt == "DNS" && !vt.is_empty() {
+                            let clean = vt.split(" (").next().unwrap_or(vt).trim();
+                            if !clean.is_empty() {
+                                dns = String::from(clean);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let ipv6_on = self.get("ipv6_enabled") != "false";
+        let tls_strict = self.get("tls_strict_verify") != "false";
+        vec![
+            format!("{}: {}", self.loc.tr("settings.net.ipv4_lbl", "IPv4 Address"), ipv4),
+            format!("{}: {}", self.loc.tr("settings.net.subnet_lbl", "Subnet Mask"), subnet),
+            format!("{}: {}", self.loc.tr("settings.net.gateway_lbl", "Gateway"), gateway),
+            format!("{}: {}", self.loc.tr("settings.net.dns_lbl", "DNS Servers"), dns),
+            format!("{}: {}", self.loc.tr("settings.net.mac_lbl", "Physical MAC"), mac),
+            format!("{}: {}", self.loc.tr("settings.net.adapter_lbl", "Hardware Adapter"), adapter),
+            format!("{}: {}", self.loc.tr("settings.net.speed_lbl", "Link Speed"), speed),
+            format!("{}: {}", self.loc.tr("settings.net.conn_type_lbl", "Connection Type"), conn_type),
+            format!(
+                "{}: {}",
+                self.loc.tr("settings.net.ipv6_lbl", "IPv6 Status"),
+                if ipv6_on {
+                    self.loc.tr("settings.common.on", "On")
+                } else {
+                    self.loc.tr("settings.common.off", "Off")
+                }
+            ),
+            format!(
+                "{}: {}",
+                self.loc.tr("settings.net.tls_lbl", "TLS Trust"),
+                if tls_strict { "TLS 1.3 Strict X.509" } else { "Relaxed" }
+            ),
+        ]
+    }
+
     fn bt_info_lines(&self) -> Vec<String> {
         if self.bt_lines.is_empty() {
             fallback_lines(
@@ -145,43 +231,97 @@ impl SettingsWindow {
     }
 
     fn push_net_diag_choice(&self, blocks: &mut Vec<Block>, x: i32, w: i32, y: &mut i32) {
-        let drect = Rect::new(x, *y, w, CHOICE_H);
-        let dlabels = vec![
-            self.loc.tr("settings.network.dhcp", "Renew DHCP"),
-            self.loc.tr("settings.network.slaac", "IPv6 SLAAC"),
-            self.loc.tr("settings.network.ping", "Ping Gateway"),
-            self.loc.tr("settings.network.ping6", "Ping6 Router"),
-            self.loc.tr("settings.network.ntp", "Sync NTP"),
-        ];
-        let dsel = vec![false; 5];
-        let dvars = vec![
-            ButtonVariant::Primary,
-            ButtonVariant::Standard,
-            ButtonVariant::Standard,
-            ButtonVariant::Standard,
-            ButtonVariant::Standard,
-        ];
-        let dids = [ID_NET_DHCP, ID_ETH_SLAAC_BTN, ID_NET_PING, ID_NET_PING6, ID_NET_NTP];
-        let dacts = vec![
-            PageAction::Command(String::from("dhcp")),
-            PageAction::Command(String::from("net slaac")),
-            PageAction::Command(String::from("ping 10.0.2.2")),
-            PageAction::Command(String::from("ping6")),
-            PageAction::Command(String::from("ntp")),
-        ];
-        let dopts = choice_option_rects(drect, 5, &dlabels, &dsel, &dvars, dacts, &dids);
-        push_choice(
+        push_section(
             blocks,
             x,
             w,
             y,
             self.loc.tr("settings.network.diag", "Network Diagnostics & Tools"),
-            self.loc.tr(
+            Some(self.loc.tr(
                 "settings.network.diag_desc",
                 "Lease IPv4 DHCP, solicit IPv6 SLAAC, test ICMP/ICMPv6 reachability, or sync SNTP",
+            )),
+        );
+        let run_lbl = self.loc.tr("settings.network.run_btn", "Run");
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_NET_DHCP,
+            self.loc.tr("settings.network.dhcp", "Renew DHCP"),
+            self.loc.tr(
+                "settings.network.dhcp_desc",
+                "Request a fresh IPv4 address, gateway and DNS lease via DHCP",
             ),
             IconId::Network,
-            dopts,
+            run_lbl.clone(),
+            ButtonVariant::Primary,
+            PageAction::Command(String::from("dhcp")),
+        );
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_ETH_SLAAC_BTN,
+            self.loc.tr("settings.network.slaac", "IPv6 SLAAC"),
+            self.loc.tr(
+                "settings.network.slaac_desc",
+                "Solicit IPv6 Router Advertisement and autoconfigure global address",
+            ),
+            IconId::Globe,
+            run_lbl.clone(),
+            ButtonVariant::Standard,
+            PageAction::Command(String::from("net slaac")),
+        );
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_NET_PING,
+            self.loc.tr("settings.network.ping", "Ping Gateway"),
+            self.loc.tr(
+                "settings.network.ping_desc",
+                "Test IPv4 ICMP echo reachability to the default gateway (10.0.2.2)",
+            ),
+            IconId::Refresh,
+            run_lbl.clone(),
+            ButtonVariant::Standard,
+            PageAction::Command(String::from("ping 10.0.2.2")),
+        );
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_NET_PING6,
+            self.loc.tr("settings.network.ping6", "Ping6 Router"),
+            self.loc.tr(
+                "settings.network.ping6_desc",
+                "Test IPv6 ICMPv6 reachability to the local router",
+            ),
+            IconId::Globe,
+            run_lbl,
+            ButtonVariant::Standard,
+            PageAction::Command(String::from("ping6")),
+        );
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_NET_NTP,
+            self.loc.tr("settings.network.ntp", "Sync NTP Clock"),
+            self.loc.tr(
+                "settings.network.ntp_desc",
+                "Synchronize system clock over SNTP with network time servers",
+            ),
+            IconId::Clock,
+            self.loc.tr("settings.network.sync_btn", "Sync"),
+            ButtonVariant::Standard,
+            PageAction::Command(String::from("ntp")),
         );
     }
 
@@ -259,14 +399,15 @@ impl SettingsWindow {
         } else {
             compact_str(&self.ca_lines, 18)
         };
-        let ch = 38 + ca_lines.len() as i32 * 18 + 12;
-        blocks.push(Block::Info {
-            rect: Rect::new(x, *y, w, ch),
-            title: self.loc.tr("settings.tls.store_card", "Trusted Root CA Store (/System/Security/roots.ca)"),
-            icon: IconId::Lock,
-            lines: ca_lines,
-        });
-        *y += ch + BLOCK_GAP;
+        push_info_card(
+            blocks,
+            x,
+            w,
+            y,
+            self.loc.tr("settings.tls.store_card", "Trusted Root CA Store (/System/Security/roots.ca)"),
+            IconId::Lock,
+            ca_lines,
+        );
     }
 
     fn display_info_lines(&self) -> Vec<String> {
@@ -366,7 +507,8 @@ impl SettingsWindow {
         let mut y = viewport.y - offset;
 
         match page {
-            PAGE_WIFI | PAGE_ETHERNET | PAGE_VPN | PAGE_BLUETOOTH | PAGE_LOCATION => {
+            PAGE_WIFI | PAGE_ETHERNET | PAGE_VPN | PAGE_HOTSPOT | PAGE_BLUETOOTH
+            | PAGE_LOCATION => {
                 self.build_network_page(page, &mut blocks, x, w, &mut y);
             }
             PAGE_DISPLAY | PAGE_SOUND | PAGE_MOUSE | PAGE_POWER | PAGE_STORAGE => {
@@ -378,8 +520,8 @@ impl SettingsWindow {
             PAGE_LANGUAGE | PAGE_KEYBOARD | PAGE_FONTS => {
                 self.build_locale_input_page(page, &mut blocks, x, w, &mut y);
             }
-            PAGE_NOTIFICATIONS | PAGE_USERS | PAGE_ADMIN | PAGE_RECOVERY | PAGE_ABOUT
-            | PAGE_APPS => {
+            PAGE_NOTIFICATIONS | PAGE_PERMISSIONS | PAGE_USERS | PAGE_ADMIN | PAGE_RECOVERY
+            | PAGE_ABOUT | PAGE_APPS => {
                 self.build_system_page(page, &mut blocks, x, w, &mut y);
             }
             _ => {}

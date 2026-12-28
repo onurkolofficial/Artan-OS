@@ -21,27 +21,29 @@ impl SettingsWindow {
                         )),
                     );
                     let lines = self.display_info_lines();
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.display.current", "Current Display Output"),
-                        icon: IconId::Display,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.display.current", "Current Display Output"),
+                        IconId::Display,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     let mut gpu_lines = self.hw_tabs.get(2).cloned().unwrap_or_default();
                     if gpu_lines.is_empty() {
                         gpu_lines.push(self.display_info.clone());
                     }
-                    let gh = 38 + gpu_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, gh),
-                        title: self.loc.tr("settings.about.hw_gpu_card", "Display, GPU & Input"),
-                        icon: IconId::Gpu,
-                        lines: gpu_lines,
-                    });
-                    y += gh + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.hw_gpu_card", "Display, GPU & Input"),
+                        IconId::Gpu,
+                        gpu_lines,
+                    );
 
                     push_button(
                         &mut blocks,
@@ -315,14 +317,15 @@ impl SettingsWindow {
                             }
                         }
                     }
-                    let ah = 38 + aud_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, ah),
-                        title: self.loc.tr("settings.audio.section", "Audio Output"),
-                        icon: IconId::Audio,
-                        lines: compact_str(&aud_lines, 10),
-                    });
-                    y += ah + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.audio.section", "Audio Output"),
+                        IconId::Audio,
+                        compact_str(&aud_lines, 10),
+                    );
 
                     push_button(
                         &mut blocks,
@@ -659,14 +662,15 @@ impl SettingsWindow {
                         )),
                     );
                     let lines = self.input_info_lines();
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.mouse.devices", "Detected Input Devices"),
-                        icon: IconId::Mouse,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.mouse.devices", "Detected Input Devices"),
+                        IconId::Mouse,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
                     push_button(
                         &mut blocks,
                         x,
@@ -797,14 +801,15 @@ impl SettingsWindow {
                         )),
                     );
                     let lines = self.power_info_lines();
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.power.telemetry", "Battery & Power Telemetry"),
-                        icon: IconId::Battery,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.power.telemetry", "Battery & Power Telemetry"),
+                        IconId::Battery,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
                     push_button(
                         &mut blocks,
                         x,
@@ -997,14 +1002,15 @@ impl SettingsWindow {
                             lines.push(ml.clone());
                         }
                     }
-                    let h = 38 + lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, h),
-                        title: self.loc.tr("settings.storage.devices", "Disks & Mounted Volumes"),
-                        icon: IconId::Disk,
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.storage.devices", "Disks & Mounted Volumes"),
+                        IconId::Disk,
                         lines,
-                    });
-                    y += h + BLOCK_GAP;
+                    );
 
                     push_button(
                         &mut blocks,

@@ -1386,7 +1386,11 @@ impl<'a> artan_ui::UiPainter for Canvas<'a> {
             px.as_slice()
         };
         let dst = Rect::new(x, y, size, size);
-        let clip = Rect::new(0, 0, self.width, self.height);
+        let full = Rect::new(0, 0, self.width, self.height);
+        let clip = match self.clip {
+            Some(c) => full.intersect(c),
+            None => full,
+        };
         self.blit_argb32_scaled_clipped(dst, clip, iw, ih, src_slice, true);
         true
     }

@@ -1,4 +1,6 @@
-//! Notifications, Users, Admin, Recovery, About & Apps settings page builders.
+//! Notifications, Users, Admin, Recovery, About, Permissions & Apps settings page builders.
+
+use libartan_ui::Canvas;
 
 use super::*;
 
@@ -90,7 +92,7 @@ impl SettingsWindow {
                             "Notifications blocked — suppressed by system",
                         )
                     };
-                    push_toggle(
+                    push_app_toggle(
                         &mut blocks,
                         x,
                         w,
@@ -164,14 +166,15 @@ impl SettingsWindow {
                                 pw_lbl
                             ),
                         ];
-                        let det_h = 38 + det_lines.len() as i32 * 18 + 12;
-                        blocks.push(Block::Info {
-                            rect: Rect::new(x, y, w, det_h),
-                            title: u.display_name.clone(),
-                            icon: if is_adm { IconId::ShieldAdmin } else { IconId::User },
-                            lines: det_lines,
-                        });
-                        y += det_h + BLOCK_GAP;
+                        push_info_card(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            u.display_name.clone(),
+                            if is_adm { IconId::ShieldAdmin } else { IconId::User },
+                            det_lines,
+                        );
 
                         push_section(
                             &mut blocks,
@@ -313,14 +316,15 @@ impl SettingsWindow {
                             self.get("session")
                         ),
                     ];
-                    let acct_h = 38 + acct_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, acct_h),
-                        title: self.loc.tr("settings.users.profile", "User Profile"),
-                        icon: IconId::User,
-                        lines: acct_lines,
-                    });
-                    y += acct_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.users.profile", "User Profile"),
+                        IconId::User,
+                        acct_lines,
+                    );
 
                     push_section(
                         &mut blocks,
@@ -465,7 +469,7 @@ impl SettingsWindow {
                 }
             }
             PAGE_ADMIN => {
-                let uac_confirm = self.get("uac_mode").eq_ignore_ascii_case("confirm");
+                let uac_confirm = !self.get("uac_mode").eq_ignore_ascii_case("password");
                 let admin_active = self.get("admin_active") == "true";
                 let perm_cnt = self.get("perm_count");
                 let perm_cnt_s = if perm_cnt.is_empty() { "0" } else { perm_cnt };
@@ -570,16 +574,16 @@ impl SettingsWindow {
                         perm_cnt_s
                     ),
                 ];
-                let info_h = 38 + info_lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, info_h),
-                    title: self
-                        .loc
+                push_info_card(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc
                         .tr("settings.admin.status_card", "Privilege Summary"),
-                    icon: IconId::ShieldAdmin,
-                    lines: info_lines,
-                });
-                y += info_h + BLOCK_GAP;
+                    IconId::ShieldAdmin,
+                    info_lines,
+                );
 
                 push_button(
                     &mut blocks,
@@ -703,14 +707,15 @@ impl SettingsWindow {
                 } else {
                     compact_str(&self.sec_lines, 8)
                 };
-                let sec_h = 38 + sec_lines.len() as i32 * 18 + 12;
-                blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, sec_h),
-                    title: self.loc.tr("settings.recovery.security_card", "Kernel Security & Sandbox"),
-                    icon: IconId::ShieldAdmin,
-                    lines: sec_lines,
-                });
-                y += sec_h + BLOCK_GAP;
+                push_info_card(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.recovery.security_card", "Kernel Security & Sandbox"),
+                    IconId::ShieldAdmin,
+                    sec_lines,
+                );
 
                 let rrect = Rect::new(x, y, w, CHOICE_H);
                 let rlabels = vec![
@@ -803,14 +808,15 @@ impl SettingsWindow {
                     if cpu_lines.is_empty() {
                         cpu_lines.push(String::from("x86_64 SMP Processor"));
                     }
-                    let cpu_h = 38 + cpu_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, cpu_h),
-                        title: self.loc.tr("settings.about.hw_cpu_card", "CPU, SMP & Physical Memory"),
-                        icon: IconId::Cpu,
-                        lines: cpu_lines,
-                    });
-                    y += cpu_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.hw_cpu_card", "CPU, SMP & Physical Memory"),
+                        IconId::Cpu,
+                        cpu_lines,
+                    );
 
                     let mut disp_lines = vec![format!(
                         "{}: {} ({} native)",
@@ -823,27 +829,29 @@ impl SettingsWindow {
                             disp_lines.push(l.clone());
                         }
                     }
-                    let disp_h = 38 + disp_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, disp_h),
-                        title: self.loc.tr("settings.about.hw_gpu_card", "Display, GPU & Input"),
-                        icon: IconId::Gpu,
-                        lines: disp_lines,
-                    });
-                    y += disp_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.hw_gpu_card", "Display, GPU & Input"),
+                        IconId::Gpu,
+                        disp_lines,
+                    );
 
                     let mut net_aud_lines = self.hw_tabs.get(1).cloned().unwrap_or_default();
                     if net_aud_lines.is_empty() {
                         net_aud_lines.push(self.audio_info.clone());
                     }
-                    let na_h = 38 + net_aud_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, na_h),
-                        title: self.loc.tr("settings.about.hw_io_card", "Network, Bluetooth & Audio"),
-                        icon: IconId::Network,
-                        lines: net_aud_lines,
-                    });
-                    y += na_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.hw_io_card", "Network, Bluetooth & Audio"),
+                        IconId::Network,
+                        net_aud_lines,
+                    );
 
                     let mut bus_lines = self.hw_tabs.get(3).cloned().unwrap_or_default();
                     for m in self.mount_lines.iter().take(6) {
@@ -852,14 +860,15 @@ impl SettingsWindow {
                     if bus_lines.is_empty() {
                         bus_lines.push(String::from("No PCI/storage inventory reported"));
                     }
-                    let bus_h = 38 + bus_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, bus_h),
-                        title: self.loc.tr("settings.about.hw_bus_card", "Storage, Mounts, USB & PCI Bus"),
-                        icon: IconId::Disk,
-                        lines: bus_lines,
-                    });
-                    y += bus_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.hw_bus_card", "Storage, Mounts, USB & PCI Bus"),
+                        IconId::Disk,
+                        bus_lines,
+                    );
 
                     push_button(
                         &mut blocks,
@@ -913,14 +922,15 @@ impl SettingsWindow {
                         up_sec / 60,
                         up_sec % 60
                     ));
-                    let os_h = 38 + os_lines.len() as i32 * 18 + 12;
-                    blocks.push(Block::Info {
-                        rect: Rect::new(x, y, w, os_h),
-                        title: self.loc.tr("settings.about.os_section", "Operating System"),
-                        icon: IconId::ArtanLogo,
-                        lines: os_lines,
-                    });
-                    y += os_h + BLOCK_GAP;
+                    push_info_card(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.about.os_section", "Operating System"),
+                        IconId::ArtanLogo,
+                        os_lines,
+                    );
 
                     // Sub-screen navigation row to dedicated Hardware Specifications screen
                     let hw_badge = if let Some(ref snap) = self.sys_snap {
@@ -981,10 +991,182 @@ impl SettingsWindow {
                     });
                 }
             }
+            PAGE_PERMISSIONS => {
+                if self.sub_screen == SubScreen::AppPermissions {
+                    self.build_app_permissions_blocks(&mut blocks, x, w, &mut y);
+                } else {
+                    self.build_permissions_hub_blocks(&mut blocks, x, w, &mut y);
+                }
+            }
             PAGE_APPS => {
                 if self.sub_screen == SubScreen::AppDetail {
                     if let Some(app) = self.selected_app().cloned() {
-                        let hero_h = 96;
+                        // ── 1. Elevated Hero Card with status badges & split left/right action pills ──
+                        type HeroSpec = (WidgetId, IconId, String, ButtonVariant, bool, PageAction);
+                        let mut left_specs: Vec<HeroSpec> = Vec::new();
+                        left_specs.push((
+                            ID_APP_OPEN,
+                            IconId::ExternalOpen,
+                            self.loc.tr("launcher.ctx.open", "Open"),
+                            ButtonVariant::Primary,
+                            false,
+                            PageAction::AppOpen(app.path.clone()),
+                        ));
+                        left_specs.push((
+                            ID_APP_STOP,
+                            IconId::Close,
+                            self.loc.tr("settings.apps.force_stop", "Force Stop"),
+                            if app.running_pid > 0 {
+                                ButtonVariant::Danger
+                            } else {
+                                ButtonVariant::Standard
+                            },
+                            app.running_pid == 0,
+                            PageAction::AppForceStop(app.id.clone()),
+                        ));
+                        if !app.is_critical {
+                            left_specs.push((
+                                ID_APP_UNINSTALL,
+                                IconId::Trash,
+                                self.loc.tr("settings.apps.uninstall_btn", "Uninstall"),
+                                ButtonVariant::Danger,
+                                false,
+                                PageAction::AppUninstallConfirm(app.id.clone(), app.name.clone()),
+                            ));
+                        }
+                        let right_specs: Vec<HeroSpec> = vec![
+                            (
+                                ID_APP_HERO_NOTIF,
+                                IconId::Bell,
+                                self.loc.tr("settings.cat.notifications.title", "Notifications"),
+                                ButtonVariant::Operator,
+                                false,
+                                PageAction::NavigatePage(PAGE_NOTIFICATIONS),
+                            ),
+                            (
+                                ID_APP_HERO_PERMS,
+                                IconId::ShieldAdmin,
+                                self.loc.tr("settings.apps.perms_title", "Permissions"),
+                                ButtonVariant::Operator,
+                                false,
+                                PageAction::OpenAppPermissions(app.id.clone()),
+                            ),
+                        ];
+
+                        let pill_h = 34;
+                        let gap = 8;
+                        let left_x = x + 18;
+                        let right_lim = x + w - 18;
+                        let inner_w = (right_lim - left_x).max(160);
+                        let row_y = y + 102;
+                        let measure_pill = |lbl: &str| -> i32 {
+                            (14 + 6 + Canvas::measure_text(lbl, 1) + 28).clamp(88, 210)
+                        };
+                        let left_widths: Vec<i32> =
+                            left_specs.iter().map(|s| measure_pill(&s.2)).collect();
+                        let right_widths: Vec<i32> =
+                            right_specs.iter().map(|s| measure_pill(&s.2)).collect();
+                        let left_total_w: i32 = left_widths.iter().sum::<i32>()
+                            + gap * (left_widths.len().saturating_sub(1) as i32);
+                        let right_total_w: i32 = right_widths.iter().sum::<i32>()
+                            + gap * (right_widths.len().saturating_sub(1) as i32);
+
+                        let mut actions: Vec<HeroAction> =
+                            Vec::with_capacity(left_specs.len() + right_specs.len());
+                        let max_bottom = if left_total_w + 16 + right_total_w <= inner_w {
+                            let mut lx = left_x;
+                            for ((id, icon, label, variant, disabled, action), bw) in
+                                left_specs.into_iter().zip(left_widths.into_iter())
+                            {
+                                actions.push(HeroAction {
+                                    id,
+                                    rect: Rect::new(lx, row_y, bw, pill_h),
+                                    icon,
+                                    label,
+                                    variant,
+                                    disabled,
+                                    action,
+                                });
+                                lx += bw + gap;
+                            }
+                            let mut rx = right_lim - right_total_w;
+                            for ((id, icon, label, variant, disabled, action), bw) in
+                                right_specs.into_iter().zip(right_widths.into_iter())
+                            {
+                                actions.push(HeroAction {
+                                    id,
+                                    rect: Rect::new(rx, row_y, bw, pill_h),
+                                    icon,
+                                    label,
+                                    variant,
+                                    disabled,
+                                    action,
+                                });
+                                rx += bw + gap;
+                            }
+                            row_y + pill_h
+                        } else {
+                            let mut bx = left_x;
+                            let mut by = row_y;
+                            for ((id, icon, label, variant, disabled, action), bw) in
+                                left_specs.into_iter().zip(left_widths.into_iter())
+                            {
+                                if bx + bw > right_lim && bx > left_x {
+                                    bx = left_x;
+                                    by += pill_h + gap;
+                                }
+                                actions.push(HeroAction {
+                                    id,
+                                    rect: Rect::new(bx, by, bw, pill_h),
+                                    icon,
+                                    label,
+                                    variant,
+                                    disabled,
+                                    action,
+                                });
+                                bx += bw + gap;
+                            }
+                            by += pill_h + gap;
+                            if right_total_w <= inner_w {
+                                let mut rx = right_lim - right_total_w;
+                                for ((id, icon, label, variant, disabled, action), bw) in
+                                    right_specs.into_iter().zip(right_widths.into_iter())
+                                {
+                                    actions.push(HeroAction {
+                                        id,
+                                        rect: Rect::new(rx, by, bw, pill_h),
+                                        icon,
+                                        label,
+                                        variant,
+                                        disabled,
+                                        action,
+                                    });
+                                    rx += bw + gap;
+                                }
+                            } else {
+                                let mut rx = left_x;
+                                for ((id, icon, label, variant, disabled, action), bw) in
+                                    right_specs.into_iter().zip(right_widths.into_iter())
+                                {
+                                    if rx + bw > right_lim && rx > left_x {
+                                        rx = left_x;
+                                        by += pill_h + gap;
+                                    }
+                                    actions.push(HeroAction {
+                                        id,
+                                        rect: Rect::new(rx, by, bw, pill_h),
+                                        icon,
+                                        label,
+                                        variant,
+                                        disabled,
+                                        action,
+                                    });
+                                    rx += bw + gap;
+                                }
+                            }
+                            by + pill_h
+                        };
+                        let hero_h = (max_bottom - y) + 16;
                         blocks.push(Block::AppHero {
                             rect: Rect::new(x, y, w, hero_h),
                             icon: icon_for_app_id(&app.id),
@@ -994,146 +1176,237 @@ impl SettingsWindow {
                             running_pid: app.running_pid,
                             is_critical: app.is_critical,
                             signature: app.signature.clone(),
+                            actions,
                         });
-                        y += hero_h + BLOCK_GAP + 4;
+                        y += hero_h + BLOCK_GAP + 6;
 
+                        // ── 2. Application Information (Grouped Card with thin dividers) ──
                         push_section(
                             &mut blocks,
                             x,
                             w,
                             &mut y,
-                            self.loc.tr("settings.apps.actions_section", "Application Controls"),
-                            Some(self.loc.tr(
-                                "settings.apps.actions_sub",
-                                "Launch, stop active process, or manage local data and cache",
-                            )),
+                            self.loc.tr("settings.apps.info_section", "Application Information"),
+                            None,
                         );
-
-                        // 1. Open Application
-                        blocks.push(Block::Button {
-                            rect: Rect::new(x, y, w, ROW_H),
-                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
-                            id: ID_APP_OPEN,
-                            title: self.loc.tr("settings.apps.open", "Open Application"),
-                            desc: app.path.clone(),
-                            icon: IconId::ExternalOpen,
-                            label: self.loc.tr("launcher.ctx.open", "Open"),
-                            variant: ButtonVariant::Primary,
-                            action: PageAction::AppOpen(app.path.clone()),
-                        });
-                        y += ROW_H + BLOCK_GAP;
-
-                        // 2. Force Stop (process stop)
-                        let stop_desc = if app.running_pid > 0 {
-                            self.loc.tr_fmt(
-                                "settings.apps.running_pid",
-                                "Currently running (PID {pid})",
-                                &[("pid", &format!("{}", app.running_pid))],
+                        let (status_val, status_col) = if app.running_pid > 0 {
+                            (
+                                self.loc.tr_fmt(
+                                    "settings.apps.status_running_pill",
+                                    "Running (PID {pid})",
+                                    &[("pid", &format!("{}", app.running_pid))],
+                                ),
+                                Some(Color::rgb(74, 222, 128)),
                             )
                         } else {
-                            self.loc.tr("settings.apps.stopped", "Not currently running")
+                            (
+                                self.loc.tr("settings.apps.status_not_running", "Not Running"),
+                                None,
+                            )
                         };
-                        blocks.push(Block::Button {
-                            rect: Rect::new(x, y, w, ROW_H),
-                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
-                            id: ID_APP_STOP,
-                            title: self.loc.tr("settings.apps.force_stop", "Force Stop"),
-                            desc: stop_desc,
-                            icon: IconId::Close,
-                            label: self.loc.tr("settings.apps.stop_btn", "Stop"),
-                            variant: if app.running_pid > 0 {
-                                ButtonVariant::Danger
-                            } else {
-                                ButtonVariant::Standard
+                        let mut info_rows = vec![
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.info_path", "Package Path"),
+                                value: app.path.clone(),
+                                value_accent: None,
                             },
-                            action: PageAction::AppForceStop(app.id.clone()),
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.info_id_ver", "Application ID & Version"),
+                                value: format!("{}  ·  v{}", app.id, app.version),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.info_category", "Category"),
+                                value: app.category.clone(),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.info_status", "Process Status"),
+                                value: status_val,
+                                value_accent: status_col,
+                            },
+                        ];
+                        if !app.description.trim().is_empty() {
+                            info_rows.push(DetailRow {
+                                label: self.loc.tr("settings.apps.info_desc", "Description"),
+                                value: app.description.clone(),
+                                value_accent: None,
+                            });
+                        }
+                        let info_h = (info_rows.len() as i32) * 56 + 4;
+                        blocks.push(Block::DetailCard {
+                            rect: Rect::new(x, y, w, info_h),
+                            rows: info_rows,
+                            buttons: Vec::new(),
                         });
-                        y += ROW_H + BLOCK_GAP;
+                        y += info_h + BLOCK_GAP + 6;
 
-                        // 3. Clear Data
-                        let data_str = format_bytes_human(self.selected_app_data_bytes);
-                        blocks.push(Block::Button {
-                            rect: Rect::new(x, y, w, ROW_H),
-                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
-                            id: ID_APP_CLEAR_DATA,
-                            title: self.loc.tr("settings.apps.clear_data", "Clear Data"),
-                            desc: self.loc.tr_fmt(
-                                "settings.apps.clear_data_desc",
-                                "Erase saved settings & app data (/Data/Apps/{id} · {size})",
-                                &[("id", &app.id), ("size", &data_str)],
-                            ),
-                            icon: IconId::Trash,
-                            label: self.loc.tr("settings.apps.clear_btn", "Clear"),
-                            variant: ButtonVariant::Standard,
-                            action: PageAction::AppClearDataConfirm(app.id.clone(), app.name.clone()),
-                        });
-                        y += ROW_H + BLOCK_GAP;
-
-                        // 4. Clear Cache
-                        let cache_str = format_bytes_human(self.selected_app_cache_bytes);
-                        blocks.push(Block::Button {
-                            rect: Rect::new(x, y, w, ROW_H),
-                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
-                            id: ID_APP_CLEAR_CACHE,
-                            title: self.loc.tr("settings.apps.clear_cache", "Clear Cache"),
-                            desc: self.loc.tr_fmt(
-                                "settings.apps.clear_cache_desc",
-                                "Remove temporary cache & diagnostic logs ({size})",
-                                &[("size", &cache_str)],
-                            ),
-                            icon: IconId::Refresh,
-                            label: self.loc.tr("settings.apps.clear_btn", "Clear"),
-                            variant: ButtonVariant::Standard,
-                            action: PageAction::AppClearCache(app.id.clone()),
-                        });
-                        y += ROW_H + BLOCK_GAP;
-
-                        // 4b. Per-App Notification Permission Toggle
-                        let notif_allowed = self.is_app_notif_allowed(&app.id);
-                        push_toggle(
+                        // ── 3. Storage & Cache (Grouped Card + inline action buttons) ──
+                        push_section(
                             &mut blocks,
                             x,
                             w,
                             &mut y,
-                            ID_APP_NOTIF_TOG,
-                            self.loc.tr("settings.apps.allow_notif", "Allow Notifications"),
-                            if notif_allowed {
-                                self.loc.tr(
-                                    "settings.apps.allow_notif_desc",
-                                    "Allow this application to display banners and Notification Center alerts",
-                                )
-                            } else {
-                                self.loc.tr(
-                                    "settings.notif.app_blocked",
-                                    "Notifications blocked — suppressed by system",
-                                )
-                            },
-                            IconId::Bell,
-                            notif_allowed,
-                            PageAction::ToggleAppNotif(app.id.clone(), !notif_allowed),
+                            self.loc.tr("settings.apps.storage_section", "Storage & Cache"),
+                            None,
                         );
-
-                        // 5. Uninstall (non-critical apps only)
-                        if !app.is_critical {
-                            blocks.push(Block::Button {
-                                rect: Rect::new(x, y, w, ROW_H),
-                                action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
-                                id: ID_APP_UNINSTALL,
-                                title: self.loc.tr("launcher.ctx.uninstall", "Uninstall Application"),
-                                desc: self.loc.tr(
-                                    "settings.apps.uninstall_desc",
-                                    "Remove this application package and its desktop shortcut",
-                                ),
-                                icon: IconId::Trash,
-                                label: self.loc.tr("settings.apps.uninstall_btn", "Uninstall"),
-                                variant: ButtonVariant::Danger,
-                                action: PageAction::AppUninstallConfirm(
-                                    app.id.clone(),
-                                    app.name.clone(),
-                                ),
+                        let pkg_str = format_bytes_human(app.file_size);
+                        let cache_str = format_bytes_human(self.selected_app_cache_bytes);
+                        let data_str = format_bytes_human(self.selected_app_data_bytes);
+                        let total_bytes = app
+                            .file_size
+                            .saturating_add(self.selected_app_data_bytes)
+                            .saturating_add(self.selected_app_cache_bytes);
+                        let total_str = format_bytes_human(total_bytes);
+                        let stor_rows = vec![
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.info_pkg_size", "Package Size"),
+                                value: pkg_str,
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.storage_cache", "Application Cache"),
+                                value: cache_str,
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.storage_data", "User Data & Config"),
+                                value: format!("{}  ·  /Data/Apps/{}", data_str, app.id),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.apps.storage_total", "Total Disk Usage"),
+                                value: total_str,
+                                value_accent: None,
+                            },
+                        ];
+                        let clear_cache_lbl = self.loc.tr("settings.apps.clear_cache", "Clear Cache");
+                        let clear_data_lbl = self.loc.tr(
+                            "settings.apps.clear_data_cache_btn",
+                            "Clear Data & Cache",
+                        );
+                        let mut sbx = x + 16;
+                        let mut sby = y + (stor_rows.len() as i32) * 56 + 12;
+                        let sbtn_h = 34;
+                        let sright_lim = x + w - 16;
+                        let mut stor_btns = Vec::new();
+                        for (bid, blbl, bact) in [
+                            (
+                                ID_APP_CLEAR_CACHE,
+                                clear_cache_lbl,
+                                PageAction::AppClearCache(app.id.clone()),
+                            ),
+                            (
+                                ID_APP_CLEAR_DATA,
+                                clear_data_lbl,
+                                PageAction::AppClearDataConfirm(app.id.clone(), app.name.clone()),
+                            ),
+                        ] {
+                            let bw = (Canvas::measure_text(&blbl, 1) + 28).clamp(108, 260);
+                            if sbx + bw > sright_lim && sbx > x + 16 {
+                                sbx = x + 16;
+                                sby += sbtn_h + 8;
+                            }
+                            stor_btns.push(CardInlineBtn {
+                                id: bid,
+                                rect: Rect::new(sbx, sby, bw, sbtn_h),
+                                label: blbl,
+                                variant: ButtonVariant::Standard,
+                                action: bact,
                             });
-                            y += ROW_H + BLOCK_GAP;
+                            sbx += bw + 10;
+                        }
+                        let stor_h = (sby + sbtn_h - y) + 14;
+                        blocks.push(Block::DetailCard {
+                            rect: Rect::new(x, y, w, stor_h),
+                            rows: stor_rows,
+                            buttons: stor_btns,
+                        });
+                        y += stor_h + BLOCK_GAP + 6;
+
+                        // ── 4. Permissions & Notifications (Grouped Stat Summary Card) ──
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc.tr(
+                                "settings.apps.perms_notif_section",
+                                "Permissions & Notifications",
+                            ),
+                            None,
+                        );
+                        let notif_allowed = self.is_app_notif_allowed(&app.id);
+                        let notif_active_n = if notif_allowed { "1" } else { "0" };
+                        let notif_stat = self.loc.tr_fmt(
+                            "settings.apps.stat_active_count",
+                            "{active}/{total} Active",
+                            &[("active", notif_active_n), ("total", "1")],
+                        );
+                        let notif_col = if notif_allowed {
+                            Some(Color::rgb(34, 197, 94))
                         } else {
+                            Some(Color::rgb(239, 68, 68))
+                        };
+                        let notif_desc = if notif_allowed {
+                            self.loc.tr(
+                                "settings.apps.notif_card_desc",
+                                "Configure desktop notification settings for this application",
+                            )
+                        } else {
+                            self.loc.tr(
+                                "settings.notif.app_blocked",
+                                "Notifications blocked — suppressed by system",
+                            )
+                        };
+                        let (granted_n, total_n) = self.count_app_granted_perms(&app);
+                        let perms_stat = self.loc.tr_fmt(
+                            "settings.apps.stat_active_count",
+                            "{active}/{total} Active",
+                            &[
+                                ("active", &format!("{}", granted_n)),
+                                ("total", &format!("{}", total_n)),
+                            ],
+                        );
+                        let perms_col = if granted_n > 0 {
+                            Some(Color::rgb(56, 189, 248))
+                        } else {
+                            None
+                        };
+                        let act_row_h = 68;
+                        let pn_rows = vec![
+                            ActionGroupRow {
+                                id: ID_APP_CARD_NOTIF_BTN,
+                                row_rect: Rect::new(x, y, w, act_row_h),
+                                title: self
+                                    .loc
+                                    .tr("settings.cat.notifications.title", "Notifications"),
+                                desc: notif_desc,
+                                stat_label: notif_stat,
+                                stat_color: notif_col,
+                                action: PageAction::NavigatePage(PAGE_NOTIFICATIONS),
+                            },
+                            ActionGroupRow {
+                                id: ID_APP_CARD_PERMS_BTN,
+                                row_rect: Rect::new(x, y + act_row_h, w, act_row_h),
+                                title: self.loc.tr("settings.apps.perms_title", "Permissions"),
+                                desc: self.loc.tr(
+                                    "settings.apps.perms_card_desc",
+                                    "Manage hardware, storage, and privacy access permissions",
+                                ),
+                                stat_label: perms_stat,
+                                stat_color: perms_col,
+                                action: PageAction::OpenAppPermissions(app.id.clone()),
+                            },
+                        ];
+                        let pn_h = (pn_rows.len() as i32) * act_row_h;
+                        blocks.push(Block::ActionGroupCard {
+                            rect: Rect::new(x, y, w, pn_h),
+                            rows: pn_rows,
+                        });
+                        y += pn_h + BLOCK_GAP;
+
+                        if app.is_critical {
                             blocks.push(Block::Note {
                                 rect: Rect::new(x, y, w, 38),
                                 text: self.loc.tr(
@@ -1143,54 +1416,42 @@ impl SettingsWindow {
                             });
                             y += 38 + BLOCK_GAP;
                         }
-
-                        // 6. Metadata & Storage Breakdown Card
-                        let perm_disp = if app.permissions.is_empty() {
-                            String::from("sandbox")
-                        } else {
-                            app.permissions.clone()
-                        };
-                        let info_lines = vec![
-                            format!(
-                                "{}: {}",
-                                self.loc.tr("settings.apps.info_path", "Package Path"),
-                                app.path
-                            ),
-                            format!(
-                                "{}: {}  ·  {}: {}  ·  {}: {}",
-                                self.loc.tr("settings.apps.info_pkg_size", "Package Size"),
-                                format_bytes_human(app.file_size),
-                                self.loc.tr("settings.apps.info_data_size", "Data"),
-                                data_str,
-                                self.loc.tr("settings.apps.info_cache_size", "Cache"),
-                                cache_str
-                            ),
-                            format!(
-                                "{}: {}",
-                                self.loc.tr("settings.apps.info_perms", "Permissions"),
-                                perm_disp
-                            ),
-                            format!(
-                                "{}: {}",
-                                self.loc.tr("settings.apps.info_desc", "Description"),
-                                app.description
-                            ),
-                        ];
-                        let info_h = 46 + (info_lines.len() as i32) * 20;
-                        blocks.push(Block::Info {
-                            rect: Rect::new(x, y, w, info_h),
-                            title: self.loc.tr("settings.apps.details_card", "Package & Storage Info"),
-                            icon: IconId::Info,
-                            lines: info_lines,
-                        });
                     } else {
                         blocks.push(Block::Note {
                             rect: Rect::new(x, y, w, 40),
                             text: self.loc.tr("settings.apps.not_found", "Application not found."),
                         });
                     }
+                } else if self.sub_screen == SubScreen::PermissionsHub {
+                    self.build_permissions_hub_blocks(&mut blocks, x, w, &mut y);
+                } else if self.sub_screen == SubScreen::AppPermissions {
+                    self.build_app_permissions_blocks(&mut blocks, x, w, &mut y);
                 } else {
-                    // Main Applications List page
+                    // Main Applications List page — top Permissions hub navigation row
+                    let ov_total = self.perm_overrides.len();
+                    let perm_badge = if ov_total > 0 {
+                        self.loc.tr_fmt(
+                            "settings.apps.perms_rules_badge",
+                            "{count} rule(s)",
+                            &[("count", &format!("{}", ov_total))],
+                        )
+                    } else {
+                        format!("{}", self.apps.len())
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_APPS_PERMS_NAV,
+                        title: self.loc.tr("settings.apps.perms_title", "Permissions"),
+                        desc: self.loc.tr(
+                            "settings.apps.perms_nav_desc",
+                            "Manage file, network, camera, location and notification permissions for apps",
+                        ),
+                        badge: perm_badge,
+                        icon: IconId::ShieldAdmin,
+                        sub: SubScreen::PermissionsHub,
+                    });
+                    y += ROW_H + BLOCK_GAP + 4;
+
                     let bar_h = 42;
                     let ref_w = 112;
                     blocks.push(Block::AppSearchBar {
@@ -1247,6 +1508,7 @@ impl SettingsWindow {
                                 running: app.running_pid > 0,
                                 is_critical: app.is_critical,
                                 app_id: app.id.clone(),
+                                action: PageAction::OpenAppDetail(app.id.clone()),
                             });
                             y += ROW_H + BLOCK_GAP;
                         }
@@ -1257,5 +1519,268 @@ impl SettingsWindow {
         }
         *blocks_out = blocks;
         *y_out = y;
+    }
+
+    fn build_permissions_hub_blocks(&self, blocks: &mut Vec<Block>, x: i32, w: i32, y: &mut i32) {
+        let bar_h = 42;
+        let ref_w = 112;
+        blocks.push(Block::AppSearchBar {
+            rect: Rect::new(x, *y, w, bar_h),
+            input_rect: Rect::new(x, *y + 3, (w - ref_w - 10).max(160), 36),
+            refresh_rect: Rect::new(x + w - ref_w, *y + 3, ref_w, 36),
+        });
+        *y += bar_h + BLOCK_GAP + 2;
+
+        push_section(
+            blocks,
+            x,
+            w,
+            y,
+            self.loc
+                .tr("settings.apps.perms_hub_sec", "Application Permissions"),
+            Some(self.loc.tr(
+                "settings.apps.perms_hub_sub",
+                "Select an application to customize its allowed system capabilities and privacy access",
+            )),
+        );
+
+        let q = self.app_search.text.trim().to_ascii_lowercase();
+        let filtered: Vec<AppRecord> = self
+            .apps
+            .iter()
+            .filter(|a| {
+                q.is_empty()
+                    || a.name.to_ascii_lowercase().contains(&q)
+                    || a.id.to_ascii_lowercase().contains(&q)
+                    || a.category.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect();
+
+        if filtered.is_empty() {
+            blocks.push(Block::Note {
+                rect: Rect::new(x, *y, w, 42),
+                text: self.loc.tr(
+                    "settings.apps.no_match",
+                    "No installed applications match your search.",
+                ),
+            });
+            *y += 42 + BLOCK_GAP;
+        } else {
+            for (idx, app) in filtered.iter().enumerate() {
+                let (granted, total) = self.count_app_granted_perms(app);
+                let ov_cnt = self
+                    .perm_overrides
+                    .iter()
+                    .filter(|(a, _, _)| a.eq_ignore_ascii_case(&app.id))
+                    .count();
+                let badge = if ov_cnt > 0 {
+                    format!(
+                        "{}/{} · {}",
+                        granted,
+                        total,
+                        self.loc.tr_fmt(
+                            "settings.apps.perms_rules_badge",
+                            "{count} rule(s)",
+                            &[("count", &format!("{}", ov_cnt))],
+                        )
+                    )
+                } else {
+                    format!("{}/{}", granted, total)
+                };
+                blocks.push(Block::AppRow {
+                    rect: Rect::new(x, *y, w, ROW_H),
+                    id: ID_PERM_HUB_ROW_BASE + (idx as WidgetId),
+                    icon: icon_for_app_id(&app.id),
+                    name: app.name.clone(),
+                    subtitle: format!("{} · {}", app.category, app.id),
+                    badge,
+                    running: ov_cnt > 0,
+                    is_critical: app.is_critical,
+                    app_id: app.id.clone(),
+                    action: PageAction::OpenAppPermissions(app.id.clone()),
+                });
+                *y += ROW_H + BLOCK_GAP;
+            }
+        }
+
+        push_button(
+            blocks,
+            x,
+            w,
+            y,
+            ID_PERM_HUB_RESET_ALL,
+            self.loc
+                .tr("settings.admin.reset_perms", "Reset Saved App Permissions"),
+            self.loc.tr(
+                "settings.admin.reset_perms_desc",
+                "Clear all remembered Allow/Deny runtime permission decisions",
+            ),
+            IconId::Refresh,
+            self.loc.tr("settings.admin.reset_btn", "Reset"),
+            ButtonVariant::Danger,
+            PageAction::AdminResetPermsConfirm,
+        );
+    }
+
+    fn build_app_permissions_blocks(&self, blocks: &mut Vec<Block>, x: i32, w: i32, y: &mut i32) {
+        if let Some(app) = self.selected_app().cloned() {
+            let hero_h = 104;
+            blocks.push(Block::AppHero {
+                rect: Rect::new(x, *y, w, hero_h),
+                icon: icon_for_app_id(&app.id),
+                name: app.name.clone(),
+                app_id: app.id.clone(),
+                version: app.version.clone(),
+                running_pid: app.running_pid,
+                is_critical: app.is_critical,
+                signature: app.signature.clone(),
+                actions: Vec::new(),
+            });
+            *y += hero_h + BLOCK_GAP + 4;
+
+            push_section(
+                blocks,
+                x,
+                w,
+                y,
+                self.loc
+                    .tr("settings.apps.perms_privacy_sec", "Privacy & Alerts"),
+                None,
+            );
+
+            let notif_allowed = self.is_app_notif_allowed(&app.id);
+            push_toggle(
+                blocks,
+                x,
+                w,
+                y,
+                ID_APP_PERM_NOTIF_TOG,
+                self.loc.tr("settings.apps.allow_notif", "Allow Notifications"),
+                if notif_allowed {
+                    self.loc.tr(
+                        "settings.apps.allow_notif_desc",
+                        "Allow this application to display banners and Notification Center alerts",
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.notif.app_blocked",
+                        "Notifications blocked — suppressed by system",
+                    )
+                },
+                IconId::Bell,
+                notif_allowed,
+                PageAction::ToggleAppNotif(app.id.clone(), !notif_allowed),
+            );
+
+            let loc_allowed = self.is_app_loc_allowed(&app.id);
+            push_toggle(
+                blocks,
+                x,
+                w,
+                y,
+                ID_APP_PERM_LOC_TOG,
+                self.loc
+                    .tr("settings.apps.perms_allow_loc", "Location Access (GPS)"),
+                if loc_allowed {
+                    self.loc.tr(
+                        "settings.apps.perms_allow_loc_desc",
+                        "Allow this application to read system GPS coordinates",
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.location.app_blocked",
+                        "Location access blocked",
+                    )
+                },
+                IconId::Location,
+                loc_allowed,
+                PageAction::ToggleAppLocation(app.id.clone(), !loc_allowed),
+            );
+
+            push_section(
+                blocks,
+                x,
+                w,
+                y,
+                self.loc
+                    .tr("settings.apps.perms_caps_sec", "System Capabilities"),
+                Some(self.loc.tr(
+                    "settings.apps.perms_caps_sub",
+                    "Changes take effect immediately and persist across reboots",
+                )),
+            );
+
+            const CAP_SPECS: &[(&str, &str, &str, IconId)] = &[
+                ("fs.read", "settings.apps.cap.fs_read", "Read Storage", IconId::Folder),
+                ("fs.write", "settings.apps.cap.fs_write", "Write Storage", IconId::Edit),
+                ("fs.apps", "settings.apps.cap.fs_apps", "Manage Applications", IconId::Package),
+                ("net", "settings.apps.cap.net", "Network & Internet", IconId::Globe),
+                ("audio", "settings.apps.cap.audio", "Audio & Microphone", IconId::Audio),
+                ("camera", "settings.apps.cap.camera", "Camera", IconId::Camera),
+                ("capture", "settings.apps.cap.capture", "Screen Capture", IconId::Capture),
+                ("hw", "settings.apps.cap.hw", "Hardware Control", IconId::Cpu),
+                ("sys.cfg", "settings.apps.cap.sys_cfg", "System Configuration", IconId::Sliders),
+                ("proc", "settings.apps.cap.proc", "Process Control", IconId::SystemMonitor),
+                ("shell", "settings.apps.cap.shell", "Shell Execution", IconId::Terminal),
+                ("desktop", "settings.apps.cap.desktop", "Desktop Shortcuts", IconId::Display),
+                ("telemetry", "settings.apps.cap.telemetry", "System Telemetry", IconId::Info),
+            ];
+
+            for (ci, &(cap, key, def_title, icon)) in CAP_SPECS.iter().enumerate() {
+                let (allowed, ov) = self.effective_app_cap(&app, cap);
+                let state_desc = match ov {
+                    Some(true) => self.loc.tr(
+                        "settings.apps.perms_state_allow_ov",
+                        "Allowed (custom rule)",
+                    ),
+                    Some(false) => self.loc.tr(
+                        "settings.apps.perms_state_deny_ov",
+                        "Denied (custom rule)",
+                    ),
+                    None if allowed => self.loc.tr(
+                        "settings.apps.perms_state_default",
+                        "Allowed by app manifest",
+                    ),
+                    None => self.loc.tr("settings.apps.perms_state_off", "Not granted"),
+                };
+                push_toggle(
+                    blocks,
+                    x,
+                    w,
+                    y,
+                    ID_APP_PERM_TOG_BASE + (ci as WidgetId),
+                    self.loc.tr(key, def_title),
+                    format!("{} · {}", state_desc, cap),
+                    icon,
+                    allowed,
+                    PageAction::ToggleAppCap(app.id.clone(), String::from(cap), !allowed),
+                );
+            }
+
+            push_button(
+                blocks,
+                x,
+                w,
+                y,
+                ID_APP_PERMS_RESET,
+                self.loc
+                    .tr("settings.apps.perms_reset_app", "Reset App Permissions"),
+                self.loc.tr(
+                    "settings.apps.perms_reset_app_desc",
+                    "Restore default manifest, notification and location permissions for this app",
+                ),
+                IconId::Refresh,
+                self.loc.tr("settings.admin.reset_btn", "Reset"),
+                ButtonVariant::Standard,
+                PageAction::ResetSingleAppPerms(app.id.clone()),
+            );
+        } else {
+            blocks.push(Block::Note {
+                rect: Rect::new(x, *y, w, 40),
+                text: self.loc.tr("settings.apps.not_found", "Application not found."),
+            });
+            *y += 40 + BLOCK_GAP;
+        }
     }
 }

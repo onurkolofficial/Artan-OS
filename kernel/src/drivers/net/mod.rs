@@ -24,6 +24,7 @@ use crate::sync::IrqSpinLock;
 use crate::{arch, fs, serial_println, task};
 
 pub const NET_CFG_PATH: &str = crate::constants::PATH.CFG.NETWORK;
+pub const WIFI_PROFILES_PATH: &str = "/Data/System/wifi_profiles.cfg";
 
 const ETH_TYPE_IPV4: u16 = 0x0800;
 const ETH_TYPE_ARP: u16 = 0x0806;
@@ -64,6 +65,16 @@ impl ArtDrvNicBridge {
     }
 }
 
+/// Saved wireless network profile persisted in `/Data/System/wifi_profiles.cfg`.
+#[derive(Debug, Clone)]
+pub struct SavedWifiProfile {
+    pub ssid: String,
+    pub security: String,
+    pub band: String,
+    pub signal_pct: u8,
+    pub autoconnect: bool,
+}
+
 /// Live network adapter and IPv4 stack snapshot for UI & CLI.
 #[derive(Debug, Clone)]
 pub struct NetSnapshot {
@@ -82,6 +93,12 @@ pub struct NetSnapshot {
     pub wifi_autoconnect: bool,
     pub wifi_rand_mac: bool,
     pub wifi_band: String,
+    pub hotspot_ssid: String,
+    pub hotspot_password: String,
+    pub hotspot_band: String,
+    pub hotspot_security: String,
+    pub hotspot_share_from: String,
+    pub hotspot_max_clients: u8,
     pub eth_metered: bool,
     pub eth_auto_dhcp: bool,
     pub vpn_enabled: bool,
@@ -124,6 +141,13 @@ struct NetState {
     wifi_autoconnect: bool,
     wifi_rand_mac: bool,
     wifi_band: String,
+    saved_wifi: Vec<SavedWifiProfile>,
+    hotspot_ssid: String,
+    hotspot_password: String,
+    hotspot_band: String,
+    hotspot_security: String,
+    hotspot_share_from: String,
+    hotspot_max_clients: u8,
     eth_metered: bool,
     eth_auto_dhcp: bool,
     vpn_enabled: bool,
@@ -155,6 +179,13 @@ impl NetState {
             wifi_autoconnect: true,
             wifi_rand_mac: false,
             wifi_band: String::new(),
+            saved_wifi: Vec::new(),
+            hotspot_ssid: String::new(),
+            hotspot_password: String::new(),
+            hotspot_band: String::new(),
+            hotspot_security: String::new(),
+            hotspot_share_from: String::new(),
+            hotspot_max_clients: 8,
             eth_metered: false,
             eth_auto_dhcp: true,
             vpn_enabled: false,
@@ -251,11 +282,44 @@ pub fn set_hotspot_enabled(enabled: bool) {
     HOTSPOT_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
+fn default_saved_wifi() -> Vec<SavedWifiProfile> {
+    vec![
+        SavedWifiProfile {
+            ssid: String::from("Artan-5G"),
+            security: String::from("WPA3-SAE"),
+            band: String::from("5 GHz"),
+            signal_pct: 94,
+            autoconnect: true,
+        },
+        SavedWifiProfile {
+            ssid: String::from("Artan-Office"),
+            security: String::from("WPA2/WPA3"),
+            band: String::from("5 GHz"),
+            signal_pct: 85,
+            autoconnect: true,
+        },
+        SavedWifiProfile {
+            ssid: String::from("Artan-Guest"),
+            security: String::from("WPA2-PSK"),
+            band: String::from("2.4 GHz"),
+            signal_pct: 74,
+            autoconnect: false,
+        },
+    ]
+}
+
 /// Initializes the kernel TCP/IP class subsystem (PCI NIC hardware runs in `/System/Drivers/net_*.artdrv`).
 pub fn init() {
     let mut st = NET.lock();
-    st.wifi_ssid = String::from("Artan-WiFi-5G");
+    st.wifi_ssid = String::from("Artan-5G");
     st.wifi_band = String::from("auto");
+    st.saved_wifi = default_saved_wifi();
+    st.hotspot_ssid = String::from("Artan-Hotspot");
+    st.hotspot_password = String::from("ArtanOS2026");
+    st.hotspot_band = String::from("5ghz");
+    st.hotspot_security = String::from("wpa3");
+    st.hotspot_share_from = String::from("ethernet");
+    st.hotspot_max_clients = 8;
     st.vpn_profile = String::from("Artan WireGuard");
     st.vpn_protocol = String::from("wireguard");
     st.adapter_name = String::from(crate::constants::DRIVER.NET.FALLBACK_LOOPBACK);
@@ -515,11 +579,86 @@ pub fn load_config() {
                         if let Some(on) = crate::constants::parse_bool_flag(v) {
                             st.tls_strict_verify = on;
                         }
+                    } else if key == nk.HOTSPOT_SSID {
+                        let s = v.trim();
+                        if !s.is_empty() {
+                            st.hotspot_ssid = String::from(s);
+                        }
+                    } else if key == nk.HOTSPOT_PASSWORD {
+                        st.hotspot_password = String::from(v.trim());
+                    } else if key == nk.HOTSPOT_BAND {
+                        let b = v.trim();
+                        if !b.is_empty() {
+                            st.hotspot_band = String::from(b);
+                        }
+                    } else if key == nk.HOTSPOT_SECURITY {
+                        let sec = v.trim();
+                        if !sec.is_empty() {
+                            st.hotspot_security = String::from(sec);
+                        }
+                    } else if key == nk.HOTSPOT_SHARE_FROM {
+                        let src = v.trim();
+                        if !src.is_empty() {
+                            st.hotspot_share_from = String::from(src);
+                        }
+                    } else if key == nk.HOTSPOT_MAX_CLIENTS {
+                        if let Ok(n) = v.trim().parse::<u8>() {
+                            st.hotspot_max_clients = n.clamp(1, 16);
+                        }
                     }
                 }
             }
         }
     }
+
+    if let Ok(bytes) = fs::read_file(WIFI_PROFILES_PATH) {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            let mut loaded: Vec<SavedWifiProfile> = Vec::new();
+            for line in text.lines() {
+                let s = line.trim();
+                if s.is_empty() || s.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = s.split('|').collect();
+                if cols.len() >= 5 {
+                    let ssid = cols[0].trim();
+                    if ssid.is_empty() {
+                        continue;
+                    }
+                    loaded.push(SavedWifiProfile {
+                        ssid: String::from(ssid),
+                        security: String::from(cols[1].trim()),
+                        band: String::from(cols[2].trim()),
+                        signal_pct: cols[3].trim().parse::<u8>().unwrap_or(85).min(100),
+                        autoconnect: cols[4].trim() != "0" && cols[4].trim() != "false",
+                    });
+                }
+            }
+            let mut st = NET.lock();
+            st.saved_wifi = loaded;
+        }
+    } else {
+        let mut st = NET.lock();
+        if st.saved_wifi.is_empty() {
+            st.saved_wifi = default_saved_wifi();
+        }
+        save_wifi_profiles_locked(&st);
+    }
+}
+
+fn save_wifi_profiles_locked(st: &NetState) {
+    let mut body = String::from("# Artan OS Saved Wi-Fi Profiles\n");
+    for p in &st.saved_wifi {
+        body.push_str(&format!(
+            "{}|{}|{}|{}|{}\n",
+            p.ssid,
+            p.security,
+            p.band,
+            p.signal_pct,
+            if p.autoconnect { 1 } else { 0 }
+        ));
+    }
+    let _ = fs::write_file(WIFI_PROFILES_PATH, body.as_bytes());
 }
 
 fn save_config_locked(st: &NetState) {
@@ -527,8 +666,12 @@ fn save_config_locked(st: &NetState) {
     let band = if st.wifi_band.is_empty() { "auto" } else { st.wifi_band.as_str() };
     let vprof = if st.vpn_profile.is_empty() { "Artan WireGuard" } else { st.vpn_profile.as_str() };
     let vproto = if st.vpn_protocol.is_empty() { "wireguard" } else { st.vpn_protocol.as_str() };
+    let hs_ssid = if st.hotspot_ssid.is_empty() { "Artan-Hotspot" } else { st.hotspot_ssid.as_str() };
+    let hs_band = if st.hotspot_band.is_empty() { "5ghz" } else { st.hotspot_band.as_str() };
+    let hs_sec = if st.hotspot_security.is_empty() { "wpa3" } else { st.hotspot_security.as_str() };
+    let hs_src = if st.hotspot_share_from.is_empty() { "ethernet" } else { st.hotspot_share_from.as_str() };
     let body = format!(
-        "# Artan OS Network Configuration\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
+        "# Artan OS Network Configuration\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n{}={}\n",
         nk.IP,
         fmt_ip(st.ip),
         nk.GATEWAY,
@@ -567,6 +710,18 @@ fn save_config_locked(st: &NetState) {
         ipv6::slaac_enabled(),
         nk.TLS_STRICT_VERIFY,
         st.tls_strict_verify,
+        nk.HOTSPOT_SSID,
+        hs_ssid,
+        nk.HOTSPOT_PASSWORD,
+        st.hotspot_password,
+        nk.HOTSPOT_BAND,
+        hs_band,
+        nk.HOTSPOT_SECURITY,
+        hs_sec,
+        nk.HOTSPOT_SHARE_FROM,
+        hs_src,
+        nk.HOTSPOT_MAX_CLIENTS,
+        st.hotspot_max_clients.clamp(1, 16),
     );
     let _ = fs::write_file(NET_CFG_PATH, body.as_bytes());
 }
@@ -706,12 +861,182 @@ pub fn set_wifi_enabled(enabled: bool) {
     save_config_locked(&st);
 }
 
-/// Connects to a Wi-Fi profile SSID, enables Wi-Fi, and persists `/Data/System/network.cfg`.
+/// Connects to a Wi-Fi profile SSID, ensures it is saved, enables Wi-Fi, and persists configs.
 pub fn connect_wifi_profile(ssid: &str) {
+    let clean: String = ssid
+        .trim()
+        .chars()
+        .filter(|&c| c != '|' && c != '\n' && c != '\r')
+        .collect();
+    if clean.is_empty() {
+        return;
+    }
     AIRPLANE_MODE.store(false, Ordering::Relaxed);
     let mut st = NET.lock();
-    st.wifi_ssid = String::from(ssid.trim());
+    if !st
+        .saved_wifi
+        .iter()
+        .any(|p| p.ssid.eq_ignore_ascii_case(&clean))
+    {
+        st.saved_wifi.push(SavedWifiProfile {
+            ssid: clean.clone(),
+            security: String::from("WPA3-SAE"),
+            band: String::from("5 GHz"),
+            signal_pct: 88,
+            autoconnect: true,
+        });
+        save_wifi_profiles_locked(&st);
+    }
+    st.wifi_ssid = clean;
     st.wifi_enabled = true;
+    save_config_locked(&st);
+}
+
+/// Disconnects the current Wi-Fi network without disabling the Wi-Fi radio.
+pub fn disconnect_wifi() {
+    let mut st = NET.lock();
+    st.wifi_ssid.clear();
+    save_config_locked(&st);
+}
+
+/// Returns all saved Wi-Fi profiles.
+pub fn saved_wifi_profiles() -> Vec<SavedWifiProfile> {
+    NET.lock().saved_wifi.clone()
+}
+
+/// Removes a saved Wi-Fi profile by SSID; disconnects if currently connected to it.
+pub fn forget_wifi_profile(ssid: &str) -> bool {
+    let clean = ssid.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let mut st = NET.lock();
+    let before = st.saved_wifi.len();
+    st.saved_wifi.retain(|p| !p.ssid.eq_ignore_ascii_case(clean));
+    if st.saved_wifi.len() == before {
+        return false;
+    }
+    if st.wifi_ssid.eq_ignore_ascii_case(clean) {
+        st.wifi_ssid.clear();
+        save_config_locked(&st);
+    }
+    save_wifi_profiles_locked(&st);
+    true
+}
+
+/// Updates the per-profile auto-connect preference and persists `/Data/System/wifi_profiles.cfg`.
+pub fn set_wifi_profile_autoconnect(ssid: &str, enabled: bool) -> bool {
+    let clean = ssid.trim();
+    let mut st = NET.lock();
+    if let Some(prof) = st
+        .saved_wifi
+        .iter_mut()
+        .find(|p| p.ssid.eq_ignore_ascii_case(clean))
+    {
+        prof.autoconnect = enabled;
+        save_wifi_profiles_locked(&st);
+        return true;
+    }
+    false
+}
+
+/// Saves a new Wi-Fi profile (if absent) and connects to it.
+pub fn add_wifi_profile(ssid: &str, security: &str, band: &str) -> bool {
+    let clean: String = ssid
+        .trim()
+        .chars()
+        .filter(|&c| c != '|' && c != '\n' && c != '\r')
+        .collect();
+    if clean.is_empty() {
+        return false;
+    }
+    AIRPLANE_MODE.store(false, Ordering::Relaxed);
+    let mut st = NET.lock();
+    if !st
+        .saved_wifi
+        .iter()
+        .any(|p| p.ssid.eq_ignore_ascii_case(&clean))
+    {
+        st.saved_wifi.push(SavedWifiProfile {
+            ssid: clean.clone(),
+            security: String::from(if security.is_empty() { "WPA3-SAE" } else { security }),
+            band: String::from(if band.is_empty() { "5 GHz" } else { band }),
+            signal_pct: 90,
+            autoconnect: true,
+        });
+        save_wifi_profiles_locked(&st);
+    }
+    st.wifi_ssid = clean;
+    st.wifi_enabled = true;
+    save_config_locked(&st);
+    true
+}
+
+/// Updates the Mobile Hotspot SSID and persists `/Data/System/network.cfg`.
+pub fn set_hotspot_ssid(ssid: &str) {
+    let clean: String = ssid
+        .trim()
+        .chars()
+        .filter(|&c| c != '|' && c != '\n' && c != '\r')
+        .collect();
+    if clean.is_empty() {
+        return;
+    }
+    let mut st = NET.lock();
+    st.hotspot_ssid = clean;
+    save_config_locked(&st);
+}
+
+/// Updates the Mobile Hotspot password and persists `/Data/System/network.cfg`.
+pub fn set_hotspot_password(pass: &str) {
+    let clean: String = pass
+        .trim()
+        .chars()
+        .filter(|&c| c != '\n' && c != '\r')
+        .collect();
+    let mut st = NET.lock();
+    st.hotspot_password = clean;
+    save_config_locked(&st);
+}
+
+/// Updates the Mobile Hotspot frequency band (`"2.4ghz"` or `"5ghz"`).
+pub fn set_hotspot_band(band: &str) {
+    let norm = match band.trim().to_ascii_lowercase().as_str() {
+        "2.4" | "2.4ghz" | "24" => "2.4ghz",
+        _ => "5ghz",
+    };
+    let mut st = NET.lock();
+    st.hotspot_band = String::from(norm);
+    save_config_locked(&st);
+}
+
+/// Updates the Mobile Hotspot security mode (`"wpa3"`, `"wpa2"`, or `"open"`).
+pub fn set_hotspot_security(sec: &str) {
+    let norm = match sec.trim().to_ascii_lowercase().as_str() {
+        "wpa2" | "wpa2-psk" => "wpa2",
+        "open" | "none" => "open",
+        _ => "wpa3",
+    };
+    let mut st = NET.lock();
+    st.hotspot_security = String::from(norm);
+    save_config_locked(&st);
+}
+
+/// Updates the Mobile Hotspot upstream internet source (`"ethernet"` or `"wifi"`).
+pub fn set_hotspot_share_from(src: &str) {
+    let norm = match src.trim().to_ascii_lowercase().as_str() {
+        "wifi" | "wi-fi" | "wireless" => "wifi",
+        _ => "ethernet",
+    };
+    let mut st = NET.lock();
+    st.hotspot_share_from = String::from(norm);
+    save_config_locked(&st);
+}
+
+/// Updates the maximum connected Hotspot clients (`1..=16`).
+pub fn set_hotspot_max_clients(max: u8) {
+    let mut st = NET.lock();
+    st.hotspot_max_clients = max.clamp(1, 16);
     save_config_locked(&st);
 }
 
@@ -765,6 +1090,28 @@ pub fn snapshot() -> NetSnapshot {
         } else {
             st.wifi_band.clone()
         },
+        hotspot_ssid: if st.hotspot_ssid.is_empty() {
+            String::from("Artan-Hotspot")
+        } else {
+            st.hotspot_ssid.clone()
+        },
+        hotspot_password: st.hotspot_password.clone(),
+        hotspot_band: if st.hotspot_band.is_empty() {
+            String::from("5ghz")
+        } else {
+            st.hotspot_band.clone()
+        },
+        hotspot_security: if st.hotspot_security.is_empty() {
+            String::from("wpa3")
+        } else {
+            st.hotspot_security.clone()
+        },
+        hotspot_share_from: if st.hotspot_share_from.is_empty() {
+            String::from("ethernet")
+        } else {
+            st.hotspot_share_from.clone()
+        },
+        hotspot_max_clients: st.hotspot_max_clients.clamp(1, 16),
         eth_metered: st.eth_metered,
         eth_auto_dhcp: st.eth_auto_dhcp,
         vpn_enabled: st.vpn_enabled,

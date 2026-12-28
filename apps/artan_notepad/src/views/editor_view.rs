@@ -1,8 +1,6 @@
 //! # Notepad Main Editor View (`src/views/editor_view.rs`)
 
-use alloc::vec::Vec;
-
-use libartan_ui::{Canvas, Color, CsdState, Theme, UiState, ViewTree};
+use libartan_ui::{Canvas, Color, Theme, UiState, ViewTree};
 
 use crate::controllers::notepad_controller::NotepadController;
 use crate::id;
@@ -17,21 +15,10 @@ pub fn render(
 ) {
     canvas.clear(Color::TRANSPARENT);
 
-    // 1. Chrome-style CSD Tab Bar
-    let labels_owned = ctrl.model.tab_labels();
-    let labels_ref: Vec<&str> = labels_owned.iter().map(|s| s.as_str()).collect();
-    CsdState::draw_tabs(
-        canvas,
-        theme,
-        ui,
-        &labels_ref,
-        ctrl.model.active_tab,
-        true,
-        true,
-    );
+    // 1. Unified 44px CSD Header (Icon, File/Edit menus, Document Tabs, Find, Settings, Controls)
+    toolbar_view::render_header(canvas, theme, ui, tree, &ctrl.loc, &ctrl.model);
 
-    // 2. Toolbar & optional Find/Replace bar
-    toolbar_view::render(canvas, theme, ui, tree, &ctrl.loc, &ctrl.model);
+    // 2. Collapsible Find/Replace bar (only shown when active)
     find_bar_view::render(canvas, theme, ui, tree, &ctrl.loc, &ctrl.model);
 
     // 3. Multi-line TextBox inside registered EDITOR_AREA

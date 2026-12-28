@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use libartan::{create_dir, cursor_kind, exec_shell, spawn_app, sync};
 use libartan_ui::{
     ArtanWindow, BreadcrumbAction, GridAction, IconId, MenuEntry, ModalResult, PointerEvent, Rect,
-    TableAction, CSD_HEADER_H,
+    TabStripAction, TableAction, CSD_HEADER_H,
 };
 
 use crate::app::FileManagerWindow;
@@ -238,40 +238,57 @@ impl FileManagerWindow {
             }
         }
 
-        // Top Multi-Tab CSD Header
+        // Top Multi-Tab CSD Header (powered by Artan UI scrollable `TabStrip`)
         let (mx, my) = ev.coords();
         if my >= 0 && my < CSD_HEADER_H {
-            let (tabs, closes, plus_r) = self.tab_strip_rects();
-            let mut excludes = Vec::with_capacity(tabs.len() + 1);
-            for r in &tabs {
-                excludes.push(*r);
-            }
-            if plus_r.w > 0 {
-                excludes.push(plus_r);
-            }
-            if plus_r.w > 0 && self.ui.interact(id::BTN_TAB_NEW, plus_r, ev) {
-                self.open_new_tab(self.home_dir.clone());
-                let _ = self.ui.finish(ev);
-                return true;
-            }
-            for i in 0..tabs.len() {
-                if tabs.len() > 1 && closes[i].contains(mx, my) {
-                    if self.ui.interact(id::tab_close_id(i), closes[i], ev) {
-                        self.close_tab(i);
-                        let _ = self.ui.finish(ev);
-                        return true;
-                    }
-                } else if self.ui.interact(id::tab_id(i), tabs[i], ev) {
+            let tip_dirty = if matches!(ev, PointerEvent::Down { .. }) {
+                self.tooltip.clear()
+            } else if matches!(ev, PointerEvent::Move { .. }) {
+                self.update_toolbar_tooltip(mx, my)
+            } else {
+                false
+            };
+            let zone = self.tree.rectOf(id::TAB_STRIP);
+            let allow_new = self.tabs.len() < MAX_TABS;
+            let (tab_hit, act) = self.tab_strip.interact(
+                zone,
+                self.tabs.len(),
+                allow_new,
+                true,
+                &mut self.ui,
+                ev,
+            );
+            match act {
+                TabStripAction::NewTab => {
+                    self.open_new_tab(self.home_dir.clone());
+                    let _ = self.ui.finish(ev);
+                    return true;
+                }
+                TabStripAction::Select(i) => {
                     self.switch_tab(i);
                     let _ = self.ui.finish(ev);
                     return true;
                 }
+                TabStripAction::Close(i) => {
+                    self.close_tab(i);
+                    let _ = self.ui.finish(ev);
+                    return true;
+                }
+                TabStripAction::Scrolled => {
+                    let _ = self.ui.finish(ev);
+                    return true;
+                }
+                TabStripAction::None => {}
             }
+            let excludes = self
+                .tab_strip
+                .layout(zone, self.tabs.len(), allow_new)
+                .exclude_rects();
             if self.csd.interact_header(win, &mut self.ui, ev, &excludes) {
                 let _ = self.ui.finish(ev);
                 return true;
             }
-            let dirty = self.ui.finish(ev);
+            let dirty = self.ui.finish(ev) || tip_dirty || tab_hit;
             win.setCursor(if self.ui.hovered.is_some() {
                 cursor_kind::HAND
             } else {
@@ -504,19 +521,30 @@ impl FileManagerWindow {
                         let cy = y.clamp(grid_vp.y, grid_vp.bottom());
                         self.grid_marquee = Some((x0, y0, cx, cy));
                         let mbox = normalized_rect(x0, y0, cx, cy);
-                        self.grid.multi_selected.clear();
+                        self.grid.multi_selected = if self.grid_marquee_additive {
+                            self.grid_marquee_base.clone()
+                        } else {
+                            Vec::new()
+                        };
                         for i in 0..self.grid.items.len() {
-                            if rects_overlap(mbox, self.grid.cell_rect(grid_vp, i)) {
+                            if rects_overlap(mbox, self.grid.cell_rect(grid_vp, i))
+                                && !self.grid.multi_selected.contains(&i)
+                            {
                                 self.grid.multi_selected.push(i);
                             }
                         }
-                        self.grid.selected = self.grid.multi_selected.first().copied();
+                        self.grid.selected = self.grid.multi_selected.last().copied();
+                        if self.grid_anchor.is_none() {
+                            self.grid_anchor = self.grid.multi_selected.first().copied();
+                        }
                         self.sync_tab_selection();
                         let _ = self.ui.finish(ev);
                         return true;
                     }
                     PointerEvent::Up { .. } => {
                         self.grid_marquee = None;
+                        self.grid_marquee_base.clear();
+                        self.grid_marquee_additive = false;
                         let _ = self.ui.finish(ev);
                         return true;
                     }
@@ -529,13 +557,32 @@ impl FileManagerWindow {
                     && x < grid_vp.right() - 10
                     && self.grid.item_at(grid_vp, x, y).is_none()
                 {
-                    self.set_selected_vis_idx(None);
+                    let additive = libartan_ui::ctrl_held() || libartan_ui::shift_held();
+                    if additive {
+                        self.grid_marquee_base = self.selected_vis_indices();
+                        self.grid_marquee_additive = true;
+                    } else {
+                        self.set_selected_vis_idx(None);
+                        self.grid_anchor = None;
+                        self.grid_marquee_base.clear();
+                        self.grid_marquee_additive = false;
+                    }
+                    self.grid_pending_collapse = None;
                     self.grid_marquee = Some((x, y, x, y));
                     let _ = self.ui.finish(ev);
                     return true;
                 }
             }
 
+            if matches!(ev, PointerEvent::Up { button: 1, .. }) {
+                if let Some(vis_idx) = self.grid_pending_collapse.take() {
+                    self.set_selected_vis_idx(Some(vis_idx));
+                    self.grid_anchor = Some(vis_idx);
+                    acted = true;
+                }
+            }
+
+            let prev_sel = self.grid.selected;
             let prev_multi = self.grid.multi_selected.clone();
             let (dirty_g, gact) = self.grid.interact(grid_vp, ev);
             if dirty_g {
@@ -543,12 +590,53 @@ impl FileManagerWindow {
             }
             match gact {
                 GridAction::Selected(vis_idx) => {
-                    if prev_multi.len() > 1 && prev_multi.contains(&vis_idx) {
+                    let ctrl = libartan_ui::ctrl_held();
+                    let shift = libartan_ui::shift_held();
+                    if shift {
+                        let anchor = self
+                            .grid_anchor
+                            .filter(|&a| a < self.grid.items.len())
+                            .or(prev_sel)
+                            .unwrap_or(vis_idx);
+                        self.grid_anchor = Some(anchor);
+                        let (lo, hi) = (anchor.min(vis_idx), anchor.max(vis_idx));
+                        let mut next = if ctrl { prev_multi } else { Vec::new() };
+                        for i in lo..=hi {
+                            if !next.contains(&i) {
+                                next.push(i);
+                            }
+                        }
+                        self.grid.multi_selected = next;
+                        self.grid.selected = Some(vis_idx);
+                        self.grid_pending_collapse = None;
+                        self.sync_tab_selection();
+                    } else if ctrl {
+                        let mut next = prev_multi;
+                        if next.is_empty() {
+                            if let Some(ps) = prev_sel {
+                                next.push(ps);
+                            }
+                        }
+                        if let Some(pos) = next.iter().position(|&v| v == vis_idx) {
+                            next.remove(pos);
+                            self.grid.selected = next.last().copied();
+                        } else {
+                            next.push(vis_idx);
+                            self.grid.selected = Some(vis_idx);
+                            self.grid_anchor = Some(vis_idx);
+                        }
+                        self.grid.multi_selected = next;
+                        self.grid_pending_collapse = None;
+                        self.sync_tab_selection();
+                    } else if prev_multi.len() > 1 && prev_multi.contains(&vis_idx) {
                         self.grid.multi_selected = prev_multi;
                         self.grid.selected = Some(vis_idx);
+                        self.grid_pending_collapse = Some(vis_idx);
                         self.sync_tab_selection();
                     } else {
                         self.set_selected_vis_idx(Some(vis_idx));
+                        self.grid_anchor = Some(vis_idx);
+                        self.grid_pending_collapse = None;
                     }
                     acted = true;
                 }

@@ -5,8 +5,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
-use libartan_ui::TextInput;
+use libartan_ui::{TabStrip, TextInput};
 
+use crate::id;
 use crate::models::document::DocTab;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub enum PendingClose {
 pub struct NotepadModel {
     pub tabs: Vec<DocTab>,
     pub active_tab: usize,
+    pub tab_strip: TabStrip,
     pub next_untitled: usize,
     pub show_find: bool,
     pub find_input: TextInput,
@@ -34,6 +36,7 @@ impl NotepadModel {
         Self {
             tabs: vec![first],
             active_tab: 0,
+            tab_strip: TabStrip::new(id::TAB_STRIP),
             next_untitled: 2,
             show_find: false,
             find_input: TextInput::new(&find_ph),

@@ -94,6 +94,46 @@ struct OpenWithAppRow {
     is_default: bool,
 }
 
+#[derive(Clone)]
+struct DeletePreviewItem {
+    name: String,
+    size_label: String,
+    icon: IconId,
+    chip_w: i32,
+}
+
+const DELETE_CHIP_H: i32 = 36;
+const DELETE_CHIP_GAP: i32 = 8;
+
+#[derive(Clone, Copy)]
+struct DeleteDialogLayout {
+    strip_box: Rect,
+    strip_inner: Rect,
+    scroll_track: Rect,
+    btn_cancel: Rect,
+    btn_delete: Rect,
+}
+
+impl DeleteDialogLayout {
+    fn compute(w: i32, h: i32, body_lines: usize, ok_w: i32) -> Self {
+        let text_bottom = 42 + (body_lines.clamp(1, 3) as i32) * 19;
+        let strip_y = (text_bottom + 12).max(76);
+        let strip_box = Rect::new(18, strip_y, (w - 36).max(240), 66);
+        let strip_inner = Rect::new(strip_box.x + 10, strip_box.y + 9, (strip_box.w - 20).max(100), DELETE_CHIP_H);
+        let scroll_track = Rect::new(strip_box.x + 10, strip_box.bottom() - 11, (strip_box.w - 20).max(100), 5);
+        let del_w = ok_w.clamp(108, 160);
+        let btn_delete = Rect::new(w - 18 - del_w, h - 48, del_w, 36);
+        let btn_cancel = Rect::new(btn_delete.x - 10 - 98, h - 48, 98, 36);
+        Self {
+            strip_box,
+            strip_inner,
+            scroll_track,
+            btn_cancel,
+            btn_delete,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FileDialogLayout {
     header_close: Rect,
@@ -414,6 +454,13 @@ pub enum DialogRequest {
         tag: String,
         path: String,
     },
+    DeleteConfirm {
+        tag: String,
+        title: String,
+        body: String,
+        paths: Vec<String>,
+        permanent: bool,
+    },
 }
 
 /// Result emitted back to [`crate::ui::desktop::ArtanDesktop`] when the user closes a dialog.
@@ -535,6 +582,18 @@ enum ActiveDialog {
         last_click_tick: u64,
         cmd_input: TextInput,
         always_open: bool,
+    },
+    DeleteConfirm {
+        tag: String,
+        title: String,
+        body: String,
+        ok_label: String,
+        items: Vec<DeletePreviewItem>,
+        total_chips_w: i32,
+        scroll_x: i32,
+        dragging_bar: bool,
+        drag_anchor_x: i32,
+        drag_start_scroll: i32,
     },
 }
 
@@ -943,6 +1002,83 @@ impl DialogManager {
                     always_open: false,
                 });
             }
+            DialogRequest::DeleteConfirm {
+                tag,
+                title,
+                body,
+                paths,
+                permanent,
+            } => {
+                let folder_lbl = crate::i18n::tr("dialog.folder_type", "Folder");
+                let mut items = Vec::with_capacity(paths.len());
+                let mut total_w = 0i32;
+                for raw in &paths {
+                    let clean = raw.trim().trim_end_matches('/');
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    let name = String::from(clean.rsplit('/').next().unwrap_or(clean));
+                    let meta = fs::stat(clean, false).ok();
+                    let kind = meta.as_ref().map(|m| m.kind).unwrap_or_else(|| {
+                        if fs::dir_exists(clean) {
+                            VfsNodeKind::Directory
+                        } else {
+                            VfsNodeKind::File
+                        }
+                    });
+                    let size = meta.as_ref().map(|m| m.size).unwrap_or(0);
+                    let size_label = if kind == VfsNodeKind::Directory {
+                        folder_lbl.clone()
+                    } else {
+                        format_file_size(size)
+                    };
+                    let ent = VfsDirEntry {
+                        name: name.clone(),
+                        kind,
+                        size: size as usize,
+                    };
+                    let icon = if name.to_ascii_lowercase().ends_with(".artcut") {
+                        IconId::FileText
+                    } else {
+                        icon_for_vfs_entry(&ent)
+                    };
+                    let name_w = Compositor::measure_text_px(&name).min(185);
+                    let size_w = Compositor::measure_text_px(&size_label);
+                    let chip_w = (34 + name_w + 10 + size_w + 12).max(112);
+                    if !items.is_empty() {
+                        total_w += DELETE_CHIP_GAP;
+                    }
+                    total_w += chip_w;
+                    items.push(DeletePreviewItem {
+                        name,
+                        size_label,
+                        icon,
+                        chip_w,
+                    });
+                }
+                let ok_label = if permanent {
+                    crate::i18n::tr("common.delete", "Delete")
+                } else {
+                    crate::i18n::tr("dialog.delete.move_trash", "Move to Trash")
+                };
+                serial_println!(
+                    "[DIALOG] DeleteConfirm(count={}, permanent={})",
+                    items.len(),
+                    permanent
+                );
+                self.active = Some(ActiveDialog::DeleteConfirm {
+                    tag,
+                    title,
+                    body,
+                    ok_label,
+                    items,
+                    total_chips_w: total_w,
+                    scroll_x: 0,
+                    dragging_bar: false,
+                    drag_anchor_x: 0,
+                    drag_start_scroll: 0,
+                });
+            }
         }
     }
 
@@ -1196,6 +1332,12 @@ impl DialogManager {
                 500.min((screen_w - 32).max(420)),
                 532.min((screen_h - 40).max(430)),
             ),
+            Some(ActiveDialog::DeleteConfirm { body, .. }) => {
+                let width = 486.min((screen_w - 32).max(380));
+                let lines = Self::wrap_dialog_lines(body, width - 88, 3).len().clamp(1, 3) as i32;
+                let height = (196 + lines * 19).clamp(226, 268);
+                (width, height)
+            }
             Some(ActiveDialog::AdminAuth {
                 prompt,
                 app_name,
@@ -1651,6 +1793,39 @@ impl DialogManager {
                     }
                 }
             }
+            Some(ActiveDialog::DeleteConfirm {
+                tag,
+                body,
+                ok_label,
+                total_chips_w,
+                scroll_x,
+                ..
+            }) => {
+                let lines = Self::wrap_dialog_lines(body, client.w - 88, 3).len();
+                let ok_w = Compositor::measure_text_px(ok_label) + 36;
+                let lay = DeleteDialogLayout::compute(client.w, client.h, lines, ok_w);
+                let max_sx = (*total_chips_w - lay.strip_inner.w).max(0);
+                match ch {
+                    '\n' => {
+                        close_with = Some(DialogResult::Confirmed { tag: tag.clone() });
+                    }
+                    '\u{2190}' => {
+                        let next = (*scroll_x - 48).clamp(0, max_sx);
+                        if next != *scroll_x {
+                            *scroll_x = next;
+                            dirty = true;
+                        }
+                    }
+                    '\u{2192}' => {
+                        let next = (*scroll_x + 48).clamp(0, max_sx);
+                        if next != *scroll_x {
+                            *scroll_x = next;
+                            dirty = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             None => {}
         }
 
@@ -1670,7 +1845,8 @@ impl DialogManager {
             | Some(ActiveDialog::ColorPicker { tag, .. })
             | Some(ActiveDialog::AdminAuth { tag, .. })
             | Some(ActiveDialog::Properties { tag, .. })
-            | Some(ActiveDialog::OpenWith { tag, .. }) => tag.clone(),
+            | Some(ActiveDialog::OpenWith { tag, .. })
+            | Some(ActiveDialog::DeleteConfirm { tag, .. }) => tag.clone(),
             None => String::new(),
         }
     }
@@ -1960,7 +2136,7 @@ impl DialogManager {
                     let total_h = (visible.len() as i32) * FILE_ROW_H;
                     let max_scroll = (total_h - inner_list.h).max(0);
                     if ev.scroll_y != 0 && lay.list_box.contains(ev.x, ev.y) {
-                        let next_s = (*scroll_y - ev.scroll_y * 36).clamp(0, max_scroll);
+                        let next_s = (*scroll_y + ev.scroll_y * 36).clamp(0, max_scroll);
                         if next_s != *scroll_y {
                             *scroll_y = next_s;
                             self.ui.mark_dirty();
@@ -2328,7 +2504,7 @@ impl DialogManager {
                     let total_h = (apps.len() as i32) * OPEN_WITH_ROW_H;
                     let max_scroll = (total_h - inner_list.h).max(0);
                     if ev.scroll_y != 0 && lay.list_box.contains(ev.x, ev.y) {
-                        let next_s = (*scroll_y - ev.scroll_y * 36).clamp(0, max_scroll);
+                        let next_s = (*scroll_y + ev.scroll_y * 36).clamp(0, max_scroll);
                         if next_s != *scroll_y {
                             *scroll_y = next_s;
                             self.ui.mark_dirty();
@@ -2436,6 +2612,82 @@ impl DialogManager {
                         }
                     }
             }
+            Some(ActiveDialog::DeleteConfirm {
+                tag,
+                body,
+                ok_label,
+                total_chips_w,
+                scroll_x,
+                dragging_bar,
+                drag_anchor_x,
+                drag_start_scroll,
+                ..
+            }) => {
+                let lines = Self::wrap_dialog_lines(body, panel.w - 88, 3).len();
+                let ok_w = Compositor::measure_text_px(ok_label) + 36;
+                let lay = DeleteDialogLayout::compute(panel.w, panel.h, lines, ok_w);
+                let max_sx = (*total_chips_w - lay.strip_inner.w).max(0);
+
+                if ev.scroll_y != 0 && lay.strip_box.contains(ev.x, ev.y) && max_sx > 0 {
+                    let next = (*scroll_x + ev.scroll_y * 48).clamp(0, max_sx);
+                    if next != *scroll_x {
+                        *scroll_x = next;
+                        self.ui.mark_dirty();
+                    }
+                }
+
+                // Horizontal scrollbar track/thumb drag interaction
+                if max_sx > 0 {
+                    let track_hit = Rect::new(
+                        lay.scroll_track.x,
+                        lay.scroll_track.y - 6,
+                        lay.scroll_track.w,
+                        lay.scroll_track.h + 12,
+                    );
+                    let thumb_w = ((lay.scroll_track.w as i64 * lay.strip_inner.w as i64)
+                        / (*total_chips_w).max(1) as i64)
+                        .clamp(32, lay.scroll_track.w as i64) as i32;
+                    let avail = (lay.scroll_track.w - thumb_w).max(1);
+                    if ev.left_pressed && track_hit.contains(ev.x, ev.y) {
+                        *dragging_bar = true;
+                        *drag_anchor_x = ev.x;
+                        let tx = lay.scroll_track.x
+                            + ((*scroll_x as i64 * avail as i64) / max_sx as i64) as i32;
+                        if ev.x < tx || ev.x > tx + thumb_w {
+                            let target_tx = (ev.x - lay.scroll_track.x - thumb_w / 2).clamp(0, avail);
+                            *scroll_x = ((target_tx as i64 * max_sx as i64) / avail as i64) as i32;
+                        }
+                        *drag_start_scroll = *scroll_x;
+                        self.ui.mark_dirty();
+                    } else if *dragging_bar && ev.left_held {
+                        let dx = ev.x - *drag_anchor_x;
+                        let ds = ((dx as i64 * max_sx as i64) / avail as i64) as i32;
+                        let next = (*drag_start_scroll + ds).clamp(0, max_sx);
+                        if next != *scroll_x {
+                            *scroll_x = next;
+                            self.ui.mark_dirty();
+                        }
+                    } else if ev.left_released && *dragging_bar {
+                        *dragging_bar = false;
+                        self.ui.mark_dirty();
+                    }
+                } else {
+                    *dragging_bar = false;
+                }
+
+                if Button::new(ID_BTN_CANCEL, lay.btn_cancel, "Cancel", ButtonVariant::Standard)
+                    .handle_mouse(&mut self.ui, ev)
+                    == WidgetEvent::Clicked
+                {
+                    result = Some(DialogResult::Cancelled { tag: tag.clone() });
+                }
+                if Button::new(ID_BTN_OK, lay.btn_delete, ok_label, ButtonVariant::Danger)
+                    .handle_mouse(&mut self.ui, ev)
+                    == WidgetEvent::Clicked
+                {
+                    result = Some(DialogResult::Confirmed { tag: tag.clone() });
+                }
+            }
             None => {}
         }
 
@@ -2491,6 +2743,9 @@ impl DialogManager {
             ActiveDialog::Properties { title, icon, .. } => (*icon, ui_theme.accent, title.as_str()),
             ActiveDialog::OpenWith { title, .. } => {
                 (IconId::ExternalOpen, ui_theme.accent, title.as_str())
+            }
+            ActiveDialog::DeleteConfirm { title, .. } => {
+                (IconId::Trash, ui_theme.danger_red, title.as_str())
             }
         };
 
@@ -3811,6 +4066,131 @@ impl DialogManager {
                     .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
                 Button::new(ID_BTN_OK, lay.btn_open, &open_txt, ButtonVariant::Primary)
                     .disabled(!can_open)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+            }
+            ActiveDialog::DeleteConfirm {
+                body,
+                ok_label,
+                items,
+                total_chips_w,
+                scroll_x,
+                ..
+            } => {
+                let wrapped = Self::wrap_dialog_lines(body, p.w - 88, 3);
+                let ok_w = Compositor::measure_text_px(ok_label) + 36;
+                let lay = DeleteDialogLayout::compute(p.w, p.h, wrapped.len(), ok_w);
+
+                if op >= 72 {
+                    let mut ly = p.y + 42;
+                    for line in &wrapped {
+                        painter.draw_text_px(
+                            p.x + 66,
+                            ly,
+                            line,
+                            ui_theme.text_muted,
+                            13,
+                            (p.w - 86).max(80),
+                        );
+                        ly += 19;
+                    }
+                }
+
+                // Recessed horizontal chip container
+                let sbox = lay.strip_box.offset(p.x, p.y);
+                let recessed_bg = if ui_theme.is_light {
+                    Color::rgb(255, 255, 255).with_alpha(modulate_alpha(196, op))
+                } else {
+                    ui_theme.bg.with_alpha(modulate_alpha(152, op))
+                };
+                let rim_col = if ui_theme.is_light {
+                    ui_theme.border.with_alpha(modulate_alpha(120, op))
+                } else {
+                    Color::rgba(255, 255, 255, modulate_alpha(24, op))
+                };
+                painter.fill_rounded_rect(sbox, 11, recessed_bg);
+                painter.stroke_rounded_rect(sbox, 11, rim_col);
+
+                let inner = lay.strip_inner.offset(p.x, p.y);
+                let chip_bg = if ui_theme.is_light {
+                    Color::rgb(255, 255, 255).with_alpha(modulate_alpha(230, op))
+                } else {
+                    ui_theme.surface_alt.with_alpha(modulate_alpha(132, op))
+                };
+                let chip_rim = if ui_theme.is_light {
+                    ui_theme.border.with_alpha(modulate_alpha(130, op))
+                } else {
+                    Color::rgba(255, 255, 255, modulate_alpha(30, op))
+                };
+
+                painter.set_clip(Some(inner));
+                let mut cx = inner.x - *scroll_x;
+                for item in items {
+                    let cr = Rect::new(cx, inner.y, item.chip_w, DELETE_CHIP_H);
+                    if cr.right() >= inner.x && cr.x <= inner.right() {
+                        painter.fill_rounded_rect(cr, 8, chip_bg);
+                        painter.stroke_rounded_rect(cr, 8, chip_rim);
+                        draw_outline_icon(
+                            &mut painter,
+                            item.icon,
+                            cr.x + 10,
+                            cr.y + (cr.h - 16) / 2,
+                            16,
+                            ui_theme.accent,
+                            op,
+                        );
+                        let sz_w = Compositor::measure_text_px(&item.size_label);
+                        let name_max_w = (cr.w - 34 - sz_w - 20).max(40);
+                        painter.draw_text_px(
+                            cr.x + 32,
+                            cr.y + (cr.h - 15) / 2,
+                            &item.name,
+                            ui_theme.text_primary,
+                            13,
+                            name_max_w,
+                        );
+                        painter.draw_text_px(
+                            cr.right() - sz_w - 10,
+                            cr.y + (cr.h - 13) / 2,
+                            &item.size_label,
+                            ui_theme.text_muted,
+                            12,
+                            sz_w + 4,
+                        );
+                    }
+                    cx += item.chip_w + DELETE_CHIP_GAP;
+                }
+                painter.set_clip(None);
+
+                // Horizontal scrollbar track & thumb
+                let max_sx = (*total_chips_w - inner.w).max(0);
+                if max_sx > 0 {
+                    let track = lay.scroll_track.offset(p.x, p.y);
+                    painter.fill_rounded_rect(
+                        track,
+                        3,
+                        if ui_theme.is_light {
+                            Color::rgba(0, 0, 0, modulate_alpha(20, op))
+                        } else {
+                            Color::rgba(255, 255, 255, modulate_alpha(20, op))
+                        },
+                    );
+                    let thumb_w = ((track.w as i64 * inner.w as i64)
+                        / (*total_chips_w).max(1) as i64)
+                        .clamp(32, track.w as i64) as i32;
+                    let avail = (track.w - thumb_w).max(1);
+                    let tx = track.x + ((*scroll_x as i64 * avail as i64) / max_sx as i64) as i32;
+                    painter.fill_rounded_rect(
+                        Rect::new(tx, track.y, thumb_w, track.h),
+                        3,
+                        ui_theme.text_muted.with_alpha(modulate_alpha(150, op)),
+                    );
+                }
+
+                // Footer Cancel / Delete buttons
+                let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
+                Button::new(ID_BTN_CANCEL, lay.btn_cancel, &cancel_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_OK, lay.btn_delete, ok_label, ButtonVariant::Danger)
                     .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
         }

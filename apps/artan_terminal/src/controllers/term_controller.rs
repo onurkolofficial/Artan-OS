@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 
 use libartan::{
     clipboard_get, clipboard_set, create_dir, cursor_kind, exec_shell, list_dir_entries,
-    read_file_vec, shell_list_installed_apps, spawn_app, write_file,
+    read_file_vec, shell_list_installed_apps, spawn_app, uptime_ms, write_file,
 };
-use libartan_ui::{ArtanWindow, IconId, MenuEntry, PointerEvent, Rect};
+use libartan_ui::{ArtanWindow, IconId, MenuEntry, PointerEvent, Rect, TabStripAction};
 
 use crate::app::TerminalWindow;
 use crate::data::history_store::{BUILTIN_CMDS, HELP_TOPICS, HISTORY_PATH};
@@ -14,6 +14,102 @@ use crate::id;
 use crate::models::term_model::*;
 
 impl TerminalWindow {
+    pub(crate) fn tab_display_name(&self, cwd: &str) -> String {
+        let clean = cwd.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return self.loc.tr("terminal.title", "Terminal");
+        }
+        String::from(clean.rsplit('/').next().unwrap_or(clean))
+    }
+
+    pub(crate) fn sync_kernel_cwd(&self) {
+        let cwd = self.cur().cwd.as_str();
+        let target = if cwd.is_empty() { "/" } else { cwd };
+        let _ = exec_shell(&format!("cd {}", target));
+    }
+
+    pub(crate) fn open_new_tab(&mut self) {
+        if self.tabs.len() >= MAX_TABS {
+            return;
+        }
+        let inherit_cwd = self.cur().cwd.clone();
+        self.tabs.push(TermTab::new(inherit_cwd));
+        self.active_tab = self.tabs.len() - 1;
+        self.init_tab_banner();
+        self.sync_kernel_cwd();
+        self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
+        self.scroll_to_bottom();
+    }
+
+    pub(crate) fn switch_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() || idx == self.active_tab {
+            return;
+        }
+        self.active_tab = idx;
+        self.sync_kernel_cwd();
+        self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
+    }
+
+    pub(crate) fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        } else if idx < self.active_tab {
+            self.active_tab -= 1;
+        }
+        self.sync_kernel_cwd();
+        self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
+    }
+
+    pub(crate) fn update_header_tooltip(&mut self, mx: i32, my: i32) -> bool {
+        if self.ctx_menu.open {
+            return self.tooltip.clear();
+        }
+        let now = uptime_ms();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        if let Some(plus_r) = self
+            .tab_strip
+            .layout(zone, self.tabs.len(), self.tabs.len() < MAX_TABS)
+            .plus_btn
+        {
+            if plus_r.contains(mx, my) {
+                let txt = self.loc.tr("terminal.new_tab", "New Tab");
+                return self.tooltip.set_hover(
+                    self.tab_strip.id_new_tab(),
+                    plus_r,
+                    &txt,
+                    Some("Ctrl+T"),
+                    now,
+                );
+            }
+        }
+        let copy_r = self.tree.rectOf(id::BTN_COPY);
+        if copy_r.contains(mx, my) {
+            let txt = self.loc.tr("terminal.copy_output", "Copy Output");
+            return self.tooltip.set_hover(id::BTN_COPY, copy_r, &txt, None, now);
+        }
+        let clear_r = self.tree.rectOf(id::BTN_CLEAR);
+        if clear_r.contains(mx, my) {
+            let txt = self.loc.tr("terminal.clear_term", "Clear Terminal");
+            return self
+                .tooltip
+                .set_hover(id::BTN_CLEAR, clear_r, &txt, Some("Ctrl+L"), now);
+        }
+        self.tooltip.clear()
+    }
+
     pub(crate) fn load_history(&mut self) {
         if let Some(bytes) = read_file_vec(HISTORY_PATH) {
             if let Ok(text) = core::str::from_utf8(&bytes) {
@@ -43,7 +139,8 @@ impl TerminalWindow {
     }
 
     pub(crate) fn tab_complete(&mut self) {
-        let cur = self.input.clone();
+        let cur = self.cur().input.clone();
+        let cur_cwd = self.cur().cwd.clone();
         if let Some(space_pos) = cur.rfind(' ') {
             let head = cur[..space_pos].trim();
             let prefix = &cur[space_pos + 1..];
@@ -71,12 +168,13 @@ impl TerminalWindow {
                 matches.sort();
                 matches.dedup();
                 if matches.len() == 1 {
-                    self.input = format!("{} {} ", head, matches[0]);
+                    self.cur_mut().input = format!("{} {} ", head, matches[0]);
                 } else if matches.len() > 1 {
                     let preview: Vec<String> = matches.into_iter().take(12).collect();
                     self.push_line(preview.join("  "), 0);
                 }
-                self.cursor = self.input.chars().count();
+                let len = self.cur().input.chars().count();
+                self.cur_mut().cursor = len;
                 self.scroll_to_bottom();
                 return;
             }
@@ -84,7 +182,7 @@ impl TerminalWindow {
                 let d = if sl == 0 { "/" } else { &prefix[..sl] };
                 (String::from(d), &prefix[sl + 1..], &prefix[..sl + 1])
             } else {
-                (self.cwd.clone(), prefix, "")
+                (cur_cwd, prefix, "")
             };
             let matches: Vec<(String, bool)> = list_dir_entries(&dir_path)
                 .into_iter()
@@ -99,7 +197,7 @@ impl TerminalWindow {
                 if *is_dir {
                     next.push('/');
                 }
-                self.input = next;
+                self.cur_mut().input = next;
             } else if matches.len() > 1 {
                 let list_str: Vec<String> = matches
                     .iter()
@@ -131,13 +229,15 @@ impl TerminalWindow {
             matches.sort();
             matches.dedup();
             if matches.len() == 1 {
-                self.input = matches[0].clone();
-                self.input.push(' ');
+                let tab = self.cur_mut();
+                tab.input = matches[0].clone();
+                tab.input.push(' ');
             } else if matches.len() > 1 {
                 self.push_line(matches.join("  "), 0);
             }
         }
-        self.cursor = self.input.chars().count();
+        let len = self.cur().input.chars().count();
+        self.cur_mut().cursor = len;
         self.scroll_to_bottom();
     }
 
@@ -149,37 +249,32 @@ impl TerminalWindow {
     }
 
     pub(crate) fn insert_at_cursor(&mut self, text: &str) {
+        let tab = self.cur_mut();
         for ch in text.chars() {
             if ch == '\n' || ch == '\r' {
                 break;
             }
-            if !ch.is_control() && self.input.len() < 180 {
-                let bi = Self::byte_idx(&self.input, self.cursor);
-                self.input.insert(bi, ch);
-                self.cursor += 1;
+            if !ch.is_control() && tab.input.len() < 180 {
+                let bi = Self::byte_idx(&tab.input, tab.cursor);
+                tab.input.insert(bi, ch);
+                tab.cursor += 1;
             }
         }
     }
 
-
-    pub(crate) fn header_btns(&self) -> [Rect; 2] {
-        [
-            Rect::new((self.width - 232).max(180), 8, 54, 28),
-            Rect::new((self.width - 172).max(240), 8, 54, 28),
-        ]
-    }
-
     pub(crate) fn scroll_to_bottom(&mut self) {
         let area = self.tree.rectOf(id::TERM_AREA);
-        let content_h = ((self.lines.len() + 1) as i32) * LINE_H + 16;
-        self.scroll.set_bounds(content_h, area.h - 14);
-        self.scroll.offset = self.scroll.max_offset();
+        let tab = self.cur_mut();
+        let content_h = ((tab.lines.len() + 1) as i32) * LINE_H + 16;
+        tab.scroll.set_bounds(content_h, area.h - 14);
+        tab.scroll.offset = tab.scroll.max_offset();
     }
 
     pub(crate) fn push_line(&mut self, text: String, tone: u8) {
-        self.lines.push(TermLine { text, tone });
-        if self.lines.len() > MAX_LINES {
-            self.lines.remove(0);
+        let tab = self.cur_mut();
+        tab.lines.push(TermLine { text, tone });
+        if tab.lines.len() > MAX_LINES {
+            tab.lines.remove(0);
         }
         self.scroll_to_bottom();
     }
@@ -187,7 +282,7 @@ impl TerminalWindow {
     pub(crate) fn append_output(&mut self, raw: &str, default_tone: u8) {
         for line in raw.lines() {
             if line == "\x0c" {
-                self.lines.clear();
+                self.cur_mut().lines.clear();
                 continue;
             }
             let tone = if line.starts_with("[SECURITY]") || line.starts_with("[CRASH]") {
@@ -206,19 +301,25 @@ impl TerminalWindow {
     }
 
     pub(crate) fn submit(&mut self) {
-        let raw_line = String::from(self.input.trim());
-        let prompt_line = if self.block_depth > 0 {
-            let pad = "  ".repeat(self.block_depth.min(6));
+        let (raw_line, depth_before, cur_cwd) = {
+            let tab = self.cur();
+            (String::from(tab.input.trim()), tab.block_depth, tab.cwd.clone())
+        };
+        let prompt_line = if depth_before > 0 {
+            let pad = "  ".repeat(depth_before.min(6));
             format!("... {}{}", pad, raw_line)
         } else {
-            format!("[{}] artan> {}", self.cwd, raw_line)
+            format!("[{}] artan> {}", cur_cwd, raw_line)
         };
         self.push_line(prompt_line, 1);
-        self.input.clear();
-        self.cursor = 0;
-        self.hist_idx = None;
+        {
+            let tab = self.cur_mut();
+            tab.input.clear();
+            tab.cursor = 0;
+            tab.hist_idx = None;
+        }
 
-        if raw_line.is_empty() && self.block_depth == 0 {
+        if raw_line.is_empty() && depth_before == 0 {
             self.scroll_to_bottom();
             return;
         }
@@ -234,23 +335,32 @@ impl TerminalWindow {
             && !is_help_postfix
             && raw_line.split_whitespace().last() != Some("end");
 
-        if self.block_depth > 0 || opens_block {
-            if opens_block {
-                self.block_depth += 1;
-            } else if first_kw == "end" {
-                self.block_depth = self.block_depth.saturating_sub(1);
-            }
-            self.block_lines.push(raw_line);
-            if self.block_depth > 0 {
+        if depth_before > 0 || opens_block {
+            let still_open = {
+                let tab = self.cur_mut();
+                if opens_block {
+                    tab.block_depth += 1;
+                } else if first_kw == "end" {
+                    tab.block_depth = tab.block_depth.saturating_sub(1);
+                }
+                tab.block_lines.push(raw_line);
+                tab.block_depth > 0
+            };
+            if still_open {
                 self.scroll_to_bottom();
                 return;
             }
-            let joined = self.block_lines.join("\n");
-            self.block_lines.clear();
+            let joined = {
+                let tab = self.cur_mut();
+                let j = tab.block_lines.join("\n");
+                tab.block_lines.clear();
+                j
+            };
+            self.sync_kernel_cwd();
             let payload = format!("__artsc_block\n{}", joined);
             let out = exec_shell(&payload);
             if out.contains('\x0c') {
-                self.lines.clear();
+                self.cur_mut().lines.clear();
             } else if !out.is_empty() {
                 self.append_output(&out, 0);
             }
@@ -269,14 +379,15 @@ impl TerminalWindow {
         }
 
         if cmd == "clear" {
-            self.lines.clear();
+            self.cur_mut().lines.clear();
             self.scroll_to_bottom();
             return;
         }
 
+        self.sync_kernel_cwd();
         let out = exec_shell(&cmd);
         if out.contains('\x0c') {
-            self.lines.clear();
+            self.cur_mut().lines.clear();
         } else if !out.is_empty() {
             self.append_output(&out, 0);
         }
@@ -291,7 +402,7 @@ impl TerminalWindow {
                 match id {
                     CTX_COPY => {
                         let mut all = String::new();
-                        for l in &self.lines {
+                        for l in &self.cur().lines {
                             all.push_str(&l.text);
                             all.push('\n');
                         }
@@ -305,7 +416,7 @@ impl TerminalWindow {
                         }
                     }
                     CTX_CLEAR => {
-                        self.lines.clear();
+                        self.cur_mut().lines.clear();
                         self.scroll_to_bottom();
                     }
                     CTX_MONITOR => {
@@ -321,17 +432,60 @@ impl TerminalWindow {
         }
 
         self.ui.begin(ev);
-        let hbtns = self.header_btns();
-        let mut dirty = false;
+        let (mx, my) = ev.coords();
+        let mut dirty = if matches!(ev, PointerEvent::Down { .. }) {
+            self.tooltip.clear()
+        } else if matches!(ev, PointerEvent::Move { .. }) {
+            self.update_header_tooltip(mx, my)
+        } else {
+            false
+        };
 
-        if self.ui.interact(id::BTN_CLEAR, hbtns[0], ev) {
-            self.lines.clear();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        let allow_new = self.tabs.len() < MAX_TABS;
+        let copy_r = self.tree.rectOf(id::BTN_COPY);
+        let clear_r = self.tree.rectOf(id::BTN_CLEAR);
+
+        let (tab_hit, tab_act) = self.tab_strip.interact(
+            zone,
+            self.tabs.len(),
+            allow_new,
+            true,
+            &mut self.ui,
+            ev,
+        );
+        match tab_act {
+            TabStripAction::NewTab => {
+                self.open_new_tab();
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+            TabStripAction::Select(i) => {
+                self.switch_tab(i);
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+            TabStripAction::Close(i) => {
+                self.close_tab(i);
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+            TabStripAction::Scrolled => {
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+            TabStripAction::None => {
+                dirty |= tab_hit;
+            }
+        }
+        if self.ui.interact(id::BTN_CLEAR, clear_r, ev) {
+            self.cur_mut().lines.clear();
             self.scroll_to_bottom();
             dirty = true;
         }
-        if self.ui.interact(id::BTN_COPY, hbtns[1], ev) {
+        if self.ui.interact(id::BTN_COPY, copy_r, ev) {
             let mut all = String::new();
-            for l in &self.lines {
+            for l in &self.cur().lines {
                 all.push_str(&l.text);
                 all.push('\n');
             }
@@ -339,7 +493,14 @@ impl TerminalWindow {
             dirty = true;
         }
 
-        if self.csd.interact_header(win, &mut self.ui, ev, &hbtns) {
+        let mut excludes = self
+            .tab_strip
+            .layout(zone, self.tabs.len(), allow_new)
+            .exclude_rects();
+        excludes.push(copy_r);
+        excludes.push(clear_r);
+
+        if self.csd.interact_header(win, &mut self.ui, ev, &excludes) {
             let _ = self.ui.finish(ev);
             return true;
         }
@@ -376,11 +537,10 @@ impl TerminalWindow {
             }
         }
         let sb_track = Rect::new(area.right() - 10, area.y + 6, 7, area.h - 12);
-        if self.scroll.interact_scrollbar(sb_track, ev) {
+        if self.cur_mut().scroll.interact_scrollbar(sb_track, ev) {
             dirty = true;
         }
 
-        let (mx, my) = ev.coords();
         if self.ui.hovered.is_some() {
             win.setCursor(cursor_kind::HAND);
         } else if area.contains(mx, my) && !sb_track.contains(mx, my) {

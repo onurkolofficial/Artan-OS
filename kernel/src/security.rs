@@ -139,14 +139,14 @@ impl AdminAuthMode {
 
     pub fn from_str(s: &str) -> Self {
         let t = s.trim();
-        if t.eq_ignore_ascii_case("confirm")
-            || t.eq_ignore_ascii_case("approval")
-            || t.eq_ignore_ascii_case("allow")
-            || t == "1"
+        if t.eq_ignore_ascii_case("password")
+            || t.eq_ignore_ascii_case("pass")
+            || t.eq_ignore_ascii_case("pw")
+            || t == "0"
         {
-            Self::Confirm
-        } else {
             Self::Password
+        } else {
+            Self::Confirm
         }
     }
 
@@ -173,8 +173,8 @@ static SESSION_STATE: AtomicU8 = AtomicU8::new(SessionState::Active as u8);
 /// When `true`, Artan OS opens directly to the full-screen Sign-In screen after boot.
 static REQUIRE_LOGIN_ON_BOOT: AtomicBool = AtomicBool::new(false);
 
-/// System-wide Administrator permission prompt mode (`Password` or `Confirm`).
-static ADMIN_AUTH_MODE: AtomicU8 = AtomicU8::new(AdminAuthMode::Password as u8);
+/// System-wide Administrator permission prompt mode (`Confirm` by default, or `Password`).
+static ADMIN_AUTH_MODE: AtomicU8 = AtomicU8::new(AdminAuthMode::Confirm as u8);
 
 struct SystemWriteGuard(usize);
 
@@ -212,7 +212,7 @@ fn load_session_cfg() -> (Option<String>, bool, AdminAuthMode) {
     let sk = &crate::constants::SYSTEM.SECURITY.KEY;
     let mut last_user: Option<String> = None;
     let mut req_login = false;
-    let mut uac_mode = AdminAuthMode::Password;
+    let mut uac_mode = AdminAuthMode::Confirm;
     if let Ok(bytes) = fs::read_file(SESSION_CFG_PATH) {
         if let Ok(txt) = core::str::from_utf8(&bytes) {
             for line in txt.lines() {
@@ -1203,23 +1203,66 @@ pub fn cap_flag_from_name(name: &str) -> Option<u32> {
     }
 }
 
-fn cap_human_description(flag: u32) -> &'static str {
-    match flag {
-        AppCapabilities::STORAGE_READ => "read files across user storage",
-        AppCapabilities::STORAGE_WRITE => "create or modify files outside its sandbox",
-        AppCapabilities::STORAGE_APPS => "install or modify system applications",
-        AppCapabilities::NETWORK => "access network sockets and the internet",
-        AppCapabilities::AUDIO => "play or record system audio",
-        AppCapabilities::VIDEO_CAPTURE => "capture the screen or video streams",
-        AppCapabilities::CAMERA => "access the system camera device",
-        AppCapabilities::HARDWARE => "query or control system hardware",
-        AppCapabilities::SYSTEM_CONFIG => "change system configuration settings",
-        AppCapabilities::PROCESS_CTRL => "launch or terminate other processes",
-        AppCapabilities::SHELL_EXEC => "execute system shell commands",
-        AppCapabilities::DESKTOP => "manage desktop shortcuts",
-        AppCapabilities::TELEMETRY => "read system performance telemetry",
-        _ => "access a protected system capability",
-    }
+fn cap_human_description(flag: u32) -> String {
+    let (key, fallback) = match flag {
+        AppCapabilities::STORAGE_READ => (
+            "perm.cap.storage_read",
+            "read files across user storage",
+        ),
+        AppCapabilities::STORAGE_WRITE => (
+            "perm.cap.storage_write",
+            "create or modify files outside its sandbox",
+        ),
+        AppCapabilities::STORAGE_APPS => (
+            "perm.cap.storage_apps",
+            "install or modify system applications",
+        ),
+        AppCapabilities::NETWORK => (
+            "perm.cap.network",
+            "access network sockets and the internet",
+        ),
+        AppCapabilities::AUDIO => (
+            "perm.cap.audio",
+            "play or record system audio",
+        ),
+        AppCapabilities::VIDEO_CAPTURE => (
+            "perm.cap.video_capture",
+            "capture the screen or video streams",
+        ),
+        AppCapabilities::CAMERA => (
+            "perm.cap.camera",
+            "access the system camera device",
+        ),
+        AppCapabilities::HARDWARE => (
+            "perm.cap.hardware",
+            "query or control system hardware",
+        ),
+        AppCapabilities::SYSTEM_CONFIG => (
+            "perm.cap.system_config",
+            "change system configuration settings",
+        ),
+        AppCapabilities::PROCESS_CTRL => (
+            "perm.cap.process_ctrl",
+            "launch or terminate other processes",
+        ),
+        AppCapabilities::SHELL_EXEC => (
+            "perm.cap.shell_exec",
+            "execute system shell commands",
+        ),
+        AppCapabilities::DESKTOP => (
+            "perm.cap.desktop",
+            "manage desktop shortcuts",
+        ),
+        AppCapabilities::TELEMETRY => (
+            "perm.cap.telemetry",
+            "read system performance telemetry",
+        ),
+        _ => (
+            "perm.cap.protected",
+            "access a protected system capability",
+        ),
+    };
+    crate::i18n::tr(key, fallback)
 }
 
 fn save_permissions_locked(entries: &[RuntimePermEntry]) {
@@ -1390,10 +1433,21 @@ pub fn request_runtime_permission_prompt(app_id: &str, cap_flag: u32, op_detail:
     }
 
     let desc = cap_human_description(cap_flag);
-    let body = format!(
-        "Application '{}' wants permission to {} (capability: {}, op: {}).\n\nAllow this application to proceed?",
-        clean_app, desc, cname, op_detail
+    let req_line = crate::i18n::tr_fmt(
+        "perm.request_line",
+        "Application '{app}' wants permission to {desc} (capability: {cap}, op: {op}).",
+        &[
+            ("app", clean_app),
+            ("desc", desc.as_str()),
+            ("cap", cname),
+            ("op", op_detail),
+        ],
     );
+    let req_q = crate::i18n::tr(
+        "perm.request_question",
+        "Allow this application to proceed?",
+    );
+    let body = format!("{}\n\n{}", req_line, req_q);
     crate::ui::request_dialog(crate::ui::dialog::DialogRequest::AdminAuth {
         tag: format!("perm:{}:{}", clean_app, cname),
         title: crate::i18n::tr("perm.title", "Permission Request"),

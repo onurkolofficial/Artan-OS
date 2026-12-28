@@ -246,14 +246,20 @@ impl GridView {
             PointerEvent::Down { button: 1, .. } => {
                 if let Some(i) = hit {
                     let now = uptime_ms();
+                    let mod_held =
+                        crate::runtime::ctrl_held() || crate::runtime::shift_held();
                     self.selected = Some(i);
-                    if let Some((prev_i, prev_ms)) = self.last_click {
-                        if prev_i == i && now.saturating_sub(prev_ms) <= DOUBLE_CLICK_MS {
-                            self.last_click = None;
-                            return (true, GridAction::Activated(i));
+                    if !mod_held {
+                        if let Some((prev_i, prev_ms)) = self.last_click {
+                            if prev_i == i && now.saturating_sub(prev_ms) <= DOUBLE_CLICK_MS {
+                                self.last_click = None;
+                                return (true, GridAction::Activated(i));
+                            }
                         }
+                        self.last_click = Some((i, now));
+                    } else {
+                        self.last_click = None;
                     }
-                    self.last_click = Some((i, now));
                     return (true, GridAction::Selected(i));
                 }
                 (dirty, GridAction::None)

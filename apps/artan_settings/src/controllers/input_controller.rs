@@ -526,10 +526,37 @@ impl SettingsWindow {
                         }
                     }
                 }
-                Block::AppRow { rect, id, app_id, .. } => {
+                Block::AppRow { rect, id, action, .. } => {
                     let vis = intersect_rect(*rect, vp);
                     if vis.w > 0 && vis.h > 16 && self.ui.interact(*id, vis, ev) {
-                        clicked = Some(PageAction::OpenAppDetail(app_id.clone()));
+                        clicked = Some(action.clone());
+                    }
+                }
+                Block::AppHero { actions, .. } => {
+                    for act in actions {
+                        if act.disabled {
+                            continue;
+                        }
+                        let vis = intersect_rect(act.rect, vp);
+                        if vis.w > 0 && vis.h > 12 && self.ui.interact(act.id, vis, ev) {
+                            clicked = Some(act.action.clone());
+                        }
+                    }
+                }
+                Block::DetailCard { buttons, .. } => {
+                    for btn in buttons {
+                        let vis = intersect_rect(btn.rect, vp);
+                        if vis.w > 0 && vis.h > 12 && self.ui.interact(btn.id, vis, ev) {
+                            clicked = Some(btn.action.clone());
+                        }
+                    }
+                }
+                Block::ActionGroupCard { rows, .. } => {
+                    for row in rows {
+                        let vis = intersect_rect(row.row_rect, vp);
+                        if vis.w > 0 && vis.h > 12 && self.ui.interact(row.id, vis, ev) {
+                            clicked = Some(row.action.clone());
+                        }
                     }
                 }
                 _ => {}

@@ -1,45 +1,59 @@
 //! # Notepad Responsive Editor Layout (`src/layouts/editor_layout.rs`)
 //!
-//! Built on [`TabWorkspaceLayout`], computes all toolbar, Find/Replace, editor,
-//! and statusbar bounds once and registers every node into [`ViewTree`].
+//! Built on [`TabWorkspaceLayout`] with `toolbar_h = 0`, placing File/Edit menus,
+//! document tabs, Find, and Settings directly inside the single 44px CSD header.
 
-use libartan_ui::{Rect, TabWorkspaceLayout, ViewTree, WidgetId, BUTTON_HEIGHT_COMPACT};
+use libartan_ui::{
+    Canvas, Rect, TabWorkspaceLayout, ViewTree, BUTTON_HEIGHT_COMPACT, CSD_HEADER_H,
+};
 
 use crate::id;
-
-pub const TOOLBAR_BUTTON_IDS: [WidgetId; 9] = [
-    id::BTN_NEW,
-    id::BTN_OPEN,
-    id::BTN_SAVE,
-    id::BTN_SAVE_AS,
-    id::BTN_UNDO,
-    id::BTN_REDO,
-    id::BTN_FIND,
-    id::BTN_LINE_NUMS,
-    id::BTN_WORD_WRAP,
-];
-
-const TOOLBAR_WIDTHS: [i32; 9] = [44, 46, 48, 74, 48, 48, 44, 46, 52];
 
 pub struct EditorLayout;
 
 impl EditorLayout {
-    pub fn build(tree: &mut ViewTree, width: i32, height: i32, show_find: bool) {
+    pub fn build(
+        tree: &mut ViewTree,
+        width: i32,
+        height: i32,
+        show_find: bool,
+        file_lbl: &str,
+        edit_lbl: &str,
+    ) {
         tree.beginLayout();
 
         let aux_h = if show_find { 38 } else { 0 };
-        let shell = TabWorkspaceLayout::compute(width, height, 44, aux_h, 28, 10);
+        let shell = TabWorkspaceLayout::compute(width, height, 0, aux_h, 28, 8);
         shell.register(tree);
 
-        // Toolbar container + 9 buttons
-        tree.register(id::TOOLBAR, shell.toolbar);
-        let tb_y = shell.toolbar.y + (shell.toolbar.h - BUTTON_HEIGHT_COMPACT) / 2;
-        let mut x = 10;
-        for i in 0..9 {
-            let r = Rect::new(x, tb_y, TOOLBAR_WIDTHS[i], BUTTON_HEIGHT_COMPACT);
-            tree.register(TOOLBAR_BUTTON_IDS[i], r).focusable();
-            x += TOOLBAR_WIDTHS[i] + 4;
-        }
+        // Unified 44px CSD header: [Icon] [File] [Edit] | [Tabs...] [+] ... [Find] [Settings] | [- □ ×]
+        tree.register(id::HEADER, shell.header);
+        let btn_y = (CSD_HEADER_H - 28) / 2;
+        let file_w = (Canvas::measure_text(file_lbl, 1) + 20).clamp(46, 92);
+        let edit_w = (Canvas::measure_text(edit_lbl, 1) + 20).clamp(46, 96);
+        let file_r = Rect::new(42, btn_y, file_w, 28);
+        let edit_r = Rect::new(file_r.right() + 4, btn_y, edit_w, 28);
+
+        let settings_r = Rect::new((width - 152).max(edit_r.right() + 60), btn_y, 28, 28);
+        let find_r = Rect::new((settings_r.x - 34).max(edit_r.right() + 26), btn_y, 28, 28);
+
+        tree.register(id::BTN_MENU_FILE, file_r).focusable();
+        tree.register(id::BTN_MENU_EDIT, edit_r).focusable();
+        tree.register(id::BTN_FIND, find_r).focusable();
+        tree.register(id::BTN_SETTINGS, settings_r).focusable();
+
+        // Scrollable document tab strip zone (managed by Artan UI `TabStrip`)
+        let tab_start_x = edit_r.right() + 18;
+        let tab_right_lim = (find_r.x - 10).max(tab_start_x + 64);
+        tree.register(
+            id::TAB_STRIP,
+            Rect::new(
+                tab_start_x,
+                0,
+                (tab_right_lim - tab_start_x).max(64),
+                CSD_HEADER_H,
+            ),
+        );
 
         // Collapsible Find/Replace bar + 8 controls
         tree.setVisible(id::FIND_BAR, show_find);
@@ -83,13 +97,5 @@ impl EditorLayout {
         // Main editor & status bar
         tree.register(id::EDITOR_AREA, shell.body).focusable();
         tree.register(id::STATUS_BAR, shell.statusbar);
-    }
-
-    pub fn toolbar_button_rects(tree: &ViewTree) -> [Rect; 9] {
-        let mut out = [Rect::default(); 9];
-        for (i, &bid) in TOOLBAR_BUTTON_IDS.iter().enumerate() {
-            out[i] = tree.rectOf(bid);
-        }
-        out
     }
 }

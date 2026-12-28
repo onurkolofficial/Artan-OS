@@ -83,11 +83,12 @@ pub struct WindowConfig<'a> {
     pub min_height: u32,
 }
 
-/// Managed Ring 3 GUI window backed by a shared-memory pixel surface.
+/// Managed Ring 3 GUI window backed by double-buffered shared-memory pixel surfaces.
 pub struct ArtanWindow {
     handle: u64,
-    shm_id: u64,
-    shm_ptr: *mut u32,
+    shm_ids: [u64; 2],
+    shm_ptrs: [*mut u32; 2],
+    back_idx: core::cell::Cell<usize>,
     width: u32,
     height: u32,
     flags: u32,
@@ -119,8 +120,8 @@ impl ArtanWindow {
         let w = cfg.width.clamp(160, 1920);
         let h = cfg.height.clamp(min_h_floor, 1080);
         let byte_len = (w as usize) * (h as usize) * 4;
-        let shm_id = shm_create(byte_len)?;
-        let shm_ptr = shm_map(shm_id)? as *mut u32;
+        let shm0 = shm_create(byte_len)?;
+        let ptr0 = shm_map(shm0)? as *mut u32;
         let handle = win_create_with_flags(
             cfg.title,
             cfg.app_id,
@@ -128,13 +129,25 @@ impl ArtanWindow {
             h,
             cfg.min_width,
             cfg.min_height,
-            shm_id,
+            shm0,
             flags,
         )?;
+        // Optional second SHM surface for tear-free atomic double-buffering
+        let (shm1, ptr1, back_idx) = match shm_create(byte_len) {
+            Some(id1) => match shm_map(id1) {
+                Some(p1) => (id1, p1 as *mut u32, 1usize),
+                None => {
+                    let _ = shm_unmap(id1);
+                    (0, core::ptr::null_mut(), 0usize)
+                }
+            },
+            None => (0, core::ptr::null_mut(), 0usize),
+        };
         Some(Self {
             handle,
-            shm_id,
-            shm_ptr,
+            shm_ids: [shm0, shm1],
+            shm_ptrs: [ptr0, ptr1],
+            back_idx: core::cell::Cell::new(back_idx),
             width: w,
             height: h,
             flags,
@@ -317,6 +330,29 @@ impl ArtanWindow {
         )
     }
 
+    /// Opens the native `Layer 5` Rich Delete Confirmation dialog with horizontal target chips.
+    /// `permanent`: `true` for permanent delete, `false` for Move to Trash.
+    pub fn deleteConfirmDialog(
+        &self,
+        tag: u32,
+        permanent: bool,
+        title: &str,
+        body: &str,
+        paths: &[alloc::string::String],
+    ) -> bool {
+        let joined = paths.join("\n");
+        dialog_open(
+            self.handle,
+            dialog_kind::DELETE_CONFIRM,
+            2,
+            tag,
+            if permanent { 1 } else { 0 },
+            title,
+            body,
+            &joined,
+        )
+    }
+
     /// Polls low-latency raw keyboard & relative mouse state (focused window only).
     pub fn pollRawInput(&self) -> Option<RawInputState> {
         input_poll(self.handle)
@@ -352,24 +388,45 @@ impl ArtanWindow {
             return;
         }
         let byte_len = (w as usize) * (h as usize) * 4;
-        if let Some(new_shm) = shm_create(byte_len) {
-            if let Some(new_ptr) = shm_map(new_shm) {
-                let old_shm = self.shm_id;
-                self.shm_id = new_shm;
-                self.shm_ptr = new_ptr as *mut u32;
+        if let Some(new_shm0) = shm_create(byte_len) {
+            if let Some(new_ptr0) = shm_map(new_shm0) {
+                let (new_shm1, new_ptr1, next_back) = match shm_create(byte_len) {
+                    Some(id1) => match shm_map(id1) {
+                        Some(p1) => (id1, p1 as *mut u32, 1usize),
+                        None => {
+                            let _ = shm_unmap(id1);
+                            (0, core::ptr::null_mut(), 0usize)
+                        }
+                    },
+                    None => (0, core::ptr::null_mut(), 0usize),
+                };
+                let old_ids = self.shm_ids;
+                self.shm_ids = [new_shm0, new_shm1];
+                self.shm_ptrs = [new_ptr0 as *mut u32, new_ptr1];
+                self.back_idx.set(next_back);
                 self.width = w;
                 self.height = h;
-                let _ = win_present(self.handle, self.shm_id, self.width, self.height);
-                let _ = shm_unmap(old_shm);
+                let _ = win_present(self.handle, new_shm0, self.width, self.height);
+                if old_ids[0] != 0 {
+                    let _ = shm_unmap(old_ids[0]);
+                }
+                if old_ids[1] != 0 {
+                    let _ = shm_unmap(old_ids[1]);
+                }
             } else {
-                let _ = shm_unmap(new_shm);
+                let _ = shm_unmap(new_shm0);
             }
         }
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
+        let idx = if self.shm_ids[1] != 0 {
+            self.back_idx.get() & 1
+        } else {
+            0
+        };
         let len = (self.width as usize) * (self.height as usize);
-        let slice = unsafe { core::slice::from_raw_parts_mut(self.shm_ptr, len) };
+        let slice = unsafe { core::slice::from_raw_parts_mut(self.shm_ptrs[idx], len) };
         Canvas::new_with_blur(
             slice,
             self.width as i32,
@@ -379,12 +436,25 @@ impl ArtanWindow {
     }
 
     pub fn present(&self) {
-        let _ = win_present(self.handle, self.shm_id, self.width, self.height);
+        let idx = if self.shm_ids[1] != 0 {
+            self.back_idx.get() & 1
+        } else {
+            0
+        };
+        let _ = win_present(self.handle, self.shm_ids[idx], self.width, self.height);
+        if self.shm_ids[1] != 0 {
+            self.back_idx.set(idx ^ 1);
+        }
     }
 
     pub fn close(self) {
         let _ = win_close(self.handle);
-        let _ = shm_unmap(self.shm_id);
+        if self.shm_ids[0] != 0 {
+            let _ = shm_unmap(self.shm_ids[0]);
+        }
+        if self.shm_ids[1] != 0 {
+            let _ = shm_unmap(self.shm_ids[1]);
+        }
     }
 }
 

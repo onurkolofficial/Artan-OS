@@ -32,6 +32,7 @@ pub mod splitpane;
 pub mod stackedbar;
 pub mod subpage;
 pub mod tabbar;
+pub mod tabstrip;
 pub mod tableview;
 pub mod textbox;
 pub mod textinput;
@@ -91,6 +92,10 @@ pub use subpage::{
     draw_pixel_chevron, draw_subpage_nav_row, SubPage, SubPageAction, SUBPAGE_HEADER_HEIGHT,
 };
 pub use tabbar::{draw_tab_bar, interact_tab_bar, tab_item_rect, TabBar, TAB_BAR_HEIGHT};
+pub use tabstrip::{
+    TabStrip, TabStripAction, TabStripItem, TabStripLayout, TAB_STRIP_GAP, TAB_STRIP_MAX_W,
+    TAB_STRIP_MIN_W,
+};
 pub use tableview::{
     draw_sort_triangle, draw_table_header, draw_table_row, SortDirection, TableAction,
     TableColSpec, TableColumn, TableRowData, TableView, TABLE_COMPACT_ROW_HEIGHT,

@@ -4,7 +4,6 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use libartan::locale::available_locales;
 use libartan::{
     exec_shell, get_sysinfo, image_decode, is_image_extension, list_dir_entries, query_hw,
     sys_config,
@@ -80,6 +79,143 @@ impl SettingsWindow {
             }
         }
         self.blocked_loc_apps = blocked;
+    }
+
+    pub(crate) fn refresh_perm_overrides(&mut self) {
+        let raw = exec_shell("perm list_raw");
+        let mut rules = Vec::new();
+        for line in raw.lines() {
+            let Some(rest) = line.trim().strip_prefix("PERM|") else {
+                continue;
+            };
+            let cols: Vec<&str> = rest.split('|').collect();
+            if cols.len() >= 3 {
+                rules.push((
+                    String::from(cols[0].trim()),
+                    String::from(cols[1].trim()),
+                    cols[2].trim() == "1",
+                ));
+            }
+        }
+        self.perm_overrides = rules;
+    }
+
+    pub(crate) fn refresh_wifi_profiles(&mut self) {
+        let raw = exec_shell("wifi saved");
+        let mut profiles = Vec::new();
+        for line in raw.lines() {
+            let Some(rest) = line.trim().strip_prefix("WIFI|") else {
+                continue;
+            };
+            let cols: Vec<&str> = rest.split('|').collect();
+            if cols.len() >= 5 {
+                let ssid = cols[0].trim();
+                if ssid.is_empty() {
+                    continue;
+                }
+                profiles.push(WifiProfileRecord {
+                    ssid: String::from(ssid),
+                    security: String::from(cols[1].trim()),
+                    band: String::from(cols[2].trim()),
+                    signal_pct: cols[3].trim().parse::<u8>().unwrap_or(85).min(100),
+                    autoconnect: cols[4].trim() != "0" && cols[4].trim() != "false",
+                });
+            }
+        }
+        self.wifi_profiles = profiles;
+    }
+
+    /// Resolves whether `cap` is currently allowed for `app` and whether a runtime override exists.
+    pub(crate) fn effective_app_cap(&self, app: &AppRecord, cap: &str) -> (bool, Option<bool>) {
+        if let Some((_, _, allow)) = self
+            .perm_overrides
+            .iter()
+            .find(|(a, c, _)| a.eq_ignore_ascii_case(&app.id) && c.eq_ignore_ascii_case(cap))
+        {
+            return (*allow, Some(*allow));
+        }
+        let declared = Self::manifest_has_cap(&app.permissions, cap);
+        (declared, None)
+    }
+
+    pub(crate) fn manifest_has_cap(perms_csv: &str, cap: &str) -> bool {
+        for raw in perms_csv.split(',') {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t.eq_ignore_ascii_case("all") {
+                return true;
+            }
+            let matched = match cap {
+                "fs.read" => {
+                    t.eq_ignore_ascii_case("fs.read")
+                        || t.eq_ignore_ascii_case("storage.read")
+                        || t.eq_ignore_ascii_case("fs.write")
+                        || t.eq_ignore_ascii_case("storage.write")
+                        || t.eq_ignore_ascii_case("fs.apps")
+                        || t.eq_ignore_ascii_case("storage.apps")
+                }
+                "fs.write" => {
+                    t.eq_ignore_ascii_case("fs.write") || t.eq_ignore_ascii_case("storage.write")
+                }
+                "fs.apps" => {
+                    t.eq_ignore_ascii_case("fs.apps") || t.eq_ignore_ascii_case("storage.apps")
+                }
+                "net" => t.eq_ignore_ascii_case("net") || t.eq_ignore_ascii_case("network"),
+                "audio" => t.eq_ignore_ascii_case("audio"),
+                "camera" => t.eq_ignore_ascii_case("camera"),
+                "capture" => t.eq_ignore_ascii_case("capture") || t.eq_ignore_ascii_case("video"),
+                "hw" => {
+                    t.eq_ignore_ascii_case("hw")
+                        || t.eq_ignore_ascii_case("hardware")
+                        || t.eq_ignore_ascii_case("hardware.read")
+                        || t.eq_ignore_ascii_case("hardware.control")
+                }
+                "sys.cfg" => {
+                    t.eq_ignore_ascii_case("sys.cfg") || t.eq_ignore_ascii_case("system.config")
+                }
+                "proc" => {
+                    t.eq_ignore_ascii_case("proc")
+                        || t.eq_ignore_ascii_case("process.kill")
+                        || t.eq_ignore_ascii_case("process.spawn")
+                }
+                "shell" => t.eq_ignore_ascii_case("shell") || t.eq_ignore_ascii_case("shell.exec"),
+                "desktop" => {
+                    t.eq_ignore_ascii_case("desktop")
+                        || t.eq_ignore_ascii_case("desktop.shortcuts")
+                }
+                "telemetry" => {
+                    t.eq_ignore_ascii_case("telemetry")
+                        || t.eq_ignore_ascii_case("system.telemetry")
+                }
+                _ => t.eq_ignore_ascii_case(cap),
+            };
+            if matched {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn count_app_granted_perms(&self, app: &AppRecord) -> (usize, usize) {
+        const CAPS: &[&str] = &[
+            "fs.read", "fs.write", "fs.apps", "net", "audio", "camera", "capture", "hw",
+            "sys.cfg", "proc", "shell", "desktop", "telemetry",
+        ];
+        let mut granted = 0usize;
+        if self.is_app_notif_allowed(&app.id) {
+            granted += 1;
+        }
+        if self.is_app_loc_allowed(&app.id) {
+            granted += 1;
+        }
+        for cap in CAPS {
+            if self.effective_app_cap(app, cap).0 {
+                granted += 1;
+            }
+        }
+        (granted, CAPS.len() + 2)
     }
 
 
@@ -232,7 +368,6 @@ impl SettingsWindow {
                     .push((String::from(k.trim()), String::from(v.trim())));
             }
         }
-        self.locales = available_locales();
         if let Ok(v) = self.get("volume").parse::<u8>() {
             self.audio_vol = v.min(100);
         }
@@ -240,18 +375,20 @@ impl SettingsWindow {
         if am == "true" || am == "false" {
             self.audio_muted = am == "true";
         }
-        self.mixer_channels.clear();
-        for line in libartan::audio_get_mixer().lines() {
-            let p: Vec<&str> = line.split('|').collect();
-            if p.len() >= 5 {
-                if let Ok(id) = p[0].parse::<u32>() {
-                    self.mixer_channels.push((
-                        id,
-                        String::from(p[1]),
-                        p[2].parse().unwrap_or(100),
-                        p[3] == "1",
-                        p[4] == "1",
-                    ));
+        if self.page == PAGE_SOUND {
+            self.mixer_channels.clear();
+            for line in libartan::audio_get_mixer().lines() {
+                let p: Vec<&str> = line.split('|').collect();
+                if p.len() >= 5 {
+                    if let Ok(id) = p[0].parse::<u32>() {
+                        self.mixer_channels.push((
+                            id,
+                            String::from(p[1]),
+                            p[2].parse().unwrap_or(100),
+                            p[3] == "1",
+                            p[4] == "1",
+                        ));
+                    }
                 }
             }
         }
@@ -592,6 +729,7 @@ impl SettingsWindow {
         } else if cmd.starts_with("bt") {
             self.refresh_bt_hw();
         } else if cmd.starts_with("wifi")
+            || cmd.starts_with("hotspot")
             || cmd.starts_with("net")
             || cmd.starts_with("vpn")
             || cmd.starts_with("dhcp")
@@ -600,6 +738,9 @@ impl SettingsWindow {
             || cmd.starts_with("crypto")
         {
             self.refresh_net_hw();
+            if cmd.starts_with("wifi") {
+                self.refresh_wifi_profiles();
+            }
         } else if cmd.starts_with("sync") || cmd.starts_with("fsck") || cmd.starts_with("mount") {
             self.refresh_storage_hw();
         } else if cmd.starts_with("recovery") || cmd.starts_with("sec") {

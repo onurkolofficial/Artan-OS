@@ -12,10 +12,10 @@ use libartan::{
     shell_cmd, spawn_app, stat_path, submit_file_op, sync, uptime_ms,
 };
 use libartan_ui::{
-    keys, AppHandler, ArtanApp, ArtanWindow, Breadcrumb, BreadcrumbAction, Canvas,
-    ContextMenuState, CsdState, DragRegionState, GridView, ModalDialog, ModalResult, PointerEvent,
-    ScrollState, TableView, TextInput, Theme, Tooltip, UiState, ViewTree, WidgetEvent,
-    WindowConfig,
+    ctrl_held, keys, shift_held, AppHandler, ArtanApp, ArtanWindow, Breadcrumb, BreadcrumbAction,
+    Canvas, ContextMenuState, CsdState, DragRegionState, GridView, ModalDialog, ModalResult,
+    PointerEvent, ScrollState, TabStrip, TableView, TextInput, Theme, Tooltip, UiState, ViewTree,
+    WidgetEvent, WindowConfig, CSD_HEADER_H,
 };
 
 use crate::data::fs_service::{active_user_home, is_same_or_descendant, parent_dir_of};
@@ -31,11 +31,16 @@ pub(crate) struct FileManagerWindow {
     pub(crate) trash_dir: String,
     pub(crate) tabs: Vec<FmTab>,
     pub(crate) active_tab: usize,
+    pub(crate) tab_strip: TabStrip,
     pub(crate) rows: Vec<FileRow>,
     pub(crate) visible_indices: Vec<usize>,
     pub(crate) table: TableView,
     pub(crate) grid: GridView,
     pub(crate) grid_marquee: Option<(i32, i32, i32, i32)>,
+    pub(crate) grid_marquee_base: Vec<usize>,
+    pub(crate) grid_marquee_additive: bool,
+    pub(crate) grid_anchor: Option<usize>,
+    pub(crate) grid_pending_collapse: Option<usize>,
     pub(crate) view_grid: bool,
     pub(crate) show_hidden: bool,
     pub(crate) breadcrumb: Breadcrumb,
@@ -92,6 +97,7 @@ impl FileManagerWindow {
             trash_dir,
             tabs: vec![FmTab::new(start)],
             active_tab: 0,
+            tab_strip: TabStrip::new(id::TAB_STRIP),
             rows: Vec::new(),
             visible_indices: Vec::new(),
             table: TableView::new()
@@ -99,6 +105,10 @@ impl FileManagerWindow {
                 .with_empty_text(empty.clone()),
             grid: GridView::new().with_cell_size(128, 102, 10).with_empty_text(empty),
             grid_marquee: None,
+            grid_marquee_base: Vec::new(),
+            grid_marquee_additive: false,
+            grid_anchor: None,
+            grid_pending_collapse: None,
             view_grid: false,
             show_hidden: false,
             breadcrumb: Breadcrumb::new().with_editable(true),
@@ -138,8 +148,7 @@ impl FileManagerWindow {
     #[inline]
     pub(crate) fn rebuild_layout(&mut self) {
         let in_tr = self.in_trash();
-        let tab_count = self.tabs.len();
-        FmLayout::build(&mut self.tree, self.width, self.height, in_tr, tab_count);
+        FmLayout::build(&mut self.tree, self.width, self.height, in_tr);
     }
 }
 
@@ -174,6 +183,9 @@ impl AppHandler for FileManagerWindow {
         self.width = width;
         self.height = height;
         self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
         self.table.scroll.clamp();
         let side = self.tree.rectOf(id::SIDEBAR);
         if side.w > 0 {
@@ -190,6 +202,8 @@ impl AppHandler for FileManagerWindow {
                 drag.cur_y = y;
                 if !drag.active && (x - drag.start_x).abs() + (y - drag.start_y).abs() >= 8 {
                     drag.active = true;
+                    self.table.cancel_pending_collapse();
+                    self.grid_pending_collapse = None;
                 }
                 if drag.active {
                     let paths = drag.paths.clone();
@@ -390,7 +404,13 @@ impl AppHandler for FileManagerWindow {
 
     fn onMouseDown(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
         let dirty = self.dispatch_pointer(win, PointerEvent::Down { x, y, button });
-        if button == 1 && !self.modal.open && !self.ctx_menu.open && self.inline_rename.is_none() {
+        if button == 1
+            && !ctrl_held()
+            && !shift_held()
+            && !self.modal.open
+            && !self.ctx_menu.open
+            && self.inline_rename.is_none()
+        {
             let hit_vis = if self.view_grid {
                 let grid_vp = self.tree.rectOf(id::GRID_VIEWPORT);
                 self.grid.item_at(grid_vp, x, y)
@@ -461,6 +481,17 @@ impl AppHandler for FileManagerWindow {
     fn onMouseScroll(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
         if self.modal.open || self.ctx_menu.open {
             return false;
+        }
+        if y >= 0 && y < CSD_HEADER_H {
+            let zone = self.tree.rectOf(id::TAB_STRIP);
+            return self.tab_strip.scroll_wheel(
+                zone,
+                self.tabs.len(),
+                self.tabs.len() < MAX_TABS,
+                x,
+                y,
+                delta_y,
+            );
         }
         let side = self.tree.rectOf(id::SIDEBAR);
         if side.w > 0 && side.contains(x, y) {

@@ -1,12 +1,13 @@
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
 use libartan::{clipboard_get, clipboard_set, exec_shell, poll_console, spawn_app, sys_config};
 use libartan_ui::{
     keys, AppHandler, ArtanApp, ArtanWindow, Canvas, ContextMenuState, CsdState, PointerEvent,
-    ScrollState, Theme, UiState, ViewTree, WindowConfig,
+    TabStrip, Theme, Tooltip, UiState, ViewTree, WindowConfig, CSD_HEADER_H,
 };
 
 use crate::id;
@@ -17,16 +18,12 @@ pub(crate) struct TerminalWindow {
     pub(crate) loc: LocaleCatalog,
     pub(crate) ui: UiState,
     pub(crate) csd: CsdState,
-    pub(crate) scroll: ScrollState,
     pub(crate) ctx_menu: ContextMenuState,
-    pub(crate) lines: Vec<TermLine>,
-    pub(crate) input: String,
-    pub(crate) cursor: usize,
-    pub(crate) block_lines: Vec<String>,
-    pub(crate) block_depth: usize,
+    pub(crate) tooltip: Tooltip,
+    pub(crate) tabs: Vec<TermTab>,
+    pub(crate) active_tab: usize,
+    pub(crate) tab_strip: TabStrip,
     pub(crate) history: Vec<String>,
-    pub(crate) hist_idx: Option<usize>,
-    pub(crate) cwd: String,
     pub(crate) blink_on: bool,
     pub(crate) last_blink_ms: u64,
     pub(crate) width: i32,
@@ -34,42 +31,26 @@ pub(crate) struct TerminalWindow {
     pub(crate) tree: ViewTree,
 }
 
-
 impl TerminalWindow {
     fn new(initial_dir: &str) -> Self {
         let loc = LocaleCatalog::for_current_app("artan.terminal");
-        let welcome_msg = loc.tr(
-            "terminal.welcome",
-            "Artan OS Native Terminal — Type 'help' for commands.",
-        );
         let mut s = Self {
             loc,
             ui: UiState::new(),
             csd: CsdState::new(),
-            scroll: ScrollState::new(),
             ctx_menu: ContextMenuState::new(),
-            lines: Vec::new(),
-            input: String::new(),
-            cursor: 0,
-            block_lines: Vec::new(),
-            block_depth: 0,
+            tooltip: Tooltip::new(),
+            tabs: vec![TermTab::new(String::from("/"))],
+            active_tab: 0,
+            tab_strip: TabStrip::new(id::TAB_STRIP),
             history: Vec::new(),
-            hist_idx: None,
-            cwd: String::from("/"),
             blink_on: true,
             last_blink_ms: 0,
             width: 680,
             height: 440,
             tree: ViewTree::new(),
         };
-        s.push_line(
-            format!(
-                "Artan OS Ring 3 Terminal (PID {}) // Artan UI",
-                libartan::getpid()
-            ),
-            1,
-        );
-        s.push_line(welcome_msg, 0);
+        s.init_tab_banner();
         s.load_history();
         s.sync_cwd();
         let raw_arg = initial_dir.trim();
@@ -98,8 +79,36 @@ impl TerminalWindow {
         s
     }
 
+    #[inline]
+    pub(crate) fn cur(&self) -> &TermTab {
+        let idx = self.active_tab.min(self.tabs.len() - 1);
+        &self.tabs[idx]
+    }
+
+    #[inline]
+    pub(crate) fn cur_mut(&mut self) -> &mut TermTab {
+        let idx = self.active_tab.min(self.tabs.len() - 1);
+        &mut self.tabs[idx]
+    }
+
+    pub(crate) fn init_tab_banner(&mut self) {
+        let welcome_msg = self.loc.tr(
+            "terminal.welcome",
+            "Artan OS Native Terminal — Type 'help' for commands.",
+        );
+        self.push_line(
+            format!(
+                "Artan OS Ring 3 Terminal (PID {}) // Artan UI",
+                libartan::getpid()
+            ),
+            1,
+        );
+        self.push_line(welcome_msg, 0);
+    }
+
     pub(crate) fn run_command_now(&mut self, cmd: &str) {
-        let prompt_line = format!("[{}] artan> {}", self.cwd, cmd);
+        self.sync_kernel_cwd();
+        let prompt_line = format!("[{}] artan> {}", self.cur().cwd, cmd);
         self.push_line(prompt_line, 1);
         let out = exec_shell(cmd);
         if !out.is_empty() {
@@ -118,12 +127,11 @@ impl TerminalWindow {
         let raw = sys_config();
         for line in raw.lines() {
             if let Some(v) = line.strip_prefix("cwd=") {
-                self.cwd = String::from(v.trim());
+                self.cur_mut().cwd = String::from(v.trim());
                 return;
             }
         }
     }
-
 
     pub(crate) fn rebuild_layout(&mut self) {
         TermLayout::build(&mut self.tree, self.width, self.height);
@@ -148,6 +156,9 @@ impl AppHandler for TerminalWindow {
         self.width = width;
         self.height = height;
         self.rebuild_layout();
+        let zone = self.tree.rectOf(id::TAB_STRIP);
+        self.tab_strip
+            .ensure_visible(zone, self.tabs.len(), self.active_tab, self.tabs.len() < MAX_TABS);
         self.scroll_to_bottom();
     }
 
@@ -163,15 +174,30 @@ impl AppHandler for TerminalWindow {
         self.handle_pointer(win, PointerEvent::Up { x, y, button })
     }
 
-    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
+    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
+        if y >= 0 && y < CSD_HEADER_H {
+            let zone = self.tree.rectOf(id::TAB_STRIP);
+            return self.tab_strip.scroll_wheel(
+                zone,
+                self.tabs.len(),
+                self.tabs.len() < MAX_TABS,
+                x,
+                y,
+                delta_y,
+            );
+        }
         let area = self.tree.rectOf(id::TERM_AREA);
-        let content_h = ((self.lines.len() + 1) as i32) * LINE_H + 16;
-        self.scroll.set_bounds(content_h, area.h - 14);
-        self.scroll.scroll_wheel(delta_y, LINE_H * 3)
+        let tab = self.cur_mut();
+        let content_h = ((tab.lines.len() + 1) as i32) * LINE_H + 16;
+        tab.scroll.set_bounds(content_h, area.h - 14);
+        tab.scroll.scroll_wheel(delta_y, LINE_H * 3)
     }
 
     fn onTick(&mut self, _win: &mut ArtanWindow, uptime_ms: u64) -> bool {
         let mut dirty = false;
+        if self.tooltip.update(uptime_ms) {
+            dirty = true;
+        }
         let async_out = poll_console();
         if !async_out.is_empty() {
             self.append_output(&async_out, 2);
@@ -201,7 +227,11 @@ impl AppHandler for TerminalWindow {
             self.run_script_now(first);
             return true;
         }
-        if !self.input.is_empty() && !self.input.ends_with(' ') {
+        let need_space = {
+            let inp = &self.cur().input;
+            !inp.is_empty() && !inp.ends_with(' ')
+        };
+        if need_space {
             self.insert_at_cursor(" ");
         }
         self.insert_at_cursor(first);
@@ -216,7 +246,7 @@ impl AppHandler for TerminalWindow {
                 match id {
                     CTX_COPY => {
                         let mut all = String::new();
-                        for l in &self.lines {
+                        for l in &self.cur().lines {
                             all.push_str(&l.text);
                             all.push('\n');
                         }
@@ -227,7 +257,7 @@ impl AppHandler for TerminalWindow {
                         self.insert_at_cursor(&txt);
                     }
                     CTX_CLEAR => {
-                        self.lines.clear();
+                        self.cur_mut().lines.clear();
                         self.scroll_to_bottom();
                     }
                     CTX_MONITOR => {
@@ -241,93 +271,117 @@ impl AppHandler for TerminalWindow {
                 return true;
             }
         }
-        let max_c = self.input.chars().count();
-        self.cursor = self.cursor.min(max_c);
+        let max_c = self.cur().input.chars().count();
+        self.cur_mut().cursor = self.cur().cursor.min(max_c);
         match ch {
+            keys::CTRL_T => {
+                self.open_new_tab();
+                true
+            }
+            keys::CTRL_W => {
+                if self.tabs.len() > 1 {
+                    self.close_tab(self.active_tab);
+                    return true;
+                }
+                false
+            }
             keys::CTRL_L => {
-                self.lines.clear();
+                self.cur_mut().lines.clear();
                 self.scroll_to_bottom();
                 true
             }
             keys::CTRL_A | keys::HOME => {
-                self.cursor = 0;
+                self.cur_mut().cursor = 0;
                 self.blink_on = true;
                 true
             }
             keys::END => {
-                self.cursor = max_c;
+                self.cur_mut().cursor = max_c;
                 self.blink_on = true;
                 true
             }
             keys::LEFT => {
                 if libartan_ui::ctrl_held() {
-                    let chars: Vec<char> = self.input.chars().collect();
-                    let mut c = self.cursor;
+                    let tab = self.cur_mut();
+                    let chars: Vec<char> = tab.input.chars().collect();
+                    let mut c = tab.cursor;
                     while c > 0 && chars[c - 1].is_whitespace() {
                         c -= 1;
                     }
                     while c > 0 && !chars[c - 1].is_whitespace() {
                         c -= 1;
                     }
-                    self.cursor = c;
-                } else if self.cursor > 0 {
-                    self.cursor -= 1;
+                    tab.cursor = c;
+                } else {
+                    let tab = self.cur_mut();
+                    if tab.cursor > 0 {
+                        tab.cursor -= 1;
+                    }
                 }
                 self.blink_on = true;
                 true
             }
             keys::RIGHT => {
                 if libartan_ui::ctrl_held() {
-                    let chars: Vec<char> = self.input.chars().collect();
-                    let mut c = self.cursor;
+                    let tab = self.cur_mut();
+                    let chars: Vec<char> = tab.input.chars().collect();
+                    let mut c = tab.cursor;
                     while c < max_c && !chars[c].is_whitespace() {
                         c += 1;
                     }
                     while c < max_c && chars[c].is_whitespace() {
                         c += 1;
                     }
-                    self.cursor = c;
-                } else if self.cursor < max_c {
-                    self.cursor += 1;
+                    tab.cursor = c;
+                } else {
+                    let tab = self.cur_mut();
+                    if tab.cursor < max_c {
+                        tab.cursor += 1;
+                    }
                 }
                 self.blink_on = true;
                 true
             }
             keys::PAGE_UP => {
                 let step = (self.tree.rectOf(id::TERM_AREA).h - LINE_H * 2).max(LINE_H * 3);
-                self.scroll.offset = (self.scroll.offset - step).max(0);
+                let tab = self.cur_mut();
+                tab.scroll.offset = (tab.scroll.offset - step).max(0);
                 true
             }
             keys::PAGE_DOWN => {
                 let step = (self.tree.rectOf(id::TERM_AREA).h - LINE_H * 2).max(LINE_H * 3);
-                let max_o = self.scroll.max_offset();
-                self.scroll.offset = (self.scroll.offset + step).min(max_o);
+                let tab = self.cur_mut();
+                let max_o = tab.scroll.max_offset();
+                tab.scroll.offset = (tab.scroll.offset + step).min(max_o);
                 true
             }
             keys::ESC => {
-                if self.block_depth > 0 {
-                    self.block_lines.clear();
-                    self.block_depth = 0;
-                    self.input.clear();
-                    self.cursor = 0;
+                if self.cur().block_depth > 0 {
+                    let tab = self.cur_mut();
+                    tab.block_lines.clear();
+                    tab.block_depth = 0;
+                    tab.input.clear();
+                    tab.cursor = 0;
                     self.push_line(String::from("(script block cancelled)"), 3);
                     return true;
                 }
                 false
             }
             keys::CTRL_C => {
-                if self.block_depth > 0 {
-                    self.block_lines.clear();
-                    self.block_depth = 0;
-                    self.input.clear();
-                    self.cursor = 0;
+                if self.cur().block_depth > 0 {
+                    let tab = self.cur_mut();
+                    tab.block_lines.clear();
+                    tab.block_depth = 0;
+                    tab.input.clear();
+                    tab.cursor = 0;
                     self.push_line(String::from("^C (script block cancelled)"), 3);
                     return true;
                 }
-                let to_copy = if !self.input.is_empty() {
-                    self.input.as_str()
+                let tab = self.cur();
+                let to_copy = if !tab.input.is_empty() {
+                    tab.input.as_str()
                 } else {
-                    self.lines.last().map(|l| l.text.as_str()).unwrap_or("")
+                    tab.lines.last().map(|l| l.text.as_str()).unwrap_or("")
                 };
                 if !to_copy.is_empty() {
                     let _ = clipboard_set(to_copy);
@@ -335,10 +389,11 @@ impl AppHandler for TerminalWindow {
                 false
             }
             keys::CTRL_X => {
-                if !self.input.is_empty() {
-                    let _ = clipboard_set(&self.input);
-                    self.input.clear();
-                    self.cursor = 0;
+                let tab = self.cur_mut();
+                if !tab.input.is_empty() {
+                    let _ = clipboard_set(&tab.input);
+                    tab.input.clear();
+                    tab.cursor = 0;
                     return true;
                 }
                 false
@@ -362,59 +417,68 @@ impl AppHandler for TerminalWindow {
             }
             keys::BACKSPACE => {
                 self.scroll_to_bottom();
-                if self.cursor > 0 {
-                    let b0 = Self::byte_idx(&self.input, self.cursor - 1);
-                    let b1 = Self::byte_idx(&self.input, self.cursor);
-                    self.input.drain(b0..b1);
-                    self.cursor -= 1;
+                let tab = self.cur_mut();
+                if tab.cursor > 0 {
+                    let b0 = Self::byte_idx(&tab.input, tab.cursor - 1);
+                    let b1 = Self::byte_idx(&tab.input, tab.cursor);
+                    tab.input.drain(b0..b1);
+                    tab.cursor -= 1;
                 }
                 self.blink_on = true;
                 true
             }
             keys::DELETE => {
                 self.scroll_to_bottom();
-                if self.cursor < max_c {
-                    let b0 = Self::byte_idx(&self.input, self.cursor);
-                    let b1 = Self::byte_idx(&self.input, self.cursor + 1);
-                    self.input.drain(b0..b1);
+                let tab = self.cur_mut();
+                if tab.cursor < max_c {
+                    let b0 = Self::byte_idx(&tab.input, tab.cursor);
+                    let b1 = Self::byte_idx(&tab.input, tab.cursor + 1);
+                    tab.input.drain(b0..b1);
                 }
                 self.blink_on = true;
                 true
             }
             keys::UP => {
                 if !self.history.is_empty() {
-                    let next = match self.hist_idx {
+                    let next = match self.cur().hist_idx {
                         None => self.history.len() - 1,
                         Some(i) => i.saturating_sub(1),
                     };
-                    self.hist_idx = Some(next);
-                    self.input = self.history[next].clone();
-                    self.cursor = self.input.chars().count();
+                    let cmd_str = self.history[next].clone();
+                    let tab = self.cur_mut();
+                    tab.hist_idx = Some(next);
+                    tab.input = cmd_str;
+                    tab.cursor = tab.input.chars().count();
                     self.scroll_to_bottom();
                     return true;
                 }
                 false
             }
             keys::DOWN => {
-                if let Some(i) = self.hist_idx {
+                if let Some(i) = self.cur().hist_idx {
                     if i + 1 < self.history.len() {
-                        self.hist_idx = Some(i + 1);
-                        self.input = self.history[i + 1].clone();
+                        let cmd_str = self.history[i + 1].clone();
+                        let tab = self.cur_mut();
+                        tab.hist_idx = Some(i + 1);
+                        tab.input = cmd_str;
+                        tab.cursor = tab.input.chars().count();
                     } else {
-                        self.hist_idx = None;
-                        self.input.clear();
+                        let tab = self.cur_mut();
+                        tab.hist_idx = None;
+                        tab.input.clear();
+                        tab.cursor = 0;
                     }
-                    self.cursor = self.input.chars().count();
                     self.scroll_to_bottom();
                     return true;
                 }
                 false
             }
             c if !c.is_control() && (c as u32) < 0xE000 => {
-                if self.input.len() < 180 {
-                    let bi = Self::byte_idx(&self.input, self.cursor);
-                    self.input.insert(bi, c);
-                    self.cursor += 1;
+                if self.cur().input.len() < 180 {
+                    let tab = self.cur_mut();
+                    let bi = Self::byte_idx(&tab.input, tab.cursor);
+                    tab.input.insert(bi, c);
+                    tab.cursor += 1;
                     self.blink_on = true;
                     self.scroll_to_bottom();
                     return true;

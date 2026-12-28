@@ -27,6 +27,8 @@ pub enum DragState {
         y0: i32,
         x1: i32,
         y1: i32,
+        additive: bool,
+        base_selected: Vec<usize>,
     },
     MoveIcons {
         anchor_idx: usize,

@@ -43,7 +43,8 @@ pub use artan_ui::{
     MenuEntry, ModalDialog, ModalKind, ModalResult, MouseInput, NoopCursorHost, OptionListItem,
     OptionRow, OsdKind, PointerEvent, RadioButton, RectTween, ScalarTween, ScrollState,
     SectionHeader, SegmentedControl, SelectBox, Sidebar, SidebarStyle, Slider, SnapTile, SnapZone,
-    SortDirection, SplitOrientation, SplitPane, SubPage, SubPageAction, TabBar, TableAction,
+    SortDirection, SplitOrientation, SplitPane, SubPage, SubPageAction, TabBar, TabStrip,
+    TabStripAction, TabStripItem, TabStripLayout, TableAction,
     TableColSpec, TableColumn, TableRowData, TableView, TextAlign, TextBox, TextInput, TextTone,
     TextView, ThemeMode, Tile, ToastTone, ToggleSwitch, Tooltip, TooltipPlacement, UiContext,
     UiCursorHost, UiPainter, UiState, WidgetEvent, WidgetId, ARTAN_ACCENT_SWATCHES,
@@ -52,7 +53,8 @@ pub use artan_ui::{
     OPTION_ROW_HEIGHT, OPTION_ROW_PADDING, OSD_HEIGHT, OSD_WIDTH, RADIO_HEIGHT, SEGMENTED_HEIGHT,
     SELECT_BOX_HEIGHT, SELECT_BOX_ITEM_HEIGHT, SIDEBAR_ITEM_HEIGHT, SIDEBAR_SECTION_HEIGHT, SIDEBAR_WIDTH,
     SLIDER_HEIGHT, SNAP_FLYOUT_H, SNAP_FLYOUT_W, SNAP_TILE_COUNT, SUBPAGE_HEADER_HEIGHT,
-    TABLE_COMPACT_ROW_HEIGHT, TABLE_HEADER_HEIGHT, TABLE_ROW_HEIGHT, TAB_BAR_HEIGHT, TILE_HEIGHT,
+    TABLE_COMPACT_ROW_HEIGHT, TABLE_HEADER_HEIGHT, TABLE_ROW_HEIGHT, TAB_BAR_HEIGHT,
+    TAB_STRIP_GAP, TAB_STRIP_MAX_W, TAB_STRIP_MIN_W, TILE_HEIGHT,
     TOGGLE_HEIGHT, TOOLTIP_DELAY_MS, TOOLTIP_PAD_X, TOOLTIP_PAD_Y, TOOLTIP_RADIUS,
 };
 pub use canvas::{clear_font_cache, Canvas, Color, Rect};
