@@ -24,6 +24,7 @@ pub enum DiskKind {
     AtaIde,
     LiveRam,
     MemImage,
+    Usb(u8),
 }
 
 impl DiskKind {
@@ -34,6 +35,14 @@ impl DiskKind {
             Self::AtaIde => "ide0",
             Self::LiveRam => "ramdisk0",
             Self::MemImage => "loop",
+            Self::Usb(0) => "usb0",
+            Self::Usb(1) => "usb1",
+            Self::Usb(2) => "usb2",
+            Self::Usb(3) => "usb3",
+            Self::Usb(4) => "usb4",
+            Self::Usb(5) => "usb5",
+            Self::Usb(6) => "usb6",
+            Self::Usb(_) => "usb7",
         }
     }
 
@@ -174,10 +183,15 @@ impl BlockDevice {
             .checked_add(rel_lba)
             .ok_or("Block: LBA overflow")?;
 
-        // Transfer in <= 128-sector (64 KiB) chunks matching AHCI 16-PRDT scatter-gather DMA.
+        // Transfer in <= 128-sector (64 KiB) chunks (<= 8 sectors for USB BOT/SCSI).
+        let max_chunk = if matches!(self.kind, DiskKind::Usb(_)) {
+            8
+        } else {
+            ahci::MAX_SECTORS_PER_DMA
+        };
         let mut done = 0usize;
         while done < count {
-            let chunk = (count - done).min(ahci::MAX_SECTORS_PER_DMA);
+            let chunk = (count - done).min(max_chunk);
             let dst = &mut out[done * SECTOR_SIZE..(done + chunk) * SECTOR_SIZE];
             let lba = abs_lba + done as u64;
             match self.kind {
@@ -185,6 +199,9 @@ impl BlockDevice {
                 DiskKind::Nvme => nvme::read_sectors(lba, chunk, dst)?,
                 DiskKind::AtaIde => ata_ide::read_sectors(lba, chunk, dst)?,
                 DiskKind::LiveRam => ahci::read_live_ram_sectors(lba, chunk, dst)?,
+                DiskKind::Usb(idx) => {
+                    crate::drivers::usb_xhci::msc_read_sectors(idx, lba, chunk, dst)?
+                }
                 DiskKind::MemImage => return Err("Block: missing memory buffer"),
             }
             done += chunk;
@@ -227,9 +244,14 @@ impl BlockDevice {
             .checked_add(rel_lba)
             .ok_or("Block: LBA overflow")?;
 
+        let max_chunk = if matches!(self.kind, DiskKind::Usb(_)) {
+            8
+        } else {
+            ahci::MAX_SECTORS_PER_DMA
+        };
         let mut done = 0usize;
         while done < count {
-            let chunk = (count - done).min(ahci::MAX_SECTORS_PER_DMA);
+            let chunk = (count - done).min(max_chunk);
             let src = &data[done * SECTOR_SIZE..(done + chunk) * SECTOR_SIZE];
             let lba = abs_lba + done as u64;
             match self.kind {
@@ -237,6 +259,9 @@ impl BlockDevice {
                 DiskKind::Nvme => nvme::write_sectors(lba, chunk, src)?,
                 DiskKind::AtaIde => ata_ide::write_sectors(lba, chunk, src)?,
                 DiskKind::LiveRam => ahci::write_live_ram_sectors(lba, chunk, src)?,
+                DiskKind::Usb(idx) => {
+                    crate::drivers::usb_xhci::msc_write_sectors(idx, lba, chunk, src)?
+                }
                 DiskKind::MemImage => return Err("Block: missing memory buffer"),
             }
             done += chunk;
@@ -335,6 +360,7 @@ impl BlockDevice {
             DiskKind::Ahci => ahci::flush_physical(),
             DiskKind::Nvme => nvme::flush(),
             DiskKind::AtaIde => ata_ide::flush(),
+            DiskKind::Usb(idx) => crate::drivers::usb_xhci::msc_flush(idx),
             DiskKind::LiveRam | DiskKind::MemImage => Ok(()),
         }
     }
@@ -563,6 +589,13 @@ fn scan_disk(kind: DiskKind, total_sectors: u64, out: &mut Vec<DiscoveredPartiti
             });
         }
     }
+}
+
+/// Scans a single physical or hot-plugged disk (e.g. `DiskKind::Usb(idx)`) for GPT/MBR/raw partitions.
+pub fn scan_single_disk(kind: DiskKind, total_sectors: u64) -> Vec<DiscoveredPartition> {
+    let mut out = Vec::new();
+    scan_disk(kind, total_sectors, &mut out);
+    out
 }
 
 /// Scans every detected physical storage controller (`AHCI`, `NVMe`, `ATA/IDE`) and

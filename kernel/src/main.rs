@@ -134,6 +134,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     }
 
     security::init();
+    ui::notifications::init();
     font::init();
     i18n::init();
     splash.set_stage(
@@ -146,6 +147,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     crypto::x509::init_root_store();
     drivers::audio::load_config();
     drivers::bluetooth::load_config();
+    drivers::location::load_config();
     drivers::battery::load_config();
     serial_println!(
         "[BOOTCHK] Mem(free={}, heap={}KiB, low_clr={}, ok={}) | VFS(mounted={}, rw={}, type={}, label='{}', ok={})",
@@ -212,6 +214,9 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         }
         drop(splash);
     }
+
+    // 7b. Mount any USB Mass Storage drives enumerated during early boot before opening Desktop.
+    let _ = fs::poll_hotplug_usb_mounts();
 
     // 8. Launch the double-buffered Artan UI Graphical Desktop (`PID 0`).
     ui::run_desktop(active_fb);

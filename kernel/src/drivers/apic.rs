@@ -383,6 +383,24 @@ pub fn current_cpu_index() -> usize {
     0
 }
 
+/// Returns the hardware Local APIC ID of logical CPU `cpu_index` if online.
+#[inline]
+pub fn apic_id_for_cpu(cpu_index: usize) -> Option<u8> {
+    if cpu_index < MAX_CPUS && CPU_ONLINE[cpu_index].load(Ordering::Acquire) {
+        let aid = CPU_APIC_IDS[cpu_index].load(Ordering::Acquire);
+        if aid <= 255 {
+            return Some(aid as u8);
+        }
+    }
+    None
+}
+
+/// Returns the total count of currently online logical CPU cores (`1..=MAX_CPUS`).
+#[inline]
+pub fn online_cpu_count() -> usize {
+    ONLINE_CPUS.load(Ordering::Acquire).clamp(1, MAX_CPUS)
+}
+
 /// Sends an Inter-Processor Interrupt (`vector`, fixed delivery mode) to `dest_apic_id`.
 pub fn send_ipi(dest_apic_id: u8, vector: u8) {
     if !APIC_ACTIVE.load(Ordering::Relaxed) {
@@ -495,8 +513,11 @@ pub fn on_ipi_wake() {
 extern "sysv64" fn ap_rust_entry(cpu_index_u64: u64) -> ! {
     let cpu_idx = (cpu_index_u64 as usize).min(MAX_CPUS - 1);
 
-    // 1. Load dedicated per-CPU 64-bit GDT, TSS & `#DF` IST1 stack, plus shared 256-entry IDT.
+    // 1. Load dedicated per-CPU 64-bit GDT, TSS & `#DF` IST1 stack, per-CPU CpuLocal,
+    //    CPU security hardening (`SMEP`/`SMAP`/`FSGSBASE`), shared 256-entry IDT, and SYSCALL MSRs.
     gdt::init_ap(cpu_idx);
+    crate::arch::syscall::init_ap(cpu_idx);
+    crate::arch::enable_cpu_security_features(false);
     idt::load_on_ap();
 
     // 2. Enable this AP's Local APIC (`SVR = 0x1FF`, `TPR = 0`) and start its periodic AP timer (`Vector 253`).

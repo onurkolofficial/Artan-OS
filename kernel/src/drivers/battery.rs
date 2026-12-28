@@ -68,6 +68,15 @@ pub struct BatterySnapshot {
     pub charging: bool,
     pub ec_detected: bool,
     pub profile: PowerProfile,
+    pub design_cap_mwh: u32,
+    pub remaining_cap_mwh: u32,
+    pub voltage_mv: u32,
+    pub rate_mw: u32,
+    pub temp_decic: Option<i32>,
+    pub acpi_tables: usize,
+    pub acpi_devices: usize,
+    pub thermal_zones: usize,
+    pub has_aml_battery: bool,
 }
 
 static OWNER_PID: AtomicU64 = AtomicU64::new(0);
@@ -160,12 +169,33 @@ pub fn is_power_saver() -> bool {
 }
 
 pub fn snapshot() -> BatterySnapshot {
+    let aml = crate::drivers::acpi_aml::snapshot();
+    let ac = aml
+        .ac_online
+        .unwrap_or_else(|| AC_ONLINE.load(Ordering::Relaxed));
+    let bat_present = BATTERY_PRESENT.load(Ordering::Relaxed) || aml.has_aml_battery;
+    let pct = aml
+        .battery_pct
+        .unwrap_or_else(|| CHARGE_PERCENT.load(Ordering::Relaxed));
+    let chg = aml
+        .battery_charging
+        .unwrap_or_else(|| CHARGING.load(Ordering::Relaxed));
+    let ec = EC_DETECTED.load(Ordering::Relaxed) || aml.ec_responding || aml.has_aml_ec;
     BatterySnapshot {
-        ac_online: AC_ONLINE.load(Ordering::Relaxed),
-        battery_present: BATTERY_PRESENT.load(Ordering::Relaxed),
-        percent: CHARGE_PERCENT.load(Ordering::Relaxed),
-        charging: CHARGING.load(Ordering::Relaxed),
-        ec_detected: EC_DETECTED.load(Ordering::Relaxed),
+        ac_online: ac,
+        battery_present: bat_present,
+        percent: pct,
+        charging: chg,
+        ec_detected: ec,
         profile: PowerProfile::from_u8(POWER_PROFILE.load(Ordering::Relaxed)),
+        design_cap_mwh: aml.design_cap_mwh,
+        remaining_cap_mwh: aml.remaining_cap_mwh,
+        voltage_mv: aml.voltage_mv,
+        rate_mw: aml.rate_mw,
+        temp_decic: aml.primary_temp_decic,
+        acpi_tables: aml.tables.len(),
+        acpi_devices: aml.devices.len(),
+        thermal_zones: aml.thermal_zones.len(),
+        has_aml_battery: aml.has_aml_battery,
     }
 }

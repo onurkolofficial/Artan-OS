@@ -8,15 +8,166 @@ pub mod idt;
 pub mod power;
 pub mod syscall;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::serial_println;
 
-/// Initializes GDT, TSS, IDT, and SYSCALL/SYSRET MSRs on the bootstrap processor.
+static HAS_SMEP: AtomicBool = AtomicBool::new(false);
+static HAS_SMAP: AtomicBool = AtomicBool::new(false);
+static HAS_FSGSBASE: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` if `CR4.SMEP` (Supervisor Mode Execution Prevention) is active.
+#[inline]
+pub fn has_smep() -> bool {
+    HAS_SMEP.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if `CR4.SMAP` (Supervisor Mode Access Prevention) is active.
+#[inline]
+pub fn has_smap() -> bool {
+    HAS_SMAP.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if `CR4.FSGSBASE` is enabled on the CPU.
+#[inline]
+pub fn has_fsgsbase() -> bool {
+    HAS_FSGSBASE.load(Ordering::Relaxed)
+}
+
+/// Sets `RFLAGS.AC = 1` (`stac`) when hardware SMAP is active so validated user-memory copies succeed.
+#[allow(dead_code)]
+#[inline(always)]
+pub fn stac() {
+    if HAS_SMAP.load(Ordering::Relaxed) {
+        unsafe {
+            core::arch::asm!(".byte 0x0f, 0x01, 0xcb", options(nomem, nostack));
+        }
+    }
+}
+
+/// Clears `RFLAGS.AC = 0` (`clac`) when hardware SMAP is active, re-arming supervisor user-access protection.
+#[inline(always)]
+pub fn clac() {
+    if HAS_SMAP.load(Ordering::Relaxed) {
+        unsafe {
+            core::arch::asm!(".byte 0x0f, 0x01, 0xca", options(nomem, nostack));
+        }
+    }
+}
+
+/// RAII guard enabling validated user-space memory access (`stac`) and restoring strict SMAP (`clac`) on drop.
+pub struct UserAccessGuard {
+    active: bool,
+}
+
+impl UserAccessGuard {
+    #[inline(always)]
+    pub fn new() -> Self {
+        let active = HAS_SMAP.load(Ordering::Relaxed);
+        if active {
+            unsafe {
+                core::arch::asm!(".byte 0x0f, 0x01, 0xcb", options(nomem, nostack));
+            }
+        }
+        Self { active }
+    }
+}
+
+impl Drop for UserAccessGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.active {
+            unsafe {
+                core::arch::asm!(".byte 0x0f, 0x01, 0xca", options(nomem, nostack));
+            }
+        }
+    }
+}
+
+#[inline]
+fn cpuid_safe(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
+    let eax: u32;
+    let ebx: u32;
+    let ecx: u32;
+    let edx: u32;
+    unsafe {
+        core::arch::asm!(
+            "push rbx",
+            "cpuid",
+            "mov {ebx_out:e}, ebx",
+            "pop rbx",
+            inout("eax") leaf => eax,
+            ebx_out = out(reg) ebx,
+            inout("ecx") subleaf => ecx,
+            out("edx") edx,
+            options(nomem, preserves_flags)
+        );
+    }
+    (eax, ebx, ecx, edx)
+}
+
+/// Probes CPUID leaf 7 (`FSGSBASE`, `SMEP`, `SMAP`) and enables supported bits in `CR4` on the current core.
+pub fn enable_cpu_security_features(is_bsp: bool) {
+    let (max_leaf, _, _, _) = cpuid_safe(0, 0);
+    if max_leaf < 7 {
+        if is_bsp {
+            serial_println!("[ARCH] CPU hardening: SMEP=false SMAP=false FSGSBASE=false (CPUID max_leaf={}).", max_leaf);
+        }
+        return;
+    }
+    let (_, ebx7, _, _) = cpuid_safe(7, 0);
+    let fsgsbase = (ebx7 & (1 << 0)) != 0;
+    let smep = (ebx7 & (1 << 7)) != 0;
+    let smap = (ebx7 & (1 << 20)) != 0;
+
+    let mut cr4: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+    if fsgsbase {
+        cr4 |= 1 << 16;
+    }
+    if smep {
+        cr4 |= 1 << 20;
+    }
+    if smap {
+        cr4 |= 1 << 21;
+    }
+    unsafe {
+        core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+    if smap {
+        // Ensure AC=0 immediately after enabling CR4.SMAP.
+        unsafe {
+            core::arch::asm!(".byte 0x0f, 0x01, 0xca", options(nomem, nostack));
+        }
+    }
+    if is_bsp {
+        HAS_FSGSBASE.store(fsgsbase, Ordering::Release);
+        HAS_SMEP.store(smep, Ordering::Release);
+        HAS_SMAP.store(smap, Ordering::Release);
+        serial_println!(
+            "[ARCH] CPU hardening: SMEP={} SMAP={} FSGSBASE={} (CR4=0x{:x}).",
+            smep,
+            smap,
+            fsgsbase,
+            cr4
+        );
+    }
+}
+
+/// Initializes GDT, TSS, per-CPU `CpuLocal`, CPU security hardening (`SMEP`/`SMAP`/`FSGSBASE`),
+/// IDT, and SYSCALL/SYSRET MSRs on the bootstrap processor.
 ///
 /// Leaves hardware interrupts disabled (`IF = 0`) so peripheral drivers can be
 /// configured before calling [`enable_interrupts`].
 pub fn init() -> u64 {
     gdt::init();
     serial_println!("[ARCH] GDT and 64-bit TSS loaded (Double Fault IST1 ready).");
+
+    // Initialize BSP CpuLocal (`IA32_KERNEL_GS_BASE`) BEFORE IDT self-test (`isr_restore_from_rax`).
+    syscall::init_cpu_local(0);
+    enable_cpu_security_features(true);
 
     idt::init();
     serial_println!("[ARCH] 256-entry IDT loaded.");

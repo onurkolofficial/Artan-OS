@@ -33,3 +33,9 @@ Artan OS schedules both Ring 0 kernel threads and Ring 3 user processes with a `
 
 - **Isolated User Mappings:** Allocates lower-half virtual slots (`0x0000_0000_0040_0000+`) with `PAGE_PRESENT | PAGE_USER` (`R-X`) code pages and `16 KiB` `PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER | PAGE_NO_EXECUTE` (`RW-`, `NX`) user stacks surrounded by unmapped guard pages.
 - **Privilege Violation Containment (`CPL = 3`):** When a Ring 3 task attempts a privileged instruction (such as `cli`) or invalid memory access, the CPU switches stacks via `TSS.RSP0` and `idt.rs` detects `(frame.cs & 3) == 3`, terminating **only the offending Ring 3 process** while keeping the kernel and interactive shell completely intact (testable live via `ring3fault`).
+
+## 4. Phase 25A — True Multi-Core AP Scheduling, Single-Instance Apps & Memory Telemetry
+- **Per-CPU Runqueues & Chase-Lev Work Stealing (`kernel/src/task/mod.rs`):** Every online AP core executes Ring 3 and Ring 0 tasks in parallel from its own local runqueue (`per_cpu_rq`), pulls work from busy peers via work stealing (`cpu_steals`), and wakes idle APs via IPI (`Vector 254`).
+- **Race-Free Stack Handoff (`TASK_STACK_BUSY`):** A static per-slot atomic guard prevents any other core from resuming or reaping a task until `isr_restore_from_rax` completes `mov rsp, rax` on the departing CPU.
+- **Single-Instance App Focus & `OPEN_ARGS`:** Applications such as `artan.settings` and `artan.monitor` focus their existing window when re-launched and receive live deep-link arguments via `win_event::OPEN_ARGS` (e.g., Launcher *Properties* -> Settings `--app <id>`).
+- **Per-Task Memory Telemetry (`SYS_LIST_TASKS`):** Exports 7 pipe-separated columns (`PID|RING|TICKS|STATE|NAME|KIND|MEM_KIB`), combining each process's `owned_frames`, guarded kernel stack, and live SHM allocations (`shm::bytes_for_pid`) to power per-process **CPU (%)** and **Memory (%)** tracking in System Monitor.

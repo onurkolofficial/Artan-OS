@@ -51,8 +51,72 @@ pub const ID_SEG_LNCH_MODE: WidgetId = 270;
 pub const ID_SEG_LNCH_VIEW: WidgetId = 275;
 pub const ID_SEG_TIMEFMT: WidgetId = 280;
 pub const ID_SEG_DATEFMT: WidgetId = 285;
+pub const ID_CLOCK_SECONDS_TOG: WidgetId = 289;
+pub const ID_PANEL_KBD_TOG: WidgetId = 299;
+pub const ID_PANEL_BAT_PCT_TOG: WidgetId = 305;
+pub const ID_POWER_BAT_PCT_TOG: WidgetId = 306;
+pub const ID_KBD_PANEL_TOG: WidgetId = 307;
 
 pub const TAG_WP_OPEN: u32 = 101;
+pub const TAG_APP_CLEAR_DATA: u32 = 102;
+pub const TAG_APP_UNINSTALL: u32 = 103;
+pub const TAG_USER_ADD_NAME: u32 = 104;
+pub const TAG_USER_ADD_PASS: u32 = 105;
+pub const TAG_USER_PASSWD: u32 = 106;
+pub const TAG_USER_DELETE: u32 = 107;
+pub const TAG_ADMIN_TEST: u32 = 108;
+pub const TAG_ADMIN_RESET_PERM: u32 = 109;
+
+// ── Applications Manager ───────────────────────────────────────────────────
+pub const ID_APPS_REFRESH: WidgetId = 480;
+pub const ID_APP_OPEN: WidgetId = 481;
+pub const ID_APP_STOP: WidgetId = 482;
+pub const ID_APP_CLEAR_DATA: WidgetId = 483;
+pub const ID_APP_CLEAR_CACHE: WidgetId = 484;
+pub const ID_APP_UNINSTALL: WidgetId = 485;
+pub const ID_APP_NOTIF_TOG: WidgetId = 486;
+pub const ID_APP_ROW_BASE: WidgetId = 500;
+pub const ID_NOTIF_DND_TOG: WidgetId = 655;
+pub const ID_NOTIF_RESET_ALL: WidgetId = 656;
+pub const ID_NOTIF_APP_TOG_BASE: WidgetId = 660;
+
+// ── Users & Administrator Settings ─────────────────────────────────────────
+pub const ID_USER_ADD: WidgetId = 600;
+pub const ID_USER_PASSWD: WidgetId = 602;
+pub const ID_USER_ROLE_SEG: WidgetId = 603;
+pub const ID_USER_DELETE: WidgetId = 606;
+pub const ID_USER_SWITCH: WidgetId = 607;
+pub const ID_USER_ROW_BASE: WidgetId = 610;
+pub const ID_UAC_MODE_LIST: WidgetId = 640;
+pub const ID_ADMIN_TEST: WidgetId = 645;
+pub const ID_ADMIN_ELEVATE: WidgetId = 646;
+pub const ID_ADMIN_DROP: WidgetId = 647;
+pub const ID_ADMIN_RESET_PERM: WidgetId = 648;
+
+#[derive(Debug, Clone)]
+pub struct UserRecord {
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+    pub home_dir: String,
+    pub has_password: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppRecord {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub category: String,
+    pub path: String,
+    pub file_size: u64,
+    pub is_critical: bool,
+    pub running_pid: u64,
+    pub permissions: String,
+    pub description: String,
+    pub signature: String,
+}
 
 // ── Desktop & Panel ────────────────────────────────────────────────────────
 pub const ID_FLOAT_TOG: WidgetId = 25;
@@ -89,7 +153,6 @@ pub const ID_BT_PAIR2: WidgetId = 129;
 pub const ID_BT_PAIR3: WidgetId = 134;
 pub const ID_QUICK_TOGGLE: WidgetId = 130;
 pub const ID_QUICK_NOTIF: WidgetId = 131;
-pub const ID_QUICK_DND: WidgetId = 132;
 pub const ID_QUICK_CLEAR: WidgetId = 133;
 pub const ID_WIFI_TOG: WidgetId = 135;
 pub const ID_WIFI_P1: WidgetId = 136;
@@ -102,9 +165,6 @@ pub const ID_AUD_MUTE_TOG: WidgetId = 142;
 pub const ID_AUD_DND_TOG: WidgetId = 143;
 pub const ID_AUD_BELL: WidgetId = 144;
 pub const ID_AUD_BASS: WidgetId = 145;
-pub const ID_PWR_LOCK: WidgetId = 195;
-pub const ID_PWR_REBOOT: WidgetId = 196;
-pub const ID_PWR_SHUTDOWN: WidgetId = 197;
 pub const ID_STOR_TRASH: WidgetId = 198;
 pub const ID_STOR_SYNC: WidgetId = 199;
 pub const ID_STOR_FSCK: WidgetId = 260;
@@ -163,6 +223,13 @@ pub const ID_SEG_BT_PROFILE: WidgetId = 375;
 pub const ID_BT_CLEAR: WidgetId = 379;
 pub const ID_BT_ADV_SUB: WidgetId = 380;
 pub const ID_BT_HW_SUB: WidgetId = 381;
+pub const ID_LOC_MASTER_TOG: WidgetId = 382;
+pub const ID_LOC_REFRESH_BTN: WidgetId = 383;
+pub const ID_LOC_HW_SUB: WidgetId = 384;
+pub const ID_LOC_RESET_APPS: WidgetId = 385;
+pub const ID_LOC_MODE_LIST: WidgetId = 540;
+pub const ID_LOC_PRESET_LIST: WidgetId = 550;
+pub const ID_LOC_APP_TOG_BASE: WidgetId = 720;
 
 // ── Device Hardware Information SubPages & Font List ──────────────────────
 pub const ID_DISP_HW_SUB: WidgetId = 390;
@@ -185,33 +252,40 @@ pub enum SubScreen {
     VpnHardware,
     BluetoothAdvanced,
     BluetoothHardware,
+    LocationHardware,
     DisplayHardware,
     SoundHardware,
     MouseHardware,
     PowerHardware,
     StorageMaintenance,
     StorageHardware,
+    AppDetail,
+    UserDetail,
 }
 
 pub const PAGE_WIFI: usize = 0;
 pub const PAGE_ETHERNET: usize = 1;
 pub const PAGE_VPN: usize = 2;
 pub const PAGE_BLUETOOTH: usize = 3;
-pub const PAGE_DISPLAY: usize = 4;
-pub const PAGE_SOUND: usize = 5;
-pub const PAGE_MOUSE: usize = 6;
-pub const PAGE_POWER: usize = 7;
-pub const PAGE_STORAGE: usize = 8;
-pub const PAGE_APPEARANCE: usize = 9;
-pub const PAGE_DESKTOP: usize = 10;
-pub const PAGE_QUICK: usize = 11;
-pub const PAGE_LANGUAGE: usize = 12;
-pub const PAGE_KEYBOARD: usize = 13;
-pub const PAGE_FONTS: usize = 14;
+pub const PAGE_LOCATION: usize = 4;
+pub const PAGE_DISPLAY: usize = 5;
+pub const PAGE_SOUND: usize = 6;
+pub const PAGE_MOUSE: usize = 7;
+pub const PAGE_POWER: usize = 8;
+pub const PAGE_STORAGE: usize = 9;
+pub const PAGE_APPEARANCE: usize = 10;
+pub const PAGE_DESKTOP: usize = 11;
+pub const PAGE_QUICK: usize = 12;
+pub const PAGE_APPS: usize = 13;
+pub const PAGE_NOTIFICATIONS: usize = 14;
 pub const PAGE_USERS: usize = 15;
-pub const PAGE_RECOVERY: usize = 16;
-pub const PAGE_ABOUT: usize = 17;
-pub const PAGE_COUNT: usize = 18;
+pub const PAGE_ADMIN: usize = 16;
+pub const PAGE_LANGUAGE: usize = 17;
+pub const PAGE_KEYBOARD: usize = 18;
+pub const PAGE_FONTS: usize = 19;
+pub const PAGE_RECOVERY: usize = 20;
+pub const PAGE_ABOUT: usize = 21;
+pub const PAGE_COUNT: usize = 22;
 pub const PAGE_HOME: usize = PAGE_COUNT;
 
 #[derive(Debug, Clone, Copy)]
@@ -224,10 +298,12 @@ pub struct CategoryDef {
     pub icon: IconId,
 }
 
-pub const GROUPS: [(&str, &str); 4] = [
+pub const GROUPS: [(&str, &str); 6] = [
     ("settings.group.connections", "CONNECTIONS"),
     ("settings.group.devices", "DEVICES"),
     ("settings.group.personalization", "PERSONALIZATION"),
+    ("settings.group.apps_notif", "APPS & NOTIFICATIONS"),
+    ("settings.group.users", "USERS"),
     ("settings.group.system", "SYSTEM"),
 ];
 
@@ -264,6 +340,14 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         desc_key: "settings.cat.bluetooth.desc",
         desc_def: "Pair, manage and discover devices",
         icon: IconId::Bluetooth,
+    },
+    CategoryDef {
+        group: 0,
+        title_key: "settings.cat.location.title",
+        title_def: "Location",
+        desc_key: "settings.cat.location.desc",
+        desc_def: "GPS receiver, accuracy mode and app location access",
+        icon: IconId::Location,
     },
     // Devices
     CategoryDef {
@@ -326,14 +410,48 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
     CategoryDef {
         group: 2,
         title_key: "settings.cat.quick.title",
-        title_def: "Quick Settings & Notifications",
+        title_def: "Quick Settings",
         desc_key: "settings.cat.quick.desc",
-        desc_def: "Notification center and quick toggles",
+        desc_def: "Quick Settings panel layout, columns and shortcuts",
+        icon: IconId::Sliders,
+    },
+    // Apps & Notifications
+    CategoryDef {
+        group: 3,
+        title_key: "settings.cat.apps.title",
+        title_def: "Applications",
+        desc_key: "settings.cat.apps.desc",
+        desc_def: "Installed apps, process control, data and cache",
+        icon: IconId::GridView,
+    },
+    CategoryDef {
+        group: 3,
+        title_key: "settings.cat.notifications.title",
+        title_def: "Notifications",
+        desc_key: "settings.cat.notifications.desc",
+        desc_def: "Do Not Disturb, Notification Center and per-app permissions",
         icon: IconId::Bell,
+    },
+    // Users
+    CategoryDef {
+        group: 4,
+        title_key: "settings.cat.users.title",
+        title_def: "User Accounts",
+        desc_key: "settings.cat.users.desc",
+        desc_def: "Local accounts, passwords, sign-in and session controls",
+        icon: IconId::User,
+    },
+    CategoryDef {
+        group: 4,
+        title_key: "settings.cat.admin.title",
+        title_def: "Administrator Settings",
+        desc_key: "settings.cat.admin.desc",
+        desc_def: "Permission prompt mode (password or confirm) and privileges",
+        icon: IconId::ShieldAdmin,
     },
     // System
     CategoryDef {
-        group: 3,
+        group: 5,
         title_key: "settings.cat.language.title",
         title_def: "Language & Region",
         desc_key: "settings.cat.language.desc",
@@ -341,7 +459,7 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         icon: IconId::Globe,
     },
     CategoryDef {
-        group: 3,
+        group: 5,
         title_key: "settings.cat.keyboard.title",
         title_def: "Keyboard & Input",
         desc_key: "settings.cat.keyboard.desc",
@@ -349,7 +467,7 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         icon: IconId::Keyboard,
     },
     CategoryDef {
-        group: 3,
+        group: 5,
         title_key: "settings.cat.fonts.title",
         title_def: "Fonts & Typography",
         desc_key: "settings.cat.fonts.desc",
@@ -357,15 +475,7 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         icon: IconId::Font,
     },
     CategoryDef {
-        group: 3,
-        title_key: "settings.cat.users.title",
-        title_def: "Users & Session",
-        desc_key: "settings.cat.users.desc",
-        desc_def: "Active user, sign-in and session controls",
-        icon: IconId::UserSwitch,
-    },
-    CategoryDef {
-        group: 3,
+        group: 5,
         title_key: "settings.cat.recovery.title",
         title_def: "Recovery & Security",
         desc_key: "settings.cat.recovery.desc",
@@ -373,7 +483,7 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         icon: IconId::ShieldAdmin,
     },
     CategoryDef {
-        group: 3,
+        group: 5,
         title_key: "settings.cat.about.title",
         title_def: "About System",
         desc_key: "settings.cat.about.desc",
@@ -381,6 +491,46 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         icon: IconId::Info,
     },
 ];
+
+/// Maps an `.artapp` identifier to its matching Artan UI application icon.
+pub fn icon_for_app_id(app_id: &str) -> IconId {
+    let low = app_id.to_ascii_lowercase();
+    if low.contains("terminal") {
+        IconId::Terminal
+    } else if low.contains("filemanager") || low.contains("files") {
+        IconId::FileManager
+    } else if low.contains("monitor") {
+        IconId::SystemMonitor
+    } else if low.contains("settings") || low.contains("appearance") {
+        IconId::Settings
+    } else if low.contains("uikit") {
+        IconId::UiKit
+    } else if low.contains("devices") {
+        IconId::DeviceManager
+    } else if low.contains("notepad") || low.contains("note") {
+        IconId::Notes
+    } else if low.contains("calculator") {
+        IconId::Calculator
+    } else if low.contains("installer") {
+        IconId::Installer
+    } else if low.contains("camera") {
+        IconId::CameraApp
+    } else if low.contains("capture") {
+        IconId::CaptureApp
+    } else if low.contains("photos") {
+        IconId::PhotosApp
+    } else if low.contains("video") {
+        IconId::VideoApp
+    } else if low.contains("media") {
+        IconId::MediaApp
+    } else if low.contains("clock") {
+        IconId::ClockApp
+    } else if low.contains("archive") {
+        IconId::ArchiveApp
+    } else {
+        IconId::ArtanLogo
+    }
+}
 
 /// Returns the standardized system accent color used across Settings category cards and headers.
 pub fn category_accent(theme: &Theme, _page: usize) -> Color {
@@ -422,6 +572,7 @@ pub fn is_live_page(page: usize) -> bool {
             | PAGE_ETHERNET
             | PAGE_VPN
             | PAGE_BLUETOOTH
+            | PAGE_LOCATION
             | PAGE_DISPLAY
             | PAGE_SOUND
             | PAGE_MOUSE

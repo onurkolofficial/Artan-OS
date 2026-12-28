@@ -28,6 +28,7 @@ pub enum LaunchTarget {
 
 #[derive(Clone)]
 struct LauncherEntry {
+    app_id: String,
     icon: IconId,
     icon_name: String,
     title: String,
@@ -56,11 +57,7 @@ enum LauncherHover {
     BtnSize,
     BtnView,
     Item(usize),
-    SwitchUser,
-    SignOut,
-    Lock,
-    Reboot,
-    Power,
+    PowerBtn,
 }
 
 pub struct LauncherOverlay {
@@ -107,8 +104,7 @@ impl LauncherOverlay {
         self.hover != LauncherHover::None
     }
 
-    /// Returns `(widget_id, anchor_rect, localized_label)` when hovering one of the 5 footer
-    /// session/power icon buttons (`Switch User`, `Sign Out`, `Lock`, `Restart`, `Shut Down`).
+    /// Returns `(widget_id, anchor_rect, localized_label)` when hovering the footer Power button.
     pub fn hovered_footer_tooltip(
         &self,
         sw: i32,
@@ -118,34 +114,15 @@ impl LauncherOverlay {
         if !self.open {
             return None;
         }
-        let (_, _, _, _, _, pwr) = self.layout_rects(sw, sh, st);
-        match self.hover {
-            LauncherHover::SwitchUser => Some((
-                0x5348_0100,
-                pwr[0],
-                tr("startmenu.switch_user_tooltip", "Switch User"),
-            )),
-            LauncherHover::SignOut => Some((
-                0x5348_0101,
-                pwr[1],
-                tr("startmenu.sign_out_tooltip", "Sign Out"),
-            )),
-            LauncherHover::Lock => Some((
-                0x5348_0102,
-                pwr[2],
-                tr("startmenu.lock_tooltip", "Lock Session"),
-            )),
-            LauncherHover::Reboot => Some((
-                0x5348_0103,
-                pwr[3],
-                tr("startmenu.reboot_tooltip", "Restart System"),
-            )),
-            LauncherHover::Power => Some((
-                0x5348_0104,
-                pwr[4],
-                tr("startmenu.power_tooltip", "Shut Down"),
-            )),
-            _ => None,
+        let (_, _, _, _, _, pwr_btn) = self.layout_rects(sw, sh, st);
+        if self.hover == LauncherHover::PowerBtn {
+            Some((
+                0x5348_0105,
+                pwr_btn,
+                tr("startmenu.power_menu_tooltip", "Power Options"),
+            ))
+        } else {
+            None
         }
     }
 
@@ -178,6 +155,7 @@ impl LauncherOverlay {
             let sub_tpl = tr("spotlight.math.copy", "{expr}  (Enter/Click to copy)");
             let sub = sub_tpl.replace("{expr}", q);
             self.entries.push(LauncherEntry {
+                app_id: String::new(),
                 icon: IconId::Calculator,
                 icon_name: String::from("calculator"),
                 title: format!("= {}", vstr),
@@ -200,6 +178,7 @@ impl LauncherOverlay {
                 || app.icon.to_ascii_lowercase().contains(&qlow);
             if matches {
                 app_items.push(LauncherEntry {
+                    app_id: app.icon.clone(),
                     icon: icon_for_app_id(&app.icon),
                     icon_name: app.icon.clone(),
                     title: app.name.clone(),
@@ -232,6 +211,7 @@ impl LauncherOverlay {
                 {
                     added_cmds.push(cmd);
                     self.entries.push(LauncherEntry {
+                        app_id: String::new(),
                         icon,
                         icon_name: String::new(),
                         title: String::from(title),
@@ -245,6 +225,7 @@ impl LauncherOverlay {
             if qlow.len() >= 2 {
                 for (is_dir, full_path, name) in shell_search_files(q) {
                     self.entries.push(LauncherEntry {
+                        app_id: String::new(),
                         icon: if is_dir { IconId::Folder } else { IconId::FileText },
                         icon_name: String::from(if is_dir { "folder" } else { "file" }),
                         title: name,
@@ -348,7 +329,7 @@ impl LauncherOverlay {
         }
     }
 
-    fn layout_rects(&self, sw: i32, sh: i32, st: &ShellState) -> (Rect, Rect, [Rect; 4], Rect, Rect, [Rect; 5]) {
+    fn layout_rects(&self, sw: i32, sh: i32, st: &ShellState) -> (Rect, Rect, [Rect; 4], Rect, Rect, Rect) {
         let r = self.bounds(sw, sh, st);
         let col = self.content_column(r, st);
         let search_r = Rect::new(col.x, col.y, col.w, 40);
@@ -369,15 +350,8 @@ impl LauncherOverlay {
         let footer_r = Rect::new(col.x, col.bottom() - 56, col.w, 56);
         let list_r = Rect::new(col.x, tb_y + 38, col.w, (footer_r.y - (tb_y + 38) - 10).max(80));
 
-        let fy = footer_r.y + 12;
-        let pwr_btns = [
-            Rect::new(footer_r.right() - 186, fy, 32, 32), // SwitchUser
-            Rect::new(footer_r.right() - 150, fy, 32, 32), // SignOut
-            Rect::new(footer_r.right() - 114, fy, 32, 32), // Lock
-            Rect::new(footer_r.right() - 78, fy, 32, 32),  // Reboot
-            Rect::new(footer_r.right() - 40, fy, 32, 32),  // Power
-        ];
-        (r, search_r, [btn_mode, btn_sort, btn_size, btn_view], list_r, footer_r, pwr_btns)
+        let pwr_btn = Rect::new(footer_r.right() - 44, footer_r.y + 11, 34, 34);
+        (r, search_r, [btn_mode, btn_sort, btn_size, btn_view], list_r, footer_r, pwr_btn)
     }
 
     fn item_metrics(&self, st: &ShellState, list_w: i32) -> (i32, i32, i32, usize) {
@@ -490,13 +464,13 @@ impl LauncherOverlay {
                     let letter = Self::group_letter(&ent.title);
                     if last_letter != Some(letter) {
                         if last_letter.is_some() {
-                            cur_y += 6;
+                            cur_y += 10;
                         }
                         nodes.push(LauncherNode::LetterHeader {
                             letter,
-                            rect: Rect::new(0, cur_y, iw, 24),
+                            rect: Rect::new(0, cur_y, iw, 34),
                         });
-                        cur_y += 28;
+                        cur_y += 38;
                         last_letter = Some(letter);
                     }
                     nodes.push(LauncherNode::Item {
@@ -546,6 +520,30 @@ impl LauncherOverlay {
                 if ir.bottom() >= list_r.y && ir.y <= list_r.bottom() && ir.contains(mx, my) {
                     return Some(entry_idx);
                 }
+            }
+        }
+        None
+    }
+
+    /// Hit-tests whether right-clicking at `(mx, my)` hits an installed application inside the open Launcher.
+    /// Returns `Some((app_id, package_path, display_title))` for the Layer 4 Launcher App Context Menu.
+    pub fn hit_test_app_context(
+        &self,
+        mx: i32,
+        my: i32,
+        sw: i32,
+        sh: i32,
+        st: &ShellState,
+    ) -> Option<(String, String, String)> {
+        if !self.open {
+            return None;
+        }
+        let (_, _, _, list_r, _, _) = self.layout_rects(sw, sh, st);
+        let idx = self.hit_test_item(st, list_r, mx, my)?;
+        let ent = self.entries.get(idx)?;
+        if let LaunchTarget::App(ref path) = ent.target {
+            if !ent.app_id.is_empty() {
+                return Some((ent.app_id.clone(), path.clone(), ent.title.clone()));
             }
         }
         None
@@ -615,7 +613,7 @@ impl LauncherOverlay {
                 self.pending_drag = None;
             }
         }
-        let (_, _, btns, list_r, _, pwr) = self.layout_rects(sw, sh, st);
+        let (_, _, btns, list_r, _, pwr_btn) = self.layout_rects(sw, sh, st);
         let mut next = LauncherHover::None;
         if btns[0].contains(mx, my) {
             next = LauncherHover::BtnMode;
@@ -625,16 +623,8 @@ impl LauncherOverlay {
             next = LauncherHover::BtnSize;
         } else if btns[3].contains(mx, my) {
             next = LauncherHover::BtnView;
-        } else if pwr[0].contains(mx, my) {
-            next = LauncherHover::SwitchUser;
-        } else if pwr[1].contains(mx, my) {
-            next = LauncherHover::SignOut;
-        } else if pwr[2].contains(mx, my) {
-            next = LauncherHover::Lock;
-        } else if pwr[3].contains(mx, my) {
-            next = LauncherHover::Reboot;
-        } else if pwr[4].contains(mx, my) {
-            next = LauncherHover::Power;
+        } else if pwr_btn.contains(mx, my) {
+            next = LauncherHover::PowerBtn;
         } else if let Some(i) = self.hit_test_item(st, list_r, mx, my) {
             next = LauncherHover::Item(i);
         }
@@ -660,7 +650,7 @@ impl LauncherOverlay {
         if !self.open {
             return false;
         }
-        let (r, search_r, btns, list_r, footer_r, pwr) = self.layout_rects(sw, sh, st);
+        let (r, search_r, btns, list_r, footer_r, pwr_btn) = self.layout_rects(sw, sh, st);
         if !r.contains(mx, my) {
             self.close();
             return true;
@@ -702,29 +692,8 @@ impl LauncherOverlay {
             Self::save_cfg(st.launcher_display, st.launcher_view, st.launcher_sort, st.launcher_size);
             return true;
         }
-        if pwr[0].contains(mx, my) {
-            self.close();
-            let _ = shell_mutate("switch_user");
-            return true;
-        }
-        if pwr[1].contains(mx, my) {
-            self.close();
-            let _ = shell_mutate("sign_out");
-            return true;
-        }
-        if pwr[2].contains(mx, my) {
-            self.close();
-            let _ = shell_mutate("lock");
-            return true;
-        }
-        if pwr[3].contains(mx, my) {
-            self.close();
-            let _ = shell_mutate("reboot");
-            return true;
-        }
-        if pwr[4].contains(mx, my) {
-            self.close();
-            let _ = shell_mutate("shutdown");
+        if pwr_btn.contains(mx, my) {
+            let _ = shell_mutate(&format!("ctx_power {} {}", pwr_btn.right(), pwr_btn.y - 8));
             return true;
         }
         if let Some(i) = self.hit_test_item(st, list_r, mx, my) {
@@ -814,7 +783,7 @@ impl LauncherOverlay {
         if !self.open {
             return;
         }
-        let (_, search_r, btns, list_r, footer_r, pwr) = self.layout_rects(sw, sh, st);
+        let (_, search_r, btns, list_r, footer_r, pwr_btn) = self.layout_rects(sw, sh, st);
         let pill_bg = if theme.is_light {
             Color::rgba(0, 0, 0, 18)
         } else {
@@ -889,7 +858,7 @@ impl LauncherOverlay {
                     let sx = list_r.x + rect.x;
                     let mut lbuf = [0u8; 4];
                     let lstr = letter.encode_utf8(&mut lbuf);
-                    canvas.draw_text(sx + 8, sy + 2, lstr, theme.accent, 24);
+                    canvas.draw_text_px(sx + 8, sy + 2, lstr, theme.accent, 24, 36);
                     canvas.fill_rect(
                         Rect::new(sx + 4, sy + rect.h - 2, (rect.w - 8).max(8), 1),
                         sep_col,
@@ -948,35 +917,36 @@ impl LauncherOverlay {
             Rect::new(list_r.right() - 8, list_r.y + 4, 6, list_r.h - 8),
         );
 
-        // 4. User Profile & Power Footer
+        // 4. User Profile & Single Power Button Footer
         canvas.fill_rounded_rect(footer_r, 14, pill_bg);
         canvas.fill_circle(footer_r.x + 26, footer_r.y + 28, 16, theme.accent.with_alpha(64));
         draw_icon(canvas, theme, IconId::User, footer_r.x + 17, footer_r.y + 19, 18, 255);
-        canvas.draw_text(footer_r.x + 52, footer_r.y + 10, &st.display_name, theme.text_primary, footer_r.w - 248);
+        canvas.draw_text(
+            footer_r.x + 52,
+            footer_r.y + 10,
+            &st.display_name,
+            theme.text_primary,
+            (footer_r.w - 116).max(60),
+        );
         let role = if st.is_admin {
             tr("user.role.admin", "Administrator")
         } else {
             tr("user.role.standard", "Standard User")
         };
-        canvas.draw_text(footer_r.x + 52, footer_r.y + 30, &role, theme.text_muted, footer_r.w - 248);
+        canvas.draw_text(
+            footer_r.x + 52,
+            footer_r.y + 30,
+            &role,
+            theme.text_muted,
+            (footer_r.w - 116).max(60),
+        );
 
-        let pwr_specs = [
-            (pwr[0], IconId::UserSwitch, LauncherHover::SwitchUser, false),
-            (pwr[1], IconId::LogOut, LauncherHover::SignOut, false),
-            (pwr[2], IconId::Lock, LauncherHover::Lock, false),
-            (pwr[3], IconId::Reboot, LauncherHover::Reboot, false),
-            (pwr[4], IconId::PowerOff, LauncherHover::Power, true),
-        ];
-        for (pr, ic, hv, is_red) in pwr_specs {
-            let bg = if is_red {
-                if self.hover == hv { theme.danger_red } else { theme.danger_red.with_alpha(205) }
-            } else if self.hover == hv {
-                hov_bg
-            } else {
-                pill_bg
-            };
-            canvas.fill_rounded_rect(pr, 16, bg);
-            draw_icon(canvas, theme, ic, pr.x + 8, pr.y + 8, 16, 255);
-        }
+        let pwr_bg = if self.hover == LauncherHover::PowerBtn {
+            theme.danger_red
+        } else {
+            theme.danger_red.with_alpha(205)
+        };
+        canvas.fill_rounded_rect(pwr_btn, 17, pwr_bg);
+        draw_icon(canvas, theme, IconId::PowerOff, pwr_btn.x + 9, pwr_btn.y + 9, 16, 255);
     }
 }

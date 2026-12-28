@@ -17,7 +17,7 @@
 
 use alloc::format;
 use alloc::string::String;
-use core::sync::atomic::{AtomicI16, AtomicI64, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI16, AtomicI64, AtomicU64, AtomicU8, Ordering};
 
 pub use artan_shared::RtcDateTime;
 
@@ -181,6 +181,7 @@ static SYNC_PIT_TICKS: AtomicU64 = AtomicU64::new(0);
 static TZ_OFFSET_MINS: AtomicI16 = AtomicI16::new(DEFAULT_TZ_OFFSET_MINS);
 static DATE_FORMAT: AtomicU8 = AtomicU8::new(DateFormat::DdMmYyyyDot as u8);
 static TIME_FORMAT: AtomicU8 = AtomicU8::new(TimeFormat::Hour24 as u8);
+static SHOW_SECONDS: AtomicBool = AtomicBool::new(true);
 
 /// Raw register snapshot captured in a single pass from CMOS RAM.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -327,6 +328,8 @@ pub fn date_format() -> DateFormat {
 pub fn set_date_format(fmt: DateFormat) {
     DATE_FORMAT.store(fmt as u8, Ordering::Relaxed);
     save_config();
+    crate::ui::shell_svc::notify_panel_state_changed();
+    crate::ui::request_redraw();
 }
 
 #[inline]
@@ -337,6 +340,20 @@ pub fn time_format() -> TimeFormat {
 pub fn set_time_format(fmt: TimeFormat) {
     TIME_FORMAT.store(fmt as u8, Ordering::Relaxed);
     save_config();
+    crate::ui::shell_svc::notify_panel_state_changed();
+    crate::ui::request_redraw();
+}
+
+#[inline]
+pub fn show_seconds() -> bool {
+    SHOW_SECONDS.load(Ordering::Relaxed)
+}
+
+pub fn set_show_seconds(show: bool) {
+    SHOW_SECONDS.store(show, Ordering::Relaxed);
+    save_config();
+    crate::ui::shell_svc::notify_panel_state_changed();
+    crate::ui::request_redraw();
 }
 
 /// Loads persisted timezone, date format, and 12h/24h preferences from `/Data/System/clock.cfg`.
@@ -359,30 +376,36 @@ pub fn load_config() {
                         if let Some(tf) = TimeFormat::from_str(v) {
                             TIME_FORMAT.store(tf as u8, Ordering::Relaxed);
                         }
+                    } else if key == "show_seconds" {
+                        if let Some(b) = crate::ui::constants::parse_bool_flag(v) {
+                            SHOW_SECONDS.store(b, Ordering::Relaxed);
+                        }
                     }
                 }
             }
         }
     }
     serial_println!(
-        "[RTC] Config loaded: tz={}m fmt={} time={}",
+        "[RTC] Config loaded: tz={}m fmt={} time={} seconds={}",
         timezone_offset_mins(),
         date_format().slug(),
-        time_format().slug()
+        time_format().slug(),
+        show_seconds()
     );
 }
 
-/// Saves current timezone, date format, and time format to `/Data/System/clock.cfg`.
+/// Saves current timezone, date format, time format, and seconds preference to `/Data/System/clock.cfg`.
 pub fn save_config() {
     let ck = &crate::constants::DRIVER.CLOCK.KEY;
     let body = format!(
-        "{}={}\n{}={}\n{}={}\n",
+        "{}={}\n{}={}\n{}={}\nshow_seconds={}\n",
         ck.TZ_OFFSET_MINS,
         timezone_offset_mins(),
         ck.DATE_FORMAT,
         date_format().slug(),
         ck.TIME_FORMAT,
-        time_format().slug()
+        time_format().slug(),
+        show_seconds()
     );
     let _ = fs::write_file(CLOCK_CFG_PATH, body.as_bytes());
 }
@@ -406,23 +429,29 @@ pub fn format_date(dt: RtcDateTime) -> String {
     }
 }
 
-/// Formats the wall-clock time according to the active [`TimeFormat`].
+/// Formats the wall-clock time according to the active [`TimeFormat`] and [`show_seconds`].
 pub fn format_time(dt: RtcDateTime) -> String {
+    let sec = show_seconds();
     match time_format() {
-        TimeFormat::Hour24 => format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second),
+        TimeFormat::Hour24 => {
+            if sec {
+                format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)
+            } else {
+                format!("{:02}:{:02}", dt.hour, dt.minute)
+            }
+        }
         TimeFormat::Hour12 => {
             let pm = dt.hour >= 12;
             let h12 = match dt.hour % 12 {
                 0 => 12,
                 h => h,
             };
-            format!(
-                "{:02}:{:02}:{:02} {}",
-                h12,
-                dt.minute,
-                dt.second,
-                if pm { "PM" } else { "AM" }
-            )
+            let ap = if pm { "PM" } else { "AM" };
+            if sec {
+                format!("{:02}:{:02}:{:02} {}", h12, dt.minute, dt.second, ap)
+            } else {
+                format!("{:02}:{:02} {}", h12, dt.minute, ap)
+            }
         }
     }
 }

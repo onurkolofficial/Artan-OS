@@ -1343,7 +1343,7 @@ pub fn op_publish_state(
                     desc.phys_addr,
                 );
                 Ok(())
-            } else {
+            } else if desc.bar_or_width == 1 {
                 // USB HID Device registration (`bar_or_width == 1`)
                 let kind_code = (desc.flags_or_aux & 0xFF) as u8;
                 let speed_code = ((desc.flags_or_aux >> 8) & 0xFF) as u8;
@@ -1362,6 +1362,43 @@ pub fn op_publish_state(
                     max_packet,
                 );
                 Ok(())
+            } else if desc.bar_or_width == 2 {
+                // USB Mass Storage (BOT/SCSI) registration (`bar_or_width == 2`)
+                let vid = (desc.port_or_offset & 0xFFFF) as u16;
+                let pid_usb = ((desc.port_or_offset >> 16) & 0xFFFF) as u16;
+                crate::drivers::usb_xhci::register_artdrv_msc(
+                    pid,
+                    desc.bus,      // port
+                    desc.device,   // slot_id
+                    vid,
+                    pid_usb,
+                    desc.function, // speed_code
+                    desc.byte_len, // total_sectors
+                    desc.flags_or_aux, // block_size
+                    in_str,
+                );
+                Ok(())
+            } else if desc.bar_or_width == 3 {
+                // USB Port Hot-Unplug (`bar_or_width == 3`)
+                crate::drivers::usb_xhci::detach_artdrv_port(pid, desc.bus);
+                Ok(())
+            } else if desc.bar_or_width == 4 {
+                // USB Audio (UAC) / Video (UVC) Class Discovery (`bar_or_width == 4`)
+                let vid = (desc.port_or_offset & 0xFFFF) as u16;
+                let pid_usb = ((desc.port_or_offset >> 16) & 0xFFFF) as u16;
+                crate::drivers::usb_xhci::register_artdrv_class_device(
+                    pid,
+                    (desc.flags_or_aux & 0xFF) as u8,
+                    desc.bus,
+                    desc.device,
+                    vid,
+                    pid_usb,
+                    desc.function,
+                    in_str,
+                );
+                Ok(())
+            } else {
+                Err("ARTDRV: Unknown USB PUBLISH_STATE kind")
             }
         }
         drv_class::CAMERA if grant_class == drv_class::CAMERA => {
@@ -1425,6 +1462,24 @@ pub fn op_poll_work(
             } else {
                 desc.out_len = 0;
                 desc.flags_or_aux = 0;
+            }
+            Ok(())
+        }
+        drv_class::USB if grant_class == drv_class::USB => {
+            if let Some((job_id, usb_idx, slot_id, op, lba, count, copied)) =
+                crate::drivers::usb_xhci::poll_msc_work(pid, out_buf)
+            {
+                desc.flags_or_aux = 1;
+                desc.port_or_offset = job_id;
+                desc.bus = usb_idx;
+                desc.device = slot_id;
+                desc.function = op;
+                desc.phys_addr = lba;
+                desc.byte_len = count as u64;
+                desc.out_len = copied as u64;
+            } else {
+                desc.flags_or_aux = 0;
+                desc.out_len = 0;
             }
             Ok(())
         }
@@ -1535,7 +1590,17 @@ pub fn op_complete_work(
                     );
                     Ok(())
                 }
-                _ => Err("ARTDRV: Unknown USB HID injection kind"),
+                3 => {
+                    // USB Mass Storage SCSI I/O Completion (`bar_or_width == 3`)
+                    let job_id = desc.port_or_offset;
+                    let ok = desc.flags_or_aux != 0;
+                    if crate::drivers::usb_xhci::complete_msc_work(pid, job_id, ok, in_bytes) {
+                        Ok(())
+                    } else {
+                        Err("ARTDRV: No matching USB MSC I/O job")
+                    }
+                }
+                _ => Err("ARTDRV: Unknown USB completion kind"),
             }
         }
         drv_class::CAMERA if grant_class == drv_class::CAMERA => {

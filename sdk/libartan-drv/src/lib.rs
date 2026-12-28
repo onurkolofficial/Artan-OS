@@ -895,6 +895,115 @@ impl DriverContext {
         drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
     }
 
+    /// Publishes an enumerated USB Mass Storage (BOT/SCSI) block device into the kernel USB registry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_usb_msc_device(
+        &self,
+        port: u8,
+        slot_id: u8,
+        vid: u16,
+        pid: u16,
+        speed_code: u8,
+        total_sectors: u64,
+        block_size: u32,
+        product_name: &str,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bus: port,
+            device: slot_id,
+            function: speed_code,
+            bar_or_width: 2,
+            port_or_offset: (vid as u32) | ((pid as u32) << 16),
+            value_or_class: drv_class::USB,
+            flags_or_aux: block_size,
+            byte_len: total_sectors,
+            in_ptr: product_name.as_ptr() as u64,
+            in_len: product_name.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Notifies the kernel that the USB device on `port` has been physically disconnected (hot-unplug).
+    pub fn detach_usb_port(&self, port: u8) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bus: port,
+            bar_or_width: 3,
+            value_or_class: drv_class::USB,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Publishes a discovered USB Audio (`class_kind=1`, UAC) or USB Video (`class_kind=2`, UVC) device.
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_usb_class_device(
+        &self,
+        class_kind: u8,
+        port: u8,
+        slot_id: u8,
+        vid: u16,
+        pid: u16,
+        speed_code: u8,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bus: port,
+            device: slot_id,
+            function: speed_code,
+            bar_or_width: 4,
+            port_or_offset: (vid as u32) | ((pid as u32) << 16),
+            value_or_class: drv_class::USB,
+            flags_or_aux: class_kind as u32,
+            in_ptr: name.as_ptr() as u64,
+            in_len: name.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::PUBLISH_STATE, &mut desc)
+    }
+
+    /// Polls a pending USB Mass Storage SCSI block I/O job (`op`: `0=READ`, `1=WRITE`, `2=FLUSH`).
+    pub fn poll_usb_msc_io(&self, write_buf: &mut [u8]) -> Option<UsbMscIoReq> {
+        let mut desc = DrvOpDesc {
+            value_or_class: drv_class::USB,
+            out_ptr: write_buf.as_mut_ptr() as u64,
+            out_cap: write_buf.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        if drv_syscall(drv_op::POLL_WORK, &mut desc).is_ok() && desc.flags_or_aux != 0 {
+            Some(UsbMscIoReq {
+                job_id: desc.port_or_offset,
+                usb_idx: desc.bus,
+                slot_id: desc.device,
+                op: desc.function,
+                lba: desc.phys_addr,
+                count: desc.byte_len as u16,
+                data_len: (desc.out_len as usize).min(write_buf.len()),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Reports completion of a USB Mass Storage SCSI block I/O job (`bar_or_width=3`).
+    pub fn complete_usb_msc_io(
+        &self,
+        job_id: u32,
+        ok: bool,
+        read_data: &[u8],
+    ) -> Result<(), &'static str> {
+        let mut desc = DrvOpDesc {
+            bar_or_width: 3,
+            port_or_offset: job_id,
+            value_or_class: drv_class::USB,
+            flags_or_aux: if ok { 1 } else { 0 },
+            in_ptr: if read_data.is_empty() { 0 } else { read_data.as_ptr() as u64 },
+            in_len: read_data.len() as u64,
+            ..DrvOpDesc::default()
+        };
+        drv_syscall(drv_op::COMPLETE_WORK, &mut desc)
+    }
+
     fn unregister_if_needed(&mut self) {
         if self.registered {
             let mut desc = DrvOpDesc::default();
@@ -902,6 +1011,19 @@ impl DriverContext {
             self.registered = false;
         }
     }
+}
+
+/// Pending USB Mass Storage SCSI block I/O request polled by `usb_xhci.artdrv`.
+#[derive(Clone, Copy, Debug)]
+pub struct UsbMscIoReq {
+    pub job_id: u32,
+    pub usb_idx: u8,
+    pub slot_id: u8,
+    /// `0` = SCSI `READ(10)`, `1` = SCSI `WRITE(10)`, `2` = SCSI `SYNCHRONIZE CACHE(10)`.
+    pub op: u8,
+    pub lba: u64,
+    pub count: u16,
+    pub data_len: usize,
 }
 
 /// Core lifecycle trait implemented by every Artan OS `.artdrv` system or 3rd-party driver.

@@ -471,7 +471,7 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     default_autostart_cfg = (
         "# Artan OS Autostart Applications Configuration\n"
         "# Format: enabled|disabled ; <package_path> ; <optional_args> ; <label>\n"
-        "disabled;/System/Apps/terminal.artapp;;Artan Terminal\n"
+        "disabled;/System/Apps/terminal.artapp;;Terminal\n"
         "disabled;/System/Apps/monitor.artapp;;System Monitor\n"
         "disabled;/System/Apps/filemanager.artapp;;File Manager\n"
     )

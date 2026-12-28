@@ -18,9 +18,9 @@ Build standalone Ring 3 Artan OS GUI applications in pure `#![no_std]` + `alloc`
   - Storage, Large-File I/O & Time: `read_file`, `read_file_vec`, `write_file`, `list_dir`, `create_dir`, `remove`, `sync`, `datetime`, and `SYS_FS_OP (55)` (`STAT`, `RENAME`, `READ_RANGE`, `WRITE_CHUNK`)
   - Memory & SHM: `brk`, `shm_create`, `shm_map`, `shm_unmap`
   - Localization: `get_locale`, `translate_system`, `list_locales_raw`
-  - Window IPC, CSD, Clipboard, DnD & Shell: `win_create`, `win_present`, `win_poll_event`, `win_set_title`, `win_close`, `SYS_WIN_CTL (48)`, `get_theme`, `get_glyph`, `clipboard` (including `FILE_CUT`), `dnd`, `SYS_SHELL_OP (52)` (`tray_register`, `hit_test_window`), `SYS_DIALOG (53)`, `SYS_INPUT_POLL (54)`
+  - Window IPC, CSD, Clipboard, DnD & Shell: `win_create`, `win_present`, `win_poll_event`, `win_set_title`, `win_close`, `SYS_WIN_CTL (48)`, `get_theme`, `get_glyph`, `clipboard` (including `FILE_CUT`), `dnd`, `SYS_SHELL_OP (52)` (`tray_register`, `hit_test_window`), `SYS_DIALOG (53)` (incl. `dialog_kind::PROPERTIES = 7` via `ArtanWindow::propertiesDialog`), `SYS_INPUT_POLL (54)`
   - Media, Audio Mixer & Camera: `SYS_CAPTURE_CTL (45)`, `SYS_VIDEO_OP (46)`, `SYS_AUDIO_OP (47)` (playback including MP3/Vorbis, 8-channel per-app mixer `GET_MIXER`/`SET_APP_VOL`, `SET_OUTPUT`, `SET_MIC`, `MIC_START`/`MIC_STOP`/`MIC_SAVE_WAV`, `GET_ENDPOINTS`), `SYS_IMAGE_OP (49)`, `SYS_CAMERA_OP (56)` (`STATUS`, `OPEN`, `CLOSE`, `GRAB_FRAME`, `CAPTURE_PHOTO`, `START_VIDEO`, `STOP_VIDEO`, `SET_CONFIG` — requires `AppCapabilities::CAMERA`)
-  - Packaging & System: `install_app`, `get_sysinfo`, `list_tasks`, `kill_task`, `query_hw`, `spawn_app`, `sys_config`, `exec_shell`, `poll_console`, `SYS_DRV_OP (51)`
+  - Packaging & System: `install_app`, `get_sysinfo`, `list_tasks` (7 columns including per-PID `mem_kib`), `kill_task`, `query_hw`, `spawn_app`, `sys_config`, `exec_shell`, `poll_console`, `SYS_DRV_OP (51)`
 
 ---
 
@@ -86,15 +86,16 @@ fn run(_args: &str) -> i32 {
 
 ### Lifecycle & Event Callbacks (`AppHandler`)
 
-`onCreate`, `onStart`, `onResume`, `onPause`, `onResize`, `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`, `onThemeChanged`, `onFontChanged`, `onLanguageChanged`, `onTick`, `onRender`, `onSaveState`, `onClose`.
+`onCreate`, `onStart`, `onResume`, `onPause`, `onResize`, `onMouseMove`, `onMouseDown`, `onMouseUp`, `onMouseScroll`, `onKey`, `onThemeChanged`, `onFontChanged`, `onLanguageChanged`, `onDialogResult`, `onDrop`, `onShellCommand`, `onFullscreenChanged`, `onOpenArgs` (single-instance live argument delivery), `onTick`, `onRender`, `onSaveState`, `onClose`.
 
 ### Unified Cross-Ring Artan UI Framework (`artan-ui/`)
 
 All visual Artan UI components, theming, integer animation, and vector icons live in a single `#![no_std]` + `alloc` source-of-truth crate (**`artan-ui`**) shared by both **Ring 0 kernel shell features** (`kernel/src/ui/bridge.rs` → `KernelPainter`) and **Ring 3 applications** (`sdk/libartan-ui` → `Canvas: UiPainter`), with one dedicated file per component:
 
 - Core modules (`artan-ui/src/`): `color.rs` (`ThemeMode`, `Theme`, `Color`, `Rect`), `animation.rs` (`Easing`, `ScalarTween`, `RectTween`, `HoverTransition`), `icons.rs` (**98 semantic `IconId`s**, `draw_icon`, theme-adaptive outline **`draw_outline_icon`**), `painter.rs` (`UiPainter`), `runtime.rs` (`UiRuntime`), `state.rs` (`UiContext`, `UiState`, `MouseInput`, `PointerEvent`, `WidgetEvent`), `keys.rs`
-- Component kit (**32 modules** in `artan-ui/src/kit/`): `breadcrumb.rs`, `button.rs` (`44px`), `card.rs`, `colorpicker.rs`, `contextmenu.rs` (`40px` outline SVG icons), `dialog.rs`, `gridview.rs`, `imageview.rs`, `label.rs`, `layout.rs`, `listview.rs` (`44px` rows), `modal.rs`, `option_list.rs`, `option_row.rs`, `osd.rs` (Layer 5 `Fn+` HUD), `progressbar.rs`, `scrollview.rs`, `segmented.rs` (`44px`), `selectbox.rs`, `sidebar.rs` (`Card` & `Dock`), `slider.rs`, `snapflyout.rs`, `subpage.rs`, `tabbar.rs` (`44px`), `tableview.rs`, `textbox.rs`, `textinput.rs`, `textview.rs`, `tile.rs`, `toast.rs`, `toggle.rs` (`44px`), `tooltip.rs`
-- `sdk/libartan-ui/src/chrome.rs` & `tooltip.rs`: Ring 3 Client-Side Decorations (`ArtanApp::run_csd`, `CsdState`, `DragRegionState`, `CSD_HEADER_H`, CSD SnapFlyout support) and `TooltipState` hover tooltips
+- Component kit (**34 modules** in `artan-ui/src/kit/`): `breadcrumb.rs`, `button.rs` (`44px`), `card.rs`, `colorpicker.rs`, `contextmenu.rs` (`40px` outline SVG icons, disabled states, frosted blur), `dialog.rs`, `gridview.rs`, `imageview.rs`, `label.rs`, `layout.rs`, `listview.rs` (`44px` rows), `modal.rs`, `option_list.rs`, `option_row.rs`, `osd.rs` (Layer 5 `Fn+` HUD), `progressbar.rs`, `scrollview.rs`, `segmented.rs` (Ring 3 `UiState` & Ring 0 `UiContext`), `selectbox.rs` (frosted blur), `sidebar.rs` (`Card` & `Docked` SVG-style outline icons), `slider.rs`, `snapflyout.rs`, `spinner.rs`, `stackedbar.rs`, `subpage.rs`, `tabbar.rs` (`44px`), `tableview.rs`, `textbox.rs`, `textinput.rs`, `textview.rs`, `tile.rs`, `toast.rs`, `toggle.rs` (`44px`), `tooltip.rs`
+- `sdk/libartan-ui/src/canvas.rs`: `Canvas::new_with_blur` (used automatically by `ArtanWindow::canvas()`), real 2-pass premultiplied integer backdrop blur (`blur_rounded_rect`), true Porter-Duff `SRC_OVER` alpha blending, and 3-shell soft drop shadows for Ring 3 context menus & dropdowns synced to `launcher_blur` / `launcher_alpha`
+- `sdk/libartan-ui/src/chrome.rs` & `app.rs`: Ring 3 Client-Side Decorations (`ArtanApp::run_csd`, `CsdState`, `DragRegionState`, `CSD_HEADER_H`, CSD SnapFlyout support) and native modal dialog helpers (`openFileDialog`, `saveFileDialog`, `confirmDialog`, `messageDialog`, `inputDialog`, `passwordDialog`, `adminAuthDialog`, `colorPickerDialog`, **`propertiesDialog`**)
 
 > **Note:** Keep `canvas.clear(Color::TRANSPARENT)` without filling an opaque background rectangle so the kernel compositor's live blurred frosted glass (`window_blur` & `window_alpha`) shines naturally through your application window.
 

@@ -6,9 +6,9 @@ Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout
 
 ## 1. Cross-Ring Architecture
 
-- **Single Source of Truth (`artan-ui/`):** Color palettes (`color.rs`), easing animations (`animation.rs`), 98 semantic icons + vector outline renderer (`icons.rs`), interaction state (`state.rs`), abstract drawing surface (`painter.rs`), and **32 widget modules (`artan-ui/src/kit/`)** live in one `#![no_std]` + `alloc` crate.
+- **Single Source of Truth (`artan-ui/`):** Color palettes (`color.rs`), easing animations (`animation.rs`), 98 semantic icons + vector outline renderer (`icons.rs`), interaction state (`state.rs`), abstract drawing surface (`painter.rs`), and **34 widget modules (`artan-ui/src/kit/`)** live in one `#![no_std]` + `alloc` crate.
 - **Ring 0 Kernel Bridge (`kernel/src/ui/bridge.rs` — `KernelPainter`):** Renders kernel overlays straight onto the `Compositor` framebuffer; the legacy `kernel/src/ui/kit/` directory has been completely removed.
-- **Ring 3 App Bridge (`sdk/libartan-ui` — `Canvas: UiPainter`):** Exposes all 32 widgets, `CsdState` custom window headers, `DragRegionState` free-area dragging, and `TooltipState` hover tooltips to shared-memory (`SHM`) `.artapp` applications.
+- **Ring 3 App Bridge (`sdk/libartan-ui` — `Canvas: UiPainter`):** Exposes all 34 widgets, `CsdState` custom window headers, `DragRegionState` free-area dragging, `TooltipState` hover tooltips, and **real 2-pass premultiplied separable integer backdrop blur (`Canvas::blur_rounded_rect`) + true Porter-Duff `SRC_OVER` alpha blending + 3-shell soft drop shadows** synced with `launcher_blur` / `launcher_alpha` for Ring 3 context menus and dropdowns.
 
 ---
 
@@ -24,7 +24,7 @@ Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout
 
 ---
 
-## 3. Unified Artan UI Component Kit (`artan-ui/src/kit/` — 32 Modules)
+## 3. Unified Artan UI Component Kit (`artan-ui/src/kit/` — 34 Modules)
 
 ### Layout & Containers
 
@@ -32,7 +32,7 @@ Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout
 | :--- | :--- | :--- |
 | `layout.rs` | `Layout`, `LayoutDirection` | Vertical/horizontal flow cursors, spacers, and equal-split helpers. |
 | `card.rs` | `draw_card`, `draw_divider`, `Divider` | Frosted-glass or recessed surface cards and hairline dividers. |
-| `sidebar.rs` | `Sidebar`, `SidebarStyle` (`Card` \| `Dock`), `draw_sidebar_*` | Dual-style navigation sidebar: floating card style (*System Settings*) and docked edge style (*System Monitor / File Manager*), with footer dividers and section headers. |
+| `sidebar.rs` | `Sidebar`, `SidebarStyle` (`Card` \| `Docked`), `draw_sidebar_*` | Dual-style navigation sidebar: floating card style (*System Settings*) and docked edge style (*System Monitor / File Manager*), both rendering theme-adaptive SVG-style outline icons (`draw_outline_icon`), with footer dividers and section headers. |
 | `subpage.rs` | `SubPage`, `SubPageAction`, `draw_subpage_nav_row` | Nested settings sub-screen navigation with back header and configurable sidebar visibility (hide or keep visible). |
 | `scrollview.rs` | `ScrollState` | Mouse-wheel scrolling, draggable proportional scrollbar, and clip tracking. |
 | `tabbar.rs` | `TabBar`, `draw_tab_bar`, `interact_tab_bar` | `44px` frosted-glass tab strip with active highlight and add/close handling. |
@@ -44,8 +44,8 @@ Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout
 | :--- | :--- | :--- |
 | `button.rs` | `Button`, `ButtonVariant` (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`) | Standardized `44px` (`BUTTON_HEIGHT`), compact, and large heights; specular highlight, hover, and disabled states. |
 | `toggle.rs` | `ToggleSwitch`, `draw_toggle` | `44px` pill-shaped sliding toggle switch. |
-| `segmented.rs` | `SegmentedControl`, `draw_segmented_control` | `44px` multi-option segmented switcher. |
-| `selectbox.rs` | `SelectBox` | Two-phase z-layer frosted dropdown menu rendered cleanly above sibling controls. |
+| `segmented.rs` | `SegmentedControl`, `draw_segmented_control` | Multi-option segmented switcher supporting both Ring 3 `UiState` (`interact`/`draw`) and Ring 0 `UiContext` (`handle_mouse`/`render_animated`, used in Layer 5 dialogs such as Properties). |
+| `selectbox.rs` | `SelectBox` | Two-phase z-layer frosted dropdown menu synced to `launcher_blur` / `launcher_alpha` and rendered cleanly above sibling controls. |
 | `slider.rs` | `Slider`, `draw_slider` | Continuous pointer-captured drag, step snapping, unit badge, and arrow-key stepping. |
 | `colorpicker.rs` | `ColorPicker`, `ARTAN_ACCENT_SWATCHES`, `hsv_to_rgb24` | HSV color plane, curated Artan accent swatches, and integer RGB conversion. |
 | `textinput.rs` | `TextInput` | Single-line editor with blinking caret, double/triple-click selection, drag-select, password masking, and clipboard (`Ctrl+C`/`V`/`X`). |
@@ -59,6 +59,8 @@ Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout
 | `textview.rs` | `TextView`, `draw_text_view` | Multi-line read-only wrapped text presentation. |
 | `imageview.rs` | `draw_image_view` | Aspect-preserving (`Fit` / `Fill`) image surface with zoom and pan support. |
 | `progressbar.rs` | `draw_progress_bar` | Determinate (`0..=100`) and 50 FPS animated indeterminate progress bars. |
+| `spinner.rs` | `draw_spinner` | Pure-integer animated circular progress spinner (used during asynchronous storage scanning). |
+| `stackedbar.rs` | `StackedBarSegment`, `draw_stacked_bar` | Segmented proportional category breakdown bar (used in System Settings -> Storage). |
 | `tile.rs` | `Tile`, `draw_tile` | Interactive status-labeled control tile used in Quick Settings and dashboards. |
 
 ### Lists, Tables & Settings Rows
@@ -75,7 +77,7 @@ Both Ring 0 kernel desktop overlays (Lock Screen, `Alt+Tab`, Snap Layouts Flyout
 
 | File | Widgets / Helpers | Highlights |
 | :--- | :--- | :--- |
-| `contextmenu.rs` | `ContextMenuState`, `ContextMenuRow`, `MenuEntry` | `40px` item height (`CONTEXT_MENU_ITEM_HEIGHT`), theme-adaptive outline SVG icons, submenus, and open animations. |
+| `contextmenu.rs` | `ContextMenuState`, `ContextMenuRow`, `MenuEntry` | `40px` item height (`CONTEXT_MENU_ITEM_HEIGHT`), theme-adaptive outline SVG icons, disabled item states, cascading submenus, upward-anchored popups (`open_above_anchor`), and blurred frosted glass synced with `launcher_blur` / `launcher_alpha` across Ring 0 and Ring 3. |
 | `dialog.rs` | `draw_dialog_scrim`, `draw_dialog_shell`, `DialogTone` | System-wide dimmed dialog scrim and frosted-glass shell. |
 | `modal.rs` | `ModalDialog`, `ModalKind`, `ModalResult` | Confirmation, text input, error, warning, and administrator elevation dialogs. |
 | `toast.rs` | `draw_toast_card`, `draw_notification_card`, `ToastTone` | Top-right notification cards and transient toast popups. |

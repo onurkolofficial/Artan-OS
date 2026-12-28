@@ -219,7 +219,7 @@ impl NotepadApp {
             t.title = fname.clone();
             t.editor.modified = false;
             self.status = format!("{}: {} ({} B)", self.loc.tr("notepad.saved", "Saved"), fname, data.len());
-            let _ = notify(&self.loc.tr("notepad.title", "Artan Notepad"), &self.status, notify_tone::SUCCESS);
+            let _ = notify(&self.loc.tr("notepad.title", "Notepad"), &self.status, notify_tone::SUCCESS);
             true
         } else {
             self.status = format!("Save failed: {}", clean);
@@ -493,7 +493,7 @@ impl AppHandler for NotepadApp {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
-        win.setTitle(&self.loc.tr("notepad.title", "Artan Notepad"));
+        win.setTitle(&self.loc.tr("notepad.title", "Notepad"));
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
@@ -714,7 +714,7 @@ impl AppHandler for NotepadApp {
 
 fn main(args: &str) -> i32 {
     let loc = LocaleCatalog::for_current_app("artan.notepad");
-    let title = loc.tr("notepad.title", "Artan Notepad");
+    let title = loc.tr("notepad.title", "Notepad");
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.notepad",

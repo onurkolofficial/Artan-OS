@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [archive]
-title=Artan Arşiv Yöneticisi
+title=Arşiv Yöneticisi
 open=Aç
 extract_all=Tümünü Çıkar
 extract_one=Seçiliyi Çıkar

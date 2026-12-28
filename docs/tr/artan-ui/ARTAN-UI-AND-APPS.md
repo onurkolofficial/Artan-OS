@@ -2,7 +2,7 @@
 
 ## Genel Bakış
 
-Artan OS'un Ring 3 uygulama ekosistemi (**Artan SDK `libartan`** + **Artan UI `libartan-ui`**); **İstemci Tarafı Pencere Dekorasyonu (CSD)**, **boş alandan pencere taşıma**, **dinamik fare imleçleri**, **8 formatlı görsel çözme**, **gerçek ses ve kamera alt sistemleri**, Ring 0 ve Ring 3 genelinde tek kaynaklı **birleşik 32 modüllü Artan UI kütüphanesi** (`artan-ui/`), **18 grafik + 3 CLI = 21 yerleşik `.artapp` uygulaması** ve **sistem genelinde MIME dosya türü eşlemesi** üzerine kuruludur.
+Artan OS'un Ring 3 uygulama ekosistemi (**Artan SDK `libartan`** + **Artan UI `libartan-ui`**); **İstemci Tarafı Pencere Dekorasyonu (CSD)**, **boş alandan pencere taşıma**, **dinamik fare imleçleri**, **8 formatlı görsel çözme**, **gerçek ses ve kamera alt sistemleri**, Ring 0 ve Ring 3 genelinde tek kaynaklı **birleşik 34 modüllü Artan UI kütüphanesi** (`artan-ui/`) ile **gerçek 2 geçişli Ring 3 cam menü bulanıklığı**, **18 grafik + 3 CLI = 21 yerleşik `.artapp` uygulaması** ve **sistem genelinde MIME dosya türü eşlemesi** üzerine kuruludur.
 
 ---
 
@@ -23,37 +23,43 @@ Artan OS'un Ring 3 uygulama ekosistemi (**Artan SDK `libartan`** + **Artan UI `l
 ### Tek Kaynaklı Birleşik Artan UI Çerçevesi (`artan-ui/`)
 - Eski `kernel/src/ui/kit/` tamamen kaldırılmıştır; çekirdek kabuğu sistem katmanları **`kernel/src/ui/bridge.rs` (`KernelPainter`)** köprüsüyle, tüm Ring 3 `.artapp` uygulamaları ise **`sdk/libartan-ui` (`Canvas: UiPainter`)** ile aynı **`artan-ui`** kütüphanesini kullanır.
 - **Ortak Çekirdek Modülleri (`artan-ui/src/`):** `color.rs` (`ThemeMode`, `Theme`, `Color`, `Rect`), `animation.rs` (`Easing`, `ScalarTween`, `RectTween`, `HoverTransition`), `icons.rs` (**98 semantik `IconId`** + tema uyumlu kenarlıklı **`draw_outline_icon`** SVG simge çizicisi), `state.rs` (`UiContext`, `UiState`, `MouseInput`).
-- **32 Modüllü Ortak Bileşen Kiti (`artan-ui/src/kit/`):** `breadcrumb`, `button`, `card`, `colorpicker`, `contextmenu` (`40px` kenarlıklı simgeler), `dialog`, `gridview`, `imageview`, `label`, `layout`, `listview` (`44px`), `modal`, `option_list`, `option_row`, `osd` (Layer 5 `Fn+` Ses/Parlaklık), `progressbar`, `scrollview`, `segmented`, `selectbox`, `sidebar` (`Card` & `Dock`), `slider`, `snapflyout`, `subpage`, `tabbar`, `tableview`, `textbox`, `textinput`, `textview`, `tile`, `toast`, `toggle`, `tooltip`. (Ayrıntılı tablo için bkz. [ARTAN-UI-TOOLKIT.md](ARTAN-UI-TOOLKIT.md).)
+- **34 Modüllü Ortak Bileşen Kiti (`artan-ui/src/kit/`):** `breadcrumb`, `button`, `card`, `colorpicker`, `contextmenu` (`40px` kenarlıklı simgeler, devre dışı öğeler, cam bulanıklığı), `dialog`, `gridview`, `imageview`, `label`, `layout`, `listview` (`44px`), `modal`, `option_list`, `option_row`, `osd` (Layer 5 `Fn+` Ses/Parlaklık), `progressbar`, `scrollview`, `segmented` (Ring 3 `UiState` ve Ring 0 `UiContext`), `selectbox` (cam bulanıklığı), `sidebar` (`Card` ve `Docked` SVG tarzı çizgisel simgeler), `slider`, `snapflyout`, `spinner`, `stackedbar`, `subpage`, `tabbar`, `tableview`, `textbox`, `textinput`, `textview`, `tile`, `toast`, `toggle`, `tooltip`. (Ayrıntılı tablo için bkz. [ARTAN-UI-TOOLKIT.md](ARTAN-UI-TOOLKIT.md).)
 - **`CsdState`, `DragRegionState` & `TooltipState` (`sdk/libartan-ui/src/`):** Tek satırda başlık çubuğu veya çok sekmeli CSD pencere yönetimi, boş alandan sürükleme, pencere başlığında büyütme düğmesi üzerinde **SnapFlyout** entegrasyonu ve gecikmeli ipucu balonları.
 
 ---
 
 ## Günlük ve Medya `.artapp` Uygulamaları
 
+*(Kullanıcıya görünen tüm uygulama adlarından `"Artan "` öneki kaldırılmıştır; yalnızca **`Artan UI Showcase`** korunmuştur.)*
+
 | Uygulama | Paket Yolu | Öne Çıkan Özellikler |
 | :--- | :--- | :--- |
-| **Artan Not Defteri** | `/System/Apps/notepad.artapp` | Çok sekmeli CSD başlık, satır numaraları, 32 seviyeli Geri Al/Yinele, Bul/Değiştir, Aç/Farklı Kaydet modalları, DnD, TR/EN `.artloc` |
-| **Artan Fotoğraflar** | `/System/Apps/photos.artapp` | `SYS_IMAGE_OP` 8 format desteği (`PNG`/`JPEG`/animasyonlu `GIF`/`WebP`/`BMP`/`ICO`/`TGA`/`PNM`), yakınlaştırma/kaydırma, slayt gösterisi, tek tıkla **Duvar Kağıdı Yap** |
-| **Artan Kamera** | `/System/Apps/camera.artapp` | `SYS_CAMERA_OP` + `camera_uvc.artdrv` ile canlı önizleme, **Fotoğraf (`PNG`)** çekimi, **Video (`AVI`)** kaydı, çözünürlük/parlaklık/aynalama ayarları, durum kapsülünde canlı gizlilik göstergesi |
-| **Artan Ekran Yakalama** | `/System/Apps/capture.artapp` | Üst yüzer `620×54` araç çubuğu: 3 kip (**Fotoğraf PNG**, **Ekran Videosu AVI** + Mikrofon anahtarı, **Sesli Mikrofon WAV**), tam ekran veya bölge seçimi (`PrintScreen`) |
-| **Artan Saat** | `/System/Apps/clock.artapp` | 4 CSD sekmesi: saf tam sayılı analog kadran + 6 Dünya Saati, milisaniyeli turlu Kronometre, Geri Sayım Sayacı ve kalıcı sesli Alarmlar |
-| **Artan Video Oynatıcı** | `/System/Apps/video.artapp` | `SYS_VIDEO_OP` oynatıcı (`.avi`, `.mjpeg`, `.y4m`, `.artvid` oynatma + `.mp4`/`.mkv`/`.webm` üst veri), zaman çizelgesi arama çubuğu, kare-kare ilerleme, döngü |
-| **Artan Medya Oynatıcı** | `/System/Apps/media.artapp` | `SYS_AUDIO_OP` + Intel HDA/AC'97 DMA oynatıcı (`WAV`, `FLAC`, gerçek sabit noktalı **`MP3` Layer III** ve **`Ogg Vorbis I`**, `AIFF`, `AU`, `ARTAU` oynatma + 14 uzantı desteği), ekolayzer, ID3/Vorbis etiketleri, `/Music` çalma listesi |
-| **Artan Arşiv Yöneticisi** | `/System/Apps/archive.artapp` | Sıfır dış bağımlılıklı saf Rust `ustar` **TAR** ve **PKZIP** (`Stored` + tam RFC 1951 **DEFLATE** açıcı) gezgini, çıkarıcısı ve oluşturucusu |
+| **Not Defteri** | `/System/Apps/notepad.artapp` | Çok sekmeli CSD başlık, satır numaraları, 32 seviyeli Geri Al/Yinele, Bul/Değiştir, modern `740×480` Aç/Farklı Kaydet modalları, DnD, TR/EN `.artloc` |
+| **Fotoğraflar** | `/System/Apps/photos.artapp` | `SYS_IMAGE_OP` 8 format desteği (`PNG`/`JPEG`/animasyonlu `GIF`/`WebP`/`BMP`/`ICO`/`TGA`/`PNM`), yakınlaştırma/kaydırma, slayt gösterisi, tek tıkla **Duvar Kağıdı Yap** |
+| **Kamera** | `/System/Apps/camera.artapp` | `SYS_CAMERA_OP` + `camera_uvc.artdrv` ile canlı önizleme, **Fotoğraf (`PNG`)** çekimi, **Video (`AVI`)** kaydı, çözünürlük/parlaklık/aynalama ayarları, durum kapsülünde canlı gizlilik göstergesi |
+| **Ekran Yakalama** | `/System/Apps/capture.artapp` | Üst yüzer `620×54` araç çubuğu: 3 kip (**Fotoğraf PNG**, **Ekran Videosu AVI** + Mikrofon anahtarı, **Sesli Mikrofon WAV**), tam ekran veya bölge seçimi (`PrintScreen`) |
+| **Saat** | `/System/Apps/clock.artapp` | 4 CSD sekmesi: saf tam sayılı analog kadran + 6 Dünya Saati, milisaniyeli turlu Kronometre, Geri Sayım Sayacı ve kalıcı sesli Alarmlar |
+| **Video Oynatıcı** | `/System/Apps/video.artapp` | `SYS_VIDEO_OP` oynatıcı (`.avi`, `.mjpeg`, `.y4m`, `.artvid` oynatma + `.mp4`/`.mkv`/`.webm` üst veri), zaman çizelgesi arama çubuğu, kare-kare ilerleme, döngü |
+| **Medya Oynatıcı** | `/System/Apps/media.artapp` | `SYS_AUDIO_OP` + Intel HDA/AC'97 DMA oynatıcı (`WAV`, `FLAC`, gerçek sabit noktalı **`MP3` Layer III** ve **`Ogg Vorbis I`**, `AIFF`, `AU`, `ARTAU` oynatma + 14 uzantı desteği), ekolayzer, ID3/Vorbis etiketleri, `/Music` çalma listesi |
+| **Arşiv Yöneticisi** | `/System/Apps/archive.artapp` | Sıfır dış bağımlılıklı saf Rust `ustar` **TAR** ve **PKZIP** (`Stored` + tam RFC 1951 **DEFLATE** açıcı) gezgini, çıkarıcısı ve oluşturucusu |
 | **Hesap Makinesi** | `/System/Apps/calculator.artapp` | Sistem uygulaması olarak taşınmış standart/bilimsel hesap makinesi |
+| **Artan UI Showcase** | `/System/Apps/uikit.artapp` | Tüm Artan UI bileşenlerini, temalarını ve buzlu cam açılır menülerini sunan etkileşimli vitrin |
 
 ---
 
 ## Yenilenmiş Çekirdek Sistem Uygulamaları (Modern Artan UI)
 
-- **Sistem Ayarları (`settings.artapp`):** `SidebarStyle::Card` kenar çubuğu, iç içe **`SubPage`** alt ekranları ve kutu içinde birleşik **`OptionList`** seçicileri ile tamamen modernize edilmiştir:
-  - **Bağlantılar:** Ayrı **Wi-Fi** (kayıtlı ağlar `OptionList` + Gelişmiş Wi-Fi & Donanım Bilgisi alt sayfaları), **Ethernet** (temiz ana sayfa + Gelişmiş/Donanım alt sayfaları), **VPN** ve **Bluetooth** ("Bluetooth'u Aç" + Gelişmiş/Donanım alt sayfaları).
-  - **Ekran ve Çoklu Monitör:** Monitöre göre çözünürlük algılama, `SelectBox` çözünürlük seçici, çok ekran yansıtma/genişletme ve sürüklenebilir monitör yerleşimi, Gece Işığı ve parlaklık.
+- **Sistem Ayarları (`settings.artapp`):** Canlı **`OPEN_ARGS`** derin bağlantı (`--app <app_id>`) destekli **tek pencereli** uygulama; `SidebarStyle::Card` kenar çubuğu, iç içe **`SubPage`** alt ekranları, kutu içinde birleşik **`OptionList`** seçicileri ve **gecikmesiz anlık arayüz senkronizasyonu** (`SYS_SYS_CONFIG` bekleyen tüm `PENDING_*` değişikliklerini anında yansıtır):
+  - **Bağlantılar:** Ayrı **Wi-Fi** (kayıtlı ağlar `OptionList` + Gelişmiş Wi-Fi & Donanım Bilgisi alt sayfaları), **Ethernet** (IPv6/NDP + TLS Sertifikaları ve Kök CA + Gelişmiş/Donanım alt sayfaları), **VPN** ve **Bluetooth** ("Bluetooth'u Aç" + Gelişmiş/Donanım alt sayfaları).
+  - **Ekran ve Çoklu Monitör:** Monitöre göre çözünürlük algılama, `SelectBox` çözünürlük seçici, DPI ekran ölçekleme (`%100–%200`), çok ekran yansıtma/genişletme ve sürüklenebilir monitör yerleşimi, Gece Işığı ve parlaklık.
   - **Ses ve Mikser:** `OptionList` ses çıkış aygıtı seçimi (**Otomatik / Hoparlör / Kulaklık**), canlı jak algılama durumu, mikrofon ses seviyesi/sessiz ve **uygulama bazlı 8 kanallı ses mikseri** kaydırıcıları.
-  - **Görünüm, Kişiselleştirme ve Hızlı Ayarlar:** Duvar kağıdı seçici, dinamik vurgu rengi (`ColorPicker`), Artan Sans yazı tipi boyutu ölçeği, Hızlı Ayarlar 1/2/3 sütun ve tam yükseklik düzeni.
+  - **Depolama:** Bağlı disk `SelectBox` seçici, eşzamansız `Spinner` + orantılı `StackedBar` kategori dağılım grafiği ve ayrı Depolama Bakımı alt sayfası.
+  - **Görünüm, Kişiselleştirme ve Hızlı Ayarlar:** Duvar kağıdı seçici, dinamik vurgu rengi (`ColorPicker`), Artan Sans yazı tipi boyutu ölçeği, Başlatıcı Modu/Düzeni seçicileri ve Hızlı Ayarlar 1/2/3 sütun / tam yükseklik düzeni.
+  - **Uygulamalar ve Bildirimler:** Canlı aramalı **Uygulamalar** listesi ve **Uygulama Detayı** alt sayfası (*Aç*, *İşlemi Durdur*, *Verileri Temizle*, *Önbelleği Temizle*, sistem kritik olmayanları *Kaldır*, uygulama bildirim anahtarı) + ayrı **Bildirimler** politika sayfası (`/Data/System/notifications.cfg`).
+  - **Kullanıcılar:** **Kullanıcı Hesapları** yönetimi (`UserDetail` rol/parola/silme/geçiş) ve sistem geneli **`AdminAuthMode`** (`Parola` / `Yalnızca Onay`) ile çalışma zamanı izinlerinin yönetildiği **Yönetici Ayarları**.
   - **Sistem Hakkında:** Donanım Özellikleri alt sayfası (varsayılan olarak kenar çubuğu görünür), yapay zekâ destekli geliştirme bildirimi ve geliştirme ülkesi (**Türkiye**).
-- **Dosya Yöneticisi (`filemanager.artapp`):** Çok sekmeli `TabBar`, `SidebarStyle::Dock` konum/sürücü kenar çubuğu, tıklanabilir **`Breadcrumb`** (`>` ayırıcılı, boş alana tıklayınca elle yol düzenleme), sıralanabilir **`TableView`** ve ızgara görünümü, **Marquee (sürükle-seç)** çoklu seçim, sağ üst **`+` açılır menüsü**, **`F2`** dosya üzerinde anında yeniden adlandırma, `Ctrl+C`/`X`/`V` (`FILE_CUT`), uygulamalar arası ve klasör içine **Sürükle-Bırak (DnD)**, `40px` kenarlıklı SVG bağlam menüsü ve **MIME çift tık başlatma**.
-- **Sistem İzleyici (`monitor.artapp`):** `SidebarStyle::Dock` kenar çubuğu ve sıralanabilir `TableView` görünümleriyle **Uygulamalar**, **İşlemler**, **Hizmetler** (sistem sürücüleri ve kabuk hizmetleri için Başlat / Durdur / Yeniden Başlat + koruma uyarısı) ve **Performans** sekmeleri.
+- **Dosya Yöneticisi (`filemanager.artapp`):** Çok sekmeli `TabBar`, **SVG tarzı çizgisel simgeli** `SidebarStyle::Docked` konum/sürücü kenar çubuğu ve USB Güvenli Çıkar, tıklanabilir **`Breadcrumb`** (`>` ayırıcılı, boş alana tıklayınca elle yol düzenleme), sıralanabilir **`TableView`** ve ızgara görünümü, **Marquee (sürükle-seç)** çoklu seçim, bulanık buzlu cam sağ tık ve sağ üst **`+` seçenekler dropdown menüleri**, **`F2`** anında yeniden adlandırma, `Ctrl+C`/`X`/`V` (`FILE_CUT`), uygulamalar arası ve klasör içine **Sürükle-Bırak (DnD)**, Katman 5 Özellikler ve POSIX İzinleri diyaloğunu (**Yolu Kopyala** dâhil) açan **Özellikler** öğesi ve **MIME çift tık başlatma**.
+- **Sistem İzleyici (`monitor.artapp`):** Varsayılan olarak **Uygulamalar** sekmesinden açılan **tek pencereli** uygulama; **SVG tarzı çizgisel simgeli** `SidebarStyle::Docked` kenar çubuğu, **Uygulamalar** ve **İşlemler** tablolarında canlı görev başına **CPU (%)** ve **Bellek (%)** sütunları (SHM yüzeyleri dâhil), **Hizmetler** yönetimi (`Başlat` / `Durdur` / `Yeniden Başlat` + `[SVC]` koruma uyarısı), **Sistem** 2×2 gerçek zamanlı grafik paneli ve **Başlangıç** yöneticisi.
 - **Terminal (`terminal.artapp`):** CSD başlık (etkin dizin rozeti + `Clear`/`Copy`), etkileşimli `ScrollState`, komut geçmişi, pano, DnD ve I-Beam imleci.
 - **Donanım Yöneticisi (`devices.artapp`):** 4 CSD sekmesi (`İşlemci ve Güç`, `Ağ ve Ses`, `Ekran ve GPU`, `Depolama ve PCI`), `.artdrv` sürücü eşlemesi ve panoya **Raporu Kopyala**.
 

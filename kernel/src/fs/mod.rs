@@ -19,8 +19,10 @@ pub mod block;
 pub mod ext4;
 pub mod fat;
 pub mod fat_vol;
+pub mod fileops;
 pub mod ntfs;
 pub mod ramfs;
+pub mod vault;
 
 use alloc::format;
 use alloc::string::String;
@@ -481,7 +483,7 @@ pub fn init() -> FsInitReport {
             DiskKind::Nvme => ahci::RootBackend::Nvme,
             DiskKind::AtaIde => ahci::RootBackend::AtaIde,
             DiskKind::LiveRam => ahci::RootBackend::LiveRam,
-            DiskKind::MemImage => ahci::RootBackend::None,
+            DiskKind::MemImage | DiskKind::Usb(_) => ahci::RootBackend::None,
         };
         if backend != ahci::RootBackend::None {
             ahci::select_root_backend(backend);
@@ -600,6 +602,9 @@ pub fn init() -> FsInitReport {
         "[AFS] Native Artan File System (WAL journal replay + extents + POSIX + symlinks + fsck) self-test -> ok={}",
         afs_ok
     );
+
+    // Run Phase 25A Encrypted AFS Home Vault (PBKDF2-SHA256 + ChaCha20-Poly1305) self-test!
+    let _vault_ok = vault::self_test();
 
     // Restore persisted timezone configuration (`/Data/System/clock.cfg`) if present on disk.
     if let Ok(cfg_bytes) = read_file("/Data/System/clock.cfg") {
@@ -790,6 +795,199 @@ pub fn unmount(mount_point: &str) -> Result<(), &'static str> {
     }
     serial_println!("[VFS] Unmounted /{}", mp_rel);
     Ok(())
+}
+
+/// Scans a hot-plugged USB Mass Storage drive (`usb0`..`usb7`) and mounts all discovered
+/// partitions under `/Volumes/<label>` (falling back to `/Volumes/USB1`, …).
+pub fn mount_usb_disk(usb_idx: u8, total_sectors: u64, product_name: &str) -> usize {
+    let kind = DiskKind::Usb(usb_idx);
+    let parts = block::scan_single_disk(kind, total_sectors);
+    let mut mounted = 0usize;
+    let mut mounted_names: Vec<String> = Vec::new();
+
+    for p in parts {
+        if p.fs_kind == DetectedFs::Unknown {
+            continue;
+        }
+        let dev = BlockDevice::from_partition(kind, p.start_lba, p.sector_count);
+        let fallback = format!("USB{}", (usb_idx as usize) + 1);
+        let base_label = sanitize_mount_label(&p.label_hint, &fallback);
+        let mut label = if base_label.eq_ignore_ascii_case(kind.short_name())
+            || base_label.starts_with("usb")
+        {
+            fallback.clone()
+        } else {
+            base_label
+        };
+
+        // Deduplicate against currently active mounts
+        {
+            let mounts = MOUNTS.lock();
+            if mounts
+                .iter()
+                .any(|m| m.mount_rel.eq_ignore_ascii_case(&format!("Volumes/{}", label)))
+            {
+                label = format!("{}_{}", label, p.part_index.max(1));
+            }
+        }
+
+        let mp = format!("Volumes/{}", label);
+        let source = format!("{}p{}@{}", kind.short_name(), p.part_index, p.start_lba);
+        if mount_block_auto(dev, p.fs_kind, &mp, source).is_ok() {
+            mounted_names.push(format!("/{}", mp));
+            mounted += 1;
+        }
+    }
+
+    if mounted > 0 {
+        let desc = format!("{} -> {}", product_name, mounted_names.join(", "));
+        crate::ui::notifications::push(
+            "Storage",
+            "USB Drive Connected",
+            &desc,
+            crate::ui::notifications::NotifyTone::Success,
+        );
+    } else {
+        serial_println!(
+            "[VFS] USB drive usb{} ('{}', {} sectors) had no recognized AFS/FAT/NTFS/ext4 partitions.",
+            usb_idx,
+            product_name,
+            total_sectors
+        );
+    }
+    mounted
+}
+
+/// Unmounts all VFS volumes backed by hot-unplugged USB drive `usb_idx`.
+pub fn detach_usb_disk(usb_idx: u8) -> usize {
+    let prefix = format!("usb{}", usb_idx);
+    let mut removed_paths = Vec::new();
+    {
+        let mut mounts = MOUNTS.lock();
+        let mut i = 0;
+        while i < mounts.len() {
+            if mounts[i].source.starts_with(&prefix) {
+                let m = mounts.remove(i);
+                removed_paths.push(format!("/{}", m.mount_rel));
+            } else {
+                i += 1;
+            }
+        }
+    }
+    if !removed_paths.is_empty() {
+        let joined = removed_paths.join(", ");
+        serial_println!("[VFS] Detached USB drive usb{} ({}).", usb_idx, joined);
+        crate::ui::notifications::push(
+            "Storage",
+            "USB Drive Removed",
+            &joined,
+            crate::ui::notifications::NotifyTone::Info,
+        );
+    }
+    removed_paths.len()
+}
+
+/// Safely flushes VFS buffers, sends SCSI `SYNCHRONIZE CACHE(10)`, and unmounts a USB drive
+/// specified by mount point (`/Volumes/ARTAN_USB`), volume label (`ARTAN_USB`), or device (`usb0`).
+pub fn eject_usb_disk(target: &str) -> Result<String, &'static str> {
+    let clean = target.trim();
+    if clean.is_empty() {
+        return Err("Usage: eject <mountpoint | label | usb0>");
+    }
+
+    let target_usb_idx: Option<u8> = if clean.len() == 4
+        && clean[..3].eq_ignore_ascii_case("usb")
+        && clean.as_bytes()[3].is_ascii_digit()
+    {
+        Some(clean.as_bytes()[3] - b'0')
+    } else {
+        let rel = trim_root(clean);
+        let vol_rel = if rel.to_ascii_lowercase().starts_with("volumes/") {
+            String::from(rel)
+        } else {
+            format!("Volumes/{}", rel)
+        };
+        let mounts = MOUNTS.lock();
+        mounts
+            .iter()
+            .find(|m| {
+                m.mount_rel.eq_ignore_ascii_case(rel)
+                    || m.mount_rel.eq_ignore_ascii_case(&vol_rel)
+            })
+            .and_then(|m| {
+                if m.source.len() >= 4
+                    && m.source[..3].eq_ignore_ascii_case("usb")
+                    && m.source.as_bytes()[3].is_ascii_digit()
+                {
+                    Some(m.source.as_bytes()[3] - b'0')
+                } else {
+                    None
+                }
+            })
+    };
+
+    let Some(usb_idx) = target_usb_idx else {
+        // Fallback: allow unmounting any non-USB secondary volume via `eject` if mounted under `/Volumes/`.
+        let rel = trim_root(clean);
+        let vol_rel = if rel.to_ascii_lowercase().starts_with("volumes/") {
+            String::from(rel)
+        } else {
+            format!("Volumes/{}", rel)
+        };
+        let _ = sync();
+        unmount(&vol_rel)?;
+        return Ok(format!("Unmounted /{}", vol_rel));
+    };
+
+    let _ = sync();
+    let _ = crate::drivers::usb_xhci::msc_flush(usb_idx);
+    crate::drivers::usb_xhci::mark_msc_ejected(usb_idx);
+
+    let prefix = format!("usb{}", usb_idx);
+    let mut unmounted = Vec::new();
+    {
+        let mut mounts = MOUNTS.lock();
+        let mut i = 0;
+        while i < mounts.len() {
+            if mounts[i].source.starts_with(&prefix) {
+                let m = mounts.remove(i);
+                unmounted.push(format!("/{}", m.mount_rel));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    let summary = if unmounted.is_empty() {
+        format!("usb{} flushed and marked safe to remove", usb_idx)
+    } else {
+        format!("Safely ejected usb{} ({})", usb_idx, unmounted.join(", "))
+    };
+    serial_println!("[VFS] {}", summary);
+    crate::ui::notifications::push(
+        "Storage",
+        "Safe to Remove Hardware",
+        &summary,
+        crate::ui::notifications::NotifyTone::Success,
+    );
+    Ok(summary)
+}
+
+/// Drains asynchronous USB Mass Storage hot-plug attach/detach events from `usb_xhci.artdrv`.
+/// Must be invoked from PID 0 (never synchronously inside `SYS_DRV_OP`).
+pub fn poll_hotplug_usb_mounts() -> bool {
+    let mut changed = false;
+    for idx in crate::drivers::usb_xhci::take_pending_detaches() {
+        if detach_usb_disk(idx) > 0 {
+            changed = true;
+        }
+    }
+    for (idx, sectors, prod) in crate::drivers::usb_xhci::take_pending_mounts() {
+        if mount_usb_disk(idx, sectors, &prod) > 0 {
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Formats a brand-new journaled `AFS` image file at `vfs_img_path` (`size_kib` >= 128 KiB).
@@ -1003,17 +1201,19 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
     }
 
     if let Some(bytes) = ramfs::read_file(rel) {
-        return Ok(bytes);
+        return vault::maybe_open_file(rel, bytes);
     }
     {
         let root_afs = ROOT_AFS.lock();
         if let Some(ref r) = *root_afs {
             let meta = r.vol.stat(rel, true)?;
             check_posix_perm(&meta, false)?;
-            return r.vol.read_file(rel);
+            let raw = r.vol.read_file(rel)?;
+            return vault::maybe_open_file(rel, raw);
         }
     }
-    fat::read_file(rel)
+    let raw = fat::read_file(rel)?;
+    vault::maybe_open_file(rel, raw)
 }
 
 /// Reads up to `out.len()` bytes of `path` starting at `offset` (zero-freeze streaming read).
@@ -1136,8 +1336,10 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
     if is_write_protected(rel) {
         return Err("Target system directory is write-protected");
     }
+    let sealed_buf = vault::maybe_seal_file(rel, data)?;
+    let write_bytes: &[u8] = sealed_buf.as_deref().unwrap_or(data);
     if is_ephemeral_temp(rel) {
-        let res = ramfs::write_file(rel, data);
+        let res = ramfs::write_file(rel, write_bytes);
         if res.is_ok() {
             maybe_bump_desktop_gen(rel);
         }
@@ -1151,7 +1353,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
             if let Ok(meta) = r.vol.stat(rel, true) {
                 check_posix_perm(&meta, true)?;
             }
-            r.vol.write_file(rel, data, uid, gid)?;
+            r.vol.write_file(rel, write_bytes, uid, gid)?;
             ramfs::remove_file_if_present(rel);
             maybe_bump_desktop_gen(rel);
             return Ok(());
@@ -1159,14 +1361,14 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
     }
 
     if !fat::is_writable_mounted() {
-        let res = ramfs::write_file(rel, data);
+        let res = ramfs::write_file(rel, write_bytes);
         if res.is_ok() {
             maybe_bump_desktop_gen(rel);
         }
         return res;
     }
 
-    fat::write_file(rel, data)?;
+    fat::write_file(rel, write_bytes)?;
     ramfs::remove_file_if_present(rel);
     maybe_bump_desktop_gen(rel);
     Ok(())

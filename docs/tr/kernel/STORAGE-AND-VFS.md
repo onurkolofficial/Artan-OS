@@ -15,7 +15,7 @@ Bu belge, **Artan OS** çekirdeğindeki birleşik depolama blok katmanını (`AH
 | **Legacy ATA / PIIX4 IDE** | `kernel/src/drivers/ata_ide.rs` | `ide0` | Birincil/ikincil kanal PIO `LBA28`/`LBA48` disk erişimi |
 | **Live ISO RAM-Disk** | `kernel/src/drivers/ahci.rs` | `ramdisk0` | Canlı ISO önyüklemesinde bellek destekli kök disk yedeği |
 | **Loopback / Bellek İmajı** | `kernel/src/fs/block.rs` | `loop` | Çalışma zamanında `mount <imaj> <yol>` ile bağlanan `.img` dosya imajları |
-| **USB Depolama (BOT/UAS)** | *Faz 25B (Planlanan)* | `usb*` | Tak-çalıştır USB bellekler ve harici USB diskler için `0x08` Mass Storage sınıfı (şu anda `usb_xhci.artdrv` xHCI + USB HID giriş aygıtlarını yönetir) |
+| **USB Depolama (BOT/SCSI)** | `drivers/artan_drv_usb_xhci`, `kernel/src/drivers/usb_xhci.rs` | `usb0`–`usb7` | **Etkin (Faz 25B):** xHCI Bulk-Only Transport + SCSI (`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`), sıcak tak-çıkar `/Volumes/<etiket>` otomatik bağlama ve `eject` güvenli çıkar |
 
 ### Otomatik Bölüm ve Dosya Sistemi Tarama (`block::scan_all_partitions`)
 
@@ -63,7 +63,7 @@ Artan OS, sürücü harfleri (`C:`, `D:`) yerine tek bir POSIX-uyumlu kök ağa�
 | **Açılışta takılı farklı veri yolundaki ikinci disk** *(ör. SATA kök + NVMe veya ATA/IDE disk)* | **Etkin** — açılışta otomatik taranır ve bağlanır | `/Volumes/<etiket>` (veya `nvme0p1` / `ide0p1`) |
 | **Aynı diskteki ek bölümler** *(AFS, FAT32, NTFS, ext4)* | **Etkin** — açılışta otomatik bağlanır | `/Volumes/<etiket>` |
 | **Çalışma zamanı disk imajları (`.img`)** | **Etkin** — `mount <imaj> /Volumes/<ad>` ve `unmount` | `/Volumes/<ad>` |
-| **Tak-çalıştır USB Bellek / Harici USB Disk (BOT/UAS)** | **Faz 25B (Planlanan)** — `usb_xhci.artdrv` şu an xHCI + HID sürücüsünü sağlar; USB Mass Storage (`0x08`) ve sıcak tak-çıkar eklenecektir | `/Volumes/<etiket>` *(etiketsizse `/Volumes/USB*`)* + güvenli çıkar (`unmount` + `flush`) |
+| **Tak-çalıştır USB Bellek / Harici USB Disk (BOT/SCSI)** | **Etkin (Faz 25B)** — `usb_xhci.artdrv` xHCI Bulk + SCSI ile otomatik tanır, `DiskKind::Usb(0..7)` üzerinden VFS'ye sıcak bağlar ve Dosya Yöneticisi'nde canlı günceller | `/Volumes/<etiket>` *(etiketsizse `/Volumes/USB*`)* + `eject` güvenli çıkar (`SYNCHRONIZE CACHE(10)`) |
 | **Çok portlu SATA (`sata1`, `sata2`) ve sıcak disk yeniden tarama** | **Faz 25B (Planlanan)** — şu an her denetleyici türünde ilk aktif disk taranır | `/Volumes/<etiket>` |
 
 ---
@@ -99,6 +99,8 @@ Detaylı disk yerleşimi, WAL günlük kurtarma ve güvenlik modeli için [`AFS-
 - **Kabuk (`kernel/src/shell.rs`):**
   - `mount [list | raw | <imaj_yolu> <bağlama_noktası>]` — bağlı birimleri listeler (`mount raw` Ayarlar uygulaması için `MOUNT|yol|etiket|fs|rw/ro|toplam|boş|kaynak` çıktısı verir) veya disk imajı bağlar.
   - `unmount <bağlama_noktası>` — önbelleği boşaltıp birimi güvenle ayırır.
+  - `eject <bağlama_noktası | etiket | usb0>` — VFS önbelleğini ve SCSI `SYNCHRONIZE CACHE(10)` komutunu göndererek USB diski güvenle çıkarır.
+  - `vault [status | init <parola> | unlock <parola> | lock | selftest]` — `/Artan/Users/<kullanici>/Vault/*` için şeffaf `ChaCha20-Poly1305` şifreli kullanıcı kasasını yönetir.
   - `mkfs afs <imaj_yolu> [kib] [etiket]`, `fsck [repair | afs <birim|imaj>]`, `sync`, `disk`
   - `ls [yol]`, `cat <yol>`, `write <yol> <metin>`, `mkdir <yol>`, `rm <yol>`, `stat <yol>`, `chmod`, `chown`, `ln -s`
 - **Sistem Çağrıları (`kernel/src/arch/syscall.rs`):**

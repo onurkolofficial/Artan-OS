@@ -391,13 +391,13 @@ impl AppHandler for TerminalWindow {
     fn onCreate(&mut self, win: &mut ArtanWindow) {
         self.width = win.width();
         self.height = win.height();
-        win.setTitle(&self.loc.tr("terminal.title", "Artan Terminal"));
+        win.setTitle(&self.loc.tr("terminal.title", "Terminal"));
         self.scroll_to_bottom();
     }
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
-        win.setTitle(&self.loc.tr("terminal.title", "Artan Terminal"));
+        win.setTitle(&self.loc.tr("terminal.title", "Terminal"));
     }
 
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
@@ -560,7 +560,7 @@ impl AppHandler for TerminalWindow {
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         canvas.clear(Color::TRANSPARENT);
 
-        let title = self.loc.tr("terminal.title", "Artan Terminal");
+        let title = self.loc.tr("terminal.title", "Terminal");
         CsdState::draw_header(canvas, theme, &self.ui, &title, &self.cwd);
         let hbtns = self.header_btns();
         draw_button(canvas, theme, &self.ui, ID_CLEAR, hbtns[0], "Clear", ButtonVariant::Subtle, 1);
@@ -624,7 +624,7 @@ fn run(args: &str) -> i32 {
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.terminal",
-            title: "Artan Terminal",
+            title: "Terminal",
             width: 680,
             height: 440,
             min_width: 440,

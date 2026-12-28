@@ -23,7 +23,7 @@ use artan_shared::{
     shell_cmd, shell_region_flags, shell_region_style, win_event, ShellRegion, WinEvent,
 };
 
-use crate::drivers::{audio, battery, bluetooth, display, keyboard, mouse::MouseState, net, timer};
+use crate::drivers::{audio, battery, bluetooth, display, keyboard, mouse::MouseState, net, rtc, timer};
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::ui::compositor::Compositor;
@@ -45,7 +45,7 @@ pub const PANEL_SHELL_PATH: &str = "/System/Apps/shell.artapp";
 const WATCHDOG_MAX_RAPID_RESTARTS: u32 = 5;
 const WATCHDOG_WINDOW_TICKS: u64 = 1000;
 const WATCHDOG_RESPAWN_DELAY_TICKS: u64 = 15;
-const MAX_SHELL_REGIONS: usize = 12;
+const MAX_SHELL_REGIONS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellServiceState {
@@ -480,7 +480,7 @@ pub fn format_shell_state_snapshot() -> String {
     let mirror_on = display::topology().layout == display::DisplayLayoutMode::Mirror;
     let aud_s = audio::snapshot();
     out.push_str(&format!(
-        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+        "SYS|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
         if net_s.wifi_enabled { 1 } else { 0 },
         if net_s.link_up { 1 } else { 0 },
         if bt_s.powered { 1 } else { 0 },
@@ -516,6 +516,13 @@ pub fn format_shell_state_snapshot() -> String {
         if aud_s.mic_recording { 1 } else { 0 },
         aud_s.mic_peak_level,
         if crate::drivers::camera::is_active() { 1u8 } else { 0u8 },
+        rtc::date_format().slug(),
+        rtc::time_format().slug(),
+        if rtc::show_seconds() { 1u8 } else { 0u8 },
+        if crate::ui::panel_show_kbd() { 1u8 } else { 0u8 },
+        if crate::ui::panel_show_battery_pct() { 1u8 } else { 0u8 },
+        if crate::drivers::location::is_enabled() { 1u8 } else { 0u8 },
+        if crate::drivers::location::is_actively_used() { 1u8 } else { 0u8 },
     ));
 
     for (mid, mname, mvol, mmuted, mact) in audio::mixer_snapshot() {
@@ -583,6 +590,22 @@ pub fn format_shell_state_snapshot() -> String {
             clean(&n.source),
             clean(&n.title),
             clean(&n.body),
+        ));
+    }
+
+    for fop in crate::fs::fileops::snapshot().iter().take(6) {
+        out.push_str(&format!(
+            "FOP|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            fop.id,
+            fop.kind,
+            fop.state,
+            fop.pct,
+            fop.done_bytes,
+            fop.total_bytes,
+            fop.done_items,
+            fop.total_items,
+            clean(&fop.current_name),
+            clean(&fop.dest_label),
         ));
     }
 
@@ -1323,9 +1346,39 @@ pub fn render_layer1(comp: &mut Compositor, work_area: Rect) -> bool {
     true
 }
 
+/// Subtracts `cut` from `r`, pushing up to 4 disjoint non-overlapping sub-rectangles into `out`.
+fn subtract_rect(r: Rect, cut: Rect, out: &mut Vec<Rect>) {
+    let rx1 = r.x.saturating_add(r.w);
+    let ry1 = r.y.saturating_add(r.h);
+    let cx0 = cut.x.max(r.x);
+    let cy0 = cut.y.max(r.y);
+    let cx1 = cut.x.saturating_add(cut.w).min(rx1);
+    let cy1 = cut.y.saturating_add(cut.h).min(ry1);
+    if cx1 <= cx0 || cy1 <= cy0 {
+        if r.w > 0 && r.h > 0 {
+            out.push(r);
+        }
+        return;
+    }
+    if cy0 > r.y {
+        out.push(Rect::new(r.x, r.y, r.w, cy0 - r.y));
+    }
+    if cy1 < ry1 {
+        out.push(Rect::new(r.x, cy1, r.w, ry1 - cy1));
+    }
+    if cx0 > r.x {
+        out.push(Rect::new(r.x, cy0, cx0 - r.x, cy1 - cy0));
+    }
+    if cx1 < rx1 {
+        out.push(Rect::new(cx1, cy0, rx1 - cx1, cy1 - cy0));
+    }
+}
+
 /// Renders Layer 3/4 Ring 3 `artan.shell` Panels, Dockbar, Launcher, Popups & Toasts:
-/// applies live Ring 0 frosted-glass backdrop blur (`GlassStyle`) + soft shadows under every
-/// declared [`ShellRegion`], then blits strictly those subrects from `artan.shell`'s SHM buffer!
+/// Pass 1 applies live Ring 0 frosted-glass backdrop blur (`GlassStyle`) + soft shadows under every
+/// declared [`ShellRegion`]; Pass 2 blits `artan.shell`'s SHM buffer across the exact disjoint union
+/// of all regions so overlapping regions (such as tooltips over Launcher/Panel) are never
+/// alpha-blended twice onto the framebuffer.
 pub fn render_layer3_4(comp: &mut Compositor, theme: &ArtanTheme, floating: bool) -> bool {
     let s = SHELL_SVC.lock();
     if s.panel.handle.is_none()
@@ -1341,6 +1394,7 @@ pub fn render_layer3_4(comp: &mut Compositor, theme: &ArtanTheme, floating: bool
     let sw = s.panel.buf_w as i32;
     let sh = s.panel.buf_h as i32;
 
+    // Pass 1: Render shadows & frosted-glass backdrops.
     for reg in &s.panel_regions {
         if reg.w <= 0 || reg.h <= 0 {
             continue;
@@ -1374,12 +1428,32 @@ pub fn render_layer3_4(comp: &mut Compositor, theme: &ArtanTheme, floating: bool
             style.corner_radius = rad;
             comp.draw_glass_surface(reg.x, reg.y, reg.w, reg.h, style);
         }
-        comp.blit_argb_subrect(
-            sw,
-            sh,
-            &s.panel.pixels,
-            Rect::new(reg.x, reg.y, reg.w, reg.h),
-        );
+    }
+
+    // Pass 2: Blit `s.panel.pixels` across the exact disjoint union of all regions (zero double-alpha).
+    let mut blitted: Vec<Rect> = Vec::with_capacity(s.panel_regions.len() * 2);
+    let mut pending: Vec<Rect> = Vec::with_capacity(8);
+    let mut next_pending: Vec<Rect> = Vec::with_capacity(8);
+    for reg in &s.panel_regions {
+        if reg.w <= 0 || reg.h <= 0 {
+            continue;
+        }
+        pending.clear();
+        pending.push(Rect::new(reg.x, reg.y, reg.w, reg.h));
+        for &prev in &blitted {
+            next_pending.clear();
+            for &piece in &pending {
+                subtract_rect(piece, prev, &mut next_pending);
+            }
+            core::mem::swap(&mut pending, &mut next_pending);
+            if pending.is_empty() {
+                break;
+            }
+        }
+        for &piece in &pending {
+            comp.blit_argb_subrect(sw, sh, &s.panel.pixels, piece);
+            blitted.push(piece);
+        }
     }
     true
 }

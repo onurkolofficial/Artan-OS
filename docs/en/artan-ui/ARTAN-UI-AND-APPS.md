@@ -2,7 +2,7 @@
 
 ## Overview
 
-Artan OS's Ring 3 application ecosystem (**Artan SDK `libartan`** + **Artan UI `libartan-ui`**) is built on **Client-Side Decorations (CSD)**, **free-area window dragging**, **dynamic pointer cursors**, **8-format kernel image decoding**, **real audio mixer/microphone and camera subsystems**, a single cross-ring **32-module unified Artan UI framework** (`artan-ui/`), **18 GUI + 3 CLI = 21 built-in `.artapp` applications**, and **system-wide MIME file type associations**.
+Artan OS's Ring 3 application ecosystem (**Artan SDK `libartan`** + **Artan UI `libartan-ui`**) is built on **Client-Side Decorations (CSD)**, **free-area window dragging**, **dynamic pointer cursors**, **8-format kernel image decoding**, **real audio mixer/microphone and camera subsystems**, a single cross-ring **34-module unified Artan UI framework** (`artan-ui/`) with **real 2-pass Ring 3 frosted-glass popup blur**, **18 GUI + 3 CLI = 21 built-in `.artapp` applications**, and **system-wide MIME file type associations**.
 
 ---
 
@@ -23,37 +23,43 @@ Artan OS's Ring 3 application ecosystem (**Artan SDK `libartan`** + **Artan UI `
 ### Unified Cross-Ring Artan UI Framework (`artan-ui/`)
 - Legacy `kernel/src/ui/kit/` has been completely removed; Ring 0 kernel shell overlays connect via **`kernel/src/ui/bridge.rs` (`KernelPainter`)** while all Ring 3 `.artapp` apps connect via **`sdk/libartan-ui` (`Canvas: UiPainter`)** to the exact same **`artan-ui`** crate.
 - **Shared Core Modules (`artan-ui/src/`):** `color.rs` (`ThemeMode`, `Theme`, `Color`, `Rect`), `animation.rs` (`Easing`, `ScalarTween`, `RectTween`, `HoverTransition`), `icons.rs` (**98 semantic `IconId`s** + theme-adaptive stroked SVG-style **`draw_outline_icon`**), `state.rs` (`UiContext`, `UiState`, `MouseInput`).
-- **32-Module Shared Component Kit (`artan-ui/src/kit/`):** `breadcrumb`, `button`, `card`, `colorpicker`, `contextmenu` (`40px` outline icons), `dialog`, `gridview`, `imageview`, `label`, `layout`, `listview` (`44px`), `modal`, `option_list`, `option_row`, `osd` (Layer 5 `Fn+` Volume/Brightness), `progressbar`, `scrollview`, `segmented`, `selectbox`, `sidebar` (`Card` & `Dock`), `slider`, `snapflyout`, `subpage`, `tabbar`, `tableview`, `textbox`, `textinput`, `textview`, `tile`, `toast`, `toggle`, `tooltip`. (See [ARTAN-UI-TOOLKIT.md](ARTAN-UI-TOOLKIT.md) for the full widget catalog.)
+- **34-Module Shared Component Kit (`artan-ui/src/kit/`):** `breadcrumb`, `button`, `card`, `colorpicker`, `contextmenu` (`40px` outline icons, disabled items, frosted blur), `dialog`, `gridview`, `imageview`, `label`, `layout`, `listview` (`44px`), `modal`, `option_list`, `option_row`, `osd` (Layer 5 `Fn+` Volume/Brightness), `progressbar`, `scrollview`, `segmented` (Ring 3 `UiState` & Ring 0 `UiContext`), `selectbox` (frosted blur), `sidebar` (`Card` & `Docked` SVG-style outline icons), `slider`, `snapflyout`, `spinner`, `stackedbar`, `subpage`, `tabbar`, `tableview`, `textbox`, `textinput`, `textview`, `tile`, `toast`, `toggle`, `tooltip`. (See [ARTAN-UI-TOOLKIT.md](ARTAN-UI-TOOLKIT.md) for the full widget catalog.)
 - **`CsdState`, `DragRegionState` & `TooltipState` (`sdk/libartan-ui/src/`):** Declarative single-bar or multi-tab CSD chrome, empty-space window dragging, **SnapFlyout** hover support on CSD maximize buttons, and delayed tooltips.
 
 ---
 
 ## Everyday & Media `.artapp` Applications
 
+*(All user-facing apps use clean product names without the `"Artan "` prefix, except **`Artan UI Showcase`**.)*
+
 | Application | Package Path | Highlights |
 | :--- | :--- | :--- |
-| **Artan Notepad** | `/System/Apps/notepad.artapp` | Multi-tab CSD header, line numbers, 32-level Undo/Redo, Find/Replace, Open/Save As modals, DnD, TR/EN `.artloc` |
-| **Artan Photos** | `/System/Apps/photos.artapp` | 8-format `SYS_IMAGE_OP` viewer (`PNG`/`JPEG`/animated `GIF`/`WebP`/`BMP`/`ICO`/`TGA`/`PNM`), zoom/pan, slideshow, one-click **Set as Wallpaper** |
-| **Artan Camera** | `/System/Apps/camera.artapp` | `SYS_CAMERA_OP` + `camera_uvc.artdrv` live preview, **Photo (`PNG`)** capture, **Video (`AVI`)** recording, resolution/brightness/mirror controls, live privacy indicator in the top panel capsule |
-| **Artan Screen Capture** | `/System/Apps/capture.artapp` | Floating `620×54` top toolbar with 3 modes (**Photo PNG**, **Screen Video AVI** + Mic toggle, **Voice Mic WAV**), full-screen or region selection (`PrintScreen`) |
-| **Artan Clock** | `/System/Apps/clock.artapp` | 4 CSD tabs: pure-integer analog watch dial + 6 World Clocks, millisecond Lap Stopwatch, Countdown Timer, and persistent Chime Alarms |
-| **Artan Video Player** | `/System/Apps/video.artapp` | `SYS_VIDEO_OP` player (`.avi`, `.mjpeg`, `.y4m`, `.artvid` playback + `.mp4`/`.mkv`/`.webm` metadata), timeline scrubber, frame-stepping, looping |
-| **Artan Media Player** | `/System/Apps/media.artapp` | `SYS_AUDIO_OP` + Intel HDA/AC'97 DMA player (`WAV`, `FLAC`, real fixed-point **`MP3` Layer III** & **`Ogg Vorbis I`**, `AIFF`, `AU`, `ARTAU` playback + 14 extensions), equalizer, ID3/Vorbis tags, `/Music` playlist |
-| **Artan Archive Manager** | `/System/Apps/archive.artapp` | Zero-dependency pure-Rust `ustar` **TAR** and **PKZIP** (`Stored` + full RFC 1951 **DEFLATE** inflater) browser, extractor, and creator |
+| **Notepad** | `/System/Apps/notepad.artapp` | Multi-tab CSD header, line numbers, 32-level Undo/Redo, Find/Replace, modern `740×480` Open/Save As modals, DnD, TR/EN `.artloc` |
+| **Photos** | `/System/Apps/photos.artapp` | 8-format `SYS_IMAGE_OP` viewer (`PNG`/`JPEG`/animated `GIF`/`WebP`/`BMP`/`ICO`/`TGA`/`PNM`), zoom/pan, slideshow, one-click **Set as Wallpaper** |
+| **Camera** | `/System/Apps/camera.artapp` | `SYS_CAMERA_OP` + `camera_uvc.artdrv` live preview, **Photo (`PNG`)** capture, **Video (`AVI`)** recording, resolution/brightness/mirror controls, live privacy indicator in the top panel capsule |
+| **Screen Capture** | `/System/Apps/capture.artapp` | Floating `620×54` top toolbar with 3 modes (**Photo PNG**, **Screen Video AVI** + Mic toggle, **Voice Mic WAV**), full-screen or region selection (`PrintScreen`) |
+| **Clock** | `/System/Apps/clock.artapp` | 4 CSD tabs: pure-integer analog watch dial + 6 World Clocks, millisecond Lap Stopwatch, Countdown Timer, and persistent Chime Alarms |
+| **Video Player** | `/System/Apps/video.artapp` | `SYS_VIDEO_OP` player (`.avi`, `.mjpeg`, `.y4m`, `.artvid` playback + `.mp4`/`.mkv`/`.webm` metadata), timeline scrubber, frame-stepping, looping |
+| **Media Player** | `/System/Apps/media.artapp` | `SYS_AUDIO_OP` + Intel HDA/AC'97 DMA player (`WAV`, `FLAC`, real fixed-point **`MP3` Layer III** & **`Ogg Vorbis I`**, `AIFF`, `AU`, `ARTAU` playback + 14 extensions), equalizer, ID3/Vorbis tags, `/Music` playlist |
+| **Archive Manager** | `/System/Apps/archive.artapp` | Zero-dependency pure-Rust `ustar` **TAR** and **PKZIP** (`Stored` + full RFC 1951 **DEFLATE** inflater) browser, extractor, and creator |
 | **Calculator** | `/System/Apps/calculator.artapp` | Bundled system calculator app with standard/scientific operations |
+| **Artan UI Showcase** | `/System/Apps/uikit.artapp` | Interactive Ring 3 showcase of all Artan UI components, themes, and frosted-glass popups |
 
 ---
 
 ## Modernized Core System Applications (Artan UI)
 
-- **System Settings (`settings.artapp`):** Rebuilt with `SidebarStyle::Card`, nested **`SubPage`** screens, and unified boxed **`OptionList`** selectors:
-  - **Connections:** Dedicated **Wi-Fi** (saved networks `OptionList` + Advanced Wi-Fi & Hardware Info subpages), **Ethernet** (clean main page + Advanced/Hardware subpages), **VPN**, and **Bluetooth** ("Turn on Bluetooth" + Advanced/Hardware subpages).
-  - **Display & Multi-Monitor:** Monitor-aware resolution discovery, `SelectBox` resolution picker, multi-monitor Mirror/Extend modes with draggable monitor arrangement, Night Light, and brightness.
+- **System Settings (`settings.artapp`):** **Single-instance** window supporting live **`OPEN_ARGS`** deep-linking (`--app <app_id>`), built with `SidebarStyle::Card`, nested **`SubPage`** screens, unified boxed **`OptionList`** selectors, and **zero-lag instant UI sync** (`SYS_SYS_CONFIG` reflects all queued `PENDING_*` overrides immediately):
+  - **Connections:** Dedicated **Wi-Fi** (saved networks `OptionList` + Advanced Wi-Fi & Hardware Info subpages), **Ethernet** (IPv6/NDP + TLS Certificates & Root CAs + Advanced/Hardware subpages), **VPN**, and **Bluetooth** ("Turn on Bluetooth" + Advanced/Hardware subpages).
+  - **Display & Multi-Monitor:** Monitor-aware resolution discovery, `SelectBox` resolution picker, DPI display scaling (`100%–200%`), multi-monitor Mirror/Extend modes with draggable monitor arrangement, Night Light, and brightness.
   - **Sound & Mixer:** `OptionList` output selector (**Auto / Speakers / Headphones**), live jack-sense status, microphone volume/mute, and **8-channel per-app volume mixer** sliders.
-  - **Appearance & Quick Settings:** Wallpaper gallery, dynamic accent `ColorPicker`, Artan Sans font scaling, and Quick Settings 1/2/3-column & full-height layout customization.
+  - **Storage:** Mounted drive `SelectBox`, asynchronous `Spinner` + proportional `StackedBar` category breakdown, and dedicated Storage Maintenance subpage.
+  - **Appearance & Quick Settings:** Wallpaper gallery, dynamic accent `ColorPicker`, Artan Sans font scaling, Launcher Mode/Layout controls, and Quick Settings 1/2/3-column & full-height layout customization.
+  - **Apps & Notifications:** Installed **Applications** list with live search and **AppDetail** subpage (*Open*, *Stop Process*, *Clear Data*, *Clear Cache*, *Uninstall* non-critical apps, per-app notification switch), plus a dedicated **Notifications** policy page (`/Data/System/notifications.cfg`).
+  - **Users:** **User Accounts** management (`UserDetail` role/password/delete/switch) and **Administrator Settings** configuring system-wide **`AdminAuthMode`** (`Password` vs `Confirm Only`) and runtime permissions.
   - **About System:** Hardware Specifications subpage (keeping the sidebar visible by default), AI-assisted development notice, and country of development (**Türkiye**).
-- **File Manager (`filemanager.artapp`):** Multi-tab `TabBar`, `SidebarStyle::Dock` places/drives sidebar, clickable **`Breadcrumb`** (`>` separators; click empty space to edit path), sortable **`TableView`** and grid view, **Marquee drag-selection**, top-right **`+` dropdown menu**, **`F2`** inline rename, `Ctrl+C`/`X`/`V` (`FILE_CUT`), cross-app and folder-drop **Drag-and-Drop (DnD)**, `40px` outline SVG context menu, and **MIME double-click launch**.
-- **System Monitor (`monitor.artapp`):** `SidebarStyle::Dock` navigation and sortable `TableView` across **Applications**, **Processes**, **Services** (Start / Stop / Restart controls for system drivers and shell services with protected-process warnings), and **Performance** views.
+- **File Manager (`filemanager.artapp`):** Multi-tab `TabBar`, `SidebarStyle::Docked` places/drives sidebar with **SVG-style outline icons** and USB Safe Eject, clickable **`Breadcrumb`** (`>` separators; click empty space to edit path), sortable **`TableView`** and grid view, **Marquee drag-selection**, frosted-glass blurred right-click & top-right **`+` Options dropdown menus**, **`F2`** inline rename, `Ctrl+C`/`X`/`V` (`FILE_CUT`), cross-app and folder-drop **Drag-and-Drop (DnD)**, **Properties** menu item opening the Layer 5 Properties & POSIX Permissions dialog (including **Copy VFS/Folder Path**), and **MIME double-click launch**.
+- **System Monitor (`monitor.artapp`):** **Single-instance** window starting on the **Applications** tab by default, featuring `SidebarStyle::Docked` **SVG-style outline icons**, sortable `TableView` with live per-process **CPU (%)** and **Memory (%)** columns (including SHM allocations) across **Applications** and **Processes**, **Services** management (`Start` / `Stop` / `Restart` with `[SVC]` protection warnings), **System** 2×2 real-time telemetry graphs, and **Startup** manager.
 - **Terminal (`terminal.artapp`):** CSD header (active `cwd` badge + `Clear`/`Copy`), interactive `ScrollState`, command history, clipboard, DnD, and I-Beam cursor.
 - **Device Manager (`devices.artapp`):** 4 CSD tabs (`CPU & Power`, `Net & Audio`, `Display & GPU`, `Storage & PCI`), `.artdrv` driver bindings, and **Copy Report** to System Clipboard.
 

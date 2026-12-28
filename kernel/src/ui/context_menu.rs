@@ -29,6 +29,7 @@ pub enum ContextMenuItem {
         label: String,
         action: ContextMenuCommand,
         checked: bool,
+        disabled: bool,
     },
     Submenu {
         icon: IconId,
@@ -45,6 +46,7 @@ impl ContextMenuItem {
             label,
             action,
             checked: false,
+            disabled: false,
         }
     }
 
@@ -59,7 +61,15 @@ impl ContextMenuItem {
             label,
             action,
             checked,
+            disabled: false,
         }
+    }
+
+    pub fn with_disabled(mut self, is_disabled: bool) -> Self {
+        if let Self::Action { ref mut disabled, .. } = self {
+            *disabled = is_disabled;
+        }
+        self
     }
 }
 
@@ -74,6 +84,7 @@ pub enum ContextMenuCommand {
     DesktopCopySelected,
     DesktopRenameSelected,
     DesktopDeleteSelected,
+    DesktopPropertiesSelected,
     NewDesktopFolder,
     NewDesktopTextFile,
     DesktopPaste,
@@ -89,6 +100,11 @@ pub enum ContextMenuCommand {
     DockTogglePin { app_id: String, pinned: bool },
     DockToggleWindow(WindowId),
     DockCloseWindows(Vec<WindowId>),
+    LauncherOpen(String),
+    LauncherRunAsAdmin { path: String, name: String },
+    LauncherProperties(String),
+    LauncherUninstall { app_id: String, name: String },
+    LauncherPower(DesktopAction),
     ShowAboutDialog,
     WindowSnap(WindowId, SnapZone),
     WindowRestore(WindowId),
@@ -239,6 +255,37 @@ impl ContextMenu {
         self.reveal = ScalarTween::animate(0, 255, now_tick, 12, Easing::CubicOut);
     }
 
+    /// Opens the context menu upward, right-aligned to `right_x` and sitting cleanly above `bottom_y`.
+    pub fn open_above_anchor(
+        &mut self,
+        right_x: i32,
+        bottom_y: i32,
+        screen_w: i32,
+        screen_h: i32,
+        items: Vec<ContextMenuItem>,
+        now_tick: u64,
+    ) {
+        let h = Self::calc_height(&items);
+        let x = (right_x - MENU_W).clamp(6, (screen_w - MENU_W - 6).max(6));
+        let y = (bottom_y - h).clamp(6, (screen_h - h - 6).max(6));
+
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+        self.rect = Rect::new(x, y, MENU_W, h);
+        self.opened_upward = true;
+        self.items = items;
+        self.hover.snap_clear();
+        self.hover_pill_active = false;
+        self.hover_pill_alpha = ScalarTween::settled(0);
+        self.open_sub = None;
+        self.sub_hover.snap_clear();
+        self.sub_hover_pill_active = false;
+        self.sub_hover_pill_alpha = ScalarTween::settled(0);
+        self.sub_reveal = ScalarTween::settled(0);
+        self.open = true;
+        self.reveal = ScalarTween::animate(0, 255, now_tick, 12, Easing::CubicOut);
+    }
+
     fn item_rect_in(base: Rect, items: &[ContextMenuItem], target_idx: usize) -> Option<Rect> {
         let mut cy = base.y + 5;
         for (i, it) in items.iter().enumerate() {
@@ -292,7 +339,7 @@ impl ContextMenu {
                 let mut found_sub = None;
                 if let Some(ContextMenuItem::Submenu { children, .. }) = self.items.get(sub_parent) {
                     for (i, ch) in children.iter().enumerate() {
-                        if matches!(ch, ContextMenuItem::Action { .. }) {
+                        if matches!(ch, ContextMenuItem::Action { disabled: false, .. }) {
                             if let Some(r) = Self::item_rect_in(self.sub_rect, children, i) {
                                 if r.contains(mx, my) {
                                     found_sub = Some(i);
@@ -344,7 +391,10 @@ impl ContextMenu {
         // 2. Check main menu rows.
         let mut found = None;
         for (i, it) in self.items.iter().enumerate() {
-            if matches!(it, ContextMenuItem::Action { .. } | ContextMenuItem::Submenu { .. }) {
+            if matches!(
+                it,
+                ContextMenuItem::Action { disabled: false, .. } | ContextMenuItem::Submenu { .. }
+            ) {
                 if let Some(r) = Self::item_rect_in(self.rect, &self.items, i) {
                     if r.contains(mx, my) {
                         found = Some(i);
@@ -405,8 +455,10 @@ impl ContextMenu {
                     for (i, ch) in children.iter().enumerate() {
                         if let Some(r) = Self::item_rect_in(self.sub_rect, children, i) {
                             if r.contains(mx, my) {
-                                if let ContextMenuItem::Action { action, .. } = ch {
-                                    picked = Some(action.clone());
+                                if let ContextMenuItem::Action { action, disabled, .. } = ch {
+                                    if !*disabled {
+                                        picked = Some(action.clone());
+                                    }
                                     break;
                                 }
                             }
@@ -433,7 +485,10 @@ impl ContextMenu {
             if let Some(r) = Self::item_rect_in(self.rect, &self.items, i) {
                 if r.contains(mx, my) {
                     match &self.items[i] {
-                        ContextMenuItem::Action { action, .. } => {
+                        ContextMenuItem::Action { action, disabled, .. } => {
+                            if *disabled {
+                                return ContextMenuClick::ConsumedInside;
+                            }
                             let cmd = action.clone();
                             let _ = self.close(now_tick);
                             return ContextMenuClick::Command(cmd);
@@ -465,11 +520,13 @@ impl ContextMenu {
                     icon,
                     label,
                     checked,
+                    disabled,
                     ..
                 } => ContextMenuRow::Action {
                     icon: *icon,
                     label: label.as_str(),
                     checked: *checked,
+                    disabled: *disabled,
                 },
                 ContextMenuItem::Submenu { icon, label, .. } => ContextMenuRow::Submenu {
                     icon: *icon,
@@ -509,11 +566,13 @@ impl ContextMenu {
                             icon,
                             label,
                             checked,
+                            disabled,
                             ..
                         } => ContextMenuRow::Action {
                             icon: *icon,
                             label: label.as_str(),
                             checked: *checked,
+                            disabled: *disabled,
                         },
                         ContextMenuItem::Submenu { icon, label, .. } => ContextMenuRow::Submenu {
                             icon: *icon,

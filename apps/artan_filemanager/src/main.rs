@@ -24,12 +24,12 @@ use alloc::vec::Vec;
 use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
 use libartan::{
-    clipboard_clear_if_cut, clipboard_get_files, clipboard_mime, clipboard_set_files,
-    clipboard_set_with_mime, copy_tree, create_dir, cursor_kind, image_decode,
-    is_archive_extension, is_audio_extension, is_image_extension, is_text_extension,
-    is_video_extension, list_dir_entries, move_tree, path_exists, read_file, read_file_vec,
-    remove, remove_tree, rename_path, shell_cmd, spawn_app, stat_path, sync, sys_config,
-    unique_dest_path, uptime_ms, write_file, VfsEntry,
+    clipboard_clear_if_cut, clipboard_get_files, clipboard_mime, clipboard_set_files, create_dir,
+    cursor_kind, exec_shell, file_op_status, fop_kind, image_decode, is_archive_extension,
+    is_audio_extension, is_image_extension, is_text_extension, is_video_extension,
+    list_dir_entries, move_tree, path_exists, read_file, read_file_vec, remove, rename_path,
+    shell_cmd, spawn_app, stat_path, submit_file_op, sync, sys_config, uptime_ms, write_file,
+    VfsEntry,
 };
 use libartan_ui::{
     draw_button, draw_icon, draw_label, draw_outline_icon, draw_sidebar_item_styled,
@@ -61,7 +61,6 @@ const ID_SYSTEM_BASE: WidgetId = 110;
 
 const CTX_OPEN: u32 = 1;
 const CTX_NOTEPAD: u32 = 2;
-const CTX_COPY_PATH: u32 = 3;
 const CTX_NEW_DIR: u32 = 4;
 const CTX_DELETE: u32 = 5;
 const CTX_RUN_ADMIN: u32 = 6;
@@ -79,11 +78,14 @@ const CTX_SORT_MOD: u32 = 17;
 const CTX_SORT_SIZE: u32 = 18;
 const CTX_TOGGLE_HIDDEN: u32 = 19;
 const CTX_EMPTY_TRASH: u32 = 20;
+const CTX_EJECT_DRIVE: u32 = 21;
+const CTX_PROPERTIES: u32 = 22;
 
 const TAG_NEW_DIR: u32 = 1;
 const TAG_DELETE: u32 = 2;
 const TAG_RUN_ADMIN: u32 = 3;
 const TAG_EMPTY_TRASH: u32 = 4;
+const TAG_PROPERTIES: u32 = 5;
 
 const MAX_TABS: usize = 6;
 const TOOLBAR_H: i32 = 44;
@@ -259,6 +261,11 @@ struct FileManagerWindow {
     pending_admin_target: String,
     dnd_refresh_at_ms: Option<u64>,
     dnd_refresh_second_ms: Option<u64>,
+    last_drive_poll_ms: u64,
+    last_fop_poll_ms: u64,
+    last_fop_gen: u64,
+    had_active_fop: bool,
+    ctx_drive_path: Option<String>,
     status_note: String,
     width: i32,
     height: i32,
@@ -316,6 +323,11 @@ impl FileManagerWindow {
             pending_admin_target: String::new(),
             dnd_refresh_at_ms: None,
             dnd_refresh_second_ms: None,
+            last_drive_poll_ms: uptime_ms(),
+            last_fop_poll_ms: uptime_ms(),
+            last_fop_gen: file_op_status().map(|s| s.1).unwrap_or(0),
+            had_active_fop: false,
+            ctx_drive_path: None,
             status_note: String::new(),
             width: 940,
             height: 580,
@@ -1067,73 +1079,76 @@ impl FileManagerWindow {
 
     fn move_paths_into(&mut self, paths: &[String], target_dir: &str, target_label: &str) -> usize {
         let target_is_trash = target_dir.trim_end_matches('/') == self.trash_dir;
-        let mut moved = 0usize;
+        let mut valid: Vec<String> = Vec::new();
         for src in paths {
-            if target_is_trash {
-                if self.delete_or_trash(src) {
-                    moved += 1;
+            if src.is_empty() || is_same_or_descendant(src, target_dir) {
+                continue;
+            }
+            if !target_is_trash {
+                let t_clean = target_dir.trim_end_matches('/');
+                let t_norm = if t_clean.is_empty() { "/" } else { t_clean };
+                if parent_dir_of(src).eq_ignore_ascii_case(t_norm) {
+                    continue;
                 }
-                continue;
             }
-            if is_same_or_descendant(src, target_dir) {
-                continue;
-            }
-            let Some(st) = stat_path(src) else {
-                continue;
-            };
-            let leaf = src.rsplit('/').next().unwrap_or("item");
-            let direct = if target_dir == "/" {
-                format!("/{}", leaf)
-            } else {
-                format!("{}/{}", target_dir.trim_end_matches('/'), leaf)
-            };
-            if direct.eq_ignore_ascii_case(src) {
-                continue;
-            }
-            let dst = if path_exists(&direct) {
-                unique_dest_path(target_dir, leaf, st.is_dir)
-            } else {
-                direct
-            };
-            if move_tree(src, &dst) {
-                moved += 1;
+            if stat_path(src).is_some() {
+                valid.push(src.clone());
             }
         }
-        if moved > 0 {
-            let _ = sync();
+        if valid.is_empty() {
+            return 0;
+        }
+        let kind = if target_is_trash {
+            fop_kind::TRASH
+        } else {
+            fop_kind::MOVE
+        };
+        let dst = if target_is_trash {
+            self.trash_dir.as_str()
+        } else {
+            target_dir
+        };
+        if submit_file_op(kind, &valid, dst).is_some() {
+            let n = valid.len();
+            self.had_active_fop = true;
             self.set_selected_vis_idx(None);
-            self.refresh();
-            self.status_note = format!("Moved {} item(s) -> {}", moved, target_label);
+            self.status_note = if target_is_trash {
+                format!("Moving {} item(s) to Trash...", n)
+            } else {
+                format!("Moving {} item(s) -> {}...", n, target_label)
+            };
+            return n;
         }
-        moved
+        0
     }
 
     // ── Trash / Copy / Cut / Paste / Inline Rename ──────────────────────────
 
-    fn delete_or_trash(&mut self, full_path: &str) -> bool {
-        let name = full_path.rsplit('/').next().unwrap_or(full_path);
-        let is_dir = stat_path(full_path).map(|s| s.is_dir).unwrap_or(false);
-        if self.in_trash() {
-            let ok = remove_tree(full_path);
-            let _ = remove(&format!("{}/{}.trashinfo", self.trash_dir, name));
-            if ok {
-                let _ = sync();
-                self.status_note = format!("Deleted permanently: {}", name);
-            }
-            return ok;
+    fn submit_delete_or_trash(&mut self, targets: Vec<String>) -> bool {
+        let valid: Vec<String> = targets
+            .into_iter()
+            .filter(|p| !p.is_empty() && stat_path(p).is_some())
+            .collect();
+        if valid.is_empty() {
+            return false;
         }
-        let _ = create_dir(&self.trash_dir);
-        let dst = unique_dest_path(&self.trash_dir, name, is_dir);
-        let dst_name = dst.rsplit('/').next().unwrap_or(name);
-        let info = format!("{}/{}.trashinfo", self.trash_dir, dst_name);
-        let meta = format!("orig={}\n", full_path);
-        if move_tree(full_path, &dst) {
-            let _ = write_file(&info, meta.as_bytes());
-            let _ = sync();
-            self.status_note = format!("Moved to Trash: {}", name);
-            return true;
+        let n = valid.len();
+        let ok = if self.in_trash() {
+            submit_file_op(fop_kind::DELETE, &valid, "").is_some()
+        } else {
+            let _ = create_dir(&self.trash_dir);
+            submit_file_op(fop_kind::TRASH, &valid, &self.trash_dir).is_some()
+        };
+        if ok {
+            self.had_active_fop = true;
+            self.set_selected_vis_idx(None);
+            self.status_note = if self.in_trash() {
+                format!("Deleting {} item(s)...", n)
+            } else {
+                format!("Moving {} item(s) to Trash...", n)
+            };
         }
-        false
+        ok
     }
 
     fn restore_from_trash(&mut self, name: &str) -> bool {
@@ -1157,15 +1172,30 @@ impl FileManagerWindow {
 
     fn empty_trash(&mut self) {
         let items = list_dir_entries(&self.trash_dir);
-        let mut count = 0usize;
-        for it in items {
-            let p = format!("{}/{}", self.trash_dir, it.name);
-            if remove_tree(&p) && !it.name.ends_with(".trashinfo") {
-                count += 1;
+        let mut real_paths: Vec<String> = Vec::new();
+        let mut orphan_info: Vec<String> = Vec::new();
+        for it in &items {
+            if !it.name.ends_with(".trashinfo") {
+                real_paths.push(format!("{}/{}", self.trash_dir, it.name));
             }
         }
-        let _ = sync();
-        self.status_note = format!("Trash emptied ({} items)", count);
+        for it in &items {
+            if let Some(stem) = it.name.strip_suffix(".trashinfo") {
+                let paired = format!("{}/{}", self.trash_dir, stem);
+                if !real_paths.iter().any(|p| p == &paired) {
+                    orphan_info.push(format!("{}/{}", self.trash_dir, it.name));
+                }
+            }
+        }
+        real_paths.extend(orphan_info);
+        if real_paths.is_empty() {
+            return;
+        }
+        let cnt = real_paths.len();
+        if submit_file_op(fop_kind::DELETE, &real_paths, "").is_some() {
+            self.had_active_fop = true;
+            self.status_note = format!("Emptying Trash ({} items)...", cnt);
+        }
     }
 
     fn inline_rename_rect(&self, vis_idx: usize) -> Option<Rect> {
@@ -1530,62 +1560,46 @@ impl FileManagerWindow {
         false
     }
 
-    fn paste_into_cwd(&mut self, win: &mut ArtanWindow) -> bool {
+    fn paste_into_cwd(&mut self, _win: &mut ArtanWindow) -> bool {
         if self.in_trash() {
             return false;
         }
         let Some((paths, is_cut)) = clipboard_get_files() else {
             return false;
         };
-        win.setCursor(cursor_kind::WAIT);
         let cur = String::from(self.cwd());
-        let mut pasted_count = 0usize;
-        let mut last_name = String::new();
+        let cur_norm = {
+            let t = cur.trim_end_matches('/');
+            if t.is_empty() { "/" } else { t }
+        };
+        let mut valid: Vec<String> = Vec::new();
         for src in &paths {
-            let Some(st) = stat_path(src) else {
+            if stat_path(src).is_none() {
                 continue;
-            };
-            let base = src.rsplit('/').next().unwrap_or("item");
-            let dst = if is_cut {
-                let direct = self.join_path(base);
-                if direct.eq_ignore_ascii_case(src) {
-                    continue;
-                }
-                if path_exists(&direct) {
-                    unique_dest_path(&cur, base, st.is_dir)
-                } else {
-                    direct
-                }
-            } else {
-                unique_dest_path(&cur, base, st.is_dir)
-            };
-            let ok = if is_cut {
-                move_tree(src, &dst)
-            } else {
-                copy_tree(src, &dst)
-            };
-            if ok {
-                pasted_count += 1;
-                last_name = String::from(dst.rsplit('/').next().unwrap_or(base));
             }
+            if is_cut && parent_dir_of(src).eq_ignore_ascii_case(cur_norm) {
+                continue;
+            }
+            valid.push(src.clone());
         }
-        if is_cut && pasted_count > 0 {
-            clipboard_clear_if_cut();
+        if valid.is_empty() {
+            return false;
         }
-        let _ = sync();
-        win.setCursor(cursor_kind::ARROW);
-        self.refresh();
-        if !last_name.is_empty() {
-            self.select_by_name(&last_name);
-        }
-        if pasted_count > 0 {
+        let kind = if is_cut { fop_kind::MOVE } else { fop_kind::COPY };
+        let cnt = valid.len();
+        if submit_file_op(kind, &valid, &cur).is_some() {
+            if is_cut {
+                clipboard_clear_if_cut();
+            }
+            self.had_active_fop = true;
             self.status_note = if is_cut {
-                format!("Moved {} item(s)", pasted_count)
+                format!("Moving {} item(s)...", cnt)
             } else {
-                format!("Pasted {} item(s)", pasted_count)
+                format!("Copying {} item(s)...", cnt)
             };
+            return true;
         }
-        true
+        false
     }
 
     fn prompt_delete_selected(&mut self, win: &mut ArtanWindow) -> bool {
@@ -1690,7 +1704,6 @@ impl FileManagerWindow {
         let l_copy = self.loc.tr("common.copy", "Copy");
         let l_paste = self.loc.tr("common.paste", "Paste");
         let l_rename = self.loc.tr("common.rename", "Rename");
-        let l_cpath = self.loc.tr("filemanager.copy_path", "Copy VFS Path");
         let l_term = self.loc.tr("filemanager.ctx.open_terminal", "Open This Folder in Terminal");
         let l_del = self.loc.tr("common.delete", "Move to Trash");
         let has_clip = clipboard_get_files().is_some();
@@ -1732,13 +1745,18 @@ impl FileManagerWindow {
                 .with_shortcut("F2")
                 .with_divider(),
         );
-        v.push(MenuEntry::item(CTX_COPY_PATH, &l_cpath).with_icon(IconId::Copy));
         v.push(
             MenuEntry::item(CTX_OPEN_TERMINAL, &l_term)
                 .with_icon(IconId::Terminal)
                 .with_divider(),
         );
         v.push(MenuEntry::danger(CTX_DELETE, &l_del).with_shortcut("Del"));
+        let l_props = self.loc.tr("common.properties", "Properties");
+        v.push(
+            MenuEntry::item(CTX_PROPERTIES, &l_props)
+                .with_icon(IconId::Info)
+                .with_divider(),
+        );
         v
     }
 
@@ -1752,8 +1770,8 @@ impl FileManagerWindow {
         let l_copy = self.loc.tr("common.copy", "Copy");
         let l_paste = self.loc.tr("common.paste", "Paste");
         let l_ref = self.loc.tr("common.refresh", "Refresh");
-        let l_cpath = self.loc.tr("filemanager.copy_folder_path", "Copy Folder Path");
         let l_term = self.loc.tr("filemanager.ctx.open_terminal", "Open This Folder in Terminal");
+        let l_props = self.loc.tr("common.properties", "Properties");
 
         vec![
             MenuEntry::item(CTX_NEW_DIR, &l_new_dir)
@@ -1780,10 +1798,13 @@ impl FileManagerWindow {
                 .with_icon(IconId::Refresh)
                 .with_shortcut("F5")
                 .with_divider(),
-            MenuEntry::item(CTX_COPY_PATH, &l_cpath).with_icon(IconId::Copy),
             MenuEntry::item(CTX_OPEN_TERMINAL, &l_term)
                 .with_icon(IconId::Terminal)
                 .with_divider(),
+            MenuEntry::item(CTX_PROPERTIES, &l_props)
+                .with_icon(IconId::Info)
+                .with_divider()
+                .with_disabled(in_tr),
         ]
     }
 
@@ -1881,16 +1902,7 @@ impl FileManagerWindow {
                 }
                 ModalResult::Confirmed(TAG_DELETE, _) => {
                     let targets = core::mem::take(&mut self.pending_deletes);
-                    let mut ok_any = false;
-                    for target in targets {
-                        if !target.is_empty() && self.delete_or_trash(&target) {
-                            ok_any = true;
-                        }
-                    }
-                    if ok_any {
-                        self.set_selected_vis_idx(None);
-                        self.refresh();
-                    }
+                    let _ = self.submit_delete_or_trash(targets);
                     return true;
                 }
                 ModalResult::Confirmed(TAG_EMPTY_TRASH, _) => {
@@ -1972,14 +1984,6 @@ impl FileManagerWindow {
                         }
                     }
                     CTX_REFRESH => self.refresh(),
-                    CTX_COPY_PATH => {
-                        let p = self
-                            .selected_entry()
-                            .map(|e| self.join_path(&e.name))
-                            .unwrap_or_else(|| String::from(self.cwd()));
-                        let _ = clipboard_set_with_mime(&p, clipboard_mime::TEXT_UTF8);
-                        self.status_note = format!("Copied path: {}", p);
-                    }
                     CTX_NEW_DIR => {
                         let _ = self.create_new_folder_inline();
                     }
@@ -2030,6 +2034,26 @@ impl FileManagerWindow {
                             );
                         }
                     }
+                    CTX_EJECT_DRIVE => {
+                        if let Some(dp) = self.ctx_drive_path.take() {
+                            let res = exec_shell(&format!("eject {}", dp));
+                            let cur = String::from(self.cwd());
+                            if is_same_or_descendant(&dp, &cur) {
+                                let home = self.home_dir.clone();
+                                self.navigate_to(home, true);
+                            }
+                            self.refresh_drives();
+                            if self.cwd().trim_end_matches('/').eq_ignore_ascii_case("/Volumes") {
+                                self.refresh();
+                            }
+                            let msg = res.trim();
+                            self.status_note = if msg.is_empty() {
+                                format!("Ejected {}", dp)
+                            } else {
+                                String::from(msg.lines().next().unwrap_or(msg))
+                            };
+                        }
+                    }
                     CTX_RESTORE => {
                         if let Some(ent) = self.selected_entry() {
                             if self.restore_from_trash(&ent.name) {
@@ -2046,11 +2070,18 @@ impl FileManagerWindow {
                             self.pending_admin_target = target.clone();
                             let _ = win.adminAuthDialog(
                                 TAG_RUN_ADMIN,
-                                "Administrator Authentication",
-                                "Enter Administrator password to run this application:",
+                                "",
+                                "",
                                 &target,
                             );
                         }
+                    }
+                    CTX_PROPERTIES => {
+                        let target = self
+                            .selected_entry()
+                            .map(|e| self.join_path(&e.name))
+                            .unwrap_or_else(|| String::from(self.cwd()));
+                        let _ = win.propertiesDialog(TAG_PROPERTIES, &target);
                     }
                     _ => {}
                 }
@@ -2269,15 +2300,33 @@ impl FileManagerWindow {
                     y += 34;
                 }
                 y += 32; // DRIVES section heading
+                let mut right_clicked_drive: Option<(String, i32, i32)> = None;
                 for (i, dr) in self.drives.iter().enumerate() {
                     let r = Rect::new(side_r.x + 10, y, item_w, 32);
                     if r.bottom() > side_r.y && r.y < side_r.bottom() {
                         side_btns.push(r);
+                        if let PointerEvent::Down { x, y: py, button: 2 } = ev {
+                            if r.contains(x, py)
+                                && dr.path.len() > 9
+                                && dr.path[..9].eq_ignore_ascii_case("/Volumes/")
+                            {
+                                right_clicked_drive = Some((dr.path.clone(), x, py));
+                            }
+                        }
                         if self.ui.interact(ID_DRIVE_BASE + i as WidgetId, r, ev) {
                             clicked_path = Some(dr.path.clone());
                         }
                     }
                     y += 34;
+                }
+                if let Some((dp, rx, ry)) = right_clicked_drive {
+                    self.ctx_drive_path = Some(dp);
+                    let lbl = self.loc.tr("filemanager.ctx.eject", "Safe Eject");
+                    let items = vec![MenuEntry::item(CTX_EJECT_DRIVE, &lbl)
+                        .with_icon(IconId::Disk)];
+                    self.ctx_menu.show(rx, ry, self.width, self.height, items);
+                    let _ = self.ui.finish(ev);
+                    return true;
                 }
                 y += 32; // SYSTEM section heading
                 for (i, sp) in sys_items.iter().enumerate() {
@@ -2970,17 +3019,19 @@ impl AppHandler for FileManagerWindow {
             return false;
         }
 
-        win.setCursor(cursor_kind::WAIT);
-        let mut count = 0usize;
+        let mut trash_batch: Vec<String> = Vec::new();
+        let mut move_batch: Vec<String> = Vec::new();
+        let mut copy_batch: Vec<String> = Vec::new();
+        let t_clean = target_dir.trim_end_matches('/');
+        let t_norm = if t_clean.is_empty() { "/" } else { t_clean };
+
         for line in payload.lines() {
             let src = line.trim();
-            if !src.starts_with('/') {
+            if !src.starts_with('/') || stat_path(src).is_none() {
                 continue;
             }
             if target_is_trash {
-                if self.delete_or_trash(src) {
-                    count += 1;
-                }
+                trash_batch.push(String::from(src));
                 continue;
             }
             if is_same_or_descendant(src, &target_dir) {
@@ -2988,39 +3039,36 @@ impl AppHandler for FileManagerWindow {
             }
             let is_sys = src.to_ascii_lowercase().starts_with("/system/");
             let do_move = is_cut && !is_sys;
-            let t_clean = target_dir.trim_end_matches('/');
-            let t_norm = if t_clean.is_empty() { "/" } else { t_clean };
             if do_move && parent_dir_of(src).eq_ignore_ascii_case(t_norm) {
                 continue;
             }
-            let Some(st) = stat_path(src) else {
-                continue;
-            };
-            let base = src.rsplit('/').next().unwrap_or("item");
-            let direct = if t_norm == "/" {
-                format!("/{}", base)
+            if do_move {
+                move_batch.push(String::from(src));
             } else {
-                format!("{}/{}", t_norm, base)
-            };
-            let dst = if do_move && !path_exists(&direct) {
-                direct
-            } else {
-                unique_dest_path(&target_dir, base, st.is_dir)
-            };
-            let ok = if do_move {
-                move_tree(src, &dst)
-            } else {
-                copy_tree(src, &dst)
-            };
-            if ok {
-                count += 1;
+                copy_batch.push(String::from(src));
             }
         }
-        let _ = sync();
-        win.setCursor(cursor_kind::ARROW);
-        if count > 0 {
-            self.refresh();
-            self.status_note = format!("Dropped {} item(s) -> {}", count, target_label);
+
+        let mut submitted = 0usize;
+        if !trash_batch.is_empty()
+            && submit_file_op(fop_kind::TRASH, &trash_batch, &self.trash_dir).is_some()
+        {
+            submitted += trash_batch.len();
+        }
+        if !move_batch.is_empty()
+            && submit_file_op(fop_kind::MOVE, &move_batch, &target_dir).is_some()
+        {
+            submitted += move_batch.len();
+        }
+        if !copy_batch.is_empty()
+            && submit_file_op(fop_kind::COPY, &copy_batch, &target_dir).is_some()
+        {
+            submitted += copy_batch.len();
+        }
+        let _ = win;
+        if submitted > 0 {
+            self.had_active_fop = true;
+            self.status_note = format!("Queued {} item(s) -> {}", submitted, target_label);
             return true;
         }
         false
@@ -3042,19 +3090,14 @@ impl AppHandler for FileManagerWindow {
             self.refresh();
             return true;
         }
+        if tag == TAG_PROPERTIES {
+            self.refresh();
+            self.status_note = self.loc.tr("dialog.props.updated", "Properties updated");
+            return true;
+        }
         if tag == TAG_DELETE {
             let targets = core::mem::take(&mut self.pending_deletes);
-            let mut ok_any = false;
-            for target in targets {
-                if !target.is_empty() && self.delete_or_trash(&target) {
-                    ok_any = true;
-                }
-            }
-            if ok_any {
-                self.set_selected_vis_idx(None);
-                self.refresh();
-            }
-            return ok_any;
+            return self.submit_delete_or_trash(targets);
         }
         if tag == TAG_RUN_ADMIN {
             let target = core::mem::take(&mut self.pending_admin_target);
@@ -3129,9 +3172,7 @@ impl AppHandler for FileManagerWindow {
                     None
                 };
                 if let Some((tdir, tlbl)) = target {
-                    win.setCursor(cursor_kind::WAIT);
                     let _ = self.move_paths_into(&drag.paths, &tdir, &tlbl);
-                    win.setCursor(cursor_kind::ARROW);
                 }
                 return true;
             }
@@ -3184,6 +3225,34 @@ impl AppHandler for FileManagerWindow {
                 dirty = true;
             }
         }
+        if now_ms.saturating_sub(self.last_fop_poll_ms) >= 240 {
+            self.last_fop_poll_ms = now_ms;
+            if let Some((active, gen)) = file_op_status() {
+                let finished = gen != self.last_fop_gen || (self.had_active_fop && active == 0);
+                self.last_fop_gen = gen;
+                self.had_active_fop = active > 0;
+                if finished {
+                    self.refresh();
+                    dirty = true;
+                }
+            }
+        }
+        if now_ms.saturating_sub(self.last_drive_poll_ms) >= 2000 {
+            self.last_drive_poll_ms = now_ms;
+            let prev_paths: Vec<String> = self.drives.iter().map(|d| d.path.clone()).collect();
+            self.refresh_drives();
+            let changed = prev_paths.len() != self.drives.len()
+                || prev_paths
+                    .iter()
+                    .zip(self.drives.iter())
+                    .any(|(a, b)| a != &b.path);
+            if changed {
+                if self.cwd().trim_end_matches('/').eq_ignore_ascii_case("/Volumes") {
+                    self.refresh();
+                }
+                dirty = true;
+            }
+        }
         if self.tooltip.update(now_ms) {
             dirty = true;
         }
@@ -3209,16 +3278,7 @@ impl AppHandler for FileManagerWindow {
                 }
                 ModalResult::Confirmed(TAG_DELETE, _) => {
                     let targets = core::mem::take(&mut self.pending_deletes);
-                    let mut ok_any = false;
-                    for target in targets {
-                        if !target.is_empty() && self.delete_or_trash(&target) {
-                            ok_any = true;
-                        }
-                    }
-                    if ok_any {
-                        self.set_selected_vis_idx(None);
-                        self.refresh();
-                    }
+                    let _ = self.submit_delete_or_trash(targets);
                     return true;
                 }
                 ModalResult::Confirmed(TAG_EMPTY_TRASH, _) => {

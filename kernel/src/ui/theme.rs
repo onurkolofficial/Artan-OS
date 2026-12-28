@@ -166,6 +166,10 @@ pub struct DesktopConfig {
     pub qs_fullscreen: bool,
     /// Quick Settings tile grid column count (`1`, `2`, or `3`).
     pub qs_columns: u8,
+    /// Show keyboard layout indicator badge inside the panel status capsule (default: `false`).
+    pub panel_show_kbd: bool,
+    /// Show battery percentage text inside the panel status capsule (default: `true`).
+    pub panel_show_battery_pct: bool,
     /// Per-surface frosted-glass blur & opacity settings (Panels, Windows, Launcher).
     pub effects: EffectsConfig,
     /// `None` = procedural Artan UI backdrop, `Some(path)` = VFS wallpaper image path.
@@ -187,6 +191,8 @@ impl DesktopConfig {
             launcher: LauncherConfig::default(),
             qs_fullscreen: false,
             qs_columns: 2,
+            panel_show_kbd: false,
+            panel_show_battery_pct: true,
             effects: EffectsConfig {
                 blur_radius: 0,
                 panel_blur: 0,
@@ -223,6 +229,8 @@ impl DesktopConfig {
             launcher: LauncherConfig::default(),
             qs_fullscreen: false,
             qs_columns: 2,
+            panel_show_kbd: false,
+            panel_show_battery_pct: true,
             effects: EffectsConfig::default(),
             wallpaper_path: None,
         };
@@ -295,6 +303,14 @@ impl DesktopConfig {
                             if let Ok(n) = v.trim().parse::<u8>() {
                                 cfg.qs_columns = n.clamp(1, 3);
                             }
+                        } else if let Some(v) = t.strip_prefix("panel_show_kbd=") {
+                            if let Some(f) = parse_bool_flag(v) {
+                                cfg.panel_show_kbd = f;
+                            }
+                        } else if let Some(v) = t.strip_prefix("panel_show_battery_pct=") {
+                            if let Some(f) = parse_bool_flag(v) {
+                                cfg.panel_show_battery_pct = f;
+                            }
                         } else if let Some(v) = t.strip_prefix(CFG_KEY.FX_PANEL_BLUR) {
                             if let Ok(n) = v.trim().parse::<u8>() {
                                 cfg.effects.panel_blur = n.min(16);
@@ -361,7 +377,7 @@ impl DesktopConfig {
         let dock_order_str = format_dock_order(&self.dock_order);
         let fx = self.effects;
         let desktop_payload = format!(
-            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\naccent={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nqs_fullscreen={}\nqs_columns={}\nfx_panel_blur={}\nfx_panel_alpha={}\nfx_window_blur={}\nfx_window_alpha={}\nfx_launcher_blur={}\nfx_launcher_alpha={}\nfx_shadow={}\nfx_radius={}\nwallpaper={}\n",
+            "panel_mode={}\npanel_floating={}\ndock_mode={}\ndock_width={}\ndock_align={}\ndock_order={}\ntheme_mode={}\naccent={}\nlauncher_mode={}\nlauncher_view={}\nlauncher_sort={}\nlauncher_icon_size={}\nqs_fullscreen={}\nqs_columns={}\npanel_show_kbd={}\npanel_show_battery_pct={}\nfx_panel_blur={}\nfx_panel_alpha={}\nfx_window_blur={}\nfx_window_alpha={}\nfx_launcher_blur={}\nfx_launcher_alpha={}\nfx_shadow={}\nfx_radius={}\nwallpaper={}\n",
             self.panel_mode.as_cfg_str(),
             self.panel_floating,
             self.dock_mode.as_cfg_str(),
@@ -376,6 +392,8 @@ impl DesktopConfig {
             self.launcher.icon_size.as_cfg_str(),
             self.qs_fullscreen,
             self.qs_columns.clamp(1, 3),
+            self.panel_show_kbd,
+            self.panel_show_battery_pct,
             fx.panel_blur,
             fx.panel_alpha,
             fx.window_blur,

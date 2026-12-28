@@ -6,9 +6,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use libartan::locale::locale_eq;
-use libartan::{audio_play_tone, create_dir, list_dir_entries, notify, remove, sync, uptime_ms, write_file};
+use libartan::{
+    audio_play_tone, create_dir, exec_shell, list_dir_entries, notify, remove, spawn_app, sync,
+    uptime_ms, write_file,
+};
 use libartan_ui::{
-    draw_button, draw_card, draw_option_list, draw_option_row, draw_outline_icon,
+    draw_button, draw_card, draw_icon, draw_option_list, draw_option_row, draw_outline_icon,
     draw_progress_bar, draw_section_header, draw_segmented_control, draw_slider, draw_spinner,
     draw_stacked_bar, draw_subpage_nav_row, interact_option_list, option_list_height, ArtanWindow,
     BarSegment, ButtonVariant, Canvas, Color, GridAction, IconId, OptionListItem, PointerEvent,
@@ -45,6 +48,24 @@ pub(crate) enum PageAction {
     NotificationsClear,
     OpenSubScreen(SubScreen),
     GenerateSystemReport,
+    RefreshApps,
+    OpenAppDetail(String),
+    AppOpen(String),
+    AppForceStop(String),
+    AppClearDataConfirm(String, String),
+    AppClearCache(String),
+    AppUninstallConfirm(String, String),
+    OpenUserDetail(String),
+    UserAddPrompt,
+    UserChangePasswordPrompt(String),
+    UserSetRole(String, String),
+    UserDeleteConfirm(String, String),
+    AdminTestPrompt,
+    AdminResetPermsConfirm,
+    ToggleAppNotif(String, bool),
+    ResetAppNotifs,
+    ToggleAppLocation(String, bool),
+    ResetAppLocations,
 }
 
 const FONT_FAMILIES: [(&str, &str); 5] = [
@@ -194,6 +215,32 @@ enum Block {
     AboutHero {
         rect: Rect,
     },
+    AppSearchBar {
+        rect: Rect,
+        input_rect: Rect,
+        refresh_rect: Rect,
+    },
+    AppRow {
+        rect: Rect,
+        id: WidgetId,
+        icon: IconId,
+        name: String,
+        subtitle: String,
+        badge: String,
+        running: bool,
+        is_critical: bool,
+        app_id: String,
+    },
+    AppHero {
+        rect: Rect,
+        icon: IconId,
+        name: String,
+        app_id: String,
+        version: String,
+        running_pid: u64,
+        is_critical: bool,
+        signature: String,
+    },
     SubNavRow {
         rect: Rect,
         id: WidgetId,
@@ -256,6 +303,9 @@ fn block_rect(block: &Block) -> Rect {
         | Block::StorageCategoryRow { rect, .. }
         | Block::MonitorArrange { rect }
         | Block::AboutHero { rect }
+        | Block::AppSearchBar { rect, .. }
+        | Block::AppRow { rect, .. }
+        | Block::AppHero { rect, .. }
         | Block::SubNavRow { rect, .. }
         | Block::DeveloperCredits { rect, .. }
         | Block::AiNotice { rect }
@@ -313,6 +363,14 @@ fn block_matches(block: &Block, query: &str) -> bool {
             size_label,
             ..
         } => hit(title) || hit(subtitle) || hit(size_label),
+        Block::AppSearchBar { .. } => true,
+        Block::AppRow {
+            name,
+            subtitle,
+            app_id,
+            ..
+        } => hit(name) || hit(subtitle) || hit(app_id),
+        Block::AppHero { name, app_id, .. } => hit(name) || hit(app_id),
         Block::MonitorArrange { .. } => {
             hit("monitor") || hit("ekran") || hit("mirror") || hit("extend") || hit("yansit") || hit("genislet")
         }
@@ -2257,6 +2315,327 @@ impl SettingsWindow {
                     });
                 }
             }
+            PAGE_LOCATION => {
+                let loc_on = self.get("location_enabled") == "true";
+                let loc_fix = self.get("location_fix") == "true";
+                let loc_mode = self.get("location_mode");
+                let loc_preset = self.get("location_preset");
+                let lat = self.get("location_lat");
+                let lon = self.get("location_lon");
+                let alt = self.get("location_alt");
+                let acc = self.get("location_acc");
+                let sats = self.get("location_sats");
+                let provider = self.get("location_provider");
+                let last_app = self.get("location_last_app");
+
+                let lbl_lat = self.loc.tr("settings.location.latitude", "Latitude");
+                let lbl_lon = self.loc.tr("settings.location.longitude", "Longitude");
+                let lbl_alt = self.loc.tr("settings.location.altitude", "Altitude");
+                let lbl_acc = self.loc.tr("settings.location.accuracy", "Accuracy");
+                let lbl_sats = self.loc.tr("settings.location.satellites", "Satellites");
+                let lbl_prov = self.loc.tr("settings.location.provider", "Provider");
+                let lbl_last = self.loc.tr("settings.location.last_access", "Last Accessing App");
+                let last_val = if last_app.is_empty() {
+                    self.loc.tr("settings.location.none", "None yet")
+                } else {
+                    String::from(last_app)
+                };
+
+                if self.sub_screen == SubScreen::LocationHardware {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        Some(self.loc.tr(
+                            "settings.location.hw_sub",
+                            "GNSS/GPS receiver hardware, NMEA-0183 feed and coordinate telemetry",
+                        )),
+                    );
+                    let status_str = if loc_on && loc_fix {
+                        self.loc.tr("settings.location.status_locked", "Locked (GPS/GNSS Active)")
+                    } else {
+                        self.loc.tr("settings.location.status_off", "Off")
+                    };
+                    let lines = vec![
+                        format!("{}: {}", lbl_prov, if provider.is_empty() { "Artan GNSS / NMEA-0183" } else { provider }),
+                        format!("Protocol: NMEA-0183 ($GPGGA / $GNGGA / $GPRMC)"),
+                        format!("Fix: {}  |  {}: {}", status_str, lbl_sats, sats),
+                        format!("{}: {}  |  {}: {}", lbl_lat, lat, lbl_lon, lon),
+                        format!("{}: {}  |  {}: +-{} m", lbl_alt, alt, lbl_acc, acc),
+                        format!("{}: {}", lbl_last, last_val),
+                    ];
+                    let h = 38 + lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, h),
+                        title: self.loc.tr("settings.location.hw_card", "GNSS / GPS Receiver Hardware"),
+                        icon: IconId::Location,
+                        lines,
+                    });
+                    y += h + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_LOC_REFRESH_BTN,
+                        self.loc.tr("settings.location.refresh", "Refresh GPS Fix"),
+                        self.loc.tr(
+                            "settings.location.refresh_desc",
+                            "Request a fresh coordinate and satellite telemetry reading",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Primary,
+                        PageAction::Command(String::from("location refresh")),
+                    );
+                } else {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.location.section", "Location Services"),
+                        Some(self.loc.tr(
+                            "settings.location.subtitle",
+                            "Manage the GPS / GNSS receiver, location accuracy and application access permissions",
+                        )),
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_LOC_MASTER_TOG,
+                        self.loc.tr("settings.location.enable", "Location Access"),
+                        self.loc.tr(
+                            "settings.location.enable_desc",
+                            "Allow the system and permitted apps to access GPS location; displays the location icon in the Quick Settings capsule",
+                        ),
+                        IconId::Location,
+                        loc_on,
+                        PageAction::Command(String::from(if loc_on {
+                            "location off"
+                        } else {
+                            "location on"
+                        })),
+                    );
+
+                    let pos_lines = if loc_on && loc_fix {
+                        vec![
+                            format!(
+                                "{}: {}  |  {}: {}",
+                                lbl_lat, lat, lbl_lon, lon
+                            ),
+                            format!(
+                                "{}: {}  |  {}: +-{} m  |  {}: {}",
+                                lbl_alt, alt, lbl_acc, acc, lbl_sats, sats
+                            ),
+                            format!("{}: {}", lbl_last, last_val),
+                        ]
+                    } else {
+                        vec![
+                            self.loc.tr("settings.location.status_off", "Off"),
+                            format!("{}: {}", lbl_last, last_val),
+                        ]
+                    };
+                    let info_h = 38 + pos_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, info_h),
+                        title: self.loc.tr("settings.location.current_pos", "Current GPS Position"),
+                        icon: IconId::Location,
+                        lines: pos_lines,
+                    });
+                    y += info_h + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_LOC_REFRESH_BTN,
+                        self.loc.tr("settings.location.refresh", "Refresh GPS Fix"),
+                        self.loc.tr(
+                            "settings.location.refresh_desc",
+                            "Request a fresh coordinate and satellite telemetry reading",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.action.refresh", "Refresh"),
+                        ButtonVariant::Standard,
+                        PageAction::Command(String::from("location refresh")),
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.location.mode_section", "Location Accuracy"),
+                        Some(self.loc.tr(
+                            "settings.location.mode_sub",
+                            "Choose positioning providers and battery efficiency balance",
+                        )),
+                    );
+                    let act_badge = self.loc.tr("settings.common.active", "Active");
+                    let m_sel = if loc_mode == "battery" {
+                        1
+                    } else if loc_mode == "gps" {
+                        2
+                    } else {
+                        0
+                    };
+                    let mode_entries = vec![
+                        ListEntry {
+                            id: ID_LOC_MODE_LIST,
+                            title: self.loc.tr("settings.location.mode_high", "High Accuracy"),
+                            subtitle: self.loc.tr(
+                                "settings.location.mode_high_desc",
+                                "GPS / GNSS satellites + Network assisted positioning (±5 m)",
+                            ),
+                            badge: if m_sel == 0 { act_badge.clone() } else { String::from("±5 m") },
+                            icon: Some(IconId::Location),
+                            selected: m_sel == 0,
+                            action: PageAction::Command(String::from("location mode high")),
+                        },
+                        ListEntry {
+                            id: ID_LOC_MODE_LIST + 1,
+                            title: self.loc.tr("settings.location.mode_battery", "Battery Saving"),
+                            subtitle: self.loc.tr(
+                                "settings.location.mode_battery_desc",
+                                "Wi-Fi and network-assisted positioning only (±80 m)",
+                            ),
+                            badge: if m_sel == 1 { act_badge.clone() } else { String::from("±80 m") },
+                            icon: Some(IconId::Battery),
+                            selected: m_sel == 1,
+                            action: PageAction::Command(String::from("location mode battery")),
+                        },
+                        ListEntry {
+                            id: ID_LOC_MODE_LIST + 2,
+                            title: self.loc.tr("settings.location.mode_gps", "Device GPS Only"),
+                            subtitle: self.loc.tr(
+                                "settings.location.mode_gps_desc",
+                                "Use local GNSS receiver only without network assistance (±12 m)",
+                            ),
+                            badge: if m_sel == 2 { act_badge.clone() } else { String::from("±12 m") },
+                            icon: Some(IconId::Globe),
+                            selected: m_sel == 2,
+                            action: PageAction::Command(String::from("location mode gps")),
+                        },
+                    ];
+                    push_option_list(&mut blocks, x, w, &mut y, mode_entries);
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.location.preset_section", "Test Region (Virtual GNSS)"),
+                        Some(self.loc.tr(
+                            "settings.location.preset_sub",
+                            "Select a simulated GPS coordinate region when running without physical GPS hardware",
+                        )),
+                    );
+                    let presets: [(&str, &str, &str); 6] = [
+                        ("istanbul", "Istanbul, Türkiye", "41.0082° N, 28.9784° E"),
+                        ("ankara", "Ankara, Türkiye", "39.9334° N, 32.8597° E"),
+                        ("izmir", "İzmir, Türkiye", "38.4237° N, 27.1428° E"),
+                        ("london", "London, UK", "51.5074° N, 0.1278° W"),
+                        ("newyork", "New York, USA", "40.7128° N, 74.0060° W"),
+                        ("tokyo", "Tokyo, Japan", "35.6762° N, 139.6503° E"),
+                    ];
+                    let mut p_entries = Vec::with_capacity(presets.len());
+                    for (i, &(slug, name, coord)) in presets.iter().enumerate() {
+                        let is_sel = loc_preset.eq_ignore_ascii_case(slug);
+                        p_entries.push(ListEntry {
+                            id: ID_LOC_PRESET_LIST + i as WidgetId,
+                            title: String::from(name),
+                            subtitle: String::from(coord),
+                            badge: if is_sel { act_badge.clone() } else { String::new() },
+                            icon: Some(IconId::Location),
+                            selected: is_sel,
+                            action: PageAction::Command(format!("location preset {}", slug)),
+                        });
+                    }
+                    push_option_list(&mut blocks, x, w, &mut y, p_entries);
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.location.apps_section", "Application Location Access"),
+                        Some(self.loc.tr(
+                            "settings.location.apps_sub",
+                            "Applications with disabled permission are denied GPS coordinates by the kernel",
+                        )),
+                    );
+                    for (i, app) in self.apps.iter().enumerate() {
+                        let allowed = self.is_app_loc_allowed(&app.id);
+                        let desc = if allowed {
+                            self.loc.tr("settings.location.app_allowed", "Location access allowed")
+                        } else {
+                            self.loc.tr("settings.location.app_blocked", "Location access blocked")
+                        };
+                        push_toggle(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_LOC_APP_TOG_BASE + i as WidgetId,
+                            app.name.clone(),
+                            desc,
+                            icon_for_app_id(&app.id),
+                            allowed,
+                            PageAction::ToggleAppLocation(app.id.clone(), !allowed),
+                        );
+                    }
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_LOC_RESET_APPS,
+                        self.loc.tr("settings.location.reset_all", "Allow All Applications"),
+                        self.loc.tr(
+                            "settings.location.reset_all_desc",
+                            "Restore default location access permission for all installed applications",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.admin.reset_btn", "Reset"),
+                        ButtonVariant::Standard,
+                        PageAction::ResetAppLocations,
+                    );
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        None,
+                    );
+                    let hw_badge = if loc_on {
+                        self.loc.tr("settings.common.on", "On")
+                    } else {
+                        self.loc.tr("settings.common.off", "Off")
+                    };
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_LOC_HW_SUB,
+                        title: self.loc.tr("settings.common.hw_info", "Hardware Information"),
+                        desc: self.loc.tr(
+                            "settings.location.hw_desc",
+                            "GNSS receiver driver, NMEA-0183 protocol and satellite telemetry",
+                        ),
+                        badge: hw_badge,
+                        icon: IconId::Cpu,
+                        sub: SubScreen::LocationHardware,
+                    });
+                }
+            }
             PAGE_DISPLAY => {
                 if self.sub_screen == SubScreen::DisplayHardware {
                     push_section(
@@ -3185,37 +3564,25 @@ impl SettingsWindow {
                         PageAction::Command(toggle_cmd),
                     );
 
-                    let prect = Rect::new(x, y, w, CHOICE_H);
-                    let plabels = vec![
-                        self.loc.tr("settings.system.lock", "Lock Screen"),
-                        self.loc.tr("settings.power.reboot", "Restart"),
-                        self.loc.tr("settings.power.shutdown", "Shut Down"),
-                    ];
-                    let psel = vec![false; 3];
-                    let pvars = vec![
-                        ButtonVariant::Standard,
-                        ButtonVariant::Operator,
-                        ButtonVariant::Danger,
-                    ];
-                    let pids = [ID_PWR_LOCK, ID_PWR_REBOOT, ID_PWR_SHUTDOWN];
-                    let pacts = vec![
-                        PageAction::Command(String::from("lock")),
-                        PageAction::Command(String::from("reboot")),
-                        PageAction::Command(String::from("shutdown")),
-                    ];
-                    let popts = choice_option_rects(prect, 3, &plabels, &psel, &pvars, pacts, &pids);
-                    push_choice(
+                    let show_bat_pct = self.get("panel_show_battery_pct") != "false";
+                    push_toggle(
                         &mut blocks,
                         x,
                         w,
                         &mut y,
-                        self.loc.tr("settings.power.actions", "System Power Actions"),
+                        ID_POWER_BAT_PCT_TOG,
+                        self.loc.tr("settings.panel.show_bat_pct", "Show Battery Percentage"),
                         self.loc.tr(
-                            "settings.power.actions_desc",
-                            "Lock, restart, or safely flush buffers and power off Artan OS",
+                            "settings.panel.show_bat_pct_desc",
+                            "Display the battery charge percentage in the panel status capsule",
                         ),
-                        IconId::PowerOff,
-                        popts,
+                        IconId::Battery,
+                        show_bat_pct,
+                        PageAction::Command(String::from(if show_bat_pct {
+                            "panel battery off"
+                        } else {
+                            "panel battery on"
+                        })),
                     );
 
                     push_section(
@@ -4172,6 +4539,11 @@ impl SettingsWindow {
                     ],
                 );
 
+                let lmode_sel = if self.get("launcher_mode") == "fullscreen" {
+                    1
+                } else {
+                    0
+                };
                 push_segmented(
                     &mut blocks,
                     x,
@@ -4188,13 +4560,18 @@ impl SettingsWindow {
                         self.loc.tr("startmenu.mode.panel", "Panel Mode"),
                         self.loc.tr("startmenu.mode.fullscreen", "Full Screen"),
                     ],
-                    None,
+                    Some(lmode_sel),
                     vec![
                         PageAction::Command(String::from("start panel")),
                         PageAction::Command(String::from("start fullscreen")),
                     ],
                 );
 
+                let lview_sel = if self.get("launcher_view") == "grid" {
+                    1
+                } else {
+                    0
+                };
                 push_segmented(
                     &mut blocks,
                     x,
@@ -4211,7 +4588,7 @@ impl SettingsWindow {
                         self.loc.tr("startmenu.view.list", "List"),
                         self.loc.tr("startmenu.view.grid", "Grid"),
                     ],
-                    None,
+                    Some(lview_sel),
                     vec![
                         PageAction::Command(String::from("start list")),
                         PageAction::Command(String::from("start grid")),
@@ -4250,6 +4627,58 @@ impl SettingsWindow {
                     x,
                     w,
                     &mut y,
+                    self.loc.tr("settings.quick.capsule_section", "Status Capsule Indicators"),
+                    Some(self.loc.tr(
+                        "settings.quick.capsule_desc",
+                        "Choose which indicators are visible inside the panel quick settings capsule",
+                    )),
+                );
+                let show_bat_pct = self.get("panel_show_battery_pct") != "false";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_PANEL_BAT_PCT_TOG,
+                    self.loc.tr("settings.panel.show_bat_pct", "Show Battery Percentage"),
+                    self.loc.tr(
+                        "settings.panel.show_bat_pct_desc",
+                        "Display the battery charge percentage in the panel status capsule",
+                    ),
+                    IconId::Battery,
+                    show_bat_pct,
+                    PageAction::Command(String::from(if show_bat_pct {
+                        "panel battery off"
+                    } else {
+                        "panel battery on"
+                    })),
+                );
+                let show_kbd = self.get("panel_show_kbd") == "true";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_PANEL_KBD_TOG,
+                    self.loc.tr("settings.panel.show_kbd", "Show Keyboard Layout Indicator"),
+                    self.loc.tr(
+                        "settings.panel.show_kbd_desc",
+                        "Display the active keyboard layout badge in the panel status capsule",
+                    ),
+                    IconId::Keyboard,
+                    show_kbd,
+                    PageAction::Command(String::from(if show_kbd {
+                        "panel kbd off"
+                    } else {
+                        "panel kbd on"
+                    })),
+                );
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
                     self.loc.tr("settings.quick.section", "Shell Overlays"),
                     Some(self.loc.tr(
                         "settings.quick.subtitle",
@@ -4280,6 +4709,35 @@ impl SettingsWindow {
                     ButtonVariant::Primary,
                     PageAction::OpenQuick,
                 );
+            }
+            PAGE_NOTIFICATIONS => {
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.notif.prefs_section", "Notification Preferences"),
+                    Some(self.loc.tr(
+                        "settings.notif.prefs_sub",
+                        "Manage Do Not Disturb, Notification Center and per-application alerts",
+                    )),
+                );
+                let dnd = self.get("dnd") == "true";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_NOTIF_DND_TOG,
+                    self.loc.tr("settings.quick.dnd", "Do Not Disturb"),
+                    self.loc.tr(
+                        "settings.quick.dnd_desc",
+                        "Silence incoming toast popups while keeping Notification Center history",
+                    ),
+                    IconId::Moon,
+                    dnd,
+                    PageAction::DndToggle,
+                );
                 push_button(
                     &mut blocks,
                     x,
@@ -4301,22 +4759,6 @@ impl SettingsWindow {
                     x,
                     w,
                     &mut y,
-                    ID_QUICK_DND,
-                    self.loc.tr("settings.quick.dnd", "Do Not Disturb"),
-                    self.loc.tr(
-                        "settings.quick.dnd_desc",
-                        "Toggle Do Not Disturb to silence incoming notifications",
-                    ),
-                    IconId::Moon,
-                    self.loc.tr("settings.action.toggle", "Toggle"),
-                    ButtonVariant::Standard,
-                    PageAction::DndToggle,
-                );
-                push_button(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
                     ID_QUICK_CLEAR,
                     self.loc.tr("settings.quick.clear", "Clear Notifications"),
                     self.loc.tr(
@@ -4327,6 +4769,59 @@ impl SettingsWindow {
                     self.loc.tr("settings.action.clear", "Clear"),
                     ButtonVariant::Danger,
                     PageAction::NotificationsClear,
+                );
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.notif.apps_section", "Application Notifications"),
+                    Some(self.loc.tr(
+                        "settings.notif.apps_sub",
+                        "Applications with disabled permission will not display any notifications",
+                    )),
+                );
+
+                for (i, app) in self.apps.iter().enumerate() {
+                    let allowed = self.is_app_notif_allowed(&app.id);
+                    let desc = if allowed {
+                        self.loc.tr("settings.notif.app_allowed", "Notifications allowed")
+                    } else {
+                        self.loc.tr(
+                            "settings.notif.app_blocked",
+                            "Notifications blocked — suppressed by system",
+                        )
+                    };
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_NOTIF_APP_TOG_BASE + i as WidgetId,
+                        app.name.clone(),
+                        desc,
+                        icon_for_app_id(&app.id),
+                        allowed,
+                        PageAction::ToggleAppNotif(app.id.clone(), !allowed),
+                    );
+                }
+
+                push_button(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_NOTIF_RESET_ALL,
+                    self.loc.tr("settings.notif.reset_all", "Allow All Applications"),
+                    self.loc.tr(
+                        "settings.notif.reset_all_desc",
+                        "Restore default notification permission for every installed application",
+                    ),
+                    IconId::Refresh,
+                    self.loc.tr("settings.admin.reset_btn", "Reset"),
+                    ButtonVariant::Standard,
+                    PageAction::ResetAppNotifs,
                 );
             }
             PAGE_LANGUAGE => {
@@ -4460,6 +4955,27 @@ impl SettingsWindow {
                         PageAction::Command(String::from("datefmt mdy")),
                     ],
                 );
+
+                let show_sec = self.get("clock_show_seconds") != "false";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_CLOCK_SECONDS_TOG,
+                    self.loc.tr("settings.region.show_seconds", "Show Seconds in Panel Clock"),
+                    self.loc.tr(
+                        "settings.region.show_seconds_desc",
+                        "Include live seconds in the system panel clock display",
+                    ),
+                    IconId::Clock,
+                    show_sec,
+                    PageAction::Command(String::from(if show_sec {
+                        "datefmt seconds off"
+                    } else {
+                        "datefmt seconds on"
+                    })),
+                );
             }
             PAGE_KEYBOARD => {
                 let cur_kbd = self.get("kbd");
@@ -4523,6 +5039,27 @@ impl SettingsWindow {
                     },
                 ];
                 push_option_list(&mut blocks, x, w, &mut y, kbd_entries);
+
+                let show_kbd = self.get("panel_show_kbd") == "true";
+                push_toggle(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_KBD_PANEL_TOG,
+                    self.loc.tr("settings.panel.show_kbd", "Show Keyboard Layout Indicator"),
+                    self.loc.tr(
+                        "settings.panel.show_kbd_desc",
+                        "Display the active keyboard layout badge in the panel status capsule",
+                    ),
+                    IconId::Keyboard,
+                    show_kbd,
+                    PageAction::Command(String::from(if show_kbd {
+                        "panel kbd off"
+                    } else {
+                        "panel kbd on"
+                    })),
+                );
 
                 blocks.push(Block::Note {
                     rect: Rect::new(x, y, w, 24),
@@ -4636,111 +5173,547 @@ impl SettingsWindow {
                 });
             }
             PAGE_USERS => {
-                let uname = self.get("user");
-                let urole = self.get("role");
-                let u_lbl = self.loc.tr_fmt(
-                    "settings.system.user",
-                    "Active User: {user} ({role})",
-                    &[("user", uname), ("role", urole)],
-                );
+                if self.sub_screen == SubScreen::UserDetail {
+                    let user_opt = self.selected_user_record().cloned();
+                    let admin_count = self
+                        .users
+                        .iter()
+                        .filter(|u| u.role.eq_ignore_ascii_case("admin"))
+                        .count();
+                    if let Some(u) = user_opt {
+                        let is_adm = u.role.eq_ignore_ascii_case("admin");
+                        let role_lbl = if is_adm {
+                            self.loc.tr("user.role.admin", "Administrator")
+                        } else {
+                            self.loc.tr("user.role.standard", "Standard User")
+                        };
+                        let pw_lbl = if u.has_password {
+                            self.loc.tr("settings.users.pw_set", "Password protected")
+                        } else {
+                            self.loc.tr("settings.users.pw_none", "No password set")
+                        };
+                        let det_lines = vec![
+                            format!(
+                                "{}: {} (@{})",
+                                self.loc.tr("settings.users.account", "Account"),
+                                u.display_name,
+                                u.username
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.users.role_label", "Account Role"),
+                                role_lbl
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.users.home_dir", "Home Directory"),
+                                u.home_dir
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.users.password_state", "Password"),
+                                pw_lbl
+                            ),
+                        ];
+                        let det_h = 38 + det_lines.len() as i32 * 18 + 12;
+                        blocks.push(Block::Info {
+                            rect: Rect::new(x, y, w, det_h),
+                            title: u.display_name.clone(),
+                            icon: if is_adm { IconId::ShieldAdmin } else { IconId::User },
+                            lines: det_lines,
+                        });
+                        y += det_h + BLOCK_GAP;
+
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc.tr("settings.users.manage_sec", "Account Management"),
+                            None,
+                        );
+
+                        push_button(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_USER_PASSWD,
+                            self.loc.tr("settings.users.change_pw", "Change Password"),
+                            self.loc.tr(
+                                "settings.users.change_pw_desc",
+                                "Set or update the login password for this account",
+                            ),
+                            IconId::Lock,
+                            self.loc.tr("settings.users.change_pw_btn", "Change"),
+                            ButtonVariant::Primary,
+                            PageAction::UserChangePasswordPrompt(u.username.clone()),
+                        );
+
+                        push_segmented(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_USER_ROLE_SEG,
+                            self.loc.tr("settings.users.role_label", "Account Role"),
+                            self.loc.tr(
+                                "settings.users.role_desc",
+                                "Administrators can modify system settings, users and protected files",
+                            ),
+                            IconId::ShieldAdmin,
+                            vec![
+                                self.loc.tr("user.role.standard", "Standard User"),
+                                self.loc.tr("user.role.admin", "Administrator"),
+                            ],
+                            Some(if is_adm { 1 } else { 0 }),
+                            vec![
+                                PageAction::UserSetRole(u.username.clone(), String::from("standard")),
+                                PageAction::UserSetRole(u.username.clone(), String::from("admin")),
+                            ],
+                        );
+
+                        if !u.is_active {
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_USER_SWITCH,
+                                self.loc.tr("settings.system.switch_user", "Switch User"),
+                                self.loc.tr(
+                                    "settings.users.switch_to_desc",
+                                    "Open the sign-in screen to switch to this account",
+                                ),
+                                IconId::UserSwitch,
+                                self.loc.tr("settings.system.switch_user", "Switch User"),
+                                ButtonVariant::Standard,
+                                PageAction::Command(String::from("switchuser")),
+                            );
+                        }
+
+                        let can_delete = !u.is_active && (!is_adm || admin_count > 1);
+                        if can_delete {
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_USER_DELETE,
+                                self.loc.tr("settings.users.delete_title", "Delete Account"),
+                                self.loc.tr(
+                                    "settings.users.delete_desc",
+                                    "Remove this local user account from Artan OS",
+                                ),
+                                IconId::Trash,
+                                self.loc.tr("settings.users.delete_btn", "Delete"),
+                                ButtonVariant::Danger,
+                                PageAction::UserDeleteConfirm(
+                                    u.username.clone(),
+                                    u.display_name.clone(),
+                                ),
+                            );
+                        }
+                    } else {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 40),
+                            text: self
+                                .loc
+                                .tr("settings.users.not_found", "Selected user account not found."),
+                        });
+                    }
+                } else {
+                    let uname = self.get("user");
+                    let dname = self.get("display_name");
+                    let disp = if dname.is_empty() { uname } else { dname };
+                    let urole = self.get("role");
+                    let u_lbl = self.loc.tr_fmt(
+                        "settings.system.user",
+                        "Active User: {user} ({role})",
+                        &[("user", uname), ("role", urole)],
+                    );
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.users.section", "Active Session"),
+                        Some(u_lbl),
+                    );
+
+                    let acct_lines = vec![
+                        format!(
+                            "{}: {} (@{})",
+                            self.loc.tr("settings.users.account", "Account"),
+                            disp,
+                            uname
+                        ),
+                        format!(
+                            "{}: {}",
+                            self.loc.tr("settings.users.role_label", "Account Role"),
+                            urole
+                        ),
+                        format!(
+                            "{}: {}",
+                            self.loc.tr("settings.users.home_dir", "Home Directory"),
+                            self.active_user_home_dir()
+                        ),
+                        format!(
+                            "{}: {}",
+                            self.loc.tr("settings.users.session_state", "Session State"),
+                            self.get("session")
+                        ),
+                    ];
+                    let acct_h = 38 + acct_lines.len() as i32 * 18 + 12;
+                    blocks.push(Block::Info {
+                        rect: Rect::new(x, y, w, acct_h),
+                        title: self.loc.tr("settings.users.profile", "User Profile"),
+                        icon: IconId::User,
+                        lines: acct_lines,
+                    });
+                    y += acct_h + BLOCK_GAP;
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.users.accounts_sec", "Local User Accounts"),
+                        Some(self.loc.tr(
+                            "settings.users.accounts_sub",
+                            "Select an account to change password, role, or remove it",
+                        )),
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_USER_ADD,
+                        self.loc.tr("settings.users.add_title", "Add New User"),
+                        self.loc.tr(
+                            "settings.users.add_desc",
+                            "Create a new local user account with its own home directory",
+                        ),
+                        IconId::User,
+                        self.loc.tr("settings.users.add_btn", "Add User"),
+                        ButtonVariant::Primary,
+                        PageAction::UserAddPrompt,
+                    );
+
+                    let user_items: Vec<ListEntry> = self
+                        .users
+                        .iter()
+                        .enumerate()
+                        .map(|(i, u)| {
+                            let is_adm = u.role.eq_ignore_ascii_case("admin");
+                            let role_short = if is_adm {
+                                self.loc.tr("user.role.admin", "Administrator")
+                            } else {
+                                self.loc.tr("user.role.standard", "Standard User")
+                            };
+                            let badge = if u.is_active {
+                                format!(
+                                    "{} · {}",
+                                    role_short,
+                                    self.loc.tr("settings.users.active_badge", "Active")
+                                )
+                            } else {
+                                role_short
+                            };
+                            ListEntry {
+                                id: ID_USER_ROW_BASE + i as WidgetId,
+                                title: u.display_name.clone(),
+                                subtitle: format!("@{} · {}", u.username, u.home_dir),
+                                badge,
+                                icon: Some(if is_adm {
+                                    IconId::ShieldAdmin
+                                } else {
+                                    IconId::User
+                                }),
+                                selected: u.is_active,
+                                action: PageAction::OpenUserDetail(u.username.clone()),
+                            }
+                        })
+                        .collect();
+                    if !user_items.is_empty() {
+                        push_option_list(&mut blocks, x, w, &mut y, user_items);
+                    }
+
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.users.signin_sec", "Sign-In & Session"),
+                        None,
+                    );
+
+                    let boot = self.get("boot_login") == "true";
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BOOT_LOGIN_TOG,
+                        self.loc.tr(
+                            "settings.system.boot_login",
+                            "Require Sign-In Screen on Boot",
+                        ),
+                        self.loc.tr(
+                            "settings.system.boot_login_desc",
+                            "Ask for a user account and password when Artan OS starts",
+                        ),
+                        IconId::UserSwitch,
+                        boot,
+                        PageAction::Command(String::from(if boot {
+                            "session bootlogin off"
+                        } else {
+                            "session bootlogin on"
+                        })),
+                    );
+                    let rect = Rect::new(x, y, w, CHOICE_H);
+                    let labels = vec![
+                        self.loc.tr("settings.system.lock", "Lock"),
+                        self.loc.tr("settings.system.switch_user", "Switch User"),
+                        self.loc.tr("settings.system.sign_out", "Sign Out"),
+                    ];
+                    let selected = vec![false; 3];
+                    let variants = vec![
+                        ButtonVariant::Standard,
+                        ButtonVariant::Operator,
+                        ButtonVariant::Danger,
+                    ];
+                    let ids = [ID_LOCK_NOW, ID_SWITCH_USER, ID_SIGN_OUT];
+                    let actions = vec![
+                        PageAction::Command(String::from("lock")),
+                        PageAction::Command(String::from("switchuser")),
+                        PageAction::Command(String::from("logout")),
+                    ];
+                    let opts = choice_option_rects(
+                        rect,
+                        labels.len(),
+                        &labels,
+                        &selected,
+                        &variants,
+                        actions,
+                        &ids,
+                    );
+                    push_choice(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc.tr("settings.users.actions", "Session Actions"),
+                        self.loc.tr(
+                            "settings.system.session_desc",
+                            "Lock the workstation, switch accounts or end the session",
+                        ),
+                        IconId::UserSwitch,
+                        opts,
+                    );
+                }
+            }
+            PAGE_ADMIN => {
+                let uac_confirm = self.get("uac_mode").eq_ignore_ascii_case("confirm");
+                let admin_active = self.get("admin_active") == "true";
+                let perm_cnt = self.get("perm_count");
+                let perm_cnt_s = if perm_cnt.is_empty() { "0" } else { perm_cnt };
+
                 push_section(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
-                    self.loc.tr("settings.users.section", "Active Session"),
-                    Some(u_lbl),
+                    self.loc.tr(
+                        "settings.admin.uac_section",
+                        "Administrator Permission Verification",
+                    ),
+                    Some(self.loc.tr(
+                        "settings.admin.uac_sub",
+                        "Applies to all administrator, Run as Admin, sudo and app permission dialogs",
+                    )),
                 );
 
-                let acct_lines = vec![
+                let uac_items = vec![
+                    ListEntry {
+                        id: ID_UAC_MODE_LIST,
+                        title: self
+                            .loc
+                            .tr("settings.admin.mode_password", "Password Required"),
+                        subtitle: self.loc.tr(
+                            "settings.admin.mode_password_desc",
+                            "Ask for the Administrator password before granting elevated permissions",
+                        ),
+                        badge: if !uac_confirm {
+                            self.loc.tr("settings.admin.active_mode", "Active")
+                        } else {
+                            String::new()
+                        },
+                        icon: Some(IconId::Lock),
+                        selected: !uac_confirm,
+                        action: PageAction::Command(String::from("session uac password")),
+                    },
+                    ListEntry {
+                        id: ID_UAC_MODE_LIST + 1,
+                        title: self
+                            .loc
+                            .tr("settings.admin.mode_confirm", "Confirm Only"),
+                        subtitle: self.loc.tr(
+                            "settings.admin.mode_confirm_desc",
+                            "Show a Security confirmation dialog (Cancel / Allow) without typing a password",
+                        ),
+                        badge: if uac_confirm {
+                            self.loc.tr("settings.admin.active_mode", "Active")
+                        } else {
+                            String::new()
+                        },
+                        icon: Some(IconId::ShieldAdmin),
+                        selected: uac_confirm,
+                        action: PageAction::Command(String::from("session uac confirm")),
+                    },
+                ];
+                push_option_list(&mut blocks, x, w, &mut y, uac_items);
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc.tr("settings.admin.session_sec", "Session Privilege Status"),
+                    None,
+                );
+
+                let mode_str = if uac_confirm {
+                    self.loc.tr("settings.admin.mode_confirm", "Confirm Only")
+                } else {
+                    self.loc.tr("settings.admin.mode_password", "Password Required")
+                };
+                let priv_str = if admin_active {
+                    self.loc
+                        .tr("settings.admin.clearance_yes", "Administrator Clearance Active")
+                } else {
+                    self.loc
+                        .tr("settings.admin.clearance_no", "Standard User (Elevation Required)")
+                };
+                let info_lines = vec![
                     format!(
-                        "{}: {}  ({})",
+                        "{}: {} ({})",
                         self.loc.tr("settings.users.account", "Account"),
-                        uname,
-                        urole
+                        self.get("user"),
+                        self.get("role")
                     ),
                     format!(
                         "{}: {}",
-                        self.loc.tr("settings.users.home_dir", "Home Directory"),
-                        self.active_user_home_dir()
+                        self.loc.tr("settings.admin.clearance_lbl", "Privileges"),
+                        priv_str
                     ),
                     format!(
                         "{}: {}",
-                        self.loc.tr("settings.users.session_state", "Session State"),
-                        self.get("session")
+                        self.loc.tr("settings.admin.mode_lbl", "Verification Mode"),
+                        mode_str
+                    ),
+                    format!(
+                        "{}: {}",
+                        self.loc
+                            .tr("settings.admin.perm_rules_lbl", "Saved App Permission Rules"),
+                        perm_cnt_s
                     ),
                 ];
-                let acct_h = 38 + acct_lines.len() as i32 * 18 + 12;
+                let info_h = 38 + info_lines.len() as i32 * 18 + 12;
                 blocks.push(Block::Info {
-                    rect: Rect::new(x, y, w, acct_h),
-                    title: self.loc.tr("settings.users.profile", "User Profile"),
-                    icon: IconId::User,
-                    lines: acct_lines,
+                    rect: Rect::new(x, y, w, info_h),
+                    title: self
+                        .loc
+                        .tr("settings.admin.status_card", "Privilege Summary"),
+                    icon: IconId::ShieldAdmin,
+                    lines: info_lines,
                 });
-                y += acct_h + BLOCK_GAP;
+                y += info_h + BLOCK_GAP;
 
-                let boot = self.get("boot_login") == "true";
-                push_toggle(
+                push_button(
                     &mut blocks,
                     x,
                     w,
                     &mut y,
-                    ID_BOOT_LOGIN_TOG,
+                    ID_ADMIN_TEST,
+                    self.loc
+                        .tr("settings.admin.test_title", "Test Administrator Dialog"),
                     self.loc.tr(
-                        "settings.system.boot_login",
-                        "Require Sign-In Screen on Boot",
+                        "settings.admin.test_desc",
+                        "Preview the active administrator permission dialog right now",
                     ),
-                    self.loc.tr(
-                        "settings.system.boot_login_desc",
-                        "Ask for a user account and password when Artan OS starts",
-                    ),
-                    IconId::UserSwitch,
-                    boot,
-                    PageAction::Command(String::from(if boot {
-                        "session bootlogin off"
-                    } else {
-                        "session bootlogin on"
-                    })),
+                    IconId::ShieldAdmin,
+                    self.loc.tr("settings.admin.test_btn", "Test Prompt"),
+                    ButtonVariant::Primary,
+                    PageAction::AdminTestPrompt,
                 );
-                let rect = Rect::new(x, y, w, CHOICE_H);
-                let labels = vec![
-                    self.loc.tr("settings.system.lock", "Lock"),
-                    self.loc.tr("settings.system.switch_user", "Switch User"),
-                    self.loc.tr("settings.system.sign_out", "Sign Out"),
-                ];
-                let selected = vec![false; 3];
-                let variants = vec![
-                    ButtonVariant::Standard,
-                    ButtonVariant::Operator,
+
+                if admin_active {
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ADMIN_DROP,
+                        self.loc
+                            .tr("settings.admin.drop_title", "Drop Temporary Elevation"),
+                        self.loc.tr(
+                            "settings.admin.drop_desc",
+                            "Return an elevated Standard session back to normal privileges",
+                        ),
+                        IconId::LogOut,
+                        self.loc.tr("settings.admin.drop_btn", "Drop"),
+                        ButtonVariant::Standard,
+                        PageAction::Command(String::from("sudo drop")),
+                    );
+                } else {
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_ADMIN_ELEVATE,
+                        self.loc
+                            .tr("settings.admin.elevate_title", "Elevate Current Session"),
+                        self.loc.tr(
+                            "settings.admin.elevate_desc",
+                            "Request temporary Administrator privileges for this session",
+                        ),
+                        IconId::ShieldAdmin,
+                        self.loc.tr("settings.admin.elevate_btn", "Elevate"),
+                        ButtonVariant::Operator,
+                        PageAction::Command(String::from("sudo")),
+                    );
+                }
+
+                push_section(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    self.loc
+                        .tr("settings.admin.perms_sec", "Application Permission Overrides"),
+                    None,
+                );
+
+                push_button(
+                    &mut blocks,
+                    x,
+                    w,
+                    &mut y,
+                    ID_ADMIN_RESET_PERM,
+                    self.loc
+                        .tr("settings.admin.reset_perms", "Reset Saved App Permissions"),
+                    self.loc.tr(
+                        "settings.admin.reset_perms_desc",
+                        "Clear all remembered Allow/Deny runtime permission decisions",
+                    ),
+                    IconId::Refresh,
+                    self.loc.tr("settings.admin.reset_btn", "Reset"),
                     ButtonVariant::Danger,
-                ];
-                let ids = [ID_LOCK_NOW, ID_SWITCH_USER, ID_SIGN_OUT];
-                let actions = vec![
-                    PageAction::Command(String::from("lock")),
-                    PageAction::Command(String::from("switchuser")),
-                    PageAction::Command(String::from("logout")),
-                ];
-                let opts = choice_option_rects(
-                    rect,
-                    labels.len(),
-                    &labels,
-                    &selected,
-                    &variants,
-                    actions,
-                    &ids,
-                );
-                push_choice(
-                    &mut blocks,
-                    x,
-                    w,
-                    &mut y,
-                    self.loc.tr("settings.users.actions", "Session Actions"),
-                    self.loc.tr(
-                        "settings.system.session_desc",
-                        "Lock the workstation, switch accounts or end the session",
-                    ),
-                    IconId::UserSwitch,
-                    opts,
+                    PageAction::AdminResetPermsConfirm,
                 );
             }
             PAGE_RECOVERY => {
@@ -5057,6 +6030,278 @@ impl SettingsWindow {
                     blocks.push(Block::AiNotice {
                         rect: Rect::new(x, y, w, ai_h),
                     });
+                }
+            }
+            PAGE_APPS => {
+                if self.sub_screen == SubScreen::AppDetail {
+                    if let Some(app) = self.selected_app().cloned() {
+                        let hero_h = 96;
+                        blocks.push(Block::AppHero {
+                            rect: Rect::new(x, y, w, hero_h),
+                            icon: icon_for_app_id(&app.id),
+                            name: app.name.clone(),
+                            app_id: app.id.clone(),
+                            version: app.version.clone(),
+                            running_pid: app.running_pid,
+                            is_critical: app.is_critical,
+                            signature: app.signature.clone(),
+                        });
+                        y += hero_h + BLOCK_GAP + 4;
+
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc.tr("settings.apps.actions_section", "Application Controls"),
+                            Some(self.loc.tr(
+                                "settings.apps.actions_sub",
+                                "Launch, stop active process, or manage local data and cache",
+                            )),
+                        );
+
+                        // 1. Open Application
+                        blocks.push(Block::Button {
+                            rect: Rect::new(x, y, w, ROW_H),
+                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
+                            id: ID_APP_OPEN,
+                            title: self.loc.tr("settings.apps.open", "Open Application"),
+                            desc: app.path.clone(),
+                            icon: IconId::ExternalOpen,
+                            label: self.loc.tr("launcher.ctx.open", "Open"),
+                            variant: ButtonVariant::Primary,
+                            action: PageAction::AppOpen(app.path.clone()),
+                        });
+                        y += ROW_H + BLOCK_GAP;
+
+                        // 2. Force Stop (process stop)
+                        let stop_desc = if app.running_pid > 0 {
+                            self.loc.tr_fmt(
+                                "settings.apps.running_pid",
+                                "Currently running (PID {pid})",
+                                &[("pid", &format!("{}", app.running_pid))],
+                            )
+                        } else {
+                            self.loc.tr("settings.apps.stopped", "Not currently running")
+                        };
+                        blocks.push(Block::Button {
+                            rect: Rect::new(x, y, w, ROW_H),
+                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
+                            id: ID_APP_STOP,
+                            title: self.loc.tr("settings.apps.force_stop", "Force Stop"),
+                            desc: stop_desc,
+                            icon: IconId::Close,
+                            label: self.loc.tr("settings.apps.stop_btn", "Stop"),
+                            variant: if app.running_pid > 0 {
+                                ButtonVariant::Danger
+                            } else {
+                                ButtonVariant::Standard
+                            },
+                            action: PageAction::AppForceStop(app.id.clone()),
+                        });
+                        y += ROW_H + BLOCK_GAP;
+
+                        // 3. Clear Data
+                        let data_str = format_bytes_human(self.selected_app_data_bytes);
+                        blocks.push(Block::Button {
+                            rect: Rect::new(x, y, w, ROW_H),
+                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
+                            id: ID_APP_CLEAR_DATA,
+                            title: self.loc.tr("settings.apps.clear_data", "Clear Data"),
+                            desc: self.loc.tr_fmt(
+                                "settings.apps.clear_data_desc",
+                                "Erase saved settings & app data (/Data/Apps/{id} · {size})",
+                                &[("id", &app.id), ("size", &data_str)],
+                            ),
+                            icon: IconId::Trash,
+                            label: self.loc.tr("settings.apps.clear_btn", "Clear"),
+                            variant: ButtonVariant::Standard,
+                            action: PageAction::AppClearDataConfirm(app.id.clone(), app.name.clone()),
+                        });
+                        y += ROW_H + BLOCK_GAP;
+
+                        // 4. Clear Cache
+                        let cache_str = format_bytes_human(self.selected_app_cache_bytes);
+                        blocks.push(Block::Button {
+                            rect: Rect::new(x, y, w, ROW_H),
+                            action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
+                            id: ID_APP_CLEAR_CACHE,
+                            title: self.loc.tr("settings.apps.clear_cache", "Clear Cache"),
+                            desc: self.loc.tr_fmt(
+                                "settings.apps.clear_cache_desc",
+                                "Remove temporary cache & diagnostic logs ({size})",
+                                &[("size", &cache_str)],
+                            ),
+                            icon: IconId::Refresh,
+                            label: self.loc.tr("settings.apps.clear_btn", "Clear"),
+                            variant: ButtonVariant::Standard,
+                            action: PageAction::AppClearCache(app.id.clone()),
+                        });
+                        y += ROW_H + BLOCK_GAP;
+
+                        // 4b. Per-App Notification Permission Toggle
+                        let notif_allowed = self.is_app_notif_allowed(&app.id);
+                        push_toggle(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_APP_NOTIF_TOG,
+                            self.loc.tr("settings.apps.allow_notif", "Allow Notifications"),
+                            if notif_allowed {
+                                self.loc.tr(
+                                    "settings.apps.allow_notif_desc",
+                                    "Allow this application to display banners and Notification Center alerts",
+                                )
+                            } else {
+                                self.loc.tr(
+                                    "settings.notif.app_blocked",
+                                    "Notifications blocked — suppressed by system",
+                                )
+                            },
+                            IconId::Bell,
+                            notif_allowed,
+                            PageAction::ToggleAppNotif(app.id.clone(), !notif_allowed),
+                        );
+
+                        // 5. Uninstall (non-critical apps only)
+                        if !app.is_critical {
+                            blocks.push(Block::Button {
+                                rect: Rect::new(x, y, w, ROW_H),
+                                action_rect: Rect::new(x + w - BUTTON_W - 14, y + (ROW_H - 36) / 2, BUTTON_W, 36),
+                                id: ID_APP_UNINSTALL,
+                                title: self.loc.tr("launcher.ctx.uninstall", "Uninstall Application"),
+                                desc: self.loc.tr(
+                                    "settings.apps.uninstall_desc",
+                                    "Remove this application package and its desktop shortcut",
+                                ),
+                                icon: IconId::Trash,
+                                label: self.loc.tr("settings.apps.uninstall_btn", "Uninstall"),
+                                variant: ButtonVariant::Danger,
+                                action: PageAction::AppUninstallConfirm(
+                                    app.id.clone(),
+                                    app.name.clone(),
+                                ),
+                            });
+                            y += ROW_H + BLOCK_GAP;
+                        } else {
+                            blocks.push(Block::Note {
+                                rect: Rect::new(x, y, w, 38),
+                                text: self.loc.tr(
+                                    "settings.apps.protected_note",
+                                    "Core system application — protected from uninstallation.",
+                                ),
+                            });
+                            y += 38 + BLOCK_GAP;
+                        }
+
+                        // 6. Metadata & Storage Breakdown Card
+                        let perm_disp = if app.permissions.is_empty() {
+                            String::from("sandbox")
+                        } else {
+                            app.permissions.clone()
+                        };
+                        let info_lines = vec![
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.apps.info_path", "Package Path"),
+                                app.path
+                            ),
+                            format!(
+                                "{}: {}  ·  {}: {}  ·  {}: {}",
+                                self.loc.tr("settings.apps.info_pkg_size", "Package Size"),
+                                format_bytes_human(app.file_size),
+                                self.loc.tr("settings.apps.info_data_size", "Data"),
+                                data_str,
+                                self.loc.tr("settings.apps.info_cache_size", "Cache"),
+                                cache_str
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.apps.info_perms", "Permissions"),
+                                perm_disp
+                            ),
+                            format!(
+                                "{}: {}",
+                                self.loc.tr("settings.apps.info_desc", "Description"),
+                                app.description
+                            ),
+                        ];
+                        let info_h = 46 + (info_lines.len() as i32) * 20;
+                        blocks.push(Block::Info {
+                            rect: Rect::new(x, y, w, info_h),
+                            title: self.loc.tr("settings.apps.details_card", "Package & Storage Info"),
+                            icon: IconId::Info,
+                            lines: info_lines,
+                        });
+                    } else {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 40),
+                            text: self.loc.tr("settings.apps.not_found", "Application not found."),
+                        });
+                    }
+                } else {
+                    // Main Applications List page
+                    let bar_h = 42;
+                    let ref_w = 112;
+                    blocks.push(Block::AppSearchBar {
+                        rect: Rect::new(x, y, w, bar_h),
+                        input_rect: Rect::new(x, y + 3, (w - ref_w - 10).max(160), 36),
+                        refresh_rect: Rect::new(x + w - ref_w, y + 3, ref_w, 36),
+                    });
+                    y += bar_h + BLOCK_GAP + 2;
+
+                    let q = self.app_search.text.trim().to_ascii_lowercase();
+                    let filtered: Vec<AppRecord> = self
+                        .apps
+                        .iter()
+                        .filter(|a| {
+                            q.is_empty()
+                                || a.name.to_ascii_lowercase().contains(&q)
+                                || a.id.to_ascii_lowercase().contains(&q)
+                                || a.category.to_ascii_lowercase().contains(&q)
+                                || a.description.to_ascii_lowercase().contains(&q)
+                        })
+                        .cloned()
+                        .collect();
+
+                    let count_lbl = self.loc.tr_fmt(
+                        "settings.apps.count",
+                        "{count} installed application(s)",
+                        &[("count", &format!("{}", filtered.len()))],
+                    );
+                    push_section(&mut blocks, x, w, &mut y, count_lbl, None);
+
+                    if filtered.is_empty() {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 42),
+                            text: self.loc.tr(
+                                "settings.apps.no_match",
+                                "No installed applications match your search.",
+                            ),
+                        });
+                    } else {
+                        for (idx, app) in filtered.iter().enumerate() {
+                            let badge = if app.running_pid > 0 {
+                                format!("PID {}", app.running_pid)
+                            } else {
+                                format_bytes_human(app.file_size)
+                            };
+                            let sub = format!("v{} · {} · {}", app.version, app.category, app.id);
+                            blocks.push(Block::AppRow {
+                                rect: Rect::new(x, y, w, ROW_H),
+                                id: ID_APP_ROW_BASE + (idx as WidgetId),
+                                icon: icon_for_app_id(&app.id),
+                                name: app.name.clone(),
+                                subtitle: sub,
+                                badge,
+                                running: app.running_pid > 0,
+                                is_critical: app.is_critical,
+                                app_id: app.id.clone(),
+                            });
+                            y += ROW_H + BLOCK_GAP;
+                        }
+                    }
                 }
             }
             _ => {}
@@ -5463,6 +6708,36 @@ impl SettingsWindow {
                         }
                     }
                 }
+                Block::AppSearchBar {
+                    input_rect,
+                    refresh_rect,
+                    ..
+                } => {
+                    let r_vis = intersect_rect(*refresh_rect, vp);
+                    if r_vis.w > 0 && r_vis.h > 12 && self.ui.interact(ID_APPS_REFRESH, r_vis, ev) {
+                        clicked = Some(PageAction::RefreshApps);
+                    }
+                    let i_vis = intersect_rect(*input_rect, vp);
+                    if i_vis.w > 0 && i_vis.h > 12 {
+                        let prev_len = self.app_search.text.len();
+                        let (dirty, _inside) = self.app_search.interact(*input_rect, ev);
+                        if dirty {
+                            if self.app_search.text.len() != prev_len {
+                                self.page_scroll.offset = 0;
+                            }
+                            if self.app_search.focused {
+                                self.search.focused = false;
+                            }
+                            return true;
+                        }
+                    }
+                }
+                Block::AppRow { rect, id, app_id, .. } => {
+                    let vis = intersect_rect(*rect, vp);
+                    if vis.w > 0 && vis.h > 16 && self.ui.interact(*id, vis, ev) {
+                        clicked = Some(PageAction::OpenAppDetail(app_id.clone()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -5656,6 +6931,209 @@ impl SettingsWindow {
                     );
                 }
             }
+            PageAction::RefreshApps => {
+                self.refresh_apps();
+                self.status = self
+                    .loc
+                    .tr("settings.apps.refreshed", "Installed applications refreshed");
+            }
+            PageAction::OpenAppDetail(app_id) => {
+                self.open_app_detail_by_id(&app_id);
+            }
+            PageAction::AppOpen(path) => {
+                if spawn_app(&path, "").is_some() {
+                    self.refresh_apps();
+                    self.status = self
+                        .loc
+                        .tr("settings.apps.launched", "Application launched");
+                }
+            }
+            PageAction::AppForceStop(app_id) => {
+                let out = exec_shell(&format!("artapp stop {}", app_id));
+                self.refresh_apps();
+                let msg = out.trim();
+                self.status = if msg.is_empty() {
+                    self.loc.tr("settings.apps.stopped_status", "Process stopped")
+                } else {
+                    String::from(msg)
+                };
+            }
+            PageAction::AppClearDataConfirm(app_id, app_name) => {
+                let title = self.loc.tr("settings.apps.clear_data", "Clear Data");
+                let body = self.loc.tr_fmt(
+                    "settings.apps.clear_data_confirm",
+                    "Delete all saved settings and data for '{name}' ({id})?",
+                    &[("name", &app_name), ("id", &app_id)],
+                );
+                let ok_lbl = self.loc.tr("settings.apps.clear_btn", "Clear");
+                if !win.confirmDialog(TAG_APP_CLEAR_DATA, 1, &title, &body, &ok_lbl) {
+                    let _ = exec_shell(&format!("artapp clear_data {}", app_id));
+                    self.refresh_apps();
+                    self.status = self
+                        .loc
+                        .tr("settings.apps.data_cleared", "Application data cleared");
+                }
+            }
+            PageAction::AppClearCache(app_id) => {
+                let _ = exec_shell(&format!("artapp clear_cache {}", app_id));
+                self.refresh_apps();
+                self.status = self
+                    .loc
+                    .tr("settings.apps.cache_cleared", "Application cache cleared");
+            }
+            PageAction::AppUninstallConfirm(app_id, app_name) => {
+                let title = self
+                    .loc
+                    .tr("launcher.ctx.uninstall_title", "Uninstall Application");
+                let body = self.loc.tr_fmt(
+                    "launcher.ctx.uninstall_body",
+                    "Remove '{name}' ({id}) from Artan OS?\nUser files outside the app package will not be affected.",
+                    &[("name", &app_name), ("id", &app_id)],
+                );
+                let ok_lbl = self.loc.tr("settings.apps.uninstall_btn", "Uninstall");
+                if !win.confirmDialog(TAG_APP_UNINSTALL, 1, &title, &body, &ok_lbl) {
+                    let _ = exec_shell(&format!("artapp uninstall {}", app_id));
+                    self.selected_app_id.clear();
+                    self.refresh_apps();
+                    self.navigate(PAGE_APPS);
+                    self.status = self
+                        .loc
+                        .tr("settings.apps.uninstalled", "Application uninstalled");
+                }
+            }
+            PageAction::OpenUserDetail(username) => {
+                self.open_user_detail(&username);
+            }
+            PageAction::UserAddPrompt => {
+                let title = self.loc.tr("settings.users.add_title", "Add New User");
+                let prompt = self.loc.tr(
+                    "settings.users.add_name_prompt",
+                    "Enter username for the new account:",
+                );
+                if !win.inputDialog(TAG_USER_ADD_NAME, 4, &title, &prompt, "") {
+                    self.status = self.loc.tr(
+                        "settings.appearance.wp_dialog_err",
+                        "Unable to open system dialog",
+                    );
+                }
+            }
+            PageAction::UserChangePasswordPrompt(username) => {
+                self.selected_user = username.clone();
+                let title = self.loc.tr("settings.users.change_pw", "Change Password");
+                let prompt = self.loc.tr_fmt(
+                    "settings.users.change_pw_prompt",
+                    "Enter new password for '{user}' (leave blank to remove password):",
+                    &[("user", &username)],
+                );
+                let _ = win.passwordDialog(TAG_USER_PASSWD, 4, &title, &prompt);
+            }
+            PageAction::UserSetRole(username, role) => {
+                let out = exec_shell(&format!("userrole {} {}", username, role));
+                self.refresh_users();
+                self.reload();
+                let msg = out.trim();
+                self.status = if msg.is_empty() {
+                    self.loc.tr("settings.users.role_updated", "Account role updated")
+                } else {
+                    String::from(msg)
+                };
+            }
+            PageAction::UserDeleteConfirm(username, display_name) => {
+                self.selected_user = username.clone();
+                let title = self.loc.tr("settings.users.delete_title", "Delete Account");
+                let body = self.loc.tr_fmt(
+                    "settings.users.delete_confirm",
+                    "Remove local account '{name}' (@{user}) from Artan OS?",
+                    &[("name", &display_name), ("user", &username)],
+                );
+                let ok_lbl = self.loc.tr("settings.users.delete_btn", "Delete");
+                let _ = win.confirmDialog(TAG_USER_DELETE, 1, &title, &body, &ok_lbl);
+            }
+            PageAction::AdminTestPrompt => {
+                let title = self
+                    .loc
+                    .tr("uac.title", "Administrator Authentication");
+                let prompt = if self.get("uac_mode").eq_ignore_ascii_case("confirm") {
+                    self.loc.tr(
+                        "uac.confirm_prompt",
+                        "Allow this operation to proceed with administrator privileges?",
+                    )
+                } else {
+                    self.loc.tr(
+                        "uac.prompt",
+                        "Enter Administrator password to continue:",
+                    )
+                };
+                let app_lbl = self.loc.tr("settings.title", "System Settings");
+                let _ = win.adminAuthDialog(TAG_ADMIN_TEST, &title, &prompt, &app_lbl);
+            }
+            PageAction::AdminResetPermsConfirm => {
+                let title = self
+                    .loc
+                    .tr("settings.admin.reset_perms", "Reset Saved App Permissions");
+                let body = self.loc.tr(
+                    "settings.admin.reset_perms_confirm",
+                    "Clear all saved application Allow/Deny runtime permission decisions?",
+                );
+                let ok_lbl = self.loc.tr("settings.admin.reset_btn", "Reset");
+                let _ = win.confirmDialog(TAG_ADMIN_RESET_PERM, 1, &title, &body, &ok_lbl);
+            }
+            PageAction::ToggleAppNotif(app_id, allow) => {
+                let cmd = if allow {
+                    format!("notify allow {}", app_id)
+                } else {
+                    format!("notify block {}", app_id)
+                };
+                let _ = exec_shell(&cmd);
+                self.refresh_notif_policy();
+                self.status = if allow {
+                    self.loc.tr(
+                        "settings.notif.status_allowed",
+                        "Application notifications enabled",
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.notif.status_blocked",
+                        "Application notifications blocked",
+                    )
+                };
+            }
+            PageAction::ResetAppNotifs => {
+                let _ = exec_shell("notify reset");
+                self.refresh_notif_policy();
+                self.status = self.loc.tr(
+                    "settings.notif.status_reset",
+                    "All application notifications enabled",
+                );
+            }
+            PageAction::ToggleAppLocation(app_id, allow) => {
+                let cmd = if allow {
+                    format!("location allow {}", app_id)
+                } else {
+                    format!("location block {}", app_id)
+                };
+                let _ = exec_shell(&cmd);
+                self.refresh_loc_policy();
+                self.status = if allow {
+                    self.loc.tr(
+                        "settings.location.status_app_allowed",
+                        "Application location access enabled",
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.location.status_app_blocked",
+                        "Application location access blocked",
+                    )
+                };
+            }
+            PageAction::ResetAppLocations => {
+                let _ = exec_shell("location reset");
+                self.refresh_loc_policy();
+                self.status = self.loc.tr(
+                    "settings.location.status_apps_reset",
+                    "All application location permissions reset",
+                );
+            }
         }
     }
 
@@ -5675,6 +7153,7 @@ impl SettingsWindow {
                 | SubScreen::EthernetAdvanced
                 | SubScreen::VpnAdvanced
                 | SubScreen::BluetoothAdvanced => IconId::Sliders,
+                SubScreen::AppDetail => IconId::GridView,
                 _ => IconId::Cpu,
             };
             let crumb = format!("{}  /  {}", category_title(&self.loc, self.page), sub_title);
@@ -6336,6 +7815,164 @@ impl SettingsWindow {
                     "64-bit Bare-Metal Rust Operating System · UEFI x86_64 · Zero External Crates",
                 );
                 canvas.draw_text_px(tx, rect.y + 56, &sub, theme.text_muted, 13, max_w);
+            }
+            Block::AppSearchBar {
+                input_rect,
+                refresh_rect,
+                ..
+            } => {
+                self.app_search.draw(canvas, theme, *input_rect);
+                let ref_lbl = self.loc.tr("common.refresh", "Refresh");
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    ID_APPS_REFRESH,
+                    *refresh_rect,
+                    &ref_lbl,
+                    ButtonVariant::Standard,
+                    1,
+                );
+            }
+            Block::AppRow {
+                rect,
+                id,
+                icon,
+                name,
+                subtitle,
+                badge,
+                running,
+                is_critical,
+                ..
+            } => {
+                let hovered = self.ui.is_hovered(*id);
+                let pressed = self.ui.is_active(*id);
+                let bg = if pressed {
+                    theme.accent.with_alpha(46)
+                } else if hovered {
+                    if theme.is_light {
+                        Color::rgb(255, 255, 255).mix(theme.accent, 14).with_alpha(190)
+                    } else {
+                        theme.surface_alt.lighten(10).with_alpha(138)
+                    }
+                } else if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.surface, 30).with_alpha(150)
+                } else {
+                    theme.surface_alt.mix(theme.surface, 95).with_alpha(86)
+                };
+                canvas.fill_rounded_rect(*rect, 12, bg);
+                cursor_stroke(canvas, theme, *rect, 12);
+
+                draw_icon(
+                    canvas,
+                    theme,
+                    *icon,
+                    rect.x + 14,
+                    rect.y + (rect.h - 34) / 2,
+                    34,
+                    255,
+                );
+
+                let badge_w = (Canvas::measure_text(badge, 1) + 20).clamp(64, 124);
+                let badge_r = Rect::new(
+                    rect.right() - 32 - badge_w,
+                    rect.y + (rect.h - 24) / 2,
+                    badge_w,
+                    24,
+                );
+                let badge_bg = if *running {
+                    Color::rgb(34, 197, 94).with_alpha(46)
+                } else if theme.is_light {
+                    Color::rgba(0, 0, 0, 14)
+                } else {
+                    Color::rgba(255, 255, 255, 20)
+                };
+                let badge_fg = if *running {
+                    if theme.is_light {
+                        Color::rgb(21, 128, 61)
+                    } else {
+                        Color::rgb(134, 239, 172)
+                    }
+                } else {
+                    theme.text_muted
+                };
+                canvas.fill_rounded_rect(badge_r, 8, badge_bg);
+                canvas.draw_text_centered(badge_r, badge, badge_fg, 1);
+
+                // Chevron `>`
+                canvas.draw_text(
+                    rect.right() - 22,
+                    rect.y + (rect.h - 16) / 2,
+                    ">",
+                    theme.text_muted,
+                    16,
+                );
+
+                let tx = rect.x + 60;
+                let max_tw = (badge_r.x - 12 - tx).max(60);
+                let title_disp = if *is_critical {
+                    format!(
+                        "{}  [{}]",
+                        name,
+                        self.loc.tr("settings.apps.system_tag", "System")
+                    )
+                } else {
+                    name.clone()
+                };
+                canvas.draw_text(tx, rect.y + 12, &title_disp, theme.text_primary, max_tw);
+                canvas.draw_text_px(tx, rect.y + 36, subtitle, theme.text_muted, 13, max_tw);
+            }
+            Block::AppHero {
+                rect,
+                icon,
+                name,
+                app_id,
+                version,
+                running_pid,
+                is_critical,
+                signature,
+            } => {
+                let bg = if theme.is_light {
+                    Color::rgb(255, 255, 255).mix(theme.accent, 14).with_alpha(170)
+                } else {
+                    theme.surface_alt.mix(theme.accent, 22).with_alpha(112)
+                };
+                canvas.fill_rounded_rect(*rect, 14, bg);
+                canvas.stroke_rounded_rect(*rect, 14, theme.accent.with_alpha(90));
+                let badge = Rect::new(rect.x + 18, rect.y + 18, 58, 58);
+                canvas.fill_rounded_rect(badge, 14, theme.accent.with_alpha(32));
+                draw_icon(canvas, theme, *icon, badge.x + 7, badge.y + 7, 44, 255);
+
+                let tx = badge.right() + 16;
+                let max_w = (rect.right() - 18 - tx).max(80);
+                canvas.draw_text_scaled(tx, rect.y + 14, name, theme.text_primary, 2, max_w);
+                let meta = format!(
+                    "{}  ·  v{}  ·  {}{}",
+                    app_id,
+                    version,
+                    signature,
+                    if *is_critical { "  ·  System" } else { "" }
+                );
+                canvas.draw_text_px(tx, rect.y + 50, &meta, theme.text_muted, 13, max_w);
+                let run_line = if *running_pid > 0 {
+                    self.loc.tr_fmt(
+                        "settings.apps.running_pid",
+                        "Currently running (PID {pid})",
+                        &[("pid", &format!("{}", running_pid))],
+                    )
+                } else {
+                    self.loc.tr("settings.apps.stopped", "Not currently running")
+                };
+                let run_col = if *running_pid > 0 {
+                    if theme.is_light {
+                        Color::rgb(21, 128, 61)
+                    } else {
+                        Color::rgb(134, 239, 172)
+                    }
+                } else {
+                    theme.text_muted
+                };
+                canvas.draw_text_px(tx, rect.y + 70, &run_line, run_col, 13, max_w);
             }
             Block::SubNavRow {
                 rect,

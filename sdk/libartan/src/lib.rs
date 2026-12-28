@@ -32,7 +32,8 @@ pub use artan_shared::syscall::{
     SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_FS_OP, SYS_GETPID,
     SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
     SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
-    SYS_LIST_TASKS, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
+    SYS_LIST_TASKS, SYS_LOCATION_OP, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW,
+    SYS_READ_FILE,
     SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP,
     SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS,
     SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT,
@@ -40,12 +41,13 @@ pub use artan_shared::syscall::{
 };
 pub use artan_shared::{
     artcut, artdrv, audio_op, camera_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind,
-    dialog_op, drv_op, fs_op, image_op, net_op, notify_tone, shell_action, shell_cmd, shell_op,
-    shell_region_flags, shell_region_style, video_op, win_ctl, win_event, win_flags, AudioOpDesc,
-    CameraOpDesc, CaptureActionDesc, CaptureStatusDesc, DrvOpDesc, DrvPciDevice, FsOpDesc,
-    ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics,
-    SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc,
-    WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION, ARTAN_OS_VERSION,
+    dialog_op, drv_op, fop_ctl, fop_kind, fop_state, fs_op, image_op, loc_op, net_op, notify_tone,
+    shell_action, shell_cmd, shell_op, shell_region_flags, shell_region_style, video_op, win_ctl,
+    win_event, win_flags, AudioOpDesc, CameraOpDesc, CaptureActionDesc, CaptureStatusDesc,
+    DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc, LocationFix, NetOpDesc, NotifyDesc,
+    RawInputState, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion,
+    SysDialogDesc, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION,
+    ARTAN_OS_VERSION,
 };
 
 /// Invokes a 0-argument Artan OS system call (`rax = num`).
@@ -323,6 +325,8 @@ pub fn get_theme() -> Option<SharedThemeInfo> {
         ok_green: 0x34D399,
         warn_amber: 0xFBBF24,
         danger_red: 0xEF4444,
+        launcher_blur: 8,
+        launcher_alpha: 214,
     };
     if syscall1(SYS_GET_THEME, (&mut info as *mut SharedThemeInfo) as u64) == 0 {
         Some(info)
@@ -848,6 +852,108 @@ pub fn write_file_chunk(
         ..FsOpDesc::default()
     };
     syscall2(SYS_FS_OP, fs_op::WRITE_CHUNK, (&mut desc as *mut FsOpDesc) as u64) != SYSCALL_ERR
+}
+
+/// Submits a non-blocking background file operation job (`fop_kind::COPY | MOVE | DELETE | TRASH`)
+/// to the kernel chunked worker (`SYS_FS_OP::JOB_SUBMIT`). Returns `Some(job_id)` on success.
+pub fn submit_file_op(kind: u32, sources: &[alloc::string::String], dest_dir: &str) -> Option<u64> {
+    let mut joined = alloc::string::String::new();
+    for s in sources {
+        let t = s.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push('\n');
+        }
+        joined.push_str(t);
+    }
+    if joined.is_empty() {
+        return None;
+    }
+    let mut desc = FsOpDesc {
+        path_ptr: if dest_dir.is_empty() { 0 } else { dest_dir.as_ptr() as u64 },
+        path_len: dest_dir.len() as u64,
+        buf_ptr: joined.as_ptr() as u64,
+        buf_len: joined.len() as u64,
+        flags: kind,
+        ..FsOpDesc::default()
+    };
+    let r = syscall2(SYS_FS_OP, fs_op::JOB_SUBMIT, (&mut desc as *mut FsOpDesc) as u64);
+    if r == SYSCALL_ERR || desc.offset == 0 {
+        None
+    } else {
+        Some(desc.offset)
+    }
+}
+
+/// Sends a control command (`fop_ctl::PAUSE | RESUME | CANCEL | DISMISS`) to a background file operation job.
+pub fn control_file_op(job_id: u64, ctl: u32) -> bool {
+    if job_id == 0 {
+        return false;
+    }
+    let mut desc = FsOpDesc {
+        offset: job_id,
+        flags: ctl,
+        ..FsOpDesc::default()
+    };
+    syscall2(SYS_FS_OP, fs_op::JOB_CTL, (&mut desc as *mut FsOpDesc) as u64) == 0
+}
+
+/// Queries live background file operations summary (`(active_or_paused_count, completed_generation)`).
+pub fn file_op_status() -> Option<(u32, u64)> {
+    let mut desc = FsOpDesc::default();
+    if syscall2(SYS_FS_OP, fs_op::JOB_STATUS, (&mut desc as *mut FsOpDesc) as u64) == 0 {
+        Some((desc.node_kind, desc.total_size))
+    } else {
+        None
+    }
+}
+
+/// Queries the current GPS/GNSS coordinate fix (`SYS_LOCATION_OP::GET_FIX`).
+/// Returns `None` if system Location Services are off or this app's location access is blocked.
+pub fn get_location_fix() -> Option<LocationFix> {
+    let mut fix = LocationFix::default();
+    if syscall2(
+        SYS_LOCATION_OP,
+        loc_op::GET_FIX,
+        (&mut fix as *mut LocationFix) as u64,
+    ) == 0
+    {
+        Some(fix)
+    } else {
+        None
+    }
+}
+
+/// Queries location service enabled/mode status (`SYS_LOCATION_OP::STATUS`).
+pub fn location_status() -> Option<LocationFix> {
+    let mut fix = LocationFix::default();
+    if syscall2(
+        SYS_LOCATION_OP,
+        loc_op::STATUS,
+        (&mut fix as *mut LocationFix) as u64,
+    ) == 0
+    {
+        Some(fix)
+    } else {
+        None
+    }
+}
+
+/// Requests a live GNSS fix refresh (`SYS_LOCATION_OP::REFRESH`).
+pub fn refresh_location_fix() -> Option<LocationFix> {
+    let mut fix = LocationFix::default();
+    if syscall2(
+        SYS_LOCATION_OP,
+        loc_op::REFRESH,
+        (&mut fix as *mut LocationFix) as u64,
+    ) == 0
+    {
+        Some(fix)
+    } else {
+        None
+    }
 }
 
 /// Cooperative zero-freeze chunked file copy (`256 KiB` chunks with `yield_now()` between chunks).
@@ -1916,6 +2022,28 @@ pub fn dialog_take_result(win_handle: u64) -> Option<(u32, bool, u32, alloc::str
     buf.truncate(n);
     let val = alloc::string::String::from_utf8(buf).unwrap_or_default();
     Some((desc.tag, desc.accepted != 0, desc.color_rgb, val))
+}
+
+/// Consumes fresh deep-link launch arguments delivered to an already-open single-instance window (`win_event::OPEN_ARGS`).
+pub fn window_take_open_args(win_handle: u64) -> Option<alloc::string::String> {
+    let mut buf = vec![0u8; 1024];
+    let mut desc = SysDialogDesc {
+        win_handle,
+        out_ptr: buf.as_mut_ptr() as u64,
+        out_cap: buf.len() as u64,
+        ..SysDialogDesc::default()
+    };
+    if syscall2(
+        SYS_DIALOG,
+        dialog_op::TAKE_OPEN_ARGS,
+        (&mut desc as *mut SysDialogDesc) as u64,
+    ) != 0
+    {
+        return None;
+    }
+    let n = (desc.out_len as usize).min(buf.len());
+    buf.truncate(n);
+    Some(alloc::string::String::from_utf8(buf).unwrap_or_default())
 }
 
 /// Polls low-latency raw keyboard bitmask + relative mouse deltas (focused window only).

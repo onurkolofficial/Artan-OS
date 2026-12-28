@@ -45,10 +45,18 @@ Bu belge, **Artan OS 1.0.0.2701** ile eklenen Artan'a özel günlüklü **`AFS` 
 
 ---
 
-## 4. Kabuk Komutları ve Sürüm `1.0.0.2701` (Faz 20C)
+## 4. Faz 25A — Donanım Güvenlik Sertleştirme, Çalışma Zamanı İzinleri ve Şifreli AFS Kasası
 
-- `mount [list | <imaj> <bağlama_noktası>]` / `unmount <bağlama_noktası>`
+- **`CR4.SMEP`, `CR4.SMAP` ve `FSGSBASE`:** Tüm çekirdeklerde Supervisor Mode Execution/Access Prevention etkinleştirilir (doğrulanmış kullanıcı belleği erişimleri için kapsamlı `UserAccessGuard` `stac`/`clac` pencereleriyle) ve çekirdek başına durum için `FSGSBASE` + `IA32_KERNEL_GS_BASE` kullanılır.
+- **Etkileşimli Çalışma Zamanı İzinleri ve `AdminAuthMode`:** Hassas yetki isteyen çağrılar `Layer 5` güvenlik onayı açar ve kararları `/Data/System/permissions.cfg` dosyasına kaydeder (`perm` komutu). Tüm yönetici yükseltme diyalogları sistem geneli **`AdminAuthMode`** (`Parola` / `Yalnızca Onay`, `uac` komutu / Ayarlar -> Kullanıcılar -> Yönetici Ayarları) ayarını uygular.
+- **Şifreli AFS Kullanıcı Kasası (`kernel/src/fs/vault.rs`):** `/Artan/Users/<kullanıcı>/Vault/*` için isteğe bağlı şeffaf `PBKDF2-HMAC-SHA256` + `ChaCha20-Poly1305` kimlik doğrulamalı şifreleme (`vault [status|init|unlock|lock|selftest]`); oturum kilidinde veya çıkışta kasa anahtarlarını bellekten otomatik sıfırlar.
+
+---
+
+## 5. Kabuk Komutları ve Sürüm `1.0.0.2701` (Faz 20C)
+
+- `mount [list | <imaj> <bağlama_noktası>]` / `unmount <bağlama_noktası>` / `eject <bağlama|etiket|usb0>`
 - `mkfs afs <imaj_yolu> [kib] [etiket]` / `fsck [repair | afs <birim|imaj>]`
 - `stat <yol>`, `chmod <sekizli> <yol>`, `chown <kullanıcı> <yol>`, `ln -s <hedef> <bağlantı>`
-- `secinfo`, `caps [pid]`, `ver` / `uname`
+- `secinfo`, `caps [pid]`, `perm [list|reset]`, `uac [password|confirm]`, `vault [status|init|unlock|lock|selftest]`, `ver` / `uname`
 - Tüm çekirdek, `shared`, dil paketleri, 12 `.artdrv` sürücüsü ve **21 yerleşik `.artapp` paketi** (18 GUI + 3 CLI) sürüm **`1.0.0.2701`** olarak standartlaştırılmıştır.

@@ -594,6 +594,7 @@ pub struct SessionStateConstants {
 pub struct SecurityKeyConstants {
     pub LAST_USER: &'static str,
     pub REQUIRE_LOGIN: &'static str,
+    pub UAC_MODE: &'static str,
 }
 
 pub struct SecuritySystemConstants {
@@ -768,6 +769,7 @@ pub const SYSTEM: SystemConstants = SystemConstants {
         KEY: SecurityKeyConstants {
             LAST_USER: "last_user",
             REQUIRE_LOGIN: "require_login",
+            UAC_MODE: "uac_mode",
         },
         HOME_SUBDIRS: &["Desktop", "Documents", "Downloads", "Pictures", "Videos"],
         DEFAULT_ADMIN_USER: "artan",

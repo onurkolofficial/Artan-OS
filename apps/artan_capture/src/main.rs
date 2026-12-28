@@ -302,13 +302,13 @@ impl CaptureBar {
 
 impl AppHandler for CaptureBar {
     fn onCreate(&mut self, win: &mut ArtanWindow) {
-        let title = self.loc.tr("capture.title", "Artan Capture");
+        let title = self.loc.tr("capture.title", "Screen Capture");
         win.setTitle(&title);
     }
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc = LocaleCatalog::for_current_app("artan.capture");
-        let title = self.loc.tr("capture.title", "Artan Capture");
+        let title = self.loc.tr("capture.title", "Screen Capture");
         win.setTitle(&title);
     }
 
@@ -664,7 +664,7 @@ fn run(args: &str) -> i32 {
     ArtanApp::run_with_flags(
         WindowConfig {
             app_id: "artan.capture",
-            title: "Artan Capture",
+            title: "Screen Capture",
             width: BAR_W as u32,
             height: BAR_H as u32,
             min_width: BAR_W as u32,

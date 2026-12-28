@@ -38,6 +38,7 @@ pub struct ArtAppManifest {
     pub entry: String,
     pub min_os_version: String,
     pub permissions: String,
+    pub single_instance: bool,
 }
 
 impl ArtAppManifest {
@@ -54,6 +55,7 @@ impl ArtAppManifest {
             entry: String::from(fallback_name),
             min_os_version: String::from(artan_shared::ARTAN_OS_VERSION),
             permissions: String::new(),
+            single_instance: false,
         };
 
         for line in raw.lines() {
@@ -75,6 +77,9 @@ impl ArtAppManifest {
                     "entry" => m.entry = String::from(val),
                     "min_os_version" => m.min_os_version = String::from(val),
                     "permissions" => m.permissions = String::from(val),
+                    "single_instance" => {
+                        m.single_instance = val.eq_ignore_ascii_case("true") || val == "1";
+                    }
                     _ => {}
                 }
             }
@@ -361,6 +366,27 @@ pub fn spawn_artapp_from_vfs(
         ArtAppManifest::parse("", fallback)
     };
 
+    // Single-instance enforcement: focus existing active window and forward fresh CLI args instead of spawning a duplicate!
+    let is_single = manifest.single_instance
+        || manifest.id.eq_ignore_ascii_case("artan.settings")
+        || manifest.id.eq_ignore_ascii_case("artan.monitor");
+    if is_single {
+        if let Some((existing_pid, _handle)) = ipc::find_window_by_app_id(&manifest.id) {
+            let trimmed_args = cmdline_args.trim();
+            if !trimmed_args.is_empty() {
+                let _ = ipc::push_open_args_by_app_id(&manifest.id, String::from(trimmed_args));
+            }
+            crate::ui::request_focus_app(&manifest.id);
+            serial_println!(
+                "[ARTAPP] Single-instance '{}' already active (PID={}) -> focused existing window (args='{}').",
+                manifest.id,
+                existing_pid,
+                trimmed_args
+            );
+            return Ok((existing_pid, 0));
+        }
+    }
+
     // Register embedded PNG icon by app_id BEFORE spawning so the very first SYS_WIN_CREATE binds it race-free!
     if let Some(png_bytes) = find_section(&bytes, section_kind::ICON_PNG) {
         if let Ok(img) = ImageBuffer::decode_bounded(png_bytes, 64, 64) {
@@ -469,4 +495,87 @@ pub fn install_artapp_package(
     }
 
     Ok(dest_path)
+}
+
+/// Returns `true` for core OS / shell / management applications that cannot be uninstalled.
+pub fn is_system_critical_app(app_id: &str) -> bool {
+    let id = app_id.trim();
+    id.eq_ignore_ascii_case("artan.settings")
+        || id.eq_ignore_ascii_case("artan.filemanager")
+        || id.eq_ignore_ascii_case("artan.terminal")
+        || id.eq_ignore_ascii_case("artan.monitor")
+        || id.eq_ignore_ascii_case("artan.devices")
+        || id.eq_ignore_ascii_case("artan.installer")
+        || id.eq_ignore_ascii_case("artan.desktop")
+        || id.eq_ignore_ascii_case("artan.shell")
+        || id.eq_ignore_ascii_case("artan.cli.sysinfo")
+        || id.eq_ignore_ascii_case("artan.cli.listdir")
+}
+
+/// Uninstalls a non-critical `.artapp` package by `app_id` (or VFS path), terminates any running
+/// instance, removes matching Desktop `.artcut` shortcuts, and refreshes the live app registry.
+pub fn uninstall_artapp(app_id_or_path: &str) -> Result<String, &'static str> {
+    let target = app_id_or_path.trim();
+    if target.is_empty() {
+        return Err("Missing application ID");
+    }
+    let pkg = {
+        let tbl = INSTALLED_APPS.lock();
+        tbl.iter()
+            .find(|a| {
+                a.manifest.id.eq_ignore_ascii_case(target)
+                    || a.path.eq_ignore_ascii_case(target)
+            })
+            .cloned()
+    }
+    .ok_or("Application package not found")?;
+
+    if is_system_critical_app(&pkg.manifest.id) {
+        return Err("System critical application cannot be uninstalled");
+    }
+
+    let _ = crate::task::stop_tasks_by_app_id(&pkg.manifest.id);
+
+    crate::security::with_system_write(|| fs::remove(&pkg.path))?;
+
+    // Remove matching `.artcut` shortcut from the active user's Desktop if present.
+    let desk_dir = format!("{}/Desktop", crate::security::active_user().home_dir);
+    if let Ok(entries) = fs::list_dir(&desk_dir) {
+        for ent in entries {
+            if ent.kind == VfsNodeKind::File && ent.name.to_ascii_lowercase().ends_with(".artcut") {
+                let fpath = format!("{}/{}", desk_dir, ent.name);
+                if let Ok(bytes) = fs::read_file(&fpath) {
+                    if let Ok(txt) = core::str::from_utf8(&bytes) {
+                        let matches_app = txt.lines().any(|ln| {
+                            if let Some((k, v)) = ln.split_once('=') {
+                                let kt = k.trim();
+                                let vt = v.trim();
+                                (kt.eq_ignore_ascii_case("target") && vt.eq_ignore_ascii_case(&pkg.path))
+                                    || (kt.eq_ignore_ascii_case("id")
+                                        && vt.eq_ignore_ascii_case(&pkg.manifest.id))
+                            } else {
+                                false
+                            }
+                        });
+                        if matches_app {
+                            let _ = fs::remove(&fpath);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = fs::sync();
+    let count = scan_installed_apps();
+    crate::ui::shell_svc::notify_panel_state_changed();
+    let _ = crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::RELOAD_DESKTOP);
+    serial_println!(
+        "[ARTAPP] Uninstalled '{}' (id='{}', path='{}'; registry now has {} apps).",
+        pkg.manifest.name,
+        pkg.manifest.id,
+        pkg.path,
+        count
+    );
+    Ok(pkg.localized_name())
 }

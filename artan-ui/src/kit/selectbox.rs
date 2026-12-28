@@ -184,11 +184,16 @@ impl SelectBox {
             return;
         }
         let popup = self.popup_rect(anchor, items.len(), bounds);
+        let menu_alpha = if theme.is_light {
+            theme.launcher_alpha.saturating_add(12).min(255)
+        } else {
+            theme.launcher_alpha
+        };
         painter.draw_soft_shadow(popup, 10, 10, theme.shadow_focused);
         painter.draw_glass_rect(
             popup,
             10,
-            theme.surface.with_alpha(if theme.is_light { 246 } else { 242 }),
+            theme.surface.with_alpha(menu_alpha),
             theme.border.with_alpha(150),
             255,
             theme.is_light,

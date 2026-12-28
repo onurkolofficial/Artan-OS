@@ -361,7 +361,7 @@ fn run(args: &str) -> i32 {
     ArtanApp::run(
         WindowConfig {
             app_id: "artan.installer",
-            title: "Artan App Installer",
+            title: "App Installer",
             width: 470,
             height: 360,
             min_width: 410,

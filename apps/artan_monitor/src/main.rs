@@ -74,6 +74,9 @@ struct TaskRow {
     ring: String,
     ticks: String,
     ticks_num: u64,
+    mem_kib: u64,
+    cpu_tenths: u16,
+    mem_tenths: u16,
     state: String,
     name: String,
     kind: String, // "SYS" | "SVC" | "APP"
@@ -205,6 +208,7 @@ struct MonitorWindow {
     selected_startup: Option<usize>,
     pending_jump_pid: Option<u64>,
     last_sample_ms: u64,
+    prev_task_ticks: Vec<(u64, u64)>,
     prev_ctx: u64,
     prev_disk_writes: u64,
     prev_active_ticks: u64,
@@ -248,7 +252,7 @@ impl MonitorWindow {
             modal: ModalDialog::new(),
             filter,
             loc,
-            tab: TAB_SYSTEM,
+            tab: TAB_APPLICATIONS,
             hw,
             snap: SystemInfoSnapshot::default(),
             tasks: Vec::new(),
@@ -267,6 +271,7 @@ impl MonitorWindow {
             selected_startup: None,
             pending_jump_pid: None,
             last_sample_ms: 0,
+            prev_task_ticks: Vec::new(),
             prev_ctx: 0,
             prev_disk_writes: 0,
             prev_active_ticks: 0,
@@ -362,8 +367,8 @@ impl MonitorWindow {
         }
         if self.startup_items.is_empty() {
             for (name, path) in [
-                ("Artan Desktop Shell", "/System/Apps/desktop.artapp"),
-                ("Artan Panel & Dock Shell", "/System/Apps/shell.artapp"),
+                ("Desktop Shell", "/System/Apps/desktop.artapp"),
+                ("Panel & Dock Shell", "/System/Apps/shell.artapp"),
             ] {
                 self.startup_items.push(StartupItem {
                     name: String::from(name),
@@ -394,22 +399,24 @@ impl MonitorWindow {
         }
     }
 
-    fn app_col_labels(&self) -> [String; 4] {
+    fn app_col_labels(&self) -> [String; 5] {
         [
             self.loc.tr("monitor.col.app", "Application"),
             self.loc.tr("monitor.col.pid", "PID"),
             self.loc.tr("monitor.col.state", "State"),
-            self.loc.tr("monitor.col.cpu", "CPU Ticks"),
+            self.loc.tr("monitor.col.cpu", "CPU"),
+            self.loc.tr("monitor.col.mem", "Memory"),
         ]
     }
 
-    fn proc_col_labels(&self) -> [String; 5] {
+    fn proc_col_labels(&self) -> [String; 6] {
         [
             self.loc.tr("monitor.col.process", "Process"),
             self.loc.tr("monitor.col.pid", "PID"),
             self.loc.tr("monitor.col.type", "Type"),
             self.loc.tr("monitor.col.state", "State"),
-            self.loc.tr("monitor.col.cpu", "CPU Ticks"),
+            self.loc.tr("monitor.col.cpu", "CPU"),
+            self.loc.tr("monitor.col.mem", "Memory"),
         ]
     }
 
@@ -439,7 +446,8 @@ impl MonitorWindow {
             let ord = match app_col {
                 1 => ta.pid.cmp(&tb.pid),
                 2 => ta.state.cmp(&tb.state),
-                3 => ta.ticks_num.cmp(&tb.ticks_num),
+                3 => ta.cpu_tenths.cmp(&tb.cpu_tenths).then_with(|| ta.ticks_num.cmp(&tb.ticks_num)),
+                4 => ta.mem_tenths.cmp(&tb.mem_tenths).then_with(|| ta.mem_kib.cmp(&tb.mem_kib)),
                 _ => ta.name.to_ascii_lowercase().cmp(&tb.name.to_ascii_lowercase()),
             };
             if app_asc { ord } else { ord.reverse() }
@@ -455,7 +463,8 @@ impl MonitorWindow {
                         t.name.clone(),
                         format!("{}", t.pid),
                         t.state.clone(),
-                        t.ticks.clone(),
+                        format_tenths_pct(t.cpu_tenths),
+                        format_tenths_pct(t.mem_tenths),
                     ],
                 )
                 .with_icon(IconId::UiKit)
@@ -493,7 +502,8 @@ impl MonitorWindow {
                 0 => ta.name.to_ascii_lowercase().cmp(&tb.name.to_ascii_lowercase()),
                 2 => ta.kind.cmp(&tb.kind).then_with(|| ta.pid.cmp(&tb.pid)),
                 3 => ta.state.cmp(&tb.state).then_with(|| ta.pid.cmp(&tb.pid)),
-                4 => ta.ticks_num.cmp(&tb.ticks_num),
+                4 => ta.cpu_tenths.cmp(&tb.cpu_tenths).then_with(|| ta.ticks_num.cmp(&tb.ticks_num)),
+                5 => ta.mem_tenths.cmp(&tb.mem_tenths).then_with(|| ta.mem_kib.cmp(&tb.mem_kib)),
                 _ => ta.pid.cmp(&tb.pid),
             };
             if p_asc { ord } else { ord.reverse() }
@@ -524,7 +534,8 @@ impl MonitorWindow {
                         format!("{}", t.pid),
                         String::from(role_lbl),
                         t.state.clone(),
-                        t.ticks.clone(),
+                        format_tenths_pct(t.cpu_tenths),
+                        format_tenths_pct(t.mem_tenths),
                     ],
                 )
                 .with_icon(icon)
@@ -620,10 +631,26 @@ impl MonitorWindow {
     }
 
     fn refresh(&mut self, now_ms: u64) {
+        let sn_opt = get_sysinfo();
+        let total_ram_kib = sn_opt
+            .as_ref()
+            .map(|s| s.total_ram_kib)
+            .unwrap_or(self.snap.total_ram_kib)
+            .max(1);
+        let cores = sn_opt
+            .as_ref()
+            .map(|s| s.cpu_cores as u64)
+            .unwrap_or(self.snap.cpu_cores as u64)
+            .max(1);
+        let dt = now_ms.saturating_sub(self.last_sample_ms);
+        let elapsed_ticks = (dt / 10).max(1);
+        let have_prev = self.last_sample_ms > 0 && dt >= 250;
+
         self.tasks.clear();
         let raw = list_tasks();
         let mut active_ticks_sum: u64 = 0;
         let mut ui_ticks_sum: u64 = 0;
+        let mut next_prev_ticks: Vec<(u64, u64)> = Vec::new();
         for line in raw.lines() {
             let mut parts = line.split('|');
             if let (Some(pid_s), Some(ring), Some(ticks), Some(state), Some(name)) = (
@@ -634,6 +661,10 @@ impl MonitorWindow {
                 parts.next(),
             ) {
                 let kind = parts.next().unwrap_or(if ring == "R0" { "SYS" } else { "APP" });
+                let mem_kib = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
                 if let Ok(pid) = pid_s.trim().parse::<u64>() {
                     let ticks_num = ticks.trim().parse::<u64>().unwrap_or(0);
                     let low = name.to_ascii_lowercase();
@@ -648,11 +679,29 @@ impl MonitorWindow {
                     {
                         ui_ticks_sum = ui_ticks_sum.saturating_add(ticks_num);
                     }
+                    let cpu_tenths = if have_prev {
+                        let prev = self
+                            .prev_task_ticks
+                            .iter()
+                            .find(|(p, _)| *p == pid)
+                            .map(|(_, t)| *t)
+                            .unwrap_or(ticks_num);
+                        let delta = ticks_num.saturating_sub(prev);
+                        ((delta.saturating_mul(1000)) / (elapsed_ticks * cores)).min(1000) as u16
+                    } else {
+                        0
+                    };
+                    let raw_mem = ((mem_kib.saturating_mul(1000)) / total_ram_kib).min(1000) as u16;
+                    let mem_tenths = if mem_kib > 0 && raw_mem == 0 { 1 } else { raw_mem };
+                    next_prev_ticks.push((pid, ticks_num));
                     self.tasks.push(TaskRow {
                         pid,
                         ring: String::from(ring),
                         ticks: String::from(ticks),
                         ticks_num,
+                        mem_kib,
+                        cpu_tenths,
+                        mem_tenths,
                         state: String::from(state),
                         name: String::from(name),
                         kind: String::from(kind),
@@ -660,18 +709,16 @@ impl MonitorWindow {
                 }
             }
         }
+        self.prev_task_ticks = next_prev_ticks;
 
-        if let Some(sn) = get_sysinfo() {
-            let dt = now_ms.saturating_sub(self.last_sample_ms);
+        if let Some(sn) = sn_opt {
             let ram_tenths =
                 ((sn.used_ram_kib.saturating_mul(1000)) / sn.total_ram_kib.max(1)).min(1000) as u16;
             self.ram_tenths = ram_tenths;
 
-            if self.last_sample_ms > 0 && dt >= 250 {
+            if have_prev {
                 let d_ticks = active_ticks_sum.saturating_sub(self.prev_active_ticks);
                 let d_ctx = sn.context_switches.saturating_sub(self.prev_ctx);
-                let elapsed_ticks = (dt / 10).max(1);
-                let cores = (sn.cpu_cores as u64).max(1);
                 let tick_load = (d_ticks.saturating_mul(1000)) / (elapsed_ticks * cores);
                 let ctx_ps = (d_ctx.saturating_mul(1000)) / dt;
                 let ctx_load = (ctx_ps.saturating_mul(4)).min(650);
@@ -933,8 +980,16 @@ impl MonitorWindow {
                         if let Some(pid) = self.selected_pid {
                             if let Some(t) = self.tasks.iter().find(|t| t.pid == pid) {
                                 let info = format!(
-                                    "PID={} Name={} Ring={} Kind={} Ticks={} State={}",
-                                    t.pid, t.name, t.ring, t.kind, t.ticks, t.state
+                                    "PID={} Name={} Ring={} Kind={} CPU={} Mem={} ({} KiB) Ticks={} State={}",
+                                    t.pid,
+                                    t.name,
+                                    t.ring,
+                                    t.kind,
+                                    format_tenths_pct(t.cpu_tenths),
+                                    format_tenths_pct(t.mem_tenths),
+                                    t.mem_kib,
+                                    t.ticks,
+                                    t.state
                                 );
                                 let _ = clipboard_set(&info);
                                 self.status_msg = format!("Copied info for PID {}", pid);
@@ -1022,9 +1077,10 @@ impl MonitorWindow {
                     let lbls = self.app_col_labels();
                     let cols = [
                         TableColSpec::flex(&lbls[0]),
-                        TableColSpec::new(&lbls[1], 76, true, true),
-                        TableColSpec::new(&lbls[2], 108, false, true),
-                        TableColSpec::new(&lbls[3], 112, true, true),
+                        TableColSpec::new(&lbls[1], 68, true, true),
+                        TableColSpec::new(&lbls[2], 92, false, true),
+                        TableColSpec::new(&lbls[3], 80, true, true),
+                        TableColSpec::new(&lbls[4], 88, true, true),
                     ];
                     match self.app_table.interact(tr, &cols, ev) {
                         TableAction::HeaderClicked(_) => {
@@ -1071,10 +1127,11 @@ impl MonitorWindow {
                     let lbls = self.proc_col_labels();
                     let cols = [
                         TableColSpec::flex(&lbls[0]),
-                        TableColSpec::new(&lbls[1], 72, true, true),
-                        TableColSpec::new(&lbls[2], 88, false, true),
-                        TableColSpec::new(&lbls[3], 102, false, true),
-                        TableColSpec::new(&lbls[4], 106, true, true),
+                        TableColSpec::new(&lbls[1], 64, true, true),
+                        TableColSpec::new(&lbls[2], 76, false, true),
+                        TableColSpec::new(&lbls[3], 88, false, true),
+                        TableColSpec::new(&lbls[4], 76, true, true),
+                        TableColSpec::new(&lbls[5], 84, true, true),
                     ];
                     match self.proc_table.interact(tr, &cols, ev) {
                         TableAction::HeaderClicked(_) => {
@@ -1791,9 +1848,10 @@ impl AppHandler for MonitorWindow {
                 let lbls = self.app_col_labels();
                 let cols = [
                     TableColSpec::flex(&lbls[0]),
-                    TableColSpec::new(&lbls[1], 76, true, true),
-                    TableColSpec::new(&lbls[2], 108, false, true),
-                    TableColSpec::new(&lbls[3], 112, true, true),
+                    TableColSpec::new(&lbls[1], 68, true, true),
+                    TableColSpec::new(&lbls[2], 92, false, true),
+                    TableColSpec::new(&lbls[3], 80, true, true),
+                    TableColSpec::new(&lbls[4], 88, true, true),
                 ];
                 self.app_table.draw(canvas, theme, tr, &cols);
                 let ref_lbl = self.loc.tr("common.refresh", "Refresh");
@@ -1828,10 +1886,11 @@ impl AppHandler for MonitorWindow {
                 let lbls = self.proc_col_labels();
                 let cols = [
                     TableColSpec::flex(&lbls[0]),
-                    TableColSpec::new(&lbls[1], 72, true, true),
-                    TableColSpec::new(&lbls[2], 88, false, true),
-                    TableColSpec::new(&lbls[3], 102, false, true),
-                    TableColSpec::new(&lbls[4], 106, true, true),
+                    TableColSpec::new(&lbls[1], 64, true, true),
+                    TableColSpec::new(&lbls[2], 76, false, true),
+                    TableColSpec::new(&lbls[3], 88, false, true),
+                    TableColSpec::new(&lbls[4], 76, true, true),
+                    TableColSpec::new(&lbls[5], 84, true, true),
                 ];
                 self.proc_table.draw(canvas, theme, tr, &cols);
                 let kill_lbl = self.loc.tr("monitor.kill_btn", "End Task");

@@ -503,7 +503,7 @@ impl AppHandler for VideoApp {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
-        win.setTitle(&self.loc.tr("video.title", "Artan Video Player"));
+        win.setTitle(&self.loc.tr("video.title", "Video Player"));
     }
 
     fn onDialogResult(
@@ -645,7 +645,7 @@ impl AppHandler for VideoApp {
         }
         canvas.clear(Color::TRANSPARENT);
 
-        let title = self.loc.tr("video.title", "Artan Video Player");
+        let title = self.loc.tr("video.title", "Video Player");
         let badge = self
             .meta
             .as_ref()
@@ -780,7 +780,7 @@ impl AppHandler for VideoApp {
 
 fn main(args: &str) -> i32 {
     let loc = LocaleCatalog::for_current_app("artan.video");
-    let title = loc.tr("video.title", "Artan Video Player");
+    let title = loc.tr("video.title", "Video Player");
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.video",

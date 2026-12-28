@@ -18,7 +18,7 @@ use libartan::{
     win_create_with_flags, win_event, win_flags, win_minimize, win_open_window_menu,
     win_poll_event, win_present, win_request_close_wm, win_set_cursor, win_set_pointer_lock,
     win_set_title, win_toggle_always_on_top, win_toggle_fullscreen, win_toggle_maximize,
-    RawInputState,
+    window_take_open_args, RawInputState,
 };
 
 use crate::canvas::{clear_font_cache, Canvas};
@@ -213,6 +213,23 @@ impl ArtanWindow {
         dialog_open(self.handle, dialog_kind::MESSAGE, tone, tag, 0, title, body, "")
     }
 
+    /// Opens a native `Layer 5` Single-Line Text Input dialog (`tone`: `0=Info..4=Security`).
+    pub fn inputDialog(
+        &self,
+        tag: u32,
+        tone: u32,
+        title: &str,
+        prompt: &str,
+        initial: &str,
+    ) -> bool {
+        dialog_open(self.handle, dialog_kind::INPUT, tone, tag, 0, title, prompt, initial)
+    }
+
+    /// Opens a native `Layer 5` Masked Password Input dialog (`tone`: `0=Info..4=Security`).
+    pub fn passwordDialog(&self, tag: u32, tone: u32, title: &str, prompt: &str) -> bool {
+        dialog_open(self.handle, dialog_kind::INPUT, tone, tag, 1, title, prompt, "")
+    }
+
     /// Opens a native `Layer 5` Administrator Authentication (UAC) dialog.
     pub fn adminAuthDialog(&self, tag: u32, title: &str, prompt: &str, app_name: &str) -> bool {
         dialog_open(
@@ -237,6 +254,20 @@ impl ArtanWindow {
             initial_rgb,
             title,
             "",
+            "",
+        )
+    }
+
+    /// Opens a native `Layer 5` File / Shortcut Properties & POSIX Permissions dialog.
+    pub fn propertiesDialog(&self, tag: u32, path: &str) -> bool {
+        dialog_open(
+            self.handle,
+            dialog_kind::PROPERTIES,
+            0,
+            tag,
+            0,
+            "",
+            path,
             "",
         )
     }
@@ -289,7 +320,12 @@ impl ArtanWindow {
     pub fn canvas(&mut self) -> Canvas<'_> {
         let len = (self.width as usize) * (self.height as usize);
         let slice = unsafe { core::slice::from_raw_parts_mut(self.shm_ptr, len) };
-        Canvas::new(slice, self.width as i32, self.height as i32)
+        Canvas::new_with_blur(
+            slice,
+            self.width as i32,
+            self.height as i32,
+            self.theme.launcher_blur,
+        )
     }
 
     pub fn present(&self) {
@@ -367,6 +403,10 @@ pub trait AppHandler {
         false
     }
     fn onFullscreenChanged(&mut self, _win: &mut ArtanWindow, _fullscreen: bool) -> bool {
+        false
+    }
+    /// Delivered to an already-open `single_instance` window when re-launched with new CLI arguments.
+    fn onOpenArgs(&mut self, _win: &mut ArtanWindow, _args: &str) -> bool {
         false
     }
     fn onTick(&mut self, _win: &mut ArtanWindow, _uptime_ms: u64) -> bool {
@@ -535,6 +575,13 @@ impl ArtanApp {
                         win_event::FULLSCREEN_CHANGED => {
                             if handler.onFullscreenChanged(&mut win, ev.a != 0) {
                                 dirty = true;
+                            }
+                        }
+                        win_event::OPEN_ARGS => {
+                            if let Some(args) = window_take_open_args(win.handle) {
+                                if handler.onOpenArgs(&mut win, &args) {
+                                    dirty = true;
+                                }
                             }
                         }
                         win_event::CLOSE_REQ => {

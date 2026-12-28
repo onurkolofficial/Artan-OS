@@ -182,6 +182,16 @@ pub fn release_kernel(shm_id: u64) {
     free_frames(to_free);
 }
 
+/// Returns the total live SHM allocation in bytes currently owned by `pid`.
+pub fn bytes_for_pid(pid: u64) -> usize {
+    let tbl = SHM_TABLE.lock();
+    tbl.regions
+        .iter()
+        .filter(|r| r.owner_pid == pid && r.owner_alive)
+        .map(|r| r.size_bytes)
+        .sum()
+}
+
 /// Marks all SHM regions owned by `pid` as owner-dead and frees any unreferenced ones immediately.
 pub fn cleanup_for_pid(pid: u64) {
     let mut to_free = Vec::new();

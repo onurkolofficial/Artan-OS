@@ -14,7 +14,7 @@ use libartan_ui::{
 use crate::panel_bar::{BOTTOM_BAR_H, DUAL_TOP_BAR_H, FLOAT_MX, FLOAT_MY, TOP_ONLY_BAR_H};
 use crate::state::{tr, PanelMode, ShellState};
 
-const QS_TILE_COUNT: usize = 10;
+const QS_TILE_COUNT: usize = 12;
 const CAL_W: i32 = 292;
 const CAL_H: i32 = 308;
 const NOTIF_W: i32 = 368;
@@ -412,7 +412,7 @@ impl QuickSettingsOverlay {
                 return true;
             }
         }
-        // Instant toggle tiles matching exact 10-tile Quick Settings order
+        // Instant toggle tiles matching exact 12-tile Quick Settings order
         for (i, cmd) in [
             (2usize, "qs airplane"),
             (3, "qs night"),
@@ -420,6 +420,8 @@ impl QuickSettingsOverlay {
             (6, "qs hotspot"),
             (7, "qs mirror"),
             (8, "qs record"),
+            (10, "qs location"),
+            (11, "qs dnd"),
         ] {
             if Self::tile_rect(r, i, st).contains(mx, my) {
                 let _ = shell_mutate(cmd);
@@ -781,6 +783,20 @@ impl QuickSettingsOverlay {
                 tr("quicksettings.screenshot", "Screenshot"),
                 cap_state,
                 false,
+                false,
+            ),
+            (
+                IconId::Location,
+                tr("quicksettings.location", "Location"),
+                if st.location_on { lbl_on.clone() } else { lbl_off.clone() },
+                st.location_on,
+                false,
+            ),
+            (
+                IconId::Bell,
+                tr("quicksettings.dnd", "Do Not Disturb"),
+                if st.dnd { lbl_on.clone() } else { lbl_off.clone() },
+                st.dnd,
                 false,
             ),
         ];

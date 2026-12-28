@@ -45,10 +45,18 @@ This document summarizes **Artan OS 1.0.0.2701**'s native journaled **`AFS` (Art
 
 ---
 
-## 4. Shell Commands & Version `1.0.0.2701` (Phase 20C)
+## 4. Phase 25A — Hardware Security Hardening, Runtime Permissions & Encrypted AFS Vault
 
-- `mount [list | <image> <mountpoint>]` / `unmount <mountpoint>`
+- **`CR4.SMEP`, `CR4.SMAP` & `FSGSBASE`:** Supervisor Mode Execution Prevention and Supervisor Mode Access Prevention are enabled on all cores (with scoped `UserAccessGuard` `stac`/`clac` windows for validated user-pointer copies), alongside `FSGSBASE` and `IA32_KERNEL_GS_BASE` per-CPU state.
+- **Interactive Runtime Permission Prompts & `AdminAuthMode`:** Capability-gated syscalls prompt the user via a `Layer 5` security dialog and persist per-app decisions in `/Data/System/permissions.cfg` (`perm` CLI). All administrator elevation dialogs honor the system-wide **`AdminAuthMode`** (`Password` vs `Confirm Only`, `uac` CLI / Settings -> Users -> Administrator Settings).
+- **Encrypted AFS Home Vault (`kernel/src/fs/vault.rs`):** Optional transparent `PBKDF2-HMAC-SHA256` + `ChaCha20-Poly1305` authenticated encryption for `/Artan/Users/<user>/Vault/*` (`vault [status|init|unlock|lock|selftest]`), automatically zeroizing vault keys from memory on session lock or sign-out.
+
+---
+
+## 5. Shell Commands & Version `1.0.0.2701` (Phase 20C)
+
+- `mount [list | <image> <mountpoint>]` / `unmount <mountpoint>` / `eject <mount|label|usb0>`
 - `mkfs afs <image_path> [kib] [label]` / `fsck [repair | afs <mount|image>]`
 - `stat <path>`, `chmod <octal> <path>`, `chown <user> <path>`, `ln -s <target> <link>`
-- `secinfo`, `caps [pid]`, `ver` / `uname`
+- `secinfo`, `caps [pid]`, `perm [list|reset]`, `uac [password|confirm]`, `vault [status|init|unlock|lock|selftest]`, `ver` / `uname`
 - Unified release version **`1.0.0.2701`** across `artan_shared`, kernel, locale packs, all 12 `.artdrv` drivers, and all **21 built-in `.artapp` packages** (18 GUI + 3 CLI).

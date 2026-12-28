@@ -290,6 +290,8 @@ pub mod syscall {
     pub const SYS_FS_OP: u64 = 55;
     /// Camera subsystem control, live viewfinder frame grab, photo PNG & video AVI recording (`rdi=op`, `rsi=*mut CameraOpDesc`).
     pub const SYS_CAMERA_OP: u64 = 56;
+    /// GPS / GNSS & Location Services query (`rdi=op`, `rsi=*mut LocationFix`).
+    pub const SYS_LOCATION_OP: u64 = 57;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -620,6 +622,8 @@ pub mod win_event {
     pub const DIALOG_RESULT: u32 = 17;
     /// Window entered (`a=1`) or exited (`a=0`) edge-to-edge F11 Fullscreen mode.
     pub const FULLSCREEN_CHANGED: u32 = 18;
+    /// Single-instance application received fresh launch arguments (`a=payload_len`; fetch via `TAKE_OPEN_ARGS`).
+    pub const OPEN_ARGS: u32 = 19;
 }
 
 /// Window control operation IDs passed to `SYS_WIN_CTL` (`Phase 19A`).
@@ -789,6 +793,8 @@ pub struct SharedThemeInfo {
     pub ok_green: u32,
     pub warn_amber: u32,
     pub danger_red: u32,
+    pub launcher_blur: u32,
+    pub launcher_alpha: u32,
 }
 
 /// Read-only system telemetry snapshot exposed via `SYS_GET_SYSINFO`.
@@ -1062,6 +1068,8 @@ pub mod shell_cmd {
     pub const TOGGLE_NOTIFICATIONS: i32 = 13;
     pub const DISMISS_OVERLAYS: i32 = 14;
     pub const STATE_CHANGED: i32 = 15;
+    /// Open native Properties dialog for the selected desktop file or shortcut.
+    pub const PROPERTIES_SELECTED: i32 = 16;
     /// Delivered to an app window when the user clicks its registered System Tray icon.
     pub const TRAY_ACTIVATED: i32 = 20;
     /// Delivered to the source window after a cross-app file drag-and-drop finishes on another window.
@@ -1138,6 +1146,7 @@ pub struct ShellOpDesc {
 pub mod dialog_op {
     pub const OPEN: u64 = 0;
     pub const TAKE_RESULT: u64 = 1;
+    pub const TAKE_OPEN_ARGS: u64 = 2;
 }
 
 /// Native System Dialog kinds supported by `SYS_DIALOG (53)`.
@@ -1149,6 +1158,7 @@ pub mod dialog_kind {
     pub const FILE_SAVE: u32 = 4;
     pub const ADMIN_AUTH: u32 = 5;
     pub const COLOR_PICKER: u32 = 6;
+    pub const PROPERTIES: u32 = 7;
 }
 
 /// Descriptor passed to `SYS_DIALOG (53)` (`OPEN` and `TAKE_RESULT`).
@@ -1194,12 +1204,77 @@ pub struct RawInputState {
     pub pointer_locked: u32,
 }
 
-/// Operation IDs for `SYS_FS_OP (55)` (fast O(1) stat/rename and zero-freeze chunked file I/O).
+/// Operation IDs for `SYS_FS_OP (55)` (fast O(1) stat/rename, chunked file I/O, and async file operations).
 pub mod fs_op {
     pub const STAT: u64 = 0;
     pub const RENAME: u64 = 1;
     pub const READ_RANGE: u64 = 2;
     pub const WRITE_CHUNK: u64 = 3;
+    pub const JOB_SUBMIT: u64 = 4;
+    pub const JOB_CTL: u64 = 5;
+    pub const JOB_STATUS: u64 = 6;
+}
+
+/// Asynchronous background file operation kinds (`SYS_FS_OP::JOB_SUBMIT`).
+pub mod fop_kind {
+    pub const COPY: u32 = 1;
+    pub const MOVE: u32 = 2;
+    pub const DELETE: u32 = 3;
+    pub const TRASH: u32 = 4;
+}
+
+/// Control commands for background file operation jobs (`SYS_FS_OP::JOB_CTL`).
+pub mod fop_ctl {
+    pub const PAUSE: u32 = 1;
+    pub const RESUME: u32 = 2;
+    pub const CANCEL: u32 = 3;
+    pub const DISMISS: u32 = 4;
+}
+
+/// Lifecycle states of background file operation jobs.
+pub mod fop_state {
+    pub const RUNNING: u32 = 0;
+    pub const PAUSED: u32 = 1;
+    pub const COMPLETED: u32 = 2;
+    pub const CANCELLED: u32 = 3;
+    pub const FAILED: u32 = 4;
+}
+
+/// Operation IDs for `SYS_LOCATION_OP (57)` — GPS / GNSS & Location Access.
+pub mod loc_op {
+    /// Query current GPS/GNSS fix (enforces master toggle + per-app location permission).
+    pub const GET_FIX: u64 = 0;
+    /// Query location service enabled/mode status (zeroes coordinates if disabled or blocked).
+    pub const STATUS: u64 = 1;
+    /// Trigger a live GNSS fix refresh and return updated coordinates.
+    pub const REFRESH: u64 = 2;
+}
+
+/// Pure-integer fixed-point GPS/GNSS coordinate fix returned by `SYS_LOCATION_OP (57)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocationFix {
+    /// `1` if system Location Services are currently enabled.
+    pub enabled: u32,
+    /// `1` if a valid GNSS coordinate fix is locked.
+    pub has_fix: u32,
+    /// Accuracy mode (`0=HighAccuracy`, `1=BatterySaving`, `2=DeviceOnly`).
+    pub mode: u32,
+    /// Active satellites contributing to the fix.
+    pub satellites: u32,
+    /// Signed latitude in microdegrees (`1e-6 deg`, positive = North, negative = South).
+    pub lat_e6: i32,
+    /// Signed longitude in microdegrees (`1e-6 deg`, positive = East, negative = West).
+    pub lon_e6: i32,
+    /// Altitude above mean sea level in decimeters (`1e-1 m`, e.g. `400` = `40.0 m`).
+    pub alt_dm: i32,
+    /// Estimated horizontal accuracy radius in meters.
+    pub accuracy_m: u32,
+    /// Horizontal dilution of precision × 10 (e.g. `9` = `0.9`).
+    pub hdop_x10: u32,
+    pub _pad: u32,
+    /// UTC Unix timestamp (seconds) of the last fix update.
+    pub timestamp_utc: i64,
 }
 
 /// Unified descriptor passed to `SYS_FS_OP (55)`.

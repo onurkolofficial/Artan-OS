@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [video]
-title=Artan Video Player
+title=Video Player
 play=Play
 pause=Pause
 loop=Loop

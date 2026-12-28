@@ -6,6 +6,26 @@
 use core::fmt;
 
 use crate::io::{inb, outb};
+use crate::sync::IrqSpinLock;
+
+static SERIAL_LOCK: IrqSpinLock<SerialPort> = IrqSpinLock::new(SerialPort);
+
+/// Formats `args` atomically to COM1 across all SMP cores.
+#[doc(hidden)]
+pub fn _print(args: fmt::Arguments) {
+    use fmt::Write;
+    let mut guard = SERIAL_LOCK.lock();
+    let _ = guard.write_fmt(args);
+}
+
+/// Formats `args` followed by a newline atomically to COM1 across all SMP cores.
+#[doc(hidden)]
+pub fn _println(args: fmt::Arguments) {
+    use fmt::Write;
+    let mut guard = SERIAL_LOCK.lock();
+    let _ = guard.write_fmt(args);
+    let _ = guard.write_str("\n");
+}
 
 /// Standard x86 I/O port base for COM1.
 const COM1_PORT: u16 = 0x3F8;
@@ -64,8 +84,7 @@ impl fmt::Write for SerialPort {
 #[macro_export]
 macro_rules! serial_print {
     ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        let _ = write!($crate::serial::SerialPort, $($arg)*);
+        $crate::serial::_print(core::format_args!($($arg)*));
     }};
 }
 
@@ -73,11 +92,9 @@ macro_rules! serial_print {
 #[macro_export]
 macro_rules! serial_println {
     () => {
-        $crate::serial_print!("\n");
+        $crate::serial::_print(core::format_args!("\n"));
     };
     ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        let _ = write!($crate::serial::SerialPort, $($arg)*);
-        let _ = write!($crate::serial::SerialPort, "\n");
+        $crate::serial::_println(core::format_args!($($arg)*));
     }};
 }

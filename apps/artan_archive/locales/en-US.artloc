@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [archive]
-title=Artan Archive Manager
+title=Archive Manager
 open=Open
 extract_all=Extract All
 extract_one=Extract File

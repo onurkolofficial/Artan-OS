@@ -7,7 +7,7 @@
 //!   optional drop-target highlight ring, and pinned footer separator (System Monitor & File Manager style).
 
 use crate::color::{Color, Rect, Theme};
-use crate::icons::{draw_icon, draw_outline_icon, IconId};
+use crate::icons::{draw_outline_icon, IconId};
 use crate::kit::scrollview::ScrollState;
 use crate::painter::UiPainter;
 use crate::state::{PointerEvent, UiState, WidgetId};
@@ -221,15 +221,14 @@ pub fn draw_sidebar_item_styled<P: UiPainter>(
             }
 
             let icon_y = rect.y + (rect.h - 16) / 2;
-            draw_icon(
-                painter,
-                theme,
-                icon,
-                rect.x + 11,
-                icon_y,
-                16,
-                if active || drop_target || hovered { 255 } else { 225 },
-            );
+            let icon_col = if active || drop_target {
+                theme.accent
+            } else if hovered {
+                theme.text_primary
+            } else {
+                theme.text_primary.mix(theme.text_muted, 84)
+            };
+            draw_outline_icon(painter, icon, rect.x + 11, icon_y, 16, icon_col, 255);
             let fg = if active || drop_target || hovered {
                 theme.text_primary
             } else {

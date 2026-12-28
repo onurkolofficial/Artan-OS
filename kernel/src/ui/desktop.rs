@@ -85,6 +85,7 @@ pub struct ArtanDesktop {
     pending_screenshot: Option<Option<Rect>>,
     shutter_flash: ScalarTween,
     pending_crash_restart: Option<(String, String)>,
+    pending_uac_launch: Option<String>,
     pending_wallpaper_sync: Option<Option<String>>,
     prev_left_btn: bool,
     prev_right_btn: bool,
@@ -107,6 +108,10 @@ impl ArtanDesktop {
             DesktopConfig::load()
         };
         effects::apply_config(config.effects);
+        crate::ui::sync_panel_indicators_from_config(
+            config.panel_show_kbd,
+            config.panel_show_battery_pct,
+        );
         let theme = ArtanTheme::for_mode_with_accent(config.theme_mode, config.accent_rgb);
         crate::ui::ipc::publish_theme(&theme, false);
         serial_println!(
@@ -184,6 +189,7 @@ impl ArtanDesktop {
             pending_screenshot: None,
             shutter_flash: ScalarTween::settled(0),
             pending_crash_restart: None,
+            pending_uac_launch: None,
             pending_wallpaper_sync: initial_wp,
             prev_left_btn: false,
             prev_right_btn: false,
@@ -486,6 +492,10 @@ impl ArtanDesktop {
 
         self.config = next_cfg.clone();
         effects::apply_config(self.config.effects);
+        crate::ui::sync_panel_indicators_from_config(
+            self.config.panel_show_kbd,
+            self.config.panel_show_battery_pct,
+        );
         self.theme = ArtanTheme::for_mode(self.config.theme_mode);
         crate::ui::ipc::publish_theme(&self.theme, true);
 
@@ -620,6 +630,38 @@ impl ArtanDesktop {
                     self.save_all_states();
                     let _ = self.config.save();
                     power::reboot();
+                } else if let Some(perm_spec) = tag.strip_prefix("perm:") {
+                    if let Some((app_id, cap_name)) = perm_spec.split_once(':') {
+                        if let Some(flag) = security::cap_flag_from_name(cap_name) {
+                            let _ = security::set_runtime_permission(app_id, flag, true);
+                        }
+                        security::clear_pending_prompt(app_id, cap_name);
+                        notifications::push(
+                            "Security",
+                            "Permission Granted",
+                            &alloc::format!("Allowed '{}' for {}", cap_name, app_id),
+                            NotifyTone::Success,
+                        );
+                    }
+                } else if let Some(app_id) = tag.strip_prefix("uninstall_app:") {
+                    match crate::task::artapp::uninstall_artapp(app_id) {
+                        Ok(app_name) => {
+                            notifications::push(
+                                "Applications",
+                                &crate::i18n::tr("launcher.ctx.uninstall", "Uninstall Application"),
+                                &alloc::format!("{} ({})", app_name, app_id),
+                                NotifyTone::Success,
+                            );
+                        }
+                        Err(err) => {
+                            notifications::push(
+                                "Applications",
+                                &crate::i18n::tr("launcher.ctx.uninstall", "Uninstall Application"),
+                                err,
+                                NotifyTone::Error,
+                            );
+                        }
+                    }
                 } else if tag == "crash_restart" {
                     if let Some((path, args)) = self.pending_crash_restart.take() {
                         serial_println!(
@@ -667,6 +709,32 @@ impl ArtanDesktop {
                             title: String::from("Authentication Failed"),
                             body: String::from(err),
                         }),
+                    }
+                } else if tag == "uac_launch_app" {
+                    let target_path = self.pending_uac_launch.take();
+                    if security::elevate(&value).is_ok() {
+                        notifications::push(
+                            "Security",
+                            &crate::i18n::tr("uac.title", "Administrator Authentication"),
+                            &crate::i18n::tr("uac.granted", "Running with elevated privileges."),
+                            NotifyTone::Success,
+                        );
+                        if let Some(path) = target_path {
+                            self.process_actions(vec![DesktopAction::LaunchArtApp {
+                                path,
+                                args: String::new(),
+                            }]);
+                        }
+                    } else {
+                        self.show_dialog(DialogRequest::Message {
+                            tag: String::from("err"),
+                            tone: DialogTone::Error,
+                            title: crate::i18n::tr("uac.title", "Administrator Authentication"),
+                            body: crate::i18n::tr(
+                                "uac.denied",
+                                "Incorrect administrator password.",
+                            ),
+                        });
                     }
                 } else if tag == "uac_run_selected" {
                     let ok = security::elevate(&value).is_ok();
@@ -767,10 +835,78 @@ impl ArtanDesktop {
             }
             DialogResult::AdminAuthenticated { tag } => {
                 serial_println!("[DIALOG] AdminAuthenticated tag='{}'", tag);
+                if tag == "admin_elevate" {
+                    self.show_dialog(DialogRequest::Message {
+                        tag: String::from("info"),
+                        tone: DialogTone::Security,
+                        title: crate::i18n::tr("uac.granted_title", "Administrator Access Granted"),
+                        body: crate::i18n::tr(
+                            "uac.granted_body",
+                            "Session elevated to Administrator privileges successfully.",
+                        ),
+                    });
+                } else if tag == "uac_launch_app" {
+                    let target_path = self.pending_uac_launch.take();
+                    notifications::push(
+                        "Security",
+                        &crate::i18n::tr("uac.title", "Administrator Authentication"),
+                        &crate::i18n::tr("uac.granted", "Running with elevated privileges."),
+                        NotifyTone::Success,
+                    );
+                    if let Some(path) = target_path {
+                        self.process_actions(vec![DesktopAction::LaunchArtApp {
+                            path,
+                            args: String::new(),
+                        }]);
+                    }
+                } else if tag == "uac_run_selected" {
+                    notifications::push(
+                        "Security",
+                        &crate::i18n::tr("uac.title", "Administrator Authentication"),
+                        &crate::i18n::tr("uac.granted", "Running with elevated privileges."),
+                        NotifyTone::Success,
+                    );
+                    if crate::ui::shell_svc::is_desktop_shell_active() {
+                        crate::ui::shell_svc::send_shell_cmd(
+                            artan_shared::shell_cmd::OPEN_SELECTED,
+                        );
+                    } else {
+                        let acts = self.surface.launch_selected();
+                        self.process_actions(acts);
+                    }
+                } else if let Some(perm_spec) = tag.strip_prefix("perm:") {
+                    if let Some((app_id, cap_name)) = perm_spec.split_once(':') {
+                        if let Some(flag) = security::cap_flag_from_name(cap_name) {
+                            let _ = security::set_runtime_permission(app_id, flag, true);
+                        }
+                        security::clear_pending_prompt(app_id, cap_name);
+                        notifications::push(
+                            "Security",
+                            "Permission Granted",
+                            &alloc::format!("Allowed '{}' for {}", cap_name, app_id),
+                            NotifyTone::Success,
+                        );
+                    }
+                }
             }
             DialogResult::Cancelled { tag } => {
                 serial_println!("[DIALOG] Cancelled tag='{}'", tag);
-                if tag == "crash_restart" {
+                if let Some(perm_spec) = tag.strip_prefix("perm:") {
+                    if let Some((app_id, cap_name)) = perm_spec.split_once(':') {
+                        if let Some(flag) = security::cap_flag_from_name(cap_name) {
+                            let _ = security::set_runtime_permission(app_id, flag, false);
+                        }
+                        security::clear_pending_prompt(app_id, cap_name);
+                        notifications::push(
+                            "Security",
+                            "Permission Denied",
+                            &alloc::format!("Denied '{}' for {}", cap_name, app_id),
+                            NotifyTone::Warning,
+                        );
+                    }
+                } else if tag == "uac_launch_app" {
+                    self.pending_uac_launch = None;
+                } else if tag == "crash_restart" {
                     self.pending_crash_restart = None;
                 }
             }
@@ -924,6 +1060,29 @@ impl ArtanDesktop {
             self.screenshot_drag = None;
             self.pending_screenshot = Some(None);
         }
+    }
+
+    /// Focuses and restores an already-open application window matching `app_id` (single-instance).
+    pub fn focus_app_by_id(&mut self, app_id: &str) -> bool {
+        let now = timer::ticks();
+        self.start_menu.close(now);
+        let _ = self.calendar_popup.close(now);
+        let _ = self.quick_settings.close(now);
+        let _ = self.notifications.close(now);
+        let _ = self.dock_preview.dismiss(now);
+        let _ = self.snap_flyout.dismiss(now);
+        let _ = self.context_menu.close(now);
+        if crate::ui::shell_svc::is_panel_shell_ready() {
+            crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+        }
+        let wa = self.panel.work_area(self.screen_w, self.screen_h);
+        if let Some(actions) = self.wm.focus_window_by_app_id(app_id, wa) {
+            self.process_actions(actions);
+            self.sync_surface_focus();
+            self.publish_panel_state(true);
+            return true;
+        }
+        false
     }
 
     /// Opens or focuses `/System/Apps/capture.artapp` (triggered by `PrintScreen`, Spotlight, or Video Player).
@@ -1809,6 +1968,13 @@ impl ArtanDesktop {
                         let next = !crate::drivers::net::hotspot_enabled();
                         crate::drivers::net::set_hotspot_enabled(next);
                     }
+                    "location" => {
+                        let next = !crate::drivers::location::is_enabled();
+                        crate::drivers::location::set_enabled(next);
+                    }
+                    "dnd" => {
+                        let _ = notifications::toggle_dnd();
+                    }
                     "mirror" => {
                         let cur = crate::drivers::display::topology().layout;
                         let next = if cur == crate::drivers::display::DisplayLayoutMode::Mirror {
@@ -1938,6 +2104,21 @@ impl ArtanDesktop {
                     crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
                 }
             }
+            "fop" => {
+                let mut sub = arg.split_whitespace();
+                let ctl = match sub.next().unwrap_or("") {
+                    "pause" => artan_shared::fop_ctl::PAUSE,
+                    "resume" => artan_shared::fop_ctl::RESUME,
+                    "cancel" => artan_shared::fop_ctl::CANCEL,
+                    "dismiss" => artan_shared::fop_ctl::DISMISS,
+                    _ => 0,
+                };
+                if ctl != 0 {
+                    if let Some(id) = sub.next().and_then(|s| s.parse::<u64>().ok()) {
+                        let _ = crate::fs::fileops::control_job(id, ctl);
+                    }
+                }
+            }
             "launch" => {
                 if !arg.is_empty() {
                     self.process_actions(vec![DesktopAction::LaunchArtApp {
@@ -1975,6 +2156,23 @@ impl ArtanDesktop {
                 let x = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(self.screen_w / 2);
                 let spec = parts.next().unwrap_or("");
                 self.open_dock_context_menu(spec, x, y);
+                return;
+            }
+            "ctx_launcher" => {
+                // Format: `ctx_launcher <app_id>|<path>|<name> <x> <y>`
+                let mut parts = arg.rsplitn(3, ' ');
+                let y = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(self.screen_h / 2);
+                let x = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(self.screen_w / 2);
+                let spec = parts.next().unwrap_or("");
+                self.open_launcher_app_context_menu(spec, x, y);
+                return;
+            }
+            "ctx_power" => {
+                // Format: `ctx_power <right_x> <bottom_y>`
+                let mut parts = arg.split_whitespace();
+                let rx = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(self.screen_w / 2);
+                let by = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(self.screen_h - 80);
+                self.open_launcher_power_context_menu(rx, by);
                 return;
             }
             "screenshot" => {
@@ -3620,8 +3818,13 @@ impl ArtanDesktop {
     }
 
     fn open_desktop_context_menu(&mut self, mx: i32, my: i32, on_shortcut: bool) {
+        let (clip_text, clip_mime, _) = crate::ui::ipc::clipboard_get();
+        let has_file_clip = !clip_text.trim().is_empty()
+            && (clip_mime == artan_shared::clipboard_mime::FILE_PATHS
+                || clip_mime == artan_shared::clipboard_mime::FILE_CUT);
         let mut items = Vec::new();
-        if on_shortcut || self.surface.has_selection() {
+        let has_sel = on_shortcut || self.surface.has_selection();
+        if has_sel {
             items.push(ContextMenuItem::action(
                 IconId::ExternalOpen,
                 crate::i18n::tr("desktop.ctx.open_selected", "Open"),
@@ -3633,21 +3836,30 @@ impl ArtanDesktop {
                 ContextMenuCommand::RunSelectedAsAdmin,
             ));
             items.push(ContextMenuItem::Separator);
-            items.push(ContextMenuItem::action(
-                IconId::Cut,
-                crate::i18n::tr("common.cut", "Cut"),
-                ContextMenuCommand::DesktopCutSelected,
-            ));
-            items.push(ContextMenuItem::action(
-                IconId::Copy,
-                crate::i18n::tr("common.copy", "Copy"),
-                ContextMenuCommand::DesktopCopySelected,
-            ));
-            items.push(ContextMenuItem::action(
-                IconId::Paste,
-                crate::i18n::tr("common.paste", "Paste"),
-                ContextMenuCommand::DesktopPaste,
-            ));
+            items.push(
+                ContextMenuItem::action(
+                    IconId::Cut,
+                    crate::i18n::tr("common.cut", "Cut"),
+                    ContextMenuCommand::DesktopCutSelected,
+                )
+                .with_disabled(!has_sel),
+            );
+            items.push(
+                ContextMenuItem::action(
+                    IconId::Copy,
+                    crate::i18n::tr("common.copy", "Copy"),
+                    ContextMenuCommand::DesktopCopySelected,
+                )
+                .with_disabled(!has_sel),
+            );
+            items.push(
+                ContextMenuItem::action(
+                    IconId::Paste,
+                    crate::i18n::tr("common.paste", "Paste"),
+                    ContextMenuCommand::DesktopPaste,
+                )
+                .with_disabled(!has_file_clip),
+            );
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::action(
                 IconId::Edit,
@@ -3658,6 +3870,12 @@ impl ArtanDesktop {
                 IconId::Trash,
                 crate::i18n::tr("common.delete", "Delete"),
                 ContextMenuCommand::DesktopDeleteSelected,
+            ));
+            items.push(ContextMenuItem::Separator);
+            items.push(ContextMenuItem::action(
+                IconId::Info,
+                crate::i18n::tr("common.properties", "Properties"),
+                ContextMenuCommand::DesktopPropertiesSelected,
             ));
         } else {
             let icon_sz = self.current_desktop_icon_size();
@@ -3675,11 +3893,14 @@ impl ArtanDesktop {
                 ContextMenuCommand::NewDesktopTextFile,
             ));
             items.push(ContextMenuItem::Separator);
-            items.push(ContextMenuItem::action(
-                IconId::Paste,
-                crate::i18n::tr("desktop.ctx.paste", "Paste"),
-                ContextMenuCommand::DesktopPaste,
-            ));
+            items.push(
+                ContextMenuItem::action(
+                    IconId::Paste,
+                    crate::i18n::tr("desktop.ctx.paste", "Paste"),
+                    ContextMenuCommand::DesktopPaste,
+                )
+                .with_disabled(!has_file_clip),
+            );
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::Submenu {
                 icon: IconId::IconSize,
@@ -3945,6 +4166,94 @@ impl ArtanDesktop {
             .open_at(mx, my, self.screen_w, self.screen_h, items, now);
     }
 
+    fn open_launcher_app_context_menu(&mut self, spec: &str, mx: i32, my: i32) {
+        let mut fields = spec.splitn(3, '|');
+        let app_id = fields.next().unwrap_or("").trim();
+        let path = fields.next().unwrap_or("").trim();
+        let name = fields.next().unwrap_or(app_id).trim();
+        if app_id.is_empty() || path.is_empty() {
+            return;
+        }
+        let mut items = vec![
+            ContextMenuItem::action(
+                IconId::ExternalOpen,
+                crate::i18n::tr("launcher.ctx.open", "Open"),
+                ContextMenuCommand::LauncherOpen(String::from(path)),
+            ),
+            ContextMenuItem::action(
+                IconId::ShieldAdmin,
+                crate::i18n::tr("launcher.ctx.run_admin", "Run as Administrator"),
+                ContextMenuCommand::LauncherRunAsAdmin {
+                    path: String::from(path),
+                    name: String::from(name),
+                },
+            ),
+            ContextMenuItem::Separator,
+            ContextMenuItem::action(
+                IconId::Settings,
+                crate::i18n::tr("launcher.ctx.properties", "Properties"),
+                ContextMenuCommand::LauncherProperties(String::from(app_id)),
+            ),
+        ];
+        if !crate::task::artapp::is_system_critical_app(app_id) {
+            items.push(ContextMenuItem::action(
+                IconId::Trash,
+                crate::i18n::tr("launcher.ctx.uninstall", "Uninstall Application"),
+                ContextMenuCommand::LauncherUninstall {
+                    app_id: String::from(app_id),
+                    name: String::from(name),
+                },
+            ));
+        }
+        let now = timer::ticks();
+        let _ = self.panel.clear_hover(now);
+        let _ = self.wm.clear_hover();
+        self.context_menu
+            .open_at(mx, my, self.screen_w, self.screen_h, items, now);
+    }
+
+    fn open_launcher_power_context_menu(&mut self, right_x: i32, bottom_y: i32) {
+        let items = vec![
+            ContextMenuItem::action(
+                IconId::Lock,
+                crate::i18n::tr("startmenu.lock_tooltip", "Lock Session"),
+                ContextMenuCommand::LauncherPower(DesktopAction::LockSession),
+            ),
+            ContextMenuItem::action(
+                IconId::LogOut,
+                crate::i18n::tr("startmenu.sign_out_tooltip", "Sign Out"),
+                ContextMenuCommand::LauncherPower(DesktopAction::SignOut),
+            ),
+            ContextMenuItem::action(
+                IconId::UserSwitch,
+                crate::i18n::tr("startmenu.switch_user_tooltip", "Switch User"),
+                ContextMenuCommand::LauncherPower(DesktopAction::SwitchUser),
+            ),
+            ContextMenuItem::Separator,
+            ContextMenuItem::action(
+                IconId::Reboot,
+                crate::i18n::tr("startmenu.reboot_tooltip", "Restart System"),
+                ContextMenuCommand::LauncherPower(DesktopAction::PowerReboot),
+            ),
+            ContextMenuItem::action(
+                IconId::PowerOff,
+                crate::i18n::tr("startmenu.power_tooltip", "Shut Down"),
+                ContextMenuCommand::LauncherPower(DesktopAction::PowerShutdown),
+            ),
+        ];
+        let now = timer::ticks();
+        let _ = self.panel.clear_hover(now);
+        let _ = self.wm.clear_hover();
+        self.context_menu.open_above_anchor(
+            right_x,
+            bottom_y,
+            self.screen_w,
+            self.screen_h,
+            items,
+            now,
+        );
+    }
+
     fn run_context_command(&mut self, cmd: ContextMenuCommand) {
         let wa = self.panel.work_area(self.screen_w, self.screen_h);
         match cmd {
@@ -4003,18 +4312,28 @@ impl ArtanDesktop {
                     crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::DELETE_SELECTED);
                 }
             }
+            ContextMenuCommand::DesktopPropertiesSelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(
+                        artan_shared::shell_cmd::PROPERTIES_SELECTED,
+                    );
+                } else {
+                    let desk = alloc::format!("{}/Desktop", security::active_user().home_dir);
+                    self.show_dialog(DialogRequest::Properties {
+                        tag: String::from("desk_props"),
+                        path: desk,
+                    });
+                }
+            }
             ContextMenuCommand::RunSelectedAsAdmin => {
-                self.show_dialog(DialogRequest::Input {
+                self.show_dialog(DialogRequest::AdminAuth {
                     tag: String::from("uac_run_selected"),
-                    tone: DialogTone::Security,
                     title: crate::i18n::tr("uac.title", "Administrator Authentication"),
                     prompt: crate::i18n::tr(
-                        "uac.prompt",
-                        "Enter Administrator password to run with elevated privileges:",
+                        "uac.run_selected_prompt",
+                        "Allow the selected item to run with administrator privileges?",
                     ),
-                    initial: String::new(),
-                    password: true,
-                    ok_label: crate::i18n::tr("uac.allow", "Allow"),
+                    app_name: String::new(),
                 });
             }
             ContextMenuCommand::PanelSetMode(mode) => {
@@ -4032,6 +4351,67 @@ impl ArtanDesktop {
                     path,
                     args: String::new(),
                 }]);
+            }
+            ContextMenuCommand::LauncherOpen(path) => {
+                self.start_menu.close(timer::ticks());
+                if crate::ui::shell_svc::is_panel_shell_ready() {
+                    crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+                }
+                self.process_actions(vec![DesktopAction::LaunchArtApp {
+                    path,
+                    args: String::new(),
+                }]);
+            }
+            ContextMenuCommand::LauncherRunAsAdmin { path, name } => {
+                self.start_menu.close(timer::ticks());
+                if crate::ui::shell_svc::is_panel_shell_ready() {
+                    crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+                }
+                self.pending_uac_launch = Some(path);
+                self.show_dialog(DialogRequest::AdminAuth {
+                    tag: String::from("uac_launch_app"),
+                    title: crate::i18n::tr("uac.title", "Administrator Authentication"),
+                    prompt: crate::i18n::tr(
+                        "uac.run_app_prompt",
+                        "Allow this application to run with administrator privileges?",
+                    ),
+                    app_name: name,
+                });
+            }
+            ContextMenuCommand::LauncherProperties(app_id) => {
+                self.start_menu.close(timer::ticks());
+                if crate::ui::shell_svc::is_panel_shell_ready() {
+                    crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+                }
+                self.process_actions(vec![DesktopAction::LaunchArtApp {
+                    path: String::from("/System/Apps/settings.artapp"),
+                    args: alloc::format!("--app {}", app_id),
+                }]);
+            }
+            ContextMenuCommand::LauncherUninstall { app_id, name } => {
+                self.start_menu.close(timer::ticks());
+                if crate::ui::shell_svc::is_panel_shell_ready() {
+                    crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+                }
+                let body = crate::i18n::tr_fmt(
+                    "launcher.ctx.uninstall_body",
+                    "Remove '{name}' ({id}) from Artan OS?\nUser files outside the app package will not be affected.",
+                    &[("name", &name), ("id", &app_id)],
+                );
+                self.show_dialog(DialogRequest::Confirm {
+                    tag: alloc::format!("uninstall_app:{}", app_id),
+                    tone: DialogTone::Warning,
+                    title: crate::i18n::tr("launcher.ctx.uninstall_title", "Uninstall Application"),
+                    body,
+                    ok_label: crate::i18n::tr("launcher.ctx.uninstall", "Uninstall Application"),
+                });
+            }
+            ContextMenuCommand::LauncherPower(act) => {
+                self.start_menu.close(timer::ticks());
+                if crate::ui::shell_svc::is_panel_shell_ready() {
+                    crate::ui::shell_svc::send_panel_cmd(artan_shared::shell_cmd::DISMISS_OVERLAYS);
+                }
+                self.process_actions(vec![act]);
             }
             ContextMenuCommand::DockTogglePin { app_id, pinned } => {
                 let short = app_id.strip_prefix("artan.").unwrap_or(&app_id);
@@ -4235,6 +4615,18 @@ impl ArtanDesktop {
             self.config.effects = cur;
             let _ = self.config.save();
         }
+    }
+
+    /// Snapshots live panel status capsule indicator toggles into `DesktopConfig` and persists per user.
+    pub fn sync_and_save_panel_indicators(&mut self) {
+        let show_kbd = crate::ui::panel_show_kbd();
+        let show_bat = crate::ui::panel_show_battery_pct();
+        if self.config.panel_show_kbd != show_kbd || self.config.panel_show_battery_pct != show_bat {
+            self.config.panel_show_kbd = show_kbd;
+            self.config.panel_show_battery_pct = show_bat;
+            let _ = self.config.save();
+        }
+        self.publish_panel_state(true);
     }
 
     /// Applies lightweight Safe Mode graphics settings live (used when transitioning from Recovery -> Safe Mode).

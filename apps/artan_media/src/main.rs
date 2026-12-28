@@ -541,7 +541,7 @@ impl AppHandler for MediaApp {
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
         self.filter.placeholder = self.loc.tr("media.filter", "Filter tracks by title or codec...");
-        win.setTitle(&self.loc.tr("media.title", "Artan Media Player"));
+        win.setTitle(&self.loc.tr("media.title", "Media Player"));
     }
 
     fn onDialogResult(
@@ -629,7 +629,7 @@ impl AppHandler for MediaApp {
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         canvas.clear(Color::TRANSPARENT);
 
-        let title = self.loc.tr("media.title", "Artan Media Player");
+        let title = self.loc.tr("media.title", "Media Player");
         let badge = format!(
             "{} tracks  |  Vol {}%{}",
             self.tracks.len(),
@@ -805,7 +805,7 @@ impl AppHandler for MediaApp {
 
 fn main(args: &str) -> i32 {
     let loc = LocaleCatalog::for_current_app("artan.media");
-    let title = loc.tr("media.title", "Artan Media Player");
+    let title = loc.tr("media.title", "Media Player");
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.media",

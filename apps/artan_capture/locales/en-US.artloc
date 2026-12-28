@@ -3,7 +3,7 @@
 @name=English
 
 [capture]
-title=Artan Capture
+title=Screen Capture
 area.fullscreen=Full Screen
 area.region=Region
 btn.capture=Capture PNG

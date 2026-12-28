@@ -250,9 +250,21 @@ global_asm!(
         call interrupt_dispatch
 
     // Shared context-restore entry point: `rax` holds pointer to target `InterruptFrame`.
+    // Immediately after switching to the new task's stack (`mov rsp, rax`), release the
+    // outgoing task's per-slot stack-busy flag (if armed in per-CPU `CpuLocal::unlock_flag_ptr`)
+    // so another SMP core can safely resume the outgoing task with zero stack race.
     .global isr_restore_from_rax
     isr_restore_from_rax:
         mov rsp, rax
+
+        swapgs
+        mov rcx, gs:[40]
+        test rcx, rcx
+        jz 2f
+        mov qword ptr gs:[40], 0
+        mov byte ptr [rcx], 0
+    2:
+        swapgs
 
         pop r15
         pop r14
@@ -409,6 +421,8 @@ fn read_cr2() -> u64 {
 /// resume (allowing seamless preemptive or cooperative task context switching).
 #[no_mangle]
 pub extern "sysv64" fn interrupt_dispatch(frame: *mut InterruptFrame) -> *mut InterruptFrame {
+    // Re-arm hardware SMAP (`AC = 0`) whenever an interrupt/exception enters Ring 0.
+    crate::arch::clac();
     let f = unsafe { &mut *frame };
 
     match f.vector {
@@ -468,15 +482,15 @@ pub extern "sysv64" fn interrupt_dispatch(frame: *mut InterruptFrame) -> *mut In
         }
         // Cooperative Ring 0 task operations (`int 0x81`: yield, sleep, exit).
         129 => crate::task::on_kernel_int81(frame),
-        // Phase 16A: Per-AP Local APIC timer tick (`0xFD = 253`).
+        // Phase 16A / 25A: Per-AP Local APIC timer tick (`0xFD = 253`) with parallel AP scheduling.
         253 => {
             crate::drivers::apic::on_ap_timer_tick();
-            frame
+            crate::task::on_ap_timer_tick(frame)
         }
-        // Phase 16A: SMP Inter-Processor Interrupt wakeup/work (`0xFE = 254`).
+        // Phase 16A / 25A: SMP Inter-Processor Interrupt wakeup/work (`0xFE = 254`).
         254 => {
             crate::drivers::apic::on_ipi_wake();
-            frame
+            crate::task::on_ap_ipi_wake(frame)
         }
         // Local APIC Spurious Interrupt Vector (`0xFF = 255`): ignore silently without EOI.
         255 => frame,

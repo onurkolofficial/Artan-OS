@@ -17,6 +17,7 @@ use crate::drivers::{ahci, keyboard, mouse, rtc, timer};
 use crate::framebuffer::RgbColor;
 use crate::fs::{self, fat, VfsNodeKind};
 use crate::memory::{heap, pmm};
+use crate::security;
 use crate::serial_println;
 use crate::sync::IrqSpinLock;
 use crate::task;
@@ -970,6 +971,50 @@ fn execute_single_command(
                         "Usage: panel dockalign <left | center | right>"
                     );
                 }
+            } else if let Some(arg) = rest
+                .strip_prefix("kbd ")
+                .or_else(|| rest.strip_prefix("keyboard "))
+            {
+                if let Some(en) = ui::constants::parse_bool_flag(arg) {
+                    ui::set_panel_show_kbd(en);
+                    let state_lbl = if en {
+                        crate::i18n::tr("common.on", "On")
+                    } else {
+                        crate::i18n::tr("common.off", "Off")
+                    };
+                    let msg = crate::i18n::tr_fmt(
+                        "settings.panel.status_kbd",
+                        "Panel keyboard indicator: {val}",
+                        &[("val", &state_lbl)],
+                    );
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "{}", msg);
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: panel kbd <on | off>");
+                }
+            } else if let Some(arg) = rest
+                .strip_prefix("battery ")
+                .or_else(|| rest.strip_prefix("batpct "))
+            {
+                if let Some(en) = ui::constants::parse_bool_flag(arg) {
+                    ui::set_panel_show_battery_pct(en);
+                    let state_lbl = if en {
+                        crate::i18n::tr("common.on", "On")
+                    } else {
+                        crate::i18n::tr("common.off", "Off")
+                    };
+                    let msg = crate::i18n::tr_fmt(
+                        "settings.panel.status_bat_pct",
+                        "Panel battery percentage: {val}",
+                        &[("val", &state_lbl)],
+                    );
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "{}", msg);
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: panel battery <on | off>");
+                }
             } else if let Some(mode) = ui::panel::PanelMode::from_name(rest) {
                 ui::request_panel_mode(mode);
                 sink.set_color(ok_green);
@@ -1285,6 +1330,72 @@ fn execute_single_command(
                     sink.set_color(warn_amber);
                     let _ = writeln!(SinkWriter(sink), "Usage: notify dnd <on | off>");
                 }
+            } else if arg.eq_ignore_ascii_case("policy_raw") {
+                for id in ui::notifications::blocked_apps_snapshot() {
+                    let _ = writeln!(SinkWriter(sink), "BLOCKED|{}", id);
+                }
+            } else if let Some(app_id) = arg.strip_prefix("allow ") {
+                match ui::notifications::set_app_allowed(app_id.trim(), true) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Notifications allowed for '{}'.",
+                            app_id.trim()
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "notify allow error: {}", e);
+                    }
+                }
+            } else if let Some(app_id) = arg.strip_prefix("block ") {
+                match ui::notifications::set_app_allowed(app_id.trim(), false) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Notifications blocked for '{}'.",
+                            app_id.trim()
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "notify block error: {}", e);
+                    }
+                }
+            } else if arg.eq_ignore_ascii_case("reset") {
+                ui::notifications::reset_app_policies();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Reset all application notification permissions."
+                );
+            } else if let Some(app_id) = arg.strip_prefix("test ") {
+                let target = app_id.trim();
+                let id = ui::notifications::push_from_app(
+                    target,
+                    target,
+                    "Test Notification",
+                    "Notification permission check",
+                    ui::notifications::NotifyTone::Info,
+                );
+                if id == 0 {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Notification suppressed (app '{}' is blocked).",
+                        target
+                    );
+                } else {
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Test notification #{} sent for '{}'.",
+                        id,
+                        target
+                    );
+                }
             } else {
                 let (title, body) = match arg.find('|') {
                     Some(pos) => (arg[..pos].trim(), arg[pos + 1..].trim()),
@@ -1546,11 +1657,12 @@ fn execute_single_command(
                 sink.set_color(dir_cyan);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Session: state={} | user={} ({}) | boot_login={}",
+                    "Session: state={} | user={} ({}) | boot_login={} | uac_mode={}",
                     crate::security::session_state().as_str(),
                     u.username,
                     u.role.as_str(),
-                    crate::security::require_login_on_boot()
+                    crate::security::require_login_on_boot(),
+                    crate::security::admin_auth_mode().as_str()
                 );
             } else if sub.eq_ignore_ascii_case("lock") {
                 ui::request_lock_session();
@@ -1593,11 +1705,40 @@ fn execute_single_command(
                         let _ = writeln!(SinkWriter(sink), "Usage: session bootlogin <on|off>");
                     }
                 }
+            } else if sub.eq_ignore_ascii_case("uac") {
+                let arg = parts.next().unwrap_or("");
+                if arg.is_empty() || arg.eq_ignore_ascii_case("status") {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Administrator permission mode: {}",
+                        crate::security::admin_auth_mode().as_str()
+                    );
+                } else if arg.eq_ignore_ascii_case("password") || arg.eq_ignore_ascii_case("confirm") {
+                    let mode = crate::security::AdminAuthMode::from_str(arg);
+                    match crate::security::set_admin_auth_mode(mode) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Administrator permission mode set to '{}'.",
+                                mode.as_str()
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "session uac error: {}", e);
+                        }
+                    }
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: session uac <password|confirm>");
+                }
             } else {
                 sink.set_color(warn_amber);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Usage: session <status | lock | logout | switch | bootlogin <on|off>>"
+                    "Usage: session <status | lock | logout | switch | bootlogin <on|off> | uac <password|confirm>>"
                 );
             }
         }
@@ -1616,20 +1757,63 @@ fn execute_single_command(
         }
         "users" => {
             let active = crate::security::active_user();
-            sink.set_color(dir_cyan);
-            let _ = writeln!(SinkWriter(sink), "Artan OS Local Accounts (/Data/System/users.cfg):");
-            sink.set_color(text_primary);
-            for u in crate::security::list_users() {
-                let mark = if u.username == active.username { "*" } else { " " };
-                let _ = writeln!(
-                    SinkWriter(sink),
-                    " {} {:<12} {:<18} [{:<8}] {}",
-                    mark,
-                    u.username,
-                    u.display_name,
-                    u.role.as_str(),
-                    u.home_dir
-                );
+            if rest.trim().eq_ignore_ascii_case("list_raw") {
+                for u in crate::security::list_users() {
+                    let is_act = if u.username == active.username { 1 } else { 0 };
+                    let has_pw = if u.pass_hash != 0 { 1 } else { 0 };
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "USER|{}|{}|{}|{}|{}|{}",
+                        u.username.replace('|', "_"),
+                        u.display_name.replace('|', " "),
+                        u.role.as_str(),
+                        u.home_dir.replace('|', "/"),
+                        has_pw,
+                        is_act
+                    );
+                }
+            } else {
+                sink.set_color(dir_cyan);
+                let _ = writeln!(SinkWriter(sink), "Artan OS Local Accounts (/Data/System/users.cfg):");
+                sink.set_color(text_primary);
+                for u in crate::security::list_users() {
+                    let mark = if u.username == active.username { "*" } else { " " };
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        " {} {:<12} {:<18} [{:<8}] {}",
+                        mark,
+                        u.username,
+                        u.display_name,
+                        u.role.as_str(),
+                        u.home_dir
+                    );
+                }
+            }
+        }
+        "userrole" => {
+            let mut parts = rest.split_whitespace();
+            let uname = parts.next().unwrap_or("");
+            let role_s = parts.next().unwrap_or("");
+            if uname.is_empty() || role_s.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: userrole <username> <admin|standard>");
+            } else {
+                let role = crate::security::UserRole::from_str(role_s);
+                match crate::security::set_user_role(uname, role) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Updated role for '{}' to '{}'.",
+                            uname,
+                            role.as_str()
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "userrole error: {}", e);
+                    }
+                }
             }
         }
         "su" | "login" => {
@@ -1664,14 +1848,14 @@ fn execute_single_command(
                 sink.set_color(ok_green);
                 let _ = writeln!(SinkWriter(sink), "Dropped temporary Administrator elevation.");
             } else if rest.is_empty() {
-                ui::request_dialog(ui::dialog::DialogRequest::Input {
+                ui::request_dialog(ui::dialog::DialogRequest::AdminAuth {
                     tag: String::from("admin_elevate"),
-                    tone: ui::dialog::DialogTone::Security,
-                    title: String::from("Administrator Privileges"),
-                    prompt: String::from("Enter administrator password:"),
-                    initial: String::new(),
-                    password: true,
-                    ok_label: String::from("Verify"),
+                    title: crate::i18n::tr("uac.title", "Administrator Authentication"),
+                    prompt: crate::i18n::tr(
+                        "uac.elevate_prompt",
+                        "Grant administrator privileges to the current session?",
+                    ),
+                    app_name: String::from("Artan Shell (sudo)"),
                 });
             } else {
                 match crate::security::elevate(rest) {
@@ -2038,9 +2222,10 @@ fn execute_single_command(
             sink.set_color(text_primary);
             let _ = writeln!(
                 SinkWriter(sink),
-                "Tasks={} | CtxSw={} | Syscalls={} | Heartbeats={} | Reaped={}",
+                "Tasks={} | CtxSw={} | Steals={} | Syscalls={} | Heartbeats={} | Reaped={}",
                 st.active_tasks,
                 st.context_switches,
+                st.total_steals,
                 syscall::total_syscalls(),
                 st.bg_heartbeats,
                 st.reaped_tasks
@@ -2054,8 +2239,8 @@ fn execute_single_command(
                 };
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "  PID {:02} [R{}] {:<15} ticks={:<4} {}",
-                    t.pid, t.ring, t.name, t.cpu_ticks, state_desc
+                    "  PID {:02} [R{} CPU{}] {:<15} ticks={:<4} {}",
+                    t.pid, t.ring, t.last_cpu, t.name, t.cpu_ticks, state_desc
                 );
             }
         }
@@ -2232,6 +2417,8 @@ fn execute_single_command(
                 Some(mins) => {
                     rtc::set_timezone_offset_mins(mins);
                     rtc::save_config();
+                    crate::ui::shell_svc::notify_panel_state_changed();
+                    crate::ui::request_redraw();
                     let sign = if mins >= 0 { '+' } else { '-' };
                     sink.set_color(ok_green);
                     let _ = writeln!(
@@ -2496,17 +2683,33 @@ fn execute_single_command(
         "secinfo" | "caps" => {
             let (nx, wx_viols, kguards) = crate::memory::vmm::hardening_stats();
             let cap_denials = crate::arch::syscall::capability_denials();
+            let smep = crate::arch::has_smep();
+            let smap = crate::arch::has_smap();
+            let fsgs = crate::arch::has_fsgsbase();
+            let perm_rules = security::runtime_permissions_count();
+            let active_user = security::active_user();
+            let vault_stat = fs::vault::status_summary(&active_user.username);
             sink.set_color(dir_cyan);
             let _ = writeln!(
                 SinkWriter(sink),
-                "Artan OS {} Security & Memory Hardening (Phase 20B):",
+                "Artan OS {} Security & Memory Hardening (Phase 25A):",
                 artan_shared::ARTAN_OS_VERSION
             );
             sink.set_color(ok_green);
             let _ = writeln!(
                 SinkWriter(sink),
-                "  Hardware NX={} | Strict W^X=ON (rejects={}) | ASLR=ON | Active Kernel Guards={} | Cap Denials={}",
-                nx, wx_viols, kguards, cap_denials
+                "  CPU Hardening : NX={} | SMEP={} | SMAP={} | FSGSBASE={} | Strict W^X=ON (rejects={})",
+                nx, smep, smap, fsgs, wx_viols
+            );
+            let _ = writeln!(
+                SinkWriter(sink),
+                "  Isolation     : ASLR=ON | Active Kernel Guards={} | Cap Denials={} | Runtime Perm Rules={}",
+                kguards, cap_denials, perm_rules
+            );
+            let _ = writeln!(
+                SinkWriter(sink),
+                "  Home Vault    : {}",
+                vault_stat
             );
             let filter_pid = rest.trim().parse::<u64>().ok();
             for s in task::security_snapshots() {
@@ -2695,7 +2898,10 @@ fn execute_single_command(
                             match sub {
                                 "panel" => ui::effects::set_panel_blur(c),
                                 "window" => ui::effects::set_window_blur(c),
-                                _ => ui::effects::set_launcher_blur(c),
+                                _ => {
+                                    ui::effects::set_launcher_blur(c);
+                                    ui::ipc::refresh_shared_fx();
+                                }
                             }
                             ui::request_save_effects();
                             ui::request_redraw();
@@ -2707,7 +2913,10 @@ fn execute_single_command(
                             match sub {
                                 "panel" => ui::effects::set_panel_alpha(c),
                                 "window" => ui::effects::set_window_alpha(c),
-                                _ => ui::effects::set_launcher_alpha(c),
+                                _ => {
+                                    ui::effects::set_launcher_alpha(c);
+                                    ui::ipc::refresh_shared_fx();
+                                }
                             }
                             ui::request_save_effects();
                             ui::request_redraw();
@@ -2727,6 +2936,7 @@ fn execute_single_command(
                 "blur" => match val_str.parse::<u8>() {
                     Ok(v) => {
                         ui::effects::set_blur_radius(v);
+                        ui::ipc::refresh_shared_fx();
                         ui::request_save_effects();
                         ui::request_redraw();
                         sink.set_color(ok_green);
@@ -2782,6 +2992,7 @@ fn execute_single_command(
                 },
                 "reset" => {
                     ui::effects::reset_defaults();
+                    ui::ipc::refresh_shared_fx();
                     ui::request_save_effects();
                     ui::request_redraw();
                     sink.set_color(ok_green);
@@ -3624,27 +3835,221 @@ fn execute_single_command(
                 }
             }
         }
+        "location" | "gps" | "konum" => {
+            use crate::drivers::location::{self, LocationMode};
+            let trimmed = rest.trim();
+            if trimmed.is_empty() {
+                let s = location::snapshot();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Location: {} | mode={} | fix={} | lat={} | lon={} | alt={} | acc=+-{}m | sats={}",
+                    if s.enabled { "ON" } else { "OFF" },
+                    s.mode.slug(),
+                    s.has_fix,
+                    location::format_coord(s.lat_e6, 'N', 'S'),
+                    location::format_coord(s.lon_e6, 'E', 'W'),
+                    location::format_altitude(s.alt_dm),
+                    s.accuracy_m,
+                    s.satellites
+                );
+            } else if trimmed.eq_ignore_ascii_case("policy_raw") {
+                for id in location::blocked_apps_snapshot() {
+                    let _ = writeln!(SinkWriter(sink), "BLOCKED|{}", id);
+                }
+            } else if trimmed.eq_ignore_ascii_case("on") || trimmed.eq_ignore_ascii_case("enable") {
+                location::set_enabled(true);
+                let val = crate::i18n::tr("common.on", "On");
+                let msg = crate::i18n::tr_fmt(
+                    "settings.location.status_enabled",
+                    "Location services: {val}",
+                    &[("val", &val)],
+                );
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "{}", msg);
+            } else if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("disable") {
+                location::set_enabled(false);
+                let val = crate::i18n::tr("common.off", "Off");
+                let msg = crate::i18n::tr_fmt(
+                    "settings.location.status_enabled",
+                    "Location services: {val}",
+                    &[("val", &val)],
+                );
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "{}", msg);
+            } else if trimmed.eq_ignore_ascii_case("toggle") {
+                let next = !location::is_enabled();
+                location::set_enabled(next);
+                let val = if next {
+                    crate::i18n::tr("common.on", "On")
+                } else {
+                    crate::i18n::tr("common.off", "Off")
+                };
+                let msg = crate::i18n::tr_fmt(
+                    "settings.location.status_enabled",
+                    "Location services: {val}",
+                    &[("val", &val)],
+                );
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "{}", msg);
+            } else if trimmed.eq_ignore_ascii_case("refresh") {
+                let s = location::refresh_fix();
+                let coords = format!(
+                    "{}, {}",
+                    location::format_coord(s.lat_e6, 'N', 'S'),
+                    location::format_coord(s.lon_e6, 'E', 'W')
+                );
+                let msg = crate::i18n::tr_fmt(
+                    "settings.location.status_refreshed",
+                    "GPS fix updated: {val}",
+                    &[("val", &coords)],
+                );
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "{}", msg);
+            } else if let Some(arg) = trimmed.strip_prefix("mode ").map(str::trim) {
+                if let Some(m) = LocationMode::from_str(arg) {
+                    location::set_mode(m);
+                    let m_lbl = match m {
+                        LocationMode::HighAccuracy => {
+                            crate::i18n::tr("settings.location.mode_high", "High Accuracy")
+                        }
+                        LocationMode::BatterySaving => {
+                            crate::i18n::tr("settings.location.mode_battery", "Battery Saving")
+                        }
+                        LocationMode::DeviceOnly => {
+                            crate::i18n::tr("settings.location.mode_gps", "Device GPS Only")
+                        }
+                    };
+                    let msg = crate::i18n::tr_fmt(
+                        "settings.location.status_mode",
+                        "Location accuracy: {val}",
+                        &[("val", &m_lbl)],
+                    );
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "{}", msg);
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: location mode <high|battery|gps>");
+                }
+            } else if let Some(arg) = trimmed.strip_prefix("preset ").map(str::trim) {
+                if location::apply_preset(arg) {
+                    let s = location::snapshot();
+                    let coords = format!(
+                        "{}, {}",
+                        location::format_coord(s.lat_e6, 'N', 'S'),
+                        location::format_coord(s.lon_e6, 'E', 'W')
+                    );
+                    let msg = crate::i18n::tr_fmt(
+                        "settings.location.status_refreshed",
+                        "GPS fix updated: {val}",
+                        &[("val", &coords)],
+                    );
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "{}", msg);
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: location preset <istanbul|ankara|izmir|london|newyork|tokyo>"
+                    );
+                }
+            } else if let Some(nmea) = trimmed.strip_prefix("nmea ").map(str::trim) {
+                match location::ingest_nmea(nmea) {
+                    Ok(fix) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "NMEA parsed: {}, {} (sats={}, alt={})",
+                            location::format_coord(fix.lat_e6, 'N', 'S'),
+                            location::format_coord(fix.lon_e6, 'E', 'W'),
+                            fix.satellites,
+                            location::format_altitude(fix.alt_dm)
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "NMEA error: {}", e);
+                    }
+                }
+            } else if let Some(app_id) = trimmed.strip_prefix("allow ").map(str::trim) {
+                let _ = location::set_app_allowed(app_id, true);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Location allowed for {}", app_id);
+            } else if let Some(app_id) = trimmed.strip_prefix("block ").map(str::trim) {
+                let _ = location::set_app_allowed(app_id, false);
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Location blocked for {}", app_id);
+            } else if trimmed.eq_ignore_ascii_case("reset") {
+                location::reset_app_policies();
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "All application location permissions reset.");
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: location <on|off|toggle|refresh|mode <high|battery|gps>|preset <city>|nmea <$GP...>|allow <id>|block <id>|reset>"
+                );
+            }
+        }
         "datefmt" => {
             if rest.is_empty() {
                 sink.set_color(ok_green);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Tarih/Saat: {} | format={} time={} (Kullanim: datefmt <dmy|ymd|mdy|24h|12h>)",
+                    "{} | date={} time={} seconds={} (Usage: datefmt <dmy|ymd|mdy|24h|12h|seconds <on|off>>)",
                     rtc::format_panel_clock(rtc::now_local()),
                     rtc::date_format().slug(),
-                    rtc::time_format().slug()
+                    rtc::time_format().slug(),
+                    rtc::show_seconds()
                 );
+            } else if let Some(arg) = rest
+                .strip_prefix("seconds ")
+                .or_else(|| rest.strip_prefix("sec "))
+            {
+                if let Some(en) = ui::constants::parse_bool_flag(arg) {
+                    rtc::set_show_seconds(en);
+                    let state_lbl = if en {
+                        crate::i18n::tr("common.on", "On")
+                    } else {
+                        crate::i18n::tr("common.off", "Off")
+                    };
+                    let msg = crate::i18n::tr_fmt(
+                        "settings.region.status_seconds",
+                        "Show seconds: {val}",
+                        &[("val", &state_lbl)],
+                    );
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "{}", msg);
+                } else {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Usage: datefmt seconds <on|off>");
+                }
             } else if let Some(df) = rtc::DateFormat::from_str(rest) {
                 rtc::set_date_format(df);
+                let val = rtc::format_date(rtc::now_local());
+                let msg = crate::i18n::tr_fmt(
+                    "settings.region.status_date_fmt",
+                    "Date format: {val}",
+                    &[("val", &val)],
+                );
                 sink.set_color(ok_green);
-                let _ = writeln!(SinkWriter(sink), "Tarih bicimi: {}", rtc::format_date(rtc::now_local()));
+                let _ = writeln!(SinkWriter(sink), "{}", msg);
             } else if let Some(tf) = rtc::TimeFormat::from_str(rest) {
                 rtc::set_time_format(tf);
+                let val = rtc::format_time(rtc::now_local());
+                let msg = crate::i18n::tr_fmt(
+                    "settings.region.status_time_fmt",
+                    "Clock format: {val}",
+                    &[("val", &val)],
+                );
                 sink.set_color(ok_green);
-                let _ = writeln!(SinkWriter(sink), "Saat bicimi: {}", rtc::format_time(rtc::now_local()));
+                let _ = writeln!(SinkWriter(sink), "{}", msg);
             } else {
                 sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "Kullanim: datefmt <dmy|ymd|mdy|24h|12h>");
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: datefmt <dmy|ymd|mdy|24h|12h|seconds <on|off>>"
+                );
             }
         }
         "net" | "ifconfig" => {
@@ -4658,12 +5063,41 @@ fn execute_single_command(
                 sink.set_color(ok_green);
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "Guc: {} | Sarj: {}% | ACPI EC={} | Profil: {}",
+                    "Guc: {} | Sarj: {}% | ACPI EC={} | AML Bat={} | Profil: {}",
                     if s.ac_online { "AC Adaptor" } else { "Batarya" },
                     s.percent,
                     s.ec_detected,
+                    s.has_aml_battery,
                     s.profile.label()
                 );
+                sink.set_color(text_primary);
+                if s.design_cap_mwh > 0 || s.voltage_mv > 0 {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  AML Battery: {}/{} mWh | {} mV | rate={} mW",
+                        s.remaining_cap_mwh,
+                        s.design_cap_mwh,
+                        s.voltage_mv,
+                        s.rate_mw
+                    );
+                }
+                if let Some(dc) = s.temp_decic {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  Thermal    : {}.{} C ({} ACPI zone(s))",
+                        dc / 10,
+                        (dc.abs()) % 10,
+                        s.thermal_zones
+                    );
+                } else {
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  ACPI AML   : {} table(s), {} device(s), {} thermal zone(s)",
+                        s.acpi_tables,
+                        s.acpi_devices,
+                        s.thermal_zones
+                    );
+                }
             } else if let Some(p) = crate::drivers::battery::PowerProfile::from_str(rest) {
                 crate::drivers::battery::set_profile(p);
                 sink.set_color(ok_green);
@@ -4671,6 +5105,84 @@ fn execute_single_command(
             } else {
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Kullanim: power [performance | balanced | powersaver]");
+            }
+        }
+        "acpi" => {
+            let a = crate::drivers::acpi_aml::snapshot();
+            sink.set_color(dir_cyan);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "ACPI AML Subsystem (PM Profile: {} | EC: 0x{:X}/0x{:X} alive={}):",
+                crate::drivers::acpi_aml::pm_profile_label(a.pm_profile),
+                a.ec_cmd_port,
+                a.ec_data_port,
+                a.ec_responding
+            );
+            for t in &a.tables {
+                let sig = core::str::from_utf8(&t.sig).unwrap_or("????");
+                sink.set_color(if t.checksum_ok { ok_green } else { warn_amber });
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "  [TABLE] {} rev={} len={}B OEM='{}' ID='{}' csum={}",
+                    sig,
+                    t.revision,
+                    t.length,
+                    t.oem_id,
+                    t.oem_table_id,
+                    if t.checksum_ok { "OK" } else { "BAD" }
+                );
+            }
+            sink.set_color(text_primary);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "  Discovered: {} device(s), {} thermal zone(s) | Battery(PNP0C0A)={} AC(ACPI0003)={} EC(PNP0C09)={}",
+                a.devices.len(),
+                a.thermal_zones.len(),
+                a.has_aml_battery,
+                a.has_aml_ac,
+                a.has_aml_ec
+            );
+            for d in a.devices.iter().filter(|d| !d.hid.is_empty() || !d.methods.is_empty()).take(16) {
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "    DEV {:<24} HID={:<10} methods=[{}]",
+                    d.path,
+                    if d.hid.is_empty() { "-" } else { &d.hid },
+                    d.methods.join(",")
+                );
+            }
+        }
+        "thermal" => {
+            let a = crate::drivers::acpi_aml::snapshot();
+            sink.set_color(dir_cyan);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "ACPI Thermal Zones ({} detected):",
+                a.thermal_zones.len()
+            );
+            if a.thermal_zones.is_empty() {
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "  No ACPI ThermalZone objects exported by firmware (standard on QEMU/virtualized boards)."
+                );
+            } else {
+                for tz in &a.thermal_zones {
+                    sink.set_color(ok_green);
+                    let fmt_t = |o: Option<i32>| match o {
+                        Some(dc) => format!("{}.{} C", dc / 10, dc.abs() % 10),
+                        None => String::from("N/A"),
+                    };
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  {} | _TMP={} | _CRT={} | _PSV={}",
+                        tz.path,
+                        fmt_t(tz.temp_decic),
+                        fmt_t(tz.crit_decic),
+                        fmt_t(tz.psv_decic)
+                    );
+                }
             }
         }
         "display" => {
@@ -4993,17 +5505,210 @@ fn execute_single_command(
                 "Flags   : SSE2={} SSE4.2={} AVX={} APIC={} x2APIC={} RDRAND={} HV={}",
                 c.has_sse2, c.has_sse42, c.has_avx, c.has_apic, c.has_x2apic, c.has_rdrand, c.has_hypervisor
             );
+            let sched_per_cpu = task::per_cpu_sched_stats();
             for p in &s.per_cpu {
                 sink.set_color(if p.online { dir_cyan } else { warn_amber });
+                let (rq, disp, steals) = sched_per_cpu
+                    .iter()
+                    .find(|x| x.0 == p.cpu_index)
+                    .map(|x| (x.1, x.2, x.3))
+                    .unwrap_or((0, 0, 0));
                 let _ = writeln!(
                     SinkWriter(sink),
-                    "  Core #{} ({}) | APIC ID={} | {} | TimerTicks={} | IPIJobs={}",
+                    "  Core #{} ({}) | APIC ID={} | {} | TimerTicks={} | IPI={} | RQ={} | Disp={} | Steals={}",
                     p.cpu_index,
                     if p.is_bsp { "BSP" } else { "AP " },
                     p.apic_id,
                     if p.online { "ONLINE" } else { "OFFLINE" },
                     p.timer_ticks,
-                    p.ipi_jobs
+                    p.ipi_jobs,
+                    rq,
+                    disp,
+                    steals
+                );
+            }
+        }
+        "vault" => {
+            let user = security::active_user().username;
+            let args: Vec<&str> = rest.split_whitespace().collect();
+            if args.is_empty() || args[0].eq_ignore_ascii_case("status") {
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Home Vault ({}): {}",
+                    user,
+                    fs::vault::status_summary(&user)
+                );
+                sink.set_color(text_primary);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "  Commands: vault status | vault init <passphrase> | vault unlock <passphrase> | vault lock | vault selftest"
+                );
+            } else if args[0].eq_ignore_ascii_case("init") && args.len() >= 2 {
+                let pass = args[1..].join(" ");
+                match fs::vault::init_vault(&user, &pass) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Initialized & unlocked ChaCha20-Poly1305 Home Vault at /Artan/Users/{}/Vault.",
+                            user
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "vault init failed: {}", e);
+                    }
+                }
+            } else if args[0].eq_ignore_ascii_case("unlock") && args.len() >= 2 {
+                let pass = args[1..].join(" ");
+                match fs::vault::unlock_vault(&user, &pass) {
+                    Ok(()) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Home Vault unlocked for '{}' (/Artan/Users/{}/Vault).",
+                            user,
+                            user
+                        );
+                    }
+                    Err(e) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "vault unlock failed: {}", e);
+                    }
+                }
+            } else if args[0].eq_ignore_ascii_case("lock") {
+                fs::vault::lock_vault();
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Home Vault locked and master key zeroized in memory."
+                );
+            } else if args[0].eq_ignore_ascii_case("selftest") {
+                let ok = fs::vault::self_test();
+                sink.set_color(if ok { ok_green } else { warn_amber });
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Vault PBKDF2-SHA256 + ChaCha20-Poly1305 AEAD self-test: {}",
+                    if ok { "PASS" } else { "FAIL" }
+                );
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: vault [status | init <passphrase> | unlock <passphrase> | lock | selftest]"
+                );
+            }
+        }
+        "perm" => {
+            let args: Vec<&str> = rest.split_whitespace().collect();
+            if args.is_empty() || args[0].eq_ignore_ascii_case("list") {
+                let rules = security::list_runtime_permissions();
+                sink.set_color(dir_cyan);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Runtime Permission Overrides ({} rule(s) in {}):",
+                    rules.len(),
+                    security::PERMISSIONS_CFG_PATH
+                );
+                if rules.is_empty() {
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  (none) — Usage: perm grant|revoke|prompt <app_id> <cap> | perm reset [app_id]"
+                    );
+                } else {
+                    for (app, cap, allow) in rules {
+                        sink.set_color(if allow { ok_green } else { warn_amber });
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "  {:<28} {:<12} -> {}",
+                            app,
+                            cap,
+                            if allow { "ALLOW" } else { "DENY" }
+                        );
+                    }
+                }
+            } else if args[0].eq_ignore_ascii_case("grant") && args.len() >= 3 {
+                match security::cap_flag_from_name(args[2]) {
+                    Some(flag) => match security::set_runtime_permission(args[1], flag, true) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Granted '{}' to '{}' (persisted & applied to live tasks).",
+                                security::cap_name_from_flag(flag),
+                                args[1]
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "perm grant failed: {}", e);
+                        }
+                    },
+                    None => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
+                    }
+                }
+            } else if args[0].eq_ignore_ascii_case("revoke") && args.len() >= 3 {
+                match security::cap_flag_from_name(args[2]) {
+                    Some(flag) => match security::set_runtime_permission(args[1], flag, false) {
+                        Ok(()) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Revoked '{}' for '{}' (persisted & applied to live tasks).",
+                                security::cap_name_from_flag(flag),
+                                args[1]
+                            );
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "perm revoke failed: {}", e);
+                        }
+                    },
+                    None => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
+                    }
+                }
+            } else if args[0].eq_ignore_ascii_case("prompt") && args.len() >= 3 {
+                match security::cap_flag_from_name(args[2]) {
+                    Some(flag) => {
+                        let queued = security::request_runtime_permission_prompt(
+                            args[1],
+                            flag,
+                            "shell:perm prompt",
+                        );
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Runtime permission prompt {} for '{}' ({}).",
+                            if queued { "queued on Layer 5" } else { "already pending" },
+                            args[1],
+                            security::cap_name_from_flag(flag)
+                        );
+                    }
+                    None => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
+                    }
+                }
+            } else if args[0].eq_ignore_ascii_case("reset") {
+                let target = args.get(1).copied();
+                security::reset_runtime_permissions(target);
+                sink.set_color(ok_green);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Reset runtime permissions for {}.",
+                    target.unwrap_or("ALL apps")
+                );
+            } else {
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: perm [list | grant <app_id> <cap> | revoke <app_id> <cap> | prompt <app_id> <cap> | reset [app_id]]"
                 );
             }
         }
@@ -5056,6 +5761,57 @@ fn execute_single_command(
                         crate::drivers::usb_xhci::hid_event_count()
                     );
                 }
+                let mscs = crate::drivers::usb_xhci::msc_devices();
+                for m in &mscs {
+                    sink.set_color(if m.active { ok_green } else { warn_amber });
+                    let mib = (m.total_sectors.saturating_mul(512)) / (1024 * 1024);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  [MSC] usb{} '{}' | port={} slot={} {:04x}:{:04x} ({}, {} MiB, {})",
+                        m.usb_idx,
+                        m.product_name,
+                        m.port,
+                        m.slot_id,
+                        m.vendor_id,
+                        m.product_id,
+                        m.speed_str,
+                        mib,
+                        if m.active { "ONLINE" } else { "EJECTED" }
+                    );
+                }
+                let cdevs = crate::drivers::usb_xhci::class_devices();
+                for cd in &cdevs {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  [CLASS] {} '{}' | port={} slot={} {:04x}:{:04x} ({})",
+                        cd.kind.label(),
+                        cd.name,
+                        cd.port,
+                        cd.slot_id,
+                        cd.vendor_id,
+                        cd.product_id,
+                        cd.speed_str
+                    );
+                }
+            }
+        }
+        "eject" => {
+            let target = rest.trim();
+            if target.is_empty() {
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: eject <mountpoint | label | usb0>");
+            } else {
+                match fs::eject_usb_disk(target) {
+                    Ok(msg) => {
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "{}", msg);
+                    }
+                    Err(err) => {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "eject failed: {}", err);
+                    }
+                }
             }
         }
         "lspci" => {
@@ -5099,6 +5855,142 @@ fn execute_single_command(
                             a.file_size,
                             a.signature.short_label()
                         );
+                    }
+                }
+                "list_raw" => {
+                    let apps = task::artapp::installed_apps();
+                    let clean = |s: &str| s.replace('|', "/").replace('\n', " ").replace('\r', "");
+                    for a in apps {
+                        if a.manifest.category.eq_ignore_ascii_case("Shell")
+                            || a.manifest.category.eq_ignore_ascii_case("CLI")
+                            || a.manifest.category.eq_ignore_ascii_case("Diagnostic")
+                            || a.manifest.id.eq_ignore_ascii_case("artan.installer")
+                            || a.manifest.id.eq_ignore_ascii_case("artan.desktop")
+                            || a.manifest.id.eq_ignore_ascii_case("artan.shell")
+                        {
+                            continue;
+                        }
+                        let is_crit = if task::artapp::is_system_critical_app(&a.manifest.id) {
+                            1
+                        } else {
+                            0
+                        };
+                        let rpid = task::running_pid_for_app_id(&a.manifest.id).unwrap_or(0);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "APP|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                            clean(&a.manifest.id),
+                            clean(&a.localized_name()),
+                            clean(&a.manifest.version),
+                            clean(&a.manifest.category),
+                            clean(&a.path),
+                            a.file_size,
+                            is_crit,
+                            rpid,
+                            clean(&a.manifest.permissions),
+                            clean(&a.localized_description()),
+                            clean(a.signature.short_label())
+                        );
+                    }
+                }
+                "stop" => {
+                    if let Some(app_id) = parts.next() {
+                        let n = task::stop_tasks_by_app_id(app_id);
+                        sink.set_color(if n > 0 { ok_green } else { text_primary });
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Stopped {} running instance(s) of '{}'.",
+                            n,
+                            app_id
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artapp stop <app_id>");
+                    }
+                }
+                "clear_data" => {
+                    if let Some(app_id) = parts.next() {
+                        let id = app_id.trim();
+                        if id.is_empty() || id.contains('/') || id.contains("..") {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Invalid app_id.");
+                        } else {
+                            let dir = format!("/Data/Apps/{}", id);
+                            let removed = clear_dir_tree_recursive(&dir, 0);
+                            let _ = fs::create_dir(&dir);
+                            let _ = fs::sync();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Cleared {} data item(s) for '{}' ({}).",
+                                removed,
+                                id,
+                                dir
+                            );
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artapp clear_data <app_id>");
+                    }
+                }
+                "clear_cache" => {
+                    if let Some(app_id) = parts.next() {
+                        let id = app_id.trim();
+                        if id.is_empty() || id.contains('/') || id.contains("..") {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Invalid app_id.");
+                        } else {
+                            let mut removed = 0usize;
+                            removed += clear_dir_tree_recursive(&format!("/Data/Apps/{}/cache", id), 0);
+                            removed += clear_dir_tree_recursive(&format!("/Data/Logs/{}", id), 0);
+                            let low_id = id.to_ascii_lowercase();
+                            if let Ok(entries) = fs::list_dir("/Data/Temp") {
+                                for ent in entries {
+                                    if ent.name.to_ascii_lowercase().contains(&low_id) {
+                                        let p = format!("/Data/Temp/{}", ent.name);
+                                        if ent.kind == VfsNodeKind::Directory {
+                                            removed += clear_dir_tree_recursive(&p, 0);
+                                        }
+                                        if fs::remove(&p).is_ok() {
+                                            removed += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = fs::sync();
+                            sink.set_color(ok_green);
+                            let _ = writeln!(
+                                SinkWriter(sink),
+                                "Cleared {} cache/log item(s) for '{}'.",
+                                removed,
+                                id
+                            );
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artapp clear_cache <app_id>");
+                    }
+                }
+                "uninstall" => {
+                    if let Some(app_id) = parts.next() {
+                        match task::artapp::uninstall_artapp(app_id) {
+                            Ok(name) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Uninstalled '{}' ({}).",
+                                    name,
+                                    app_id
+                                );
+                            }
+                            Err(err) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "artapp uninstall failed: {}", err);
+                            }
+                        }
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artapp uninstall <app_id>");
                     }
                 }
                 "scan" => {
@@ -5955,4 +6847,24 @@ fn parse_tz_spec(spec: &str) -> Option<i16> {
     } else {
         None
     }
+}
+
+fn clear_dir_tree_recursive(dir: &str, depth: usize) -> usize {
+    if depth >= 6 {
+        return 0;
+    }
+    let Ok(entries) = fs::list_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for ent in entries {
+        let p = format!("{}/{}", dir.trim_end_matches('/'), ent.name);
+        if ent.kind == VfsNodeKind::Directory {
+            removed += clear_dir_tree_recursive(&p, depth + 1);
+        }
+        if fs::remove(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }

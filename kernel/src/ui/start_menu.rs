@@ -11,6 +11,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use artan_ui::{TextInput, UiContext, WidgetEvent, WidgetId};
 
@@ -41,6 +42,46 @@ const TOOLBAR_H: i32 = 28;
 const FOOTER_H: i32 = 52;
 const SCROLLBAR_W: i32 = 5;
 const SCROLLBAR_GUTTER: i32 = 12;
+
+static ACTIVE_LAUNCHER_DISPLAY: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_LAUNCHER_VIEW: AtomicU8 = AtomicU8::new(0);
+
+/// Returns the active committed Start Launcher display mode (`Panel` or `FullScreen`).
+pub fn current_display_mode() -> LauncherDisplayMode {
+    if ACTIVE_LAUNCHER_DISPLAY.load(Ordering::Relaxed) == 1 {
+        LauncherDisplayMode::FullScreen
+    } else {
+        LauncherDisplayMode::Panel
+    }
+}
+
+/// Returns the active committed Start Launcher view layout (`List` or `Grid`).
+pub fn current_view_mode() -> LauncherViewMode {
+    if ACTIVE_LAUNCHER_VIEW.load(Ordering::Relaxed) == 1 {
+        LauncherViewMode::Grid
+    } else {
+        LauncherViewMode::List
+    }
+}
+
+fn sync_launcher_atomics(cfg: LauncherConfig) {
+    ACTIVE_LAUNCHER_DISPLAY.store(
+        if cfg.display == LauncherDisplayMode::FullScreen {
+            1
+        } else {
+            0
+        },
+        Ordering::Relaxed,
+    );
+    ACTIVE_LAUNCHER_VIEW.store(
+        if cfg.view == LauncherViewMode::Grid {
+            1
+        } else {
+            0
+        },
+        Ordering::Relaxed,
+    );
+}
 
 /// Start Menu presentation surface (`Panel` card vs `FullScreen` frosted veil).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,19 +284,13 @@ enum StartHover {
     BtnView,
     Scrollbar,
     Item(usize),
-    SwitchUser,
-    SignOut,
-    Lock,
-    Reboot,
     Power,
+    PowerMenuItem(usize),
 }
 
 impl StartHover {
     const fn is_footer_tooltip(self) -> bool {
-        matches!(
-            self,
-            Self::SwitchUser | Self::SignOut | Self::Lock | Self::Reboot | Self::Power
-        )
+        matches!(self, Self::Power)
     }
 }
 
@@ -270,10 +305,6 @@ struct LauncherGeometry {
     viewport: Rect,
     content_w: i32,
     footer: Rect,
-    btn_switch_user: Rect,
-    btn_sign_out: Rect,
-    btn_lock: Rect,
-    btn_reboot: Rect,
     btn_power: Rect,
 }
 
@@ -297,10 +328,12 @@ pub struct StartMenu {
     scroll_y: i32,
     scrollbar_dragging: bool,
     scrollbar_drag_offset: i32,
+    power_menu_open: bool,
 }
 
 impl StartMenu {
     pub fn new(initial: LauncherConfig) -> Self {
+        sync_launcher_atomics(initial);
         let mut search_ui = UiContext::new();
         search_ui.set_focus(Some(ID_START_SEARCH));
         let mut search = TextInput::new(&crate::i18n::tr(
@@ -328,6 +361,7 @@ impl StartMenu {
             scroll_y: 0,
             scrollbar_dragging: false,
             scrollbar_drag_offset: 0,
+            power_menu_open: false,
         }
     }
 
@@ -343,6 +377,7 @@ impl StartMenu {
         let display_changed = self.config.display != cfg.display;
         let layout_changed = self.config != cfg;
         self.config = cfg;
+        sync_launcher_atomics(cfg);
         if layout_changed {
             self.scroll_y = 0;
             self.scrollbar_dragging = false;
@@ -425,6 +460,7 @@ impl StartMenu {
         self.last_tooltip_hover = None;
         self.scroll_y = 0;
         self.scrollbar_dragging = false;
+        self.power_menu_open = false;
         self.reveal.retarget(255, now_tick, 14, Easing::CubicOut);
         serial_println!(
             "[START] Menu open=true (mode={}, view={}, sort={}, size={})",
@@ -452,6 +488,7 @@ impl StartMenu {
             self.tooltip_tween.retarget(0, now_tick, 6, Easing::CubicOut);
             self.scroll_y = 0;
             self.scrollbar_dragging = false;
+            self.power_menu_open = false;
             self.reveal.retarget(0, now_tick, 10, Easing::CubicIn);
             serial_println!("[START] Menu closed.");
         }
@@ -1084,12 +1121,8 @@ impl StartMenu {
         let viewport = Rect::new(inner.x, vp_top, inner.w, vp_h);
         let content_w = (viewport.w - SCROLLBAR_GUTTER).max(200);
 
-        let btn_y = footer.y + (FOOTER_H - 32) / 2;
-        let btn_power = Rect::new(footer.right() - 42, btn_y, 32, 32);
-        let btn_reboot = Rect::new(btn_power.x - 38, btn_y, 32, 32);
-        let btn_lock = Rect::new(btn_reboot.x - 38, btn_y, 32, 32);
-        let btn_sign_out = Rect::new(btn_lock.x - 38, btn_y, 32, 32);
-        let btn_switch_user = Rect::new(btn_sign_out.x - 38, btn_y, 32, 32);
+        let btn_y = footer.y + (FOOTER_H - 34) / 2;
+        let btn_power = Rect::new(footer.right() - 44, btn_y, 34, 34);
 
         LauncherGeometry {
             outer,
@@ -1101,12 +1134,32 @@ impl StartMenu {
             viewport,
             content_w,
             footer,
-            btn_switch_user,
-            btn_sign_out,
-            btn_lock,
-            btn_reboot,
             btn_power,
         }
+    }
+
+    fn power_menu_rect(geom: &LauncherGeometry, screen_w: i32) -> Rect {
+        let popup_w = 214i32.min((geom.outer.w - 16).max(160));
+        let popup_h = 211i32;
+        let x = (geom.btn_power.right() - popup_w)
+            .clamp(geom.outer.x + 8, (screen_w - popup_w - 8).max(8));
+        let y = (geom.btn_power.y - popup_h - 8).max(geom.outer.y + 8);
+        Rect::new(x, y, popup_w, popup_h)
+    }
+
+    fn power_menu_item_rects(menu_r: Rect) -> [Rect; 5] {
+        let pad_x = 6;
+        let iw = (menu_r.w - pad_x * 2).max(40);
+        let row_h = 38;
+        let sep_h = 9;
+        let y0 = menu_r.y + 6;
+        [
+            Rect::new(menu_r.x + pad_x, y0, iw, row_h),
+            Rect::new(menu_r.x + pad_x, y0 + row_h, iw, row_h),
+            Rect::new(menu_r.x + pad_x, y0 + row_h * 2, iw, row_h),
+            Rect::new(menu_r.x + pad_x, y0 + row_h * 3 + sep_h, iw, row_h),
+            Rect::new(menu_r.x + pad_x, y0 + row_h * 4 + sep_h, iw, row_h),
+        ]
     }
 
     fn search_local_rect(geom: &LauncherGeometry) -> Rect {
@@ -1136,13 +1189,13 @@ impl StartMenu {
                         let letter = Self::group_letter(&entry.title);
                         if last_letter != Some(letter) {
                             if last_letter.is_some() {
-                                cur_y += 6;
+                                cur_y += 10;
                             }
                             nodes.push(LayoutNode::LetterHeader {
                                 letter,
-                                rect: Rect::new(0, cur_y, content_w, 24),
+                                rect: Rect::new(0, cur_y, content_w, 34),
                             });
-                            cur_y += 28;
+                            cur_y += 38;
                             last_letter = Some(letter);
                         }
                         nodes.push(LayoutNode::AppRow {
@@ -1333,7 +1386,19 @@ impl StartMenu {
 
         let mut next: Option<StartHover> = None;
         if outer.contains(mx, my) {
-            if geom.search.contains(mx, my) {
+            if self.power_menu_open {
+                let menu_r = Self::power_menu_rect(&geom, screen_w);
+                let items = Self::power_menu_item_rects(menu_r);
+                for (idx, ir) in items.iter().enumerate() {
+                    if ir.contains(mx, my) {
+                        next = Some(StartHover::PowerMenuItem(idx));
+                        break;
+                    }
+                }
+                if next.is_none() && geom.btn_power.contains(mx, my) {
+                    next = Some(StartHover::Power);
+                }
+            } else if geom.search.contains(mx, my) {
                 next = Some(StartHover::Search);
             } else if geom.btn_mode.contains(mx, my) {
                 next = Some(StartHover::BtnMode);
@@ -1345,14 +1410,6 @@ impl StartMenu {
                 next = Some(StartHover::BtnView);
             } else if geom.btn_power.contains(mx, my) {
                 next = Some(StartHover::Power);
-            } else if geom.btn_reboot.contains(mx, my) {
-                next = Some(StartHover::Reboot);
-            } else if geom.btn_lock.contains(mx, my) {
-                next = Some(StartHover::Lock);
-            } else if geom.btn_sign_out.contains(mx, my) {
-                next = Some(StartHover::SignOut);
-            } else if geom.btn_switch_user.contains(mx, my) {
-                next = Some(StartHover::SwitchUser);
             } else if Self::scrollbar_rects(geom.viewport, content_h, self.scroll_y)
                 .map_or(false, |(track, _)| {
                     Rect::new(track.x - 4, track.y, track.w + 8, track.h).contains(mx, my)
@@ -1367,7 +1424,7 @@ impl StartMenu {
         let mut dirty = false;
         if self.hover.set(next, now_tick) {
             match next {
-                Some(h) if h.is_footer_tooltip() => {
+                Some(h) if h.is_footer_tooltip() && !self.power_menu_open => {
                     self.last_tooltip_hover = Some(h);
                     self.tooltip_tween.retarget(255, now_tick, 9, Easing::CubicOut);
                 }
@@ -1481,6 +1538,32 @@ impl StartMenu {
         }
         let geom = self.compute_geometry(outer, screen_w);
 
+        // 0. Upward Power Options Popup Menu (intercepts clicks above launcher list)
+        if self.power_menu_open {
+            let menu_r = Self::power_menu_rect(&geom, screen_w);
+            let items = Self::power_menu_item_rects(menu_r);
+            let actions = [
+                DesktopAction::LockSession,
+                DesktopAction::SignOut,
+                DesktopAction::SwitchUser,
+                DesktopAction::PowerReboot,
+                DesktopAction::PowerShutdown,
+            ];
+            for (idx, ir) in items.iter().enumerate() {
+                if ir.contains(mx, my) {
+                    self.power_menu_open = false;
+                    return StartMenuClick::Action {
+                        action: actions[idx].clone(),
+                        close_menu: true,
+                    };
+                }
+            }
+            if geom.btn_power.contains(mx, my) || !menu_r.contains(mx, my) {
+                self.power_menu_open = false;
+            }
+            return StartMenuClick::ConsumedInside;
+        }
+
         // 1. Search Box
         if geom.search.contains(mx, my) {
             self.search_ui.begin_mouse();
@@ -1584,36 +1667,11 @@ impl StartMenu {
             }
         }
 
-        // 5. Bottom User Profile & Session/Power Controls
-        if geom.btn_switch_user.contains(mx, my) {
-            return StartMenuClick::Action {
-                action: DesktopAction::SwitchUser,
-                close_menu: true,
-            };
-        }
-        if geom.btn_sign_out.contains(mx, my) {
-            return StartMenuClick::Action {
-                action: DesktopAction::SignOut,
-                close_menu: true,
-            };
-        }
-        if geom.btn_lock.contains(mx, my) {
-            return StartMenuClick::Action {
-                action: DesktopAction::LockSession,
-                close_menu: true,
-            };
-        }
-        if geom.btn_reboot.contains(mx, my) {
-            return StartMenuClick::Action {
-                action: DesktopAction::PowerReboot,
-                close_menu: true,
-            };
-        }
+        // 5. Bottom User Profile & Single Power Button
         if geom.btn_power.contains(mx, my) {
-            return StartMenuClick::Action {
-                action: DesktopAction::PowerShutdown,
-                close_menu: true,
-            };
+            self.power_menu_open = !self.power_menu_open;
+            self.tooltip_tween.retarget(0, timer::ticks(), 5, Easing::CubicOut);
+            return StartMenuClick::ConsumedInside;
         }
         if geom.footer.contains(mx, my) {
             return StartMenuClick::ConsumedInside;
@@ -1913,7 +1971,7 @@ impl StartMenu {
                         if op >= 96 {
                             let mut lbuf = [0u8; 4];
                             let lstr = letter.encode_utf8(&mut lbuf);
-                            comp.draw_text_clipped(sx + 8, sy + 2, lstr, theme.accent, 24);
+                            comp.draw_text_at_px(sx + 8, sy + 2, lstr, theme.accent, 24, 36);
                         }
                         // Crisp 1px horizontal divider spanning the group header (matching Artan reference)
                         comp.fill_rect_alpha(
@@ -2124,74 +2182,93 @@ impl StartMenu {
             } else {
                 crate::i18n::tr("user.role.standard", "Standard User")
             };
-            let name_lim = (geom.btn_switch_user.x - (fr.x + 58) - 10).max(80);
+            let name_lim = (geom.btn_power.x - (fr.x + 58) - 10).max(80);
             comp.draw_text_clipped(fr.x + 56, fr.y + 8, &user.display_name, theme.text_primary, name_lim);
             comp.draw_text_clipped(fr.x + 56, fr.y + 27, &role_txt, theme.text_muted, name_lim);
         }
 
-        let footer_btns: [(Rect, StartHover, IconId); 4] = [
-            (geom.btn_switch_user, StartHover::SwitchUser, IconId::UserSwitch),
-            (geom.btn_sign_out, StartHover::SignOut, IconId::LogOut),
-            (geom.btn_lock, StartHover::Lock, IconId::Lock),
-            (geom.btn_reboot, StartHover::Reboot, IconId::Reboot),
-        ];
-        for (br, hv, ic) in footer_btns {
-            let h_t = self.hover.strength(hv, now_tick);
-            let bg = blend_rgb_u8(theme.surface_alt, theme.accent, (h_t as u16 * 150 / 255) as u8);
-            let a = lerp_u8(195, 228, h_t);
-            comp.fill_rounded_rect_alpha(
-                br.x,
-                br.y,
-                br.w,
-                br.h,
-                16,
-                bg,
-                modulate_alpha(a, op),
-            );
-            icons::draw_icon(comp, theme, ic, br.x + 8, br.y + 8, 16, op);
-        }
-
         let pwr = geom.btn_power;
-        let pwr_t = self.hover.strength(StartHover::Power, now_tick);
+        let pwr_t = if self.power_menu_open {
+            255
+        } else {
+            self.hover.strength(StartHover::Power, now_tick)
+        };
         let pwr_bg = blend_rgb_u8(theme.danger_red, RgbColor::new(248, 113, 113), pwr_t);
         comp.fill_rounded_rect_alpha(
             pwr.x,
             pwr.y,
             pwr.w,
             pwr.h,
-            16,
+            17,
             pwr_bg,
             modulate_alpha(245, op),
         );
-        icons::draw_icon(comp, theme, IconId::PowerOff, pwr.x + 8, pwr.y + 8, 16, op);
+        icons::draw_icon(comp, theme, IconId::PowerOff, pwr.x + 9, pwr.y + 9, 16, op);
 
-        // Smooth fading + rising floating tooltip pill above hovered footer session/power button
+        // Upward Power Options Popup Menu anchored above the Power button
+        if self.power_menu_open && op >= 96 {
+            let menu_r = Self::power_menu_rect(&geom, comp.width());
+            let items = Self::power_menu_item_rects(menu_r);
+            let specs: [(IconId, String, bool); 5] = [
+                (IconId::Lock, crate::i18n::tr("startmenu.lock_tooltip", "Lock"), false),
+                (IconId::LogOut, crate::i18n::tr("startmenu.sign_out_tooltip", "Sign Out"), false),
+                (IconId::UserSwitch, crate::i18n::tr("startmenu.switch_user_tooltip", "Switch User"), false),
+                (IconId::Reboot, crate::i18n::tr("startmenu.reboot_tooltip", "Restart"), false),
+                (IconId::PowerOff, crate::i18n::tr("startmenu.power_tooltip", "Shut Down"), true),
+            ];
+            comp.draw_soft_shadow(menu_r.x, menu_r.y, menu_r.w, menu_r.h, 13, 10, modulate_alpha(120, op));
+            let mut mglass = GlassStyle::launcher_panel(theme.surface, theme.border_active, theme.is_light());
+            mglass.corner_radius = 13;
+            mglass.tint_alpha = modulate_alpha(mglass.tint_alpha, op);
+            mglass.border_alpha = modulate_alpha(mglass.border_alpha, op);
+            mglass.highlight_alpha = modulate_alpha(mglass.highlight_alpha, op);
+            comp.draw_glass_surface(menu_r.x, menu_r.y, menu_r.w, menu_r.h, mglass);
+            let sep_y = items[2].bottom() + 4;
+            comp.fill_rect_alpha(
+                menu_r.x + 12,
+                sep_y,
+                (menu_r.w - 24).max(8),
+                1,
+                theme.border_inactive,
+                modulate_alpha(100, op),
+            );
+            for (idx, ir) in items.iter().enumerate() {
+                let (icon_id, ref label, is_danger) = specs[idx];
+                let h_t = self.hover.strength(StartHover::PowerMenuItem(idx), now_tick);
+                if h_t > 6 {
+                    let hcol = if is_danger { theme.danger_red } else { theme.accent };
+                    comp.fill_rounded_rect_alpha(
+                        ir.x,
+                        ir.y,
+                        ir.w,
+                        ir.h,
+                        9,
+                        hcol,
+                        modulate_alpha(lerp_u8(0, 56, h_t), op),
+                    );
+                }
+                icons::draw_icon(comp, theme, icon_id, ir.x + 12, ir.y + (ir.h - 16) / 2, 16, op);
+                let txt_col = if is_danger && h_t > 64 {
+                    theme.danger_red
+                } else {
+                    theme.text_primary
+                };
+                comp.draw_text_clipped(
+                    ir.x + 36,
+                    ir.y + (ir.h - 16) / 2,
+                    label,
+                    txt_col,
+                    (ir.w - 46).max(40),
+                );
+            }
+        }
+
+        // Smooth fading + rising floating tooltip pill above hovered footer Power button
         let tip_op = modulate_alpha(self.tooltip_tween.value(now_tick).clamp(0, 255) as u8, op);
-        if tip_op > 8 {
-            let tip = match self.last_tooltip_hover {
-                Some(StartHover::SwitchUser) => Some((
-                    geom.btn_switch_user,
-                    crate::i18n::tr("startmenu.switch_user_tooltip", "Switch User"),
-                )),
-                Some(StartHover::SignOut) => Some((
-                    geom.btn_sign_out,
-                    crate::i18n::tr("startmenu.sign_out_tooltip", "Sign Out"),
-                )),
-                Some(StartHover::Lock) => Some((
-                    geom.btn_lock,
-                    crate::i18n::tr("startmenu.lock_tooltip", "Lock Session"),
-                )),
-                Some(StartHover::Reboot) => Some((
-                    geom.btn_reboot,
-                    crate::i18n::tr("startmenu.reboot_tooltip", "Restart System"),
-                )),
-                Some(StartHover::Power) => Some((
-                    geom.btn_power,
-                    crate::i18n::tr("startmenu.power_tooltip", "Power Off"),
-                )),
-                _ => None,
-            };
-            if let Some((anchor, label)) = tip {
+        if tip_op > 8 && !self.power_menu_open {
+            if matches!(self.last_tooltip_hover, Some(StartHover::Power)) {
+                let anchor = geom.btn_power;
+                let label = crate::i18n::tr("startmenu.power_menu_tooltip", "Power Options");
                 let tw = Compositor::measure_text_px(&label) + 18;
                 let tx = (anchor.x + (anchor.w - tw) / 2).clamp(fr.x, fr.right() - tw);
                 let rise = ((255 - tip_op as i32) * 5) / 255;

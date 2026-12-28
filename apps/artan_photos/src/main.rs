@@ -323,7 +323,7 @@ impl PhotosApp {
             let out = exec_shell(&format!("wallpaper set {}", p));
             self.status = out.lines().next().unwrap_or("Wallpaper updated").trim().into();
             let _ = notify(
-                &self.loc.tr("photos.title", "Artan Photos"),
+                &self.loc.tr("photos.title", "Photos"),
                 &self.loc.tr("photos.wallpaper_done", "Desktop wallpaper updated"),
                 notify_tone::SUCCESS,
             );
@@ -619,7 +619,7 @@ impl AppHandler for PhotosApp {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
-        win.setTitle(&self.loc.tr("photos.title", "Artan Photos"));
+        win.setTitle(&self.loc.tr("photos.title", "Photos"));
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
@@ -768,7 +768,7 @@ impl AppHandler for PhotosApp {
         }
         canvas.clear(Color::TRANSPARENT);
 
-        let title = self.loc.tr("photos.title", "Artan Photos");
+        let title = self.loc.tr("photos.title", "Photos");
         let badge = self
             .meta
             .as_ref()
@@ -891,7 +891,7 @@ impl AppHandler for PhotosApp {
 
 fn main(args: &str) -> i32 {
     let loc = LocaleCatalog::for_current_app("artan.photos");
-    let title = loc.tr("photos.title", "Artan Photos");
+    let title = loc.tr("photos.title", "Photos");
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.photos",

@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [media]
-title=Artan Media Player
+title=Media Player
 play=Play Track
 prev=Prev
 next=Next

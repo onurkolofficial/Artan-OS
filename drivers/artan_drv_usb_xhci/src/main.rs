@@ -11,11 +11,15 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr;
 use core::sync::atomic::{fence, Ordering};
 
-use libartan_drv::{drv_class, ArtanDriver, DmaBuffer, DriverContext, DrvPciDevice, MmioRegion, PollAction};
+use libartan_drv::{
+    drv_class, ArtanDriver, DmaBuffer, DriverContext, DrvPciDevice, MmioRegion, PollAction,
+};
 
 const RING_TRBS: usize = 256;
 
@@ -160,12 +164,27 @@ impl TransferRing {
 
 struct ActiveHidEndpoint {
     kind: u8,
+    port: u8,
     slot_id: u8,
     dci: u8,
     ep_ring: TransferRing,
     buf: DmaBuffer,
     report_len: u16,
     ptr_layout: PointerLayout,
+}
+
+struct ActiveMscDevice {
+    port: u8,
+    slot_id: u8,
+    dci_out: u8,
+    dci_in: u8,
+    out_ring: TransferRing,
+    in_ring: TransferRing,
+    cbw_buf: DmaBuffer,
+    data_buf: DmaBuffer,
+    next_tag: u32,
+    total_sectors: u64,
+    block_size: u32,
 }
 
 struct XhciHw {
@@ -184,11 +203,14 @@ struct XhciHw {
     _erst: DmaBuffer,
     evt_dequeue: usize,
     evt_cycle: bool,
+    deferred_events: Vec<Trb>,
     dma_scratch: DmaBuffer,
     _dev_ctxs: Vec<DmaBuffer>,
     _in_ctxs: Vec<DmaBuffer>,
     _ep0_rings: Vec<TransferRing>,
     hid_eps: Vec<ActiveHidEndpoint>,
+    msc_devs: Vec<ActiveMscDevice>,
+    port_connected: [bool; 32],
 }
 
 impl XhciHw {
@@ -268,6 +290,8 @@ impl XhciHw {
                     let cc = ((ev.status >> 24) & 0xFF) as u8;
                     let slot = ((ev.control >> 24) & 0xFF) as u8;
                     return Some((cc, slot));
+                } else if ev_type == TRB_TRANSFER_EVENT && self.deferred_events.len() < 64 {
+                    self.deferred_events.push(ev);
                 }
             }
             core::hint::spin_loop();
@@ -312,15 +336,218 @@ impl XhciHw {
                 let ev_type = (ev.control >> 10) & 0x3F;
                 if ev_type == TRB_TRANSFER_EVENT {
                     let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
+                    let ev_dci = ((ev.control >> 16) & 0x1F) as u8;
                     let cc = ((ev.status >> 24) & 0xFF) as u8;
-                    if ev_slot == slot_id {
+                    if ev_slot == slot_id && ev_dci == 1 {
                         return cc == 1 || cc == 13;
+                    } else if self.deferred_events.len() < 64 {
+                        self.deferred_events.push(ev);
                     }
                 }
             }
             core::hint::spin_loop();
         }
         false
+    }
+
+    fn bulk_transfer_wait(
+        &mut self,
+        slot_id: u8,
+        dci: u8,
+        ring: &mut TransferRing,
+        buf_phys: u64,
+        len: u32,
+        dir_in: bool,
+    ) -> Option<usize> {
+        let isp = if dir_in { 1u32 << 2 } else { 0 };
+        let _ = ring.push(buf_phys, len, (TRB_NORMAL << 10) | isp | (1 << 5));
+        self.ring_doorbell(slot_id, dci as u32);
+
+        for _ in 0..2_000_000 {
+            if let Some(ev) = self.pop_event() {
+                let ev_type = (ev.control >> 10) & 0x3F;
+                if ev_type == TRB_TRANSFER_EVENT {
+                    let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
+                    let ev_dci = ((ev.control >> 16) & 0x1F) as u8;
+                    let cc = ((ev.status >> 24) & 0xFF) as u8;
+                    if ev_slot == slot_id && ev_dci == dci {
+                        if cc == 1 || cc == 13 {
+                            let residual = (ev.status & 0x00FF_FFFF) as usize;
+                            return Some((len as usize).saturating_sub(residual));
+                        }
+                        return None;
+                    } else if self.deferred_events.len() < 64 {
+                        self.deferred_events.push(ev);
+                    }
+                }
+            }
+            core::hint::spin_loop();
+        }
+        None
+    }
+
+    fn bot_scsi_cmd_dev(
+        &mut self,
+        dev: &mut ActiveMscDevice,
+        cdb: &[u8],
+        dir_in: bool,
+        data_len: usize,
+        write_src: &[u8],
+    ) -> Result<usize, u8> {
+        if data_len > 4096 || cdb.len() > 16 {
+            return Err(0xFF);
+        }
+        let tag = dev.next_tag;
+        dev.next_tag = dev.next_tag.wrapping_add(1).max(1);
+
+        let cbw_slice = dev.cbw_buf.as_mut_slice();
+        cbw_slice[..128].fill(0);
+        cbw_slice[0..4].copy_from_slice(&0x4342_5355u32.to_le_bytes()); // "USBC"
+        cbw_slice[4..8].copy_from_slice(&tag.to_le_bytes());
+        cbw_slice[8..12].copy_from_slice(&(data_len as u32).to_le_bytes());
+        cbw_slice[12] = if dir_in { 0x80 } else { 0x00 };
+        cbw_slice[13] = 0; // LUN 0
+        cbw_slice[14] = cdb.len() as u8;
+        cbw_slice[15..15 + cdb.len()].copy_from_slice(cdb);
+
+        let cbw_phys = dev.cbw_buf.phys_addr();
+        let csw_phys = cbw_phys + 64;
+        let data_phys = dev.data_buf.phys_addr();
+
+        // 1. Command Block Wrapper (31 bytes Bulk OUT)
+        if self
+            .bulk_transfer_wait(dev.slot_id, dev.dci_out, &mut dev.out_ring, cbw_phys, 31, false)
+            .is_none()
+        {
+            return Err(0xFE);
+        }
+
+        // 2. Optional Data Stage
+        let mut xferred = 0usize;
+        if data_len > 0 {
+            if !dir_in {
+                let take = data_len.min(write_src.len());
+                dev.data_buf.as_mut_slice()[..data_len].fill(0);
+                dev.data_buf.as_mut_slice()[..take].copy_from_slice(&write_src[..take]);
+                if self
+                    .bulk_transfer_wait(
+                        dev.slot_id,
+                        dev.dci_out,
+                        &mut dev.out_ring,
+                        data_phys,
+                        data_len as u32,
+                        false,
+                    )
+                    .is_none()
+                {
+                    return Err(0xFD);
+                }
+                xferred = data_len;
+            } else {
+                dev.data_buf.as_mut_slice()[..data_len].fill(0);
+                match self.bulk_transfer_wait(
+                    dev.slot_id,
+                    dev.dci_in,
+                    &mut dev.in_ring,
+                    data_phys,
+                    data_len as u32,
+                    true,
+                ) {
+                    Some(n) => xferred = n,
+                    None => return Err(0xFC),
+                }
+            }
+        }
+
+        // 3. Command Status Wrapper (13 bytes Bulk IN)
+        let Some(csw_len) =
+            self.bulk_transfer_wait(dev.slot_id, dev.dci_in, &mut dev.in_ring, csw_phys, 13, true)
+        else {
+            return Err(0xFB);
+        };
+        if csw_len < 13 {
+            return Err(0xFA);
+        }
+        let csw = &dev.cbw_buf.as_slice()[64..77];
+        let sig = u32::from_le_bytes([csw[0], csw[1], csw[2], csw[3]]);
+        let rtag = u32::from_le_bytes([csw[4], csw[5], csw[6], csw[7]]);
+        let status = csw[12];
+        if sig != 0x5342_5355 || rtag != tag {
+            return Err(0xF9);
+        }
+        if status != 0 {
+            return Err(status);
+        }
+        Ok(xferred)
+    }
+
+    fn execute_msc_job(
+        &mut self,
+        slot_id: u8,
+        op: u8,
+        lba: u64,
+        count: u16,
+        write_data: &[u8],
+    ) -> Result<Vec<u8>, ()> {
+        let Some(pos) = self.msc_devs.iter().position(|m| m.slot_id == slot_id) else {
+            return Err(());
+        };
+        let mut dev = self.msc_devs.swap_remove(pos);
+        let res = match op {
+            0 => {
+                // SCSI READ(10)
+                let blk_sz = dev.block_size.max(512) as usize;
+                let byte_len = (count as usize).saturating_mul(blk_sz).min(4096);
+                let lba32 = lba as u32;
+                let cdb = [
+                    0x28,
+                    0,
+                    (lba32 >> 24) as u8,
+                    (lba32 >> 16) as u8,
+                    (lba32 >> 8) as u8,
+                    lba32 as u8,
+                    0,
+                    (count >> 8) as u8,
+                    count as u8,
+                    0,
+                ];
+                match self.bot_scsi_cmd_dev(&mut dev, &cdb, true, byte_len, &[]) {
+                    Ok(_) => Ok(dev.data_buf.as_slice()[..byte_len].to_vec()),
+                    Err(_) => Err(()),
+                }
+            }
+            1 => {
+                // SCSI WRITE(10)
+                let blk_sz = dev.block_size.max(512) as usize;
+                let byte_len = (count as usize).saturating_mul(blk_sz).min(4096);
+                let lba32 = lba as u32;
+                let cdb = [
+                    0x2A,
+                    0,
+                    (lba32 >> 24) as u8,
+                    (lba32 >> 16) as u8,
+                    (lba32 >> 8) as u8,
+                    lba32 as u8,
+                    0,
+                    (count >> 8) as u8,
+                    count as u8,
+                    0,
+                ];
+                match self.bot_scsi_cmd_dev(&mut dev, &cdb, false, byte_len, write_data) {
+                    Ok(_) => Ok(Vec::new()),
+                    Err(_) => Err(()),
+                }
+            }
+            2 => {
+                // SCSI SYNCHRONIZE CACHE(10)
+                let cdb = [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                let _ = self.bot_scsi_cmd_dev(&mut dev, &cdb, false, 0, &[]);
+                Ok(Vec::new())
+            }
+            _ => Err(()),
+        };
+        self.msc_devs.push(dev);
+        res
     }
 
     fn arm_hid_endpoint(mmio: &MmioRegion, db_off: usize, ep: &mut ActiveHidEndpoint) {
@@ -475,8 +702,20 @@ impl XhciHw {
             max_pkt: u16,
             interval: u8,
         }
+        struct FoundMsc {
+            ep_in: u8,
+            ep_out: u8,
+            mps_in: u16,
+            mps_out: u16,
+        }
         let mut hids: Vec<FoundHid> = Vec::new();
         let mut cur_hid: Option<(u8, u8, u8, u16)> = None;
+        let mut in_msc_iface = false;
+        let mut msc_ep_in: Option<(u8, u16)> = None;
+        let mut msc_ep_out: Option<(u8, u16)> = None;
+        let mut found_uac = false;
+        let mut found_uvc = false;
+
         let mut off = 0usize;
         while off + 2 <= cfg_bytes.len() {
             let dlen = cfg_bytes[off] as usize;
@@ -486,10 +725,19 @@ impl XhciHw {
             }
             match dtype {
                 4 if dlen >= 9 => {
-                    if cfg_bytes[off + 5] == 0x03 {
-                        cur_hid = Some((cfg_bytes[off + 2], cfg_bytes[off + 6], cfg_bytes[off + 7], 0));
-                    } else {
-                        cur_hid = None;
+                    let iclass = cfg_bytes[off + 5];
+                    let isub = cfg_bytes[off + 6];
+                    let iproto = cfg_bytes[off + 7];
+                    cur_hid = None;
+                    in_msc_iface = false;
+                    if iclass == 0x03 {
+                        cur_hid = Some((cfg_bytes[off + 2], isub, iproto, 0));
+                    } else if iclass == 0x08 && (isub == 0x06 || isub == 0x05) && iproto == 0x50 {
+                        in_msc_iface = true;
+                    } else if iclass == 0x01 {
+                        found_uac = true;
+                    } else if iclass == 0x0E {
+                        found_uvc = true;
                     }
                 }
                 0x21 if dlen >= 9 => {
@@ -499,11 +747,12 @@ impl XhciHw {
                     }
                 }
                 5 if dlen >= 7 => {
+                    let ep_addr = cfg_bytes[off + 2];
+                    let attr = cfg_bytes[off + 3];
+                    let max_pkt =
+                        u16::from_le_bytes([cfg_bytes[off + 4], cfg_bytes[off + 5]]) & 0x7FF;
+                    let interval = cfg_bytes[off + 6];
                     if let Some((inum, isub, iproto, rlen)) = cur_hid {
-                        let ep_addr = cfg_bytes[off + 2];
-                        let attr = cfg_bytes[off + 3];
-                        let max_pkt = u16::from_le_bytes([cfg_bytes[off + 4], cfg_bytes[off + 5]]) & 0x7FF;
-                        let interval = cfg_bytes[off + 6];
                         if (ep_addr & 0x80) != 0 && (attr & 0x03) == 0x03 {
                             hids.push(FoundHid {
                                 iface_num: inum,
@@ -516,13 +765,31 @@ impl XhciHw {
                             });
                             cur_hid = None;
                         }
+                    } else if in_msc_iface && (attr & 0x03) == 0x02 {
+                        let mps = max_pkt.clamp(64, 1024);
+                        if (ep_addr & 0x80) != 0 {
+                            if msc_ep_in.is_none() {
+                                msc_ep_in = Some((ep_addr, mps));
+                            }
+                        } else if msc_ep_out.is_none() {
+                            msc_ep_out = Some((ep_addr, mps));
+                        }
                     }
                 }
                 _ => {}
             }
             off += dlen;
         }
-        if hids.is_empty() {
+        let msc = match (msc_ep_in, msc_ep_out) {
+            (Some((ei, mi)), Some((eo, mo))) => Some(FoundMsc {
+                ep_in: ei,
+                ep_out: eo,
+                mps_in: mi,
+                mps_out: mo,
+            }),
+            _ => None,
+        };
+        if hids.is_empty() && msc.is_none() && !found_uac && !found_uvc {
             return;
         }
 
@@ -538,6 +805,30 @@ impl XhciHw {
         }
 
         let mut any_bound = false;
+        if found_uac {
+            let _ = ctx.publish_usb_class_device(
+                1,
+                port,
+                slot_id,
+                vid,
+                pid,
+                speed,
+                "USB Audio Interface (UAC)",
+            );
+            any_bound = true;
+        }
+        if found_uvc {
+            let _ = ctx.publish_usb_class_device(
+                2,
+                port,
+                slot_id,
+                vid,
+                pid,
+                speed,
+                "USB Video Camera (UVC)",
+            );
+            any_bound = true;
+        }
         for h in hids {
             let is_known_tablet =
                 (vid == 0x0627 && pid == 0x0001) || (vid == 0x80EE && pid == 0x0021);
@@ -663,6 +954,7 @@ impl XhciHw {
 
             let mut active = ActiveHidEndpoint {
                 kind,
+                port,
                 slot_id,
                 dci,
                 ep_ring,
@@ -676,6 +968,140 @@ impl XhciHw {
             any_bound = true;
         }
 
+        if let Some(m) = msc {
+            let dci_out = (m.ep_out & 0x0F) * 2;
+            let dci_in = (m.ep_in & 0x0F) * 2 + 1;
+            if dci_out >= 2 && dci_out <= 30 && dci_in >= 3 && dci_in <= 31 {
+                if let (Ok(out_ring), Ok(in_ring), Ok(cbw_buf), Ok(data_buf)) = (
+                    TransferRing::alloc(ctx),
+                    TransferRing::alloc(ctx),
+                    ctx.alloc_dma(4096),
+                    ctx.alloc_dma(4096),
+                ) {
+                    unsafe {
+                        ptr::write_bytes(in_ctx, 0, 4096);
+                        ptr::write_volatile(
+                            (in_ctx as *mut u32).add(1),
+                            (1u32 << 0) | (1u32 << dci_out) | (1u32 << dci_in),
+                        );
+                        ptr::copy_nonoverlapping(
+                            dev_ctx_virt as *const u8,
+                            in_ctx.add(self.ctx_size),
+                            self.ctx_size,
+                        );
+                        let sctx = in_ctx.add(self.ctx_size) as *mut u32;
+                        let old_dw0 = ptr::read_volatile(sctx.add(0));
+                        let old_entries = (old_dw0 >> 27) & 0x1F;
+                        let new_entries = old_entries.max((dci_out.max(dci_in)) as u32);
+                        ptr::write_volatile(
+                            sctx.add(0),
+                            (old_dw0 & !(0x1F << 27)) | (new_entries << 27),
+                        );
+
+                        // Bulk OUT endpoint context (EP Type = 2)
+                        let ep_out_ctx =
+                            in_ctx.add(self.ctx_size * ((dci_out as usize) + 1)) as *mut u32;
+                        ptr::write_volatile(
+                            ep_out_ctx.add(1),
+                            (3 << 1) | (2 << 3) | ((m.mps_out as u32) << 16),
+                        );
+                        ptr::write_volatile(ep_out_ctx.add(2), (out_ring.phys() as u32) | 1);
+                        ptr::write_volatile(ep_out_ctx.add(3), (out_ring.phys() >> 32) as u32);
+                        ptr::write_volatile(ep_out_ctx.add(4), 512);
+
+                        // Bulk IN endpoint context (EP Type = 6)
+                        let ep_in_ctx =
+                            in_ctx.add(self.ctx_size * ((dci_in as usize) + 1)) as *mut u32;
+                        ptr::write_volatile(
+                            ep_in_ctx.add(1),
+                            (3 << 1) | (6 << 3) | ((m.mps_in as u32) << 16),
+                        );
+                        ptr::write_volatile(ep_in_ctx.add(2), (in_ring.phys() as u32) | 1);
+                        ptr::write_volatile(ep_in_ctx.add(3), (in_ring.phys() >> 32) as u32);
+                        ptr::write_volatile(ep_in_ctx.add(4), 512);
+                    }
+
+                    if let Some((cc_msc, _)) = self.run_command(
+                        in_ctx_phys,
+                        0,
+                        (TRB_CONFIGURE_EP << 10) | ((slot_id as u32) << 24),
+                    ) {
+                        if cc_msc == 1 {
+                            let mut mdev = ActiveMscDevice {
+                                port,
+                                slot_id,
+                                dci_out,
+                                dci_in,
+                                out_ring,
+                                in_ring,
+                                cbw_buf,
+                                data_buf,
+                                next_tag: 1,
+                                total_sectors: 0,
+                                block_size: 512,
+                            };
+
+                            // 1. SCSI INQUIRY (0x12) -> vendor + product string
+                            let mut prod_name = String::from("USB Flash Drive");
+                            let inq_cdb = [0x12, 0, 0, 0, 36, 0];
+                            if self
+                                .bot_scsi_cmd_dev(&mut mdev, &inq_cdb, true, 36, &[])
+                                .is_ok()
+                            {
+                                let d = &mdev.data_buf.as_slice()[..36];
+                                let vend = core::str::from_utf8(&d[8..16]).unwrap_or("").trim();
+                                let prod = core::str::from_utf8(&d[16..32]).unwrap_or("").trim();
+                                let combined = format!("{} {}", vend, prod);
+                                let trimmed = combined.trim();
+                                if !trimmed.is_empty() {
+                                    prod_name = String::from(trimmed);
+                                }
+                            }
+
+                            // 2. SCSI TEST UNIT READY (0x00) + REQUEST SENSE (0x03) retry loop
+                            let tur_cdb = [0x00, 0, 0, 0, 0, 0];
+                            let sense_cdb = [0x03, 0, 0, 0, 18, 0];
+                            for _ in 0..4 {
+                                if self
+                                    .bot_scsi_cmd_dev(&mut mdev, &tur_cdb, false, 0, &[])
+                                    .is_ok()
+                                {
+                                    break;
+                                }
+                                let _ = self.bot_scsi_cmd_dev(&mut mdev, &sense_cdb, true, 18, &[]);
+                                ctx.sleep_ms(10);
+                            }
+
+                            // 3. SCSI READ CAPACITY(10) (0x25)
+                            let cap_cdb = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                            if self
+                                .bot_scsi_cmd_dev(&mut mdev, &cap_cdb, true, 8, &[])
+                                .is_ok()
+                            {
+                                let d = &mdev.data_buf.as_slice()[..8];
+                                let last_lba = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+                                let blk_sz = u32::from_be_bytes([d[4], d[5], d[6], d[7]]).max(512);
+                                mdev.total_sectors = (last_lba as u64).saturating_add(1);
+                                mdev.block_size = blk_sz;
+                                let _ = ctx.publish_usb_msc_device(
+                                    port,
+                                    slot_id,
+                                    vid,
+                                    pid,
+                                    speed,
+                                    mdev.total_sectors,
+                                    mdev.block_size,
+                                    &prod_name,
+                                );
+                                self.msc_devs.push(mdev);
+                                any_bound = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if any_bound {
             self._dev_ctxs.push(dev_ctx);
             self._in_ctxs.push(in_ctx_dma);
@@ -683,10 +1109,37 @@ impl XhciHw {
         }
     }
 
+    fn poll_hotplug(&mut self, ctx: &DriverContext) -> bool {
+        let mut changed = false;
+        let max_p = self.max_ports.min(32);
+        for port in 1..=max_p {
+            let idx = (port - 1) as usize;
+            let port_off = 0x400 + idx * 0x10;
+            let now_conn = (self.rd_op32(port_off) & 0x01) != 0;
+            let was_conn = self.port_connected[idx];
+            if now_conn && !was_conn {
+                self.port_connected[idx] = true;
+                self.enumerate_port(ctx, port);
+                changed = true;
+            } else if !now_conn && was_conn {
+                self.port_connected[idx] = false;
+                self.hid_eps.retain(|e| e.port != port);
+                self.msc_devs.retain(|m| m.port != port);
+                let _ = ctx.detach_usb_port(port);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn poll_events(&mut self, ctx: &DriverContext) -> u32 {
         let mut handled = 0u32;
         for _ in 0..32 {
-            let Some(ev) = self.pop_event() else {
+            let ev = if !self.deferred_events.is_empty() {
+                self.deferred_events.remove(0)
+            } else if let Some(e) = self.pop_event() {
+                e
+            } else {
                 break;
             };
             let ev_type = (ev.control >> 10) & 0x3F;
@@ -958,6 +1411,8 @@ struct UsbXhciDriver {
     all_ctrls: Vec<DrvPciDevice>,
     hw: Option<XhciHw>,
     total_events: u64,
+    poll_ticks: u64,
+    msc_io_buf: Vec<u8>,
 }
 
 impl UsbXhciDriver {
@@ -966,6 +1421,8 @@ impl UsbXhciDriver {
             all_ctrls: Vec::new(),
             hw: None,
             total_events: 0,
+            poll_ticks: 0,
+            msc_io_buf: vec![0u8; 4096],
         }
     }
 
@@ -1132,11 +1589,14 @@ impl ArtanDriver for UsbXhciDriver {
                                     _erst: erst,
                                     evt_dequeue: 0,
                                     evt_cycle: true,
+                                    deferred_events: Vec::new(),
                                     dma_scratch,
                                     _dev_ctxs: Vec::new(),
                                     _in_ctxs: Vec::new(),
                                     _ep0_rings: Vec::new(),
                                     hid_eps: Vec::new(),
+                                    msc_devs: Vec::new(),
+                                    port_connected: [false; 32],
                                 };
 
                                 hw.wr_op32(0x38, max_slots as u32);
@@ -1159,6 +1619,7 @@ impl ArtanDriver for UsbXhciDriver {
                                 for port in 1..=hw.max_ports.min(32) {
                                     let port_off = 0x400 + ((port as usize) - 1) * 0x10;
                                     if (hw.rd_op32(port_off) & 0x01) != 0 {
+                                        hw.port_connected[(port - 1) as usize] = true;
                                         connected = connected.saturating_add(1);
                                         hw.enumerate_port(ctx, port);
                                     }
@@ -1175,11 +1636,12 @@ impl ArtanDriver for UsbXhciDriver {
                                     connected,
                                 );
                                 primary_title = format!(
-                                    "{} xHCI v{}.{:02x} ({} HID)",
+                                    "{} xHCI v{}.{:02x} ({} HID, {} MSC)",
                                     vendor,
                                     vmaj,
                                     vmin,
-                                    hw.hid_eps.len()
+                                    hw.hid_eps.len(),
+                                    hw.msc_devs.len()
                                 );
                                 self.hw = Some(hw);
                                 bound_xhci = true;
@@ -1194,7 +1656,8 @@ impl ArtanDriver for UsbXhciDriver {
 
         ctx.register_device(&primary_title, drv_class::USB, &primary_bdf)?;
         let hid_cnt = self.hw.as_ref().map(|h| h.hid_eps.len()).unwrap_or(0);
-        let st = format!("xHCI Ready | {} HID endpoint(s) | events=0", hid_cnt);
+        let msc_cnt = self.hw.as_ref().map(|h| h.msc_devs.len()).unwrap_or(0);
+        let st = format!("xHCI Ready | {} HID, {} MSC | events=0", hid_cnt, msc_cnt);
         let _ = ctx.set_status(&st, 0);
         let _ = ctx.publish_event(&format!("{} online on {} ({})", primary_title, primary_bdf, st));
         Ok(())
@@ -1202,14 +1665,48 @@ impl ArtanDriver for UsbXhciDriver {
 
     fn on_poll(&mut self, ctx: &mut DriverContext) -> PollAction {
         if let Some(hw) = self.hw.as_mut() {
-            let n = hw.poll_events(ctx);
-            if n > 0 {
+            // 1. Service pending USB Mass Storage SCSI block I/O jobs with zero sleep latency!
+            let mut msc_ops = 0u32;
+            for _ in 0..8 {
+                let Some(req) = ctx.poll_usb_msc_io(&mut self.msc_io_buf) else {
+                    break;
+                };
+                match hw.execute_msc_job(
+                    req.slot_id,
+                    req.op,
+                    req.lba,
+                    req.count,
+                    &self.msc_io_buf[..req.data_len],
+                ) {
+                    Ok(read_bytes) => {
+                        let _ = ctx.complete_usb_msc_io(req.job_id, true, &read_bytes);
+                    }
+                    Err(()) => {
+                        let _ = ctx.complete_usb_msc_io(req.job_id, false, &[]);
+                    }
+                }
+                msc_ops += 1;
+            }
+
+            // 2. Service USB HID Interrupt IN events
+            let hid_ops = hw.poll_events(ctx);
+
+            // 3. Periodic root-hub hot-plug check (every ~50 polls ≈ 500ms)
+            self.poll_ticks = self.poll_ticks.wrapping_add(1);
+            let mut hotplug_changed = false;
+            if self.poll_ticks % 50 == 0 {
+                hotplug_changed = hw.poll_hotplug(ctx);
+            }
+
+            let total_now = msc_ops + hid_ops;
+            if total_now > 0 || hotplug_changed {
                 let prev = self.total_events;
-                self.total_events = self.total_events.saturating_add(n as u64);
-                if prev == 0 || (self.total_events / 64) != (prev / 64) {
+                self.total_events = self.total_events.saturating_add(total_now as u64);
+                if hotplug_changed || prev == 0 || (self.total_events / 64) != (prev / 64) {
                     let st = format!(
-                        "xHCI Active | {} HID | events={}",
+                        "xHCI Active | {} HID, {} MSC | ops={}",
                         hw.hid_eps.len(),
+                        hw.msc_devs.len(),
                         self.total_events
                     );
                     let _ = ctx.set_status(&st, self.total_events as u32);

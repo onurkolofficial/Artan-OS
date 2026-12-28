@@ -222,6 +222,8 @@ pub struct Theme {
     pub danger_red: Color,
     pub shadow_focused: u8,
     pub shadow_unfocused: u8,
+    pub launcher_blur: u8,
+    pub launcher_alpha: u8,
 }
 
 impl Theme {
@@ -242,6 +244,8 @@ impl Theme {
             danger_red: Color::rgb(239, 68, 68),
             shadow_focused: 168,
             shadow_unfocused: 108,
+            launcher_blur: 8,
+            launcher_alpha: 214,
         }
     }
 
@@ -262,6 +266,8 @@ impl Theme {
             danger_red: Color::rgb(220, 38, 38),
             shadow_focused: 96,
             shadow_unfocused: 60,
+            launcher_blur: 8,
+            launcher_alpha: 226,
         }
     }
 
@@ -300,6 +306,12 @@ impl Theme {
             danger_red: Color::from_rgb24(info.danger_red),
             shadow_focused: if is_light { 96 } else { 168 },
             shadow_unfocused: if is_light { 60 } else { 108 },
+            launcher_blur: (info.launcher_blur as u8).min(16),
+            launcher_alpha: if info.launcher_alpha == 0 {
+                214
+            } else {
+                (info.launcher_alpha as u8).clamp(96, 255)
+            },
         }
     }
 }

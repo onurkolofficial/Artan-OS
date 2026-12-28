@@ -174,13 +174,23 @@ pub fn init() {
     }
 }
 
-/// Updates `TSS.RSP0`, the kernel stack pointer loaded automatically by the CPU
-/// whenever an interrupt or exception transitions from Ring 3 (`CPL=3`) to Ring 0 (`CPL=0`).
+/// Updates `TSS.RSP0` for logical CPU `cpu_index` (`0` = BSP, `1..MAX_CPUS` = APs).
 #[inline]
-pub fn set_tss_rsp0(rsp0: u64) {
+pub fn set_tss_rsp0_for_cpu(cpu_index: usize, rsp0: u64) {
     unsafe {
-        TSS.privilege_stack_table[0] = rsp0;
+        if cpu_index == 0 {
+            TSS.privilege_stack_table[0] = rsp0;
+        } else if cpu_index < MAX_CPUS {
+            AP_TSS[cpu_index].privilege_stack_table[0] = rsp0;
+        }
     }
+}
+
+/// Updates `TSS.RSP0` on the currently executing CPU core.
+#[inline]
+#[allow(dead_code)]
+pub fn set_tss_rsp0(rsp0: u64) {
+    set_tss_rsp0_for_cpu(crate::drivers::apic::current_cpu_index(), rsp0);
 }
 
 /// Initializes a dedicated per-CPU GDT, 64-bit TSS, and `#DF` IST1 stack on Application Processor `cpu_index`.

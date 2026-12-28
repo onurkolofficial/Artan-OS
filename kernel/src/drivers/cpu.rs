@@ -27,6 +27,7 @@ pub struct IsaIrqOverride {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CpuInfo {
     pub vendor: String,
     pub brand: String,
@@ -37,6 +38,11 @@ pub struct CpuInfo {
     pub ioapic_gsi_base: u32,
     pub isa_overrides: Vec<IsaIrqOverride>,
     pub hpet_base_phys: u64,
+    pub fadt_phys: u64,
+    pub dsdt_phys: u64,
+    pub ssdt_addrs: Vec<u64>,
+    pub ecdt_phys: u64,
+    pub pm_profile: u8,
     pub has_sse2: bool,
     pub has_sse42: bool,
     pub has_avx: bool,
@@ -44,6 +50,9 @@ pub struct CpuInfo {
     pub has_x2apic: bool,
     pub has_rdrand: bool,
     pub has_hypervisor: bool,
+    pub has_smep: bool,
+    pub has_smap: bool,
+    pub has_fsgsbase: bool,
 }
 
 static CPU_INFO: IrqSpinLock<Option<CpuInfo>> = IrqSpinLock::new(None);
@@ -121,9 +130,14 @@ struct AcpiTablesInfo {
     ioapic_gsi_base: u32,
     isa_overrides: Vec<IsaIrqOverride>,
     hpet_base: u64,
+    fadt_phys: u64,
+    dsdt_phys: u64,
+    ssdt_addrs: Vec<u64>,
+    ecdt_phys: u64,
+    pm_profile: u8,
 }
 
-/// Parses ACPI `RSDP -> XSDT/RSDT -> MADT ("APIC") & HPET ("HPET")` for SMP, I/O APIC & HPET hardware bases.
+/// Parses ACPI `RSDP -> XSDT/RSDT -> MADT ("APIC"), HPET, FADT ("FACP" -> DSDT), SSDT & ECDT`.
 fn discover_acpi_platform(rsdp_phys: u64) -> AcpiTablesInfo {
     let mut out = AcpiTablesInfo {
         apic_ids: Vec::new(),
@@ -132,6 +146,11 @@ fn discover_acpi_platform(rsdp_phys: u64) -> AcpiTablesInfo {
         ioapic_gsi_base: 0,
         isa_overrides: Vec::new(),
         hpet_base: 0,
+        fadt_phys: 0,
+        dsdt_phys: 0,
+        ssdt_addrs: Vec::new(),
+        ecdt_phys: 0,
+        pm_profile: 0,
     };
     if rsdp_phys == 0 || vmm::ensure_mmio_mapped(rsdp_phys, 4096).is_err() {
         return out;
@@ -184,6 +203,28 @@ fn discover_acpi_platform(rsdp_phys: u64) -> AcpiTablesInfo {
             madt_phys = ptr_addr;
         } else if tsig == b"HPET" {
             hpet_tbl_phys = ptr_addr;
+        } else if tsig == b"FACP" {
+            out.fadt_phys = ptr_addr;
+            let flen = unsafe { ptr::read_unaligned(tbl.add(4) as *const u32) as usize };
+            if flen >= 46 {
+                out.pm_profile = unsafe { ptr::read_unaligned(tbl.add(45)) };
+            }
+            if flen >= 148 {
+                let x_dsdt = unsafe { ptr::read_unaligned(tbl.add(140) as *const u64) };
+                if x_dsdt != 0 {
+                    out.dsdt_phys = x_dsdt;
+                }
+            }
+            if out.dsdt_phys == 0 && flen >= 44 {
+                let dsdt32 = unsafe { ptr::read_unaligned(tbl.add(40) as *const u32) as u64 };
+                if dsdt32 != 0 {
+                    out.dsdt_phys = dsdt32;
+                }
+            }
+        } else if tsig == b"SSDT" && out.ssdt_addrs.len() < 8 {
+            out.ssdt_addrs.push(ptr_addr);
+        } else if tsig == b"ECDT" {
+            out.ecdt_phys = ptr_addr;
         }
     }
 
@@ -275,6 +316,17 @@ pub fn init(rsdp_addr: u64) {
     let has_avx = (ecx1 & (1 << 28)) != 0;
     let has_rdrand = (ecx1 & (1 << 30)) != 0;
     let has_hypervisor = (ecx1 & (1 << 31)) != 0;
+    let (max_leaf, _, _, _) = cpuid(0, 0);
+    let (has_fsgsbase, has_smep, has_smap) = if max_leaf >= 7 {
+        let (_, ebx7, _, _) = cpuid(7, 0);
+        (
+            (ebx7 & (1 << 0)) != 0,
+            (ebx7 & (1 << 7)) != 0,
+            (ebx7 & (1 << 20)) != 0,
+        )
+    } else {
+        (false, false, false)
+    };
 
     let msr_lapic = if has_apic {
         read_msr(0x1B) & 0xFFFF_F000
@@ -314,6 +366,11 @@ pub fn init(rsdp_addr: u64) {
         ioapic_gsi_base: acpi.ioapic_gsi_base,
         isa_overrides: acpi.isa_overrides,
         hpet_base_phys: acpi.hpet_base,
+        fadt_phys: acpi.fadt_phys,
+        dsdt_phys: acpi.dsdt_phys,
+        ssdt_addrs: acpi.ssdt_addrs,
+        ecdt_phys: acpi.ecdt_phys,
+        pm_profile: acpi.pm_profile,
         has_sse2,
         has_sse42,
         has_avx,
@@ -321,6 +378,9 @@ pub fn init(rsdp_addr: u64) {
         has_x2apic,
         has_rdrand,
         has_hypervisor,
+        has_smep,
+        has_smap,
+        has_fsgsbase,
     });
 }
 
@@ -336,6 +396,11 @@ pub fn info() -> CpuInfo {
         ioapic_gsi_base: 0,
         isa_overrides: Vec::new(),
         hpet_base_phys: 0,
+        fadt_phys: 0,
+        dsdt_phys: 0,
+        ssdt_addrs: Vec::new(),
+        ecdt_phys: 0,
+        pm_profile: 0,
         has_sse2: true,
         has_sse42: false,
         has_avx: false,
@@ -343,5 +408,8 @@ pub fn info() -> CpuInfo {
         has_x2apic: false,
         has_rdrand: false,
         has_hypervisor: false,
+        has_smep: false,
+        has_smap: false,
+        has_fsgsbase: false,
     })
 }

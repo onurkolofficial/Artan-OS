@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [clock]
-title=Artan Clock
+title=Clock
 tab.world=World Clock
 tab.stopwatch=Stopwatch
 tab.timer=Timer

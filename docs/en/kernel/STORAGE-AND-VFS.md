@@ -15,7 +15,7 @@ The block abstraction in `kernel/src/drivers/` and `kernel/src/fs/block.rs` deco
 | **Legacy ATA / PIIX4 IDE** | `kernel/src/drivers/ata_ide.rs` | `ide0` | Primary/secondary channel PIO `LBA28`/`LBA48` disk access |
 | **Live ISO RAM-Disk** | `kernel/src/drivers/ahci.rs` | `ramdisk0` | Memory-backed root disk fallback during Live ISO boot |
 | **Loopback / Memory Image** | `kernel/src/fs/block.rs` | `loop` | Runtime `.img` disk images mounted dynamically via `mount <image> <mountpoint>` |
-| **USB Mass Storage (BOT/UAS)** | *Phase 25B (Planned)* | `usb*` | Plug-and-play USB flash drives and external USB HDDs (`0x08` Mass Storage class; `usb_xhci.artdrv` currently drives xHCI + USB HID input) |
+| **USB Mass Storage (BOT/SCSI)** | `drivers/artan_drv_usb_xhci`, `kernel/src/drivers/usb_xhci.rs` | `usb0`–`usb7` | **Active (Phase 25B):** xHCI Bulk-Only Transport + SCSI (`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`), hot-plug `/Volumes/<label>` auto-mount, and `eject` safe removal |
 
 ### Automatic Partition & Filesystem Probing (`block::scan_all_partitions`)
 
@@ -63,7 +63,7 @@ Artan OS uses a single POSIX-style root tree instead of drive letters (`C:`, `D:
 | **Secondary drive on another bus attached at boot** *(e.g., SATA root + NVMe or ATA/IDE drive)* | **Active** — auto-discovered and mounted on boot | `/Volumes/<label>` (or `nvme0p1` / `ide0p1`) |
 | **Extra partitions on the primary disk** *(AFS, FAT32, NTFS, ext4)* | **Active** — auto-mounted on boot | `/Volumes/<label>` |
 | **Runtime disk images (`.img`)** | **Active** — `mount <image> /Volumes/<name>` & `unmount` | `/Volumes/<name>` |
-| **Plug-and-play USB Flash / External USB HDD (BOT/UAS)** | **Phase 25B (Planned)** — `usb_xhci.artdrv` currently drives xHCI + HID; USB Mass Storage (`0x08`) + hot-plug auto-mount will join the same `BlockDevice` pipeline | `/Volumes/<label>` *(or `/Volumes/USB*` fallback)* + safe eject (`unmount` + `flush`) |
+| **Plug-and-play USB Flash / External USB HDD (BOT/SCSI)** | **Active (Phase 25B)** — `usb_xhci.artdrv` probes xHCI Bulk + SCSI, auto-mounts via `DiskKind::Usb(0..7)`, and refreshes File Manager live | `/Volumes/<label>` *(or `/Volumes/USB*` fallback)* + `eject` safe removal (`SYNCHRONIZE CACHE(10)`) |
 | **Multi-port SATA (`sata1`, `sata2`) & runtime disk hot-plug rescan** | **Phase 25B (Planned)** — currently probes the first active drive per controller type | `/Volumes/<label>` |
 
 ---
@@ -99,6 +99,8 @@ See [`AFS-MULTIFS-AND-SECURITY.md`](AFS-MULTIFS-AND-SECURITY.md) for the on-disk
 - **Shell (`kernel/src/shell.rs`):**
   - `mount [list | raw | <image_path> <mountpoint>]` — lists active mounts (`mount raw` emits machine-readable `MOUNT|path|label|fs|rw/ro|total|free|source` records for System Settings) or mounts a loopback disk image.
   - `unmount <mountpoint>` — flushes dirty buffers and cleanly detaches a mounted volume.
+  - `eject <mountpoint | label | usb0>` — syncs VFS buffers, sends SCSI `SYNCHRONIZE CACHE(10)`, and safely detaches a USB drive.
+  - `vault [status | init <passphrase> | unlock <passphrase> | lock | selftest]` — manages the transparent `ChaCha20-Poly1305` encrypted AFS Home Vault at `/Artan/Users/<user>/Vault/*`.
   - `mkfs afs <image_path> [kib] [label]`, `fsck [repair | afs <vol|img>]`, `sync`, `disk`
   - `ls [path]`, `cat <path>`, `write <path> <text>`, `mkdir <path>`, `rm <path>`, `stat <path>`, `chmod`, `chown`, `ln -s`
 - **Syscalls (`kernel/src/arch/syscall.rs`):**

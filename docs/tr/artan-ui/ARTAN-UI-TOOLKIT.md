@@ -6,9 +6,9 @@ Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab
 
 ## 1. Çift Halka (*Cross-Ring*) Mimarisi
 
-- **Tek Kaynaklı Çekirdek (`artan-ui/`):** Renk paleti (`color.rs`), animasyon eğrileri (`animation.rs`), 98 semantik simge + vektör dış çizgi çizicisi (`icons.rs`), durum koordinatörü (`state.rs`), soyut çizim yüzeyi (`painter.rs`) ve **32 bileşen modülü (`artan-ui/src/kit/`)** tek bir `#![no_std]` + `alloc` Rust paketinde toplanır.
+- **Tek Kaynaklı Çekirdek (`artan-ui/`):** Renk paleti (`color.rs`), animasyon eğrileri (`animation.rs`), 98 semantik simge + vektör dış çizgi çizicisi (`icons.rs`), durum koordinatörü (`state.rs`), soyut çizim yüzeyi (`painter.rs`) ve **34 bileşen modülü (`artan-ui/src/kit/`)** tek bir `#![no_std]` + `alloc` Rust paketinde toplanır.
 - **Ring 0 Çekirdek Köprüsü (`kernel/src/ui/bridge.rs` — `KernelPainter`):** Çekirdek arayüz bileşenlerini doğrudan `Compositor` çerçeve arabelleğine çizer; eski `kernel/src/ui/kit/` klasörü tamamen kaldırılmıştır.
-- **Ring 3 Uygulama Köprüsü (`sdk/libartan-ui` — `Canvas: UiPainter`):** Paylaşımlı bellek (`SHM`) yüzeyleri üzerinde çalışan `.artapp` uygulamalarına tüm 32 bileşeni, `CsdState` özel başlık çubuklarını, `DragRegionState` serbest sürüklemeyi ve `TooltipState` ipuçlarını sunar.
+- **Ring 3 Uygulama Köprüsü (`sdk/libartan-ui` — `Canvas: UiPainter`):** Paylaşımlı bellek (`SHM`) yüzeyleri üzerinde çalışan `.artapp` uygulamalarına tüm 34 bileşeni, `CsdState` özel başlık çubuklarını, `DragRegionState` serbest sürüklemeyi, `TooltipState` ipuçlarını ve Ring 3 bağlam menüleri/dropdown'lar için `launcher_blur` / `launcher_alpha` ile senkronize **gerçek 2 geçişli premultiplied ayrılabilir tam sayılı arka plan bulanıklığı (`Canvas::blur_rounded_rect`) + gerçek Porter-Duff `SRC_OVER` alfa harmanlama + 3 katmanlı yumuşak gölge** desteğini sunar.
 
 ---
 
@@ -24,7 +24,7 @@ Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab
 
 ---
 
-## 3. Birleşik Artan UI Bileşen Kiti (`artan-ui/src/kit/` — 32 Modül)
+## 3. Birleşik Artan UI Bileşen Kiti (`artan-ui/src/kit/` — 34 Modül)
 
 ### Yerleşim ve Kapsayıcılar
 
@@ -32,7 +32,7 @@ Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab
 | :--- | :--- | :--- |
 | `layout.rs` | `Layout`, `LayoutDirection` | Dikey/yatay akış yerleşimi, boşluk yönetimi ve eşit sütun/satır bölme. |
 | `card.rs` | `draw_card`, `draw_divider`, `Divider` | Buzlu cam veya gömülü kart yüzeyi ve ince ayırıcı çizgi. |
-| `sidebar.rs` | `Sidebar`, `SidebarStyle` (`Card` \| `Dock`), `draw_sidebar_*` | İki yerleşim tarzı destekli kenar çubuğu: kart biçimli (*Ayarlar*) ve bitişik dock biçimli (*Sistem İzleyici / Dosya Yöneticisi*), alt bilgi ayırıcısı ve bölüm başlıkları. |
+| `sidebar.rs` | `Sidebar`, `SidebarStyle` (`Card` \| `Docked`), `draw_sidebar_*` | İki yerleşim tarzı destekli kenar çubuğu: kart biçimli (*Ayarlar*) ve bitişik dock biçimli (*Sistem İzleyici / Dosya Yöneticisi*); her iki kipte de tema uyumlu SVG tarzı çizgisel simgeler (`draw_outline_icon`), alt bilgi ayırıcısı ve bölüm başlıkları. |
 | `subpage.rs` | `SubPage`, `SubPageAction`, `draw_subpage_nav_row` | Ayarlar gibi uygulamalarda iç içe alt ekran (*subpage*) geçişi; geri başlığı ve isteğe bağlı kenar çubuğu gizleme/gösterme desteği. |
 | `scrollview.rs` | `ScrollState` | Fare tekerleği, sürüklenebilir orantılı kaydırma çubuğu ve içerik kırpma durumu. |
 | `tabbar.rs` | `TabBar`, `draw_tab_bar`, `interact_tab_bar` | `44px` yüksekliğinde buzlu cam sekme çubuğu, aktif sekme vurgusu ve kapatma/ekleme etkileşimi. |
@@ -44,8 +44,8 @@ Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab
 | :--- | :--- | :--- |
 | `button.rs` | `Button`, `ButtonVariant` (`Primary`, `Secondary`, `Ghost`, `Danger`, `Toggle`) | `44px` standart (`BUTTON_HEIGHT`), kompakt ve büyük yükseklikler; üst cam parlaması, hover ve devre dışı durumları. |
 | `toggle.rs` | `ToggleSwitch`, `draw_toggle` | `44px` yüksekliğinde modern hap biçimli kayan aç/kapat anahtarı. |
-| `segmented.rs` | `SegmentedControl`, `draw_segmented_control` | `44px` yüksekliğinde çoklu seçenekli bölümlenmiş anahtar çubuğu. |
-| `selectbox.rs` | `SelectBox` | İki aşamalı z-katmanı ile kardeş bileşenlerin üzerinde açılan buzlu cam seçim kutusu. |
+| `segmented.rs` | `SegmentedControl`, `draw_segmented_control` | Hem Ring 3 `UiState` (`interact`/`draw`) hem Ring 0 `UiContext` (`handle_mouse`/`render_animated`, örn. Özellikler diyaloğu) destekli çoklu seçenekli bölümlenmiş grup buton çubuğu. |
+| `selectbox.rs` | `SelectBox` | İki aşamalı z-katmanı ile kardeş bileşenlerin üzerinde açılan, `launcher_blur` / `launcher_alpha` ile senkronize bulanık buzlu cam seçim kutusu. |
 | `slider.rs` | `Slider`, `draw_slider` | Sürekli fare sürükleme yakalama, adım yuvarlama, birim rozeti ve klavye ok tuşu desteği. |
 | `colorpicker.rs` | `ColorPicker`, `ARTAN_ACCENT_SWATCHES`, `hsv_to_rgb24` | HSV renk tekerleği/doygunluk düzlemi, hazır Artan vurgu paleti ve tam sayılı RGB dönüşümü. |
 | `textinput.rs` | `TextInput` | Tek satırlı metin alanı: yanıp sönen imleç, çift/üçlü tık seçimi, sürükle-seç, şifre maskeleme ve pano (`Ctrl+C`/`V`/`X`). |
@@ -59,6 +59,8 @@ Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab
 | `textview.rs` | `TextView`, `draw_text_view` | Çok satırlı salt okunur metin sarma ve gövde sunumu. |
 | `imageview.rs` | `draw_image_view` | En-boy oranı korumalı (`Fit` / `Fill`), yakınlaştırma ve kaydırma destekli piksel/görsel görüntüleyici. |
 | `progressbar.rs` | `draw_progress_bar` | Belirli yüzde (`0..=100`) ve 50 FPS animasyonlu belirsiz (*indeterminate*) tarama çubuğu. |
+| `spinner.rs` | `draw_spinner` | Saf tam sayılı dönen yüklenme halkası (eşzamansız depolama taramasında kullanılır). |
+| `stackedbar.rs` | `StackedBarSegment`, `draw_stacked_bar` | Orantılı renkli kategori çubuğu (Sistem Ayarları -> Depolama grafiği). |
 | `tile.rs` | `Tile`, `draw_tile` | Hızlı Ayarlar ve kontrol panelleri için durum etiketli etkileşimli karo bileşeni. |
 
 ### Listeler, Tablolar ve Ayar Satırları
@@ -75,7 +77,7 @@ Artan OS'ta hem Ring 0 çekirdek masaüstü katmanları (Kilit Ekranı, `Alt+Tab
 
 | Dosya | Bileşen / Yardımcılar | Öne Çıkan Özellikler |
 | :--- | :--- | :--- |
-| `contextmenu.rs` | `ContextMenuState`, `ContextMenuRow`, `MenuEntry` | `40px` satır yüksekliği (`CONTEXT_MENU_ITEM_HEIGHT`), tema uyumlu kenarlıklı SVG simgeler, alt menüler ve açılış animasyonu. |
+| `contextmenu.rs` | `ContextMenuState`, `ContextMenuRow`, `MenuEntry` | `40px` satır yüksekliği (`CONTEXT_MENU_ITEM_HEIGHT`), tema uyumlu kenarlıklı SVG simgeler, devre dışı (`disabled`) öğe desteği, basamaklı alt menüler, yukarı açılan menüler (`open_above_anchor`) ve Ring 0/Ring 3 genelinde `launcher_blur` / `launcher_alpha` uyumlu gerçek bulanık cam yüzeyi. |
 | `dialog.rs` | `draw_dialog_scrim`, `draw_dialog_shell`, `DialogTone` | Sistem geneli diyalog arka plan karartması ve buzlu cam kabuğu. |
 | `modal.rs` | `ModalDialog`, `ModalKind`, `ModalResult` | Onay, metin girişi, hata, uyarı ve yönetici yetki yükselme (*sudo/admin*) diyalogları. |
 | `toast.rs` | `draw_toast_card`, `draw_notification_card`, `ToastTone` | Sağ üst bildirim kartları ve kısa süreli durum bildirimleri. |

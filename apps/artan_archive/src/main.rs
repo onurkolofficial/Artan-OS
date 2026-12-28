@@ -236,7 +236,7 @@ impl ArchiveApp {
             base
         );
         let _ = notify(
-            &self.loc.tr("archive.title", "Artan Archive Manager"),
+            &self.loc.tr("archive.title", "Archive Manager"),
             &self.status,
             notify_tone::SUCCESS,
         );
@@ -288,7 +288,7 @@ impl ArchiveApp {
                 Self::fmt_size(bytes.len() as u64)
             );
             let _ = notify(
-                &self.loc.tr("archive.title", "Artan Archive Manager"),
+                &self.loc.tr("archive.title", "Archive Manager"),
                 &self.status,
                 notify_tone::SUCCESS,
             );
@@ -510,7 +510,7 @@ impl AppHandler for ArchiveApp {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
-        win.setTitle(&self.loc.tr("archive.title", "Artan Archive Manager"));
+        win.setTitle(&self.loc.tr("archive.title", "Archive Manager"));
     }
 
     fn onDialogResult(
@@ -583,7 +583,7 @@ impl AppHandler for ArchiveApp {
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         canvas.clear(Color::TRANSPARENT);
 
-        let title = self.loc.tr("archive.title", "Artan Archive Manager");
+        let title = self.loc.tr("archive.title", "Archive Manager");
         let badge = if let Some(arc) = &self.parsed {
             let tot_sz: u64 = arc.entries.iter().map(|e| e.size as u64).sum();
             format!("{} · {} items · {}", arc.kind, arc.entries.len(), Self::fmt_size(tot_sz))
@@ -675,7 +675,7 @@ impl AppHandler for ArchiveApp {
 
 fn main(args: &str) -> i32 {
     let loc = LocaleCatalog::for_current_app("artan.archive");
-    let title = loc.tr("archive.title", "Artan Archive Manager");
+    let title = loc.tr("archive.title", "Archive Manager");
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.archive",

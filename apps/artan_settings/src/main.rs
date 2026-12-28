@@ -21,6 +21,6 @@ mod sidebar;
 
 libartan::entry_point!(run);
 
-fn run(_args: &str) -> i32 {
-    app::run_settings()
+fn run(args: &str) -> i32 {
+    app::run_settings(args)
 }

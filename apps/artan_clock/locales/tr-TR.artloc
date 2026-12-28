@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [clock]
-title=Artan Saat
+title=Saat
 tab.world=Dünya Saati
 tab.stopwatch=Kronometre
 tab.timer=Sayaç

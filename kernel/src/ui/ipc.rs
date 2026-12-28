@@ -333,6 +333,57 @@ pub fn take_dialog_result(owner_pid: u64, handle: u64) -> Option<(u32, bool, u32
     slot.pending_dialog_result.take()
 }
 
+/// Returns `(owner_pid, handle)` for the first open window matching `app_id` (case-insensitive).
+pub fn find_window_by_app_id(app_id: &str) -> Option<(u64, u64)> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let tbl = IPC_WINDOWS.lock();
+    tbl.slots
+        .iter()
+        .find(|s| {
+            !s.closed_by_client
+                && !s.closed_by_wm
+                && s.app_id.eq_ignore_ascii_case(app_id)
+        })
+        .map(|s| (s.owner_pid, s.handle))
+}
+
+/// Delivers fresh launch arguments (`win_event::OPEN_ARGS`) to an already-open single-instance window.
+pub fn push_open_args_by_app_id(app_id: &str, args: String) -> Option<(u64, u64)> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl.slots.iter_mut().find(|s| {
+        !s.closed_by_client
+            && !s.closed_by_wm
+            && s.app_id.eq_ignore_ascii_case(app_id)
+    })?;
+    let plen = args.len() as i32;
+    slot.pending_open_args = Some(args);
+    slot.events.push_back(WinEvent {
+        kind: win_event::OPEN_ARGS,
+        a: plen,
+        b: 0,
+        c: 0,
+        d: 0,
+        _pad: 0,
+    });
+    HAS_PENDING_PRESENT.store(true, Ordering::Release);
+    Some((slot.owner_pid, slot.handle))
+}
+
+/// Consumes pending deep-link launch arguments (`SYS_DIALOG::TAKE_OPEN_ARGS`).
+pub fn take_open_args(owner_pid: u64, handle: u64) -> Option<String> {
+    let mut tbl = IPC_WINDOWS.lock();
+    let slot = tbl
+        .slots
+        .iter_mut()
+        .find(|s| s.handle == handle && s.owner_pid == owner_pid)?;
+    slot.pending_open_args.take()
+}
+
 /// Consumes the pending dropped payload owned by `owner_pid`'s `handle` (`SYS_DND_TAKE_DROP`).
 pub fn dnd_take_drop(owner_pid: u64, handle: u64) -> Option<(String, u32)> {
     let mut tbl = IPC_WINDOWS.lock();
@@ -378,6 +429,7 @@ struct RemoteWindowSlot {
     events: VecDeque<WinEvent>,
     pending_drop: Option<(String, u32)>,
     pending_dialog_result: Option<(u32, bool, u32, String)>,
+    pending_open_args: Option<String>,
     cursor_kind: u32,
     custom_icon: Option<ImageBuffer>,
 }
@@ -501,6 +553,8 @@ static ACTIVE_SHARED_THEME: IrqSpinLock<SharedThemeInfo> = IrqSpinLock::new(Shar
     ok_green: 0x22C55E,
     warn_amber: 0xF59E0B,
     danger_red: 0xEF4444,
+    launcher_blur: 8,
+    launcher_alpha: 214,
 });
 
 /// Registers a decoded `.artapp` PNG icon for `pid` so its first created window displays it automatically.
@@ -543,6 +597,8 @@ fn take_pid_icon(pid: u64) -> Option<ImageBuffer> {
 
 /// Publishes the active Artan UI theme into `ACTIVE_SHARED_THEME` and notifies all Ring 3 GUI windows.
 pub fn publish_theme(theme: &ArtanTheme, notify_windows: bool) {
+    let fx = crate::ui::effects::config();
+    let ps = crate::ui::effects::is_power_saver_active();
     let info = SharedThemeInfo {
         is_light: if theme.is_light() { 1 } else { 0 },
         bg: theme.canvas.0,
@@ -557,6 +613,8 @@ pub fn publish_theme(theme: &ArtanTheme, notify_windows: bool) {
         ok_green: theme.ok_green.0,
         warn_amber: theme.warn_amber.0,
         danger_red: theme.danger_red.0,
+        launcher_blur: if ps { 0 } else { fx.launcher_blur as u32 },
+        launcher_alpha: if ps { 255 } else { fx.launcher_alpha as u32 },
     };
     *ACTIVE_SHARED_THEME.lock() = info;
 
@@ -572,6 +630,31 @@ pub fn publish_theme(theme: &ArtanTheme, notify_windows: bool) {
                 if slot.events.len() < MAX_EVENTS_PER_WINDOW {
                     slot.events.push_back(ev);
                 }
+            }
+        }
+    }
+}
+
+/// Synchronizes updated Launcher blur/opacity FX into `ACTIVE_SHARED_THEME` and notifies open Ring 3 windows.
+pub fn refresh_shared_fx() {
+    let fx = crate::ui::effects::config();
+    let ps = crate::ui::effects::is_power_saver_active();
+    let is_light = {
+        let mut info = ACTIVE_SHARED_THEME.lock();
+        info.launcher_blur = if ps { 0 } else { fx.launcher_blur as u32 };
+        info.launcher_alpha = if ps { 255 } else { fx.launcher_alpha as u32 };
+        info.is_light as i32
+    };
+    let mut tbl = IPC_WINDOWS.lock();
+    let ev = WinEvent {
+        kind: win_event::THEME_CHANGED,
+        a: is_light,
+        ..WinEvent::default()
+    };
+    for slot in tbl.slots.iter_mut() {
+        if !slot.closed_by_client && !slot.closed_by_wm {
+            if slot.events.len() < MAX_EVENTS_PER_WINDOW {
+                slot.events.push_back(ev);
             }
         }
     }
@@ -688,6 +771,7 @@ pub fn create_window(
         events: VecDeque::new(),
         pending_drop: None,
         pending_dialog_result: None,
+        pending_open_args: None,
         cursor_kind: artan_shared::cursor_kind::ARROW,
         custom_icon,
     });

@@ -488,7 +488,7 @@ impl AppHandler for ClockApp {
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
-        win.setTitle(&self.loc.tr("clock.title", "Artan Clock"));
+        win.setTitle(&self.loc.tr("clock.title", "Clock"));
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
@@ -531,7 +531,7 @@ impl AppHandler for ClockApp {
                         a.last_fired_day_min = day_min;
                         Self::play_chime();
                         let _ = notify(
-                            &self.loc.tr("clock.title", "Artan Clock"),
+                            &self.loc.tr("clock.title", "Clock"),
                             &format!(
                                 "{} {:02}:{:02}",
                                 self.loc.tr("clock.alarm_ring", "Alarm Ringing!"),
@@ -556,7 +556,7 @@ impl AppHandler for ClockApp {
                 self.tm_running = false;
                 Self::play_chime();
                 let _ = notify(
-                    &self.loc.tr("clock.title", "Artan Clock"),
+                    &self.loc.tr("clock.title", "Clock"),
                     &self.loc.tr("clock.timer_done", "Countdown Timer Finished!"),
                     notify_tone::SUCCESS,
                 );
@@ -779,7 +779,7 @@ impl AppHandler for ClockApp {
 
 fn main(_args: &str) -> i32 {
     let loc = LocaleCatalog::for_current_app("artan.clock");
-    let title = loc.tr("clock.title", "Artan Clock");
+    let title = loc.tr("clock.title", "Clock");
     ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.clock",

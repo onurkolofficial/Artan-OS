@@ -104,10 +104,132 @@ impl NotificationStore {
     }
 }
 
+/// Persistent per-app notification permission policy (`/Data/System/notifications.cfg`).
+pub const NOTIFICATIONS_CFG_PATH: &str = "/Data/System/notifications.cfg";
+
 static STORE: IrqSpinLock<NotificationStore> = IrqSpinLock::new(NotificationStore::new());
+static BLOCKED_APPS: IrqSpinLock<Vec<String>> = IrqSpinLock::new(Vec::new());
 static DND_ENABLED: AtomicBool = AtomicBool::new(false);
 static NOTIFY_DIRTY: AtomicBool = AtomicBool::new(false);
 static UNREAD_CACHE: AtomicU64 = AtomicU64::new(0);
+
+fn save_blocked_apps_locked(list: &[String]) {
+    let mut out = String::from("# Artan OS Per-App Notification Policy (app_id=block)\n");
+    for id in list {
+        out.push_str(id);
+        out.push_str("=block\n");
+    }
+    crate::security::with_system_write(|| {
+        let _ = crate::fs::write_file(NOTIFICATIONS_CFG_PATH, out.as_bytes());
+        let _ = crate::fs::sync();
+    });
+}
+
+/// Loads persisted per-app notification mute rules from `/Data/System/notifications.cfg`.
+pub fn init() {
+    let mut loaded: Vec<String> = Vec::new();
+    if let Ok(bytes) = crate::fs::read_file(NOTIFICATIONS_CFG_PATH) {
+        if let Ok(txt) = core::str::from_utf8(&bytes) {
+            for line in txt.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    let id = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    let blocked = val.eq_ignore_ascii_case("block")
+                        || val.eq_ignore_ascii_case("deny")
+                        || val.eq_ignore_ascii_case("false")
+                        || val == "0";
+                    if blocked && !id.is_empty() && !loaded.iter().any(|s| s == &id) {
+                        loaded.push(id);
+                    }
+                }
+            }
+        }
+    }
+    let count = loaded.len();
+    *BLOCKED_APPS.lock() = loaded;
+    serial_println!(
+        "[NOTIFY] Loaded {} blocked app notification rule(s).",
+        count
+    );
+}
+
+/// Maps well-known kernel-dispatched notification source labels to their canonical `.artapp` IDs.
+fn resolve_source_app_id(source: &str) -> Option<&'static str> {
+    let low = source.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "screenshot" | "screen recorder" | "capture" | "artan capture" => Some("artan.capture"),
+        "camera" | "artan camera" => Some("artan.camera"),
+        "settings" | "system settings" => Some("artan.settings"),
+        "files" | "file manager" | "desktop" => Some("artan.filemanager"),
+        "terminal" | "shell" => Some("artan.terminal"),
+        "clock" | "alarm" | "timer" => Some("artan.clock"),
+        "installer" => Some("artan.installer"),
+        "photos" => Some("artan.photos"),
+        "video" | "video player" => Some("artan.video"),
+        "media" | "media player" => Some("artan.media"),
+        "archive" | "archive manager" => Some("artan.archive"),
+        "notepad" | "notes" => Some("artan.notepad"),
+        "system monitor" | "monitor" => Some("artan.monitor"),
+        "device manager" | "devices" => Some("artan.devices"),
+        "calculator" => Some("artan.calculator"),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `app_id` is currently allowed to display notifications.
+pub fn is_app_allowed(app_id: &str) -> bool {
+    let clean = app_id.trim();
+    if clean.is_empty() {
+        return true;
+    }
+    let blocked = BLOCKED_APPS.lock();
+    !blocked.iter().any(|b| b.eq_ignore_ascii_case(clean))
+}
+
+/// Enables (`allowed = true`) or blocks (`allowed = false`) notifications for `app_id` and persists the rule.
+pub fn set_app_allowed(app_id: &str, allowed: bool) -> Result<(), &'static str> {
+    let clean = app_id.trim().to_ascii_lowercase();
+    if clean.is_empty() || clean.contains('=') || clean.contains('\n') {
+        return Err("Invalid application ID");
+    }
+    let snapshot = {
+        let mut blocked = BLOCKED_APPS.lock();
+        if allowed {
+            blocked.retain(|b| !b.eq_ignore_ascii_case(&clean));
+        } else if !blocked.iter().any(|b| b.eq_ignore_ascii_case(&clean)) {
+            blocked.push(clean.clone());
+        }
+        blocked.clone()
+    };
+    save_blocked_apps_locked(&snapshot);
+    serial_println!(
+        "[NOTIFY] Notification policy '{}' -> allow={}.",
+        clean,
+        allowed
+    );
+    Ok(())
+}
+
+/// Returns a sorted snapshot of all application IDs whose notifications are currently blocked.
+pub fn blocked_apps_snapshot() -> Vec<String> {
+    let mut list = BLOCKED_APPS.lock().clone();
+    list.sort();
+    list
+}
+
+/// Clears all per-app notification block rules, re-allowing every application.
+pub fn reset_app_policies() {
+    {
+        let mut blocked = BLOCKED_APPS.lock();
+        blocked.clear();
+    }
+    save_blocked_apps_locked(&[]);
+    serial_println!("[NOTIFY] Reset all per-app notification permissions (all allowed).");
+}
 
 /// Returns `true` if Do Not Disturb mode is currently enabled (silences live toast popups).
 #[inline]
@@ -146,9 +268,7 @@ fn recompute_unread(store: &NotificationStore) {
     UNREAD_CACHE.store(n, Ordering::Relaxed);
 }
 
-/// Pushes a notification into the Artan OS Notification Center and (unless DND is active)
-/// queues a live frosted-glass toast banner.
-pub fn push(source: &str, title: &str, body: &str, tone: NotifyTone) -> u64 {
+fn push_unchecked(source: &str, title: &str, body: &str, tone: NotifyTone) -> u64 {
     let now = timer::ticks();
     let dt = rtc::now_local();
     let time_str = format!("{:02}:{:02}", dt.hour, dt.minute);
@@ -199,6 +319,60 @@ pub fn push(source: &str, title: &str, body: &str, tone: NotifyTone) -> u64 {
         body
     );
     id
+}
+
+/// Pushes a notification on behalf of a specific `.artapp` (`app_id`), suppressing it completely
+/// (no toast and no Notification Center entry) when that application's notifications are blocked.
+pub fn push_from_app(
+    app_id: &str,
+    source: &str,
+    title: &str,
+    body: &str,
+    tone: NotifyTone,
+) -> u64 {
+    let check_id = if !app_id.trim().is_empty() {
+        app_id.trim()
+    } else if source.contains('.') {
+        source.trim()
+    } else if let Some(mapped) = resolve_source_app_id(source) {
+        mapped
+    } else {
+        ""
+    };
+    if !check_id.is_empty() && !is_app_allowed(check_id) {
+        serial_println!(
+            "[NOTIFY] Suppressed notification from blocked app '{}' ('{}').",
+            check_id,
+            title
+        );
+        return 0;
+    }
+    push_unchecked(source, title, body, tone)
+}
+
+/// Pushes a notification into the Artan OS Notification Center and (unless DND is active or
+/// the originating application's notifications are blocked) queues a live frosted-glass toast banner.
+pub fn push(source: &str, title: &str, body: &str, tone: NotifyTone) -> u64 {
+    if source.contains('.') && !is_app_allowed(source) {
+        serial_println!(
+            "[NOTIFY] Suppressed notification from blocked app '{}' ('{}').",
+            source,
+            title
+        );
+        return 0;
+    }
+    if let Some(mapped) = resolve_source_app_id(source) {
+        if !is_app_allowed(mapped) {
+            serial_println!(
+                "[NOTIFY] Suppressed notification from blocked app '{}' (source='{}', '{}').",
+                mapped,
+                source,
+                title
+            );
+            return 0;
+        }
+    }
+    push_unchecked(source, title, body, tone)
 }
 
 /// Clears all notification history and dismisses active toasts.

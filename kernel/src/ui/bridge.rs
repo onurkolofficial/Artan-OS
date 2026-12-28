@@ -85,7 +85,9 @@ pub fn blend_rgb(a: RgbColor, b: RgbColor, t: u8) -> RgbColor {
 
 /// Converts the active kernel [`ArtanTheme`] into the unified [`artan_ui::Theme`].
 #[inline]
-pub const fn to_ui_theme(theme: &ArtanTheme) -> artan_ui::Theme {
+pub fn to_ui_theme(theme: &ArtanTheme) -> artan_ui::Theme {
+    let fx = effects::config();
+    let ps = effects::is_power_saver_active();
     artan_ui::Theme {
         is_light: theme.is_light(),
         bg: Color::from_rgb24(theme.canvas.0),
@@ -102,6 +104,8 @@ pub const fn to_ui_theme(theme: &ArtanTheme) -> artan_ui::Theme {
         danger_red: Color::from_rgb24(theme.danger_red.0),
         shadow_focused: theme.shadow_focused,
         shadow_unfocused: theme.shadow_unfocused,
+        launcher_blur: if ps { 0 } else { fx.launcher_blur },
+        launcher_alpha: if ps { 255 } else { fx.launcher_alpha },
     }
 }
 
@@ -430,10 +434,10 @@ impl<'a> UiPainter for KernelPainter<'a> {
             return;
         }
         let mut glass =
-            GlassStyle::popup_menu(color_to_rgb(tint), color_to_rgb(border), is_light);
+            GlassStyle::launcher_panel(color_to_rgb(tint), color_to_rgb(border), is_light);
         glass.corner_radius = radius;
-        glass.tint_alpha = modulate_alpha(tint.a(), opacity);
-        glass.border_alpha = modulate_alpha(border.a(), opacity);
+        glass.tint_alpha = modulate_alpha(glass.tint_alpha, opacity);
+        glass.border_alpha = modulate_alpha(glass.border_alpha, opacity);
         glass.highlight_alpha = modulate_alpha(glass.highlight_alpha, opacity);
         self.0
             .draw_glass_surface(rect.x, rect.y, rect.w, rect.h, glass);

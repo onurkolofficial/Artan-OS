@@ -23,21 +23,22 @@ pub use artan_shared::syscall::{
     SYS_DND_BEGIN, SYS_DND_TAKE_DROP, SYS_DIALOG, SYS_EXEC_SHELL, SYS_EXIT, SYS_FS_OP, SYS_GETPID,
     SYS_GET_DATETIME, SYS_GET_EXEC_PATH, SYS_GET_GLYPH, SYS_GET_LOCALE, SYS_GET_SYSINFO,
     SYS_GET_THEME, SYS_INPUT_POLL, SYS_INSTALL_APP, SYS_KILL_TASK, SYS_LIST_DIR, SYS_LIST_LOCALES,
-    SYS_LIST_TASKS, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW, SYS_READ_FILE,
+    SYS_LIST_TASKS, SYS_LOCATION_OP, SYS_MKDIR, SYS_NOTIFY, SYS_POLL_CONSOLE, SYS_QUERY_HW,
+    SYS_READ_FILE,
     SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP,
     SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS,
     SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT,
     SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
 };
 use artan_shared::{
-    audio_op, camera_op, capture_cmd, dialog_kind, dialog_op, drv_op, fs_op, image_op, net_op,
-    shell_op, video_op, win_flags, AudioOpDesc, CameraOpDesc, CaptureActionDesc, CaptureStatusDesc,
-    DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc, NetOpDesc, NotifyDesc, RawInputState,
-    RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
-    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
+    audio_op, camera_op, capture_cmd, dialog_kind, dialog_op, drv_op, fs_op, image_op, loc_op,
+    net_op, shell_op, video_op, win_flags, AudioOpDesc, CameraOpDesc, CaptureActionDesc,
+    CaptureStatusDesc, DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc, LocationFix, NetOpDesc,
+    NotifyDesc, RawInputState, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc,
+    ShellRegion, SysDialogDesc, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent,
 };
 
-use crate::arch::gdt::KERNEL_CODE_SELECTOR;
+use crate::arch::gdt::{KERNEL_CODE_SELECTOR, MAX_CPUS};
 use crate::arch::idt::InterruptFrame;
 use crate::drivers::{rtc, timer};
 use crate::fs::VfsNodeKind;
@@ -59,20 +60,48 @@ const MSR_STAR: u32 = 0xC000_0081;
 const MSR_LSTAR: u32 = 0xC000_0082;
 /// MSR address: `RFLAGS` clear mask applied on `syscall` entry (`IA32_FMASK`).
 const MSR_FMASK: u32 = 0xC000_0084;
+/// MSR address: Kernel per-CPU `GS` base swapped in via `swapgs` (`IA32_KERNEL_GS_BASE`).
+const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
-/// Clear Trap (`TF`), Interrupt (`IF`), and Direction (`DF`) flags upon entering Ring 0.
-const SYSCALL_RFLAGS_MASK: u64 = (1 << 8) | (1 << 9) | (1 << 10);
+/// Clear Trap (`TF`), Interrupt (`IF`), Direction (`DF`), and Alignment Check / SMAP (`AC`) on `syscall` entry.
+const SYSCALL_RFLAGS_MASK: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18);
 
 /// Maximum bytes accepted in a single `SYS_WRITE` call.
 const MAX_SYS_WRITE_LEN: usize = 512;
 
-/// Kernel stack top of the currently running task, loaded on `syscall` entry.
-#[no_mangle]
-static mut SYSCALL_KERNEL_RSP: u64 = 0;
+/// Cache-line-aligned per-CPU kernel state accessed via `IA32_KERNEL_GS_BASE` (`swapgs`).
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+pub struct CpuLocal {
+    /// Offset `+0`: Active task kernel stack top loaded on `syscall` entry.
+    pub kernel_rsp: u64,
+    /// Offset `+8`: Temporary per-CPU scratch holding user `RSP` while `IF == 0`.
+    pub user_rsp_scratch: u64,
+    /// Offset `+16`: Logical CPU index (`0..MAX_CPUS`).
+    pub cpu_index: u64,
+    /// Offset `+24`: Currently executing PID on this CPU core.
+    pub current_pid: u64,
+    /// Offset `+32`: Saved AP idle loop `InterruptFrame` pointer.
+    pub ap_idle_rsp: u64,
+    /// Offset `+40`: Optional pointer to outgoing task's `TASK_STACK_BUSY[slot]` byte cleared in `isr_restore_from_rax`.
+    pub unlock_flag_ptr: u64,
+}
 
-/// Scratch slot holding User `RSP` briefly while `IF == 0` at `syscall_entry`.
-#[no_mangle]
-static mut SYSCALL_USER_RSP_SCRATCH: u64 = 0;
+impl CpuLocal {
+    const fn zeroed() -> Self {
+        Self {
+            kernel_rsp: 0,
+            user_rsp_scratch: 0,
+            cpu_index: 0,
+            current_pid: 0,
+            ap_idle_rsp: 0,
+            unlock_flag_ptr: 0,
+        }
+    }
+}
+
+/// Per-CPU kernel local state array (`BSP = 0`, `APs = 1..MAX_CPUS`).
+static mut CPU_LOCALS: [CpuLocal; MAX_CPUS] = [const { CpuLocal::zeroed() }; MAX_CPUS];
 
 /// Total count of Ring 3 system calls serviced since boot.
 static SYSCALL_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -85,11 +114,32 @@ pub fn capability_denials() -> u64 {
     CAP_DENIALS.load(Ordering::Relaxed)
 }
 
-/// Checks whether the active Ring 3 task holds capability `required_flag`; logs denial if missing.
+/// Checks whether the active Ring 3 task holds capability `required_flag`; checks runtime permission
+/// overrides and queues an interactive Layer 5 security prompt on first undecided access.
 fn require_cap(required_flag: u32, op_name: &str) -> bool {
     let (pid, app_id, caps) = crate::task::current_task_security();
     if caps.has(required_flag) {
         return true;
+    }
+    if !app_id.is_empty() {
+        match crate::security::check_runtime_permission(&app_id, required_flag) {
+            crate::security::PermDecision::Allowed => {
+                crate::task::update_app_capability(&app_id, required_flag, true);
+                return true;
+            }
+            crate::security::PermDecision::Undecided => {
+                if !caps.has(crate::security::AppCapabilities::DRIVER_HW)
+                    && crate::ui::is_desktop_active()
+                {
+                    crate::security::request_runtime_permission_prompt(
+                        &app_id,
+                        required_flag,
+                        op_name,
+                    );
+                }
+            }
+            crate::security::PermDecision::Denied => {}
+        }
     }
     CAP_DENIALS.fetch_add(1, Ordering::Relaxed);
     serial_println!(
@@ -108,6 +158,23 @@ fn require_write_path(vfs_path: &str, op_name: &str) -> bool {
     let (pid, app_id, caps) = crate::task::current_task_security();
     if crate::security::check_app_write_access(&app_id, caps, vfs_path) {
         return true;
+    }
+    if !app_id.is_empty() {
+        let flag = crate::security::AppCapabilities::STORAGE_WRITE;
+        match crate::security::check_runtime_permission(&app_id, flag) {
+            crate::security::PermDecision::Allowed => {
+                crate::task::update_app_capability(&app_id, flag, true);
+                return true;
+            }
+            crate::security::PermDecision::Undecided => {
+                if !caps.has(crate::security::AppCapabilities::DRIVER_HW)
+                    && crate::ui::is_desktop_active()
+                {
+                    crate::security::request_runtime_permission_prompt(&app_id, flag, op_name);
+                }
+            }
+            crate::security::PermDecision::Denied => {}
+        }
     }
     CAP_DENIALS.fetch_add(1, Ordering::Relaxed);
     serial_println!(
@@ -160,18 +227,22 @@ global_asm!(
     .section .text
     .global syscall_entry
     syscall_entry:
-        // Interrupts are disabled here by hardware via IA32_FMASK (IF=0, DF=0, TF=0).
-        mov [rip + SYSCALL_USER_RSP_SCRATCH], rsp
-        mov rsp, [rip + SYSCALL_KERNEL_RSP]
+        // Interrupts and AC are disabled here by hardware via IA32_FMASK (IF=0, DF=0, TF=0, AC=0).
+        // Briefly swap GS to per-CPU `CpuLocal` (`IA32_KERNEL_GS_BASE`), switch stacks, push
+        // User SS/RSP, and immediately restore GS so kernel/ISR/sysretq never desync `swapgs`.
+        swapgs
+        mov gs:[8], rsp
+        mov rsp, gs:[0]
 
         // Push synthetic `iretq`-compatible frame header matching `InterruptFrame`:
-        push 0x1b                                       // ss  (USER_DATA_SELECTOR)
-        push qword ptr [rip + SYSCALL_USER_RSP_SCRATCH] // rsp (User RSP)
-        push r11                                        // rflags (saved by syscall)
-        push 0x23                                       // cs  (USER_CODE_SELECTOR)
-        push rcx                                        // rip (saved by syscall)
-        push 0                                          // error_code
-        push 0x80                                       // vector (syscall marker)
+        push 0x1b              // ss  (USER_DATA_SELECTOR)
+        push qword ptr gs:[8]  // rsp (User RSP)
+        swapgs
+        push r11               // rflags (saved by syscall)
+        push 0x23              // cs  (USER_CODE_SELECTOR)
+        push rcx               // rip (saved by syscall)
+        push 0                 // error_code
+        push 0x80              // vector (syscall marker)
 
         // Save general-purpose registers (`rax..r15`)
         push rax
@@ -229,8 +300,20 @@ extern "C" {
     fn syscall_entry();
 }
 
-/// Programs `IA32_EFER.SCE`, `IA32_STAR`, `IA32_LSTAR`, and `IA32_FMASK` on the BSP.
-pub fn init() {
+/// Initializes per-CPU `CpuLocal` and programs `IA32_KERNEL_GS_BASE` on logical CPU `cpu_idx`.
+pub fn init_cpu_local(cpu_idx: usize) {
+    let idx = cpu_idx.min(MAX_CPUS - 1);
+    unsafe {
+        CPU_LOCALS[idx].cpu_index = idx as u64;
+        CPU_LOCALS[idx].unlock_flag_ptr = 0;
+        let ptr = (&raw const CPU_LOCALS[idx]) as u64;
+        wrmsr(MSR_KERNEL_GS_BASE, ptr);
+    }
+}
+
+/// Programs `IA32_EFER.SCE`, `IA32_STAR`, `IA32_LSTAR`, `IA32_FMASK`, and `IA32_KERNEL_GS_BASE` on CPU `cpu_idx`.
+fn program_syscall_msrs(cpu_idx: usize) {
+    init_cpu_local(cpu_idx);
     unsafe {
         // 1. Enable `syscall` / `sysret` instructions in IA32_EFER.
         let efer = rdmsr(MSR_EFER);
@@ -242,17 +325,67 @@ pub fn init() {
         let star: u64 = ((0x0013u64) << 48) | ((KERNEL_CODE_SELECTOR as u64) << 32);
         wrmsr(MSR_STAR, star);
 
-        // 3. Point LSTAR at our assembly `syscall_entry` trampoline and set FMASK.
+        // 3. Point LSTAR at our assembly `syscall_entry` trampoline and set FMASK (incl. AC for SMAP).
         wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
         wrmsr(MSR_FMASK, SYSCALL_RFLAGS_MASK);
     }
 }
 
-/// Updates the kernel stack top loaded into `RSP` on the next Ring 3 `syscall`.
+/// Programs `SYSCALL`/`SYSRET` MSRs and per-CPU `CpuLocal` on the BSP.
+pub fn init() {
+    program_syscall_msrs(0);
+}
+
+/// Programs `SYSCALL`/`SYSRET` MSRs and per-CPU `CpuLocal` on Application Processor `cpu_idx`.
+pub fn init_ap(cpu_idx: usize) {
+    program_syscall_msrs(cpu_idx);
+}
+
+/// Updates the per-CPU kernel stack top loaded into `RSP` on the next Ring 3 `syscall`.
+#[inline]
+pub fn set_kernel_rsp_for_cpu(cpu_idx: usize, rsp0: u64) {
+    if cpu_idx < MAX_CPUS {
+        unsafe {
+            CPU_LOCALS[cpu_idx].kernel_rsp = rsp0;
+        }
+    }
+}
+
+/// Updates the kernel stack top for the currently executing CPU core.
+#[allow(dead_code)]
 #[inline]
 pub fn set_kernel_rsp(rsp0: u64) {
-    unsafe {
-        SYSCALL_KERNEL_RSP = rsp0;
+    set_kernel_rsp_for_cpu(crate::drivers::apic::current_cpu_index(), rsp0);
+}
+
+/// Updates the per-CPU active PID cache for fast lock-free `current_pid()` lookups across SMP cores.
+#[inline]
+pub fn set_current_pid_for_cpu(cpu_idx: usize, pid: u64) {
+    if cpu_idx < MAX_CPUS {
+        unsafe {
+            CPU_LOCALS[cpu_idx].current_pid = pid;
+        }
+    }
+}
+
+/// Returns the active PID on the currently executing CPU core.
+#[inline]
+pub fn current_pid_for_cpu(cpu_idx: usize) -> u64 {
+    if cpu_idx < MAX_CPUS {
+        unsafe { core::ptr::read_volatile(&raw const CPU_LOCALS[cpu_idx].current_pid) }
+    } else {
+        0
+    }
+}
+
+/// Arms a deferred `TASK_STACK_BUSY[slot]` unlock pointer to be zeroed by `isr_restore_from_rax`
+/// immediately after switching `RSP` off the outgoing task's kernel stack.
+#[inline]
+pub fn set_unlock_flag_for_cpu(cpu_idx: usize, flag_ptr: u64) {
+    if cpu_idx < MAX_CPUS {
+        unsafe {
+            core::ptr::write_volatile(&raw mut CPU_LOCALS[cpu_idx].unlock_flag_ptr, flag_ptr);
+        }
     }
 }
 
@@ -274,6 +407,35 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
     let arg2 = f.rdx;
     let arg3 = f.r10;
 
+    // Control & task-switching syscalls never touch Ring 3 pointers -> keep SMAP strictly armed (AC=0).
+    match syscall_num {
+        SYS_YIELD => {
+            f.rax = 0;
+            return crate::task::schedule_yield(frame);
+        }
+        SYS_SLEEP_MS => {
+            let ticks = ((arg0.saturating_add(9)) / 10).max(1);
+            f.rax = 0;
+            return crate::task::sleep_current_task(frame, ticks);
+        }
+        SYS_EXIT => {
+            let exit_code = arg0 as i32;
+            return crate::task::exit_current_task_from_frame(frame, exit_code);
+        }
+        SYS_GETPID => {
+            f.rax = crate::task::current_pid();
+            return frame;
+        }
+        SYS_UPTIME_MS => {
+            f.rax = timer::ticks() * (1000 / timer::TIMER_HZ);
+            return frame;
+        }
+        _ => {}
+    }
+
+    // Validated Ring 3 buffer syscalls: enable SMAP user-access window (`stac`) and auto-`clac` on drop.
+    let _uac = crate::arch::UserAccessGuard::new();
+
     match syscall_num {
         SYS_WRITE => {
             let len = (arg1 as usize).min(MAX_SYS_WRITE_LEN);
@@ -290,23 +452,6 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             } else {
                 f.rax = SYSCALL_ERR;
             }
-            frame
-        }
-        SYS_YIELD => {
-            f.rax = 0;
-            crate::task::schedule_yield(frame)
-        }
-        SYS_SLEEP_MS => {
-            let ticks = ((arg0.saturating_add(9)) / 10).max(1);
-            f.rax = 0;
-            crate::task::sleep_current_task(frame, ticks)
-        }
-        SYS_GETPID => {
-            f.rax = crate::task::current_pid();
-            frame
-        }
-        SYS_UPTIME_MS => {
-            f.rax = timer::ticks() * (1000 / timer::TIMER_HZ);
             frame
         }
         SYS_READ_FILE => {
@@ -704,8 +849,8 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     "APP"
                 };
                 out.push_str(&format!(
-                    "{}|R{}|{}|{}|{}|{}\n",
-                    t.pid, t.ring, t.cpu_ticks, st, t.name, kind
+                    "{}|R{}|{}|{}|{}|{}|{}\n",
+                    t.pid, t.ring, t.cpu_ticks, st, t.name, kind, t.mem_kib
                 ));
             }
             let b = out.as_bytes();
@@ -957,18 +1102,29 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 return frame;
             }
             let fx = crate::ui::effects::config();
-            let theme = crate::ui::theme::current_theme_mode();
-            let pmode = crate::ui::panel::current_mode();
-            let pfloat = crate::ui::panel::is_floating();
-            let dmode = crate::ui::panel::current_dock_mode();
-            let dwidth = crate::ui::panel::current_dock_width();
-            let dalign = crate::ui::panel::current_dock_align();
+            let theme = crate::ui::pending_theme_mode_override()
+                .unwrap_or_else(crate::ui::theme::current_theme_mode);
+            let pmode = crate::ui::pending_panel_mode_override()
+                .unwrap_or_else(crate::ui::panel::current_mode);
+            let pfloat = crate::ui::pending_panel_floating_override()
+                .unwrap_or_else(crate::ui::panel::is_floating);
+            let dmode = crate::ui::pending_dock_mode_override()
+                .unwrap_or_else(crate::ui::panel::current_dock_mode);
+            let dwidth = crate::ui::pending_dock_width_override()
+                .unwrap_or_else(crate::ui::panel::current_dock_width);
+            let dalign = crate::ui::pending_dock_align_override()
+                .unwrap_or_else(crate::ui::panel::current_dock_align);
             let user = crate::security::active_user();
             let pwr = crate::drivers::battery::snapshot();
             let net_snap = crate::drivers::net::snapshot();
             let bt_snap = crate::drivers::bluetooth::snapshot();
             let disp_snap = crate::drivers::display::snapshot();
-            let accent = crate::ui::ipc::current_shared_theme().accent & 0x00FF_FFFF;
+            let disp_scale = crate::ui::pending_display_scale_override().unwrap_or(disp_snap.scale_pct);
+            let accent = match crate::ui::pending_accent_override() {
+                Some(Some(rgb)) => rgb & 0x00FF_FFFF,
+                Some(None) => crate::ui::theme::ArtanTheme::for_mode(theme).accent.0 & 0x00FF_FFFF,
+                None => crate::ui::ipc::current_shared_theme().accent & 0x00FF_FFFF,
+            };
             let wp_cur = crate::ui::pending_wallpaper_override()
                 .unwrap_or_else(|| crate::ui::theme::DesktopConfig::load().wallpaper_path)
                 .unwrap_or_else(|| String::from("procedural"));
@@ -980,10 +1136,26 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| String::from("medium"))
             };
-            let (qs_fs, qs_cols) = crate::ui::shell_svc::quick_settings_config();
+            let (mut qs_fs, mut qs_cols) = crate::ui::shell_svc::quick_settings_config();
+            if let Some((ov_fs, ov_cols)) = crate::ui::pending_quick_config_override() {
+                if let Some(fs) = ov_fs {
+                    qs_fs = fs;
+                }
+                if let Some(cols) = ov_cols {
+                    qs_cols = cols;
+                }
+            }
+            let pending_lnch = crate::ui::pending_launcher_override();
+            let lnch_mode = pending_lnch
+                .and_then(|u| u.display)
+                .unwrap_or_else(crate::ui::start_menu::current_display_mode);
+            let lnch_view = pending_lnch
+                .and_then(|u| u.view)
+                .unwrap_or_else(crate::ui::start_menu::current_view_mode);
             let aud_snap = crate::drivers::audio::snapshot();
+            let loc_snap = crate::drivers::location::snapshot();
             let out = format!(
-                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\nairplane={}\nhotspot={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\nrole={}\nboot_login={}\nsession={}\nvolume={}\naudio_muted={}\naudio_output={}\naudio_hp_plugged={}\naudio_active_hp={}\nmic_present={}\nmic_muted={}\nmic_vol={}\nmic_recording={}\nbrightness={}\nnight_light={}\ndisplay_scale={}\ndnd={}\nwifi={}\nwifi_ssid={}\nwifi_autoconnect={}\nwifi_rand_mac={}\nwifi_band={}\neth_metered={}\neth_auto_dhcp={}\nnet_dns={}\nvpn={}\nvpn_profile={}\nvpn_protocol={}\nvpn_killswitch={}\nvpn_autoconnect={}\nvpn_dns_protect={}\nbt={}\nbt_disc={}\nbt_autoconnect={}\nbt_profile={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\ndesktop_icon_size={}\nipv6_enabled={}\nipv6_slaac={}\nipv6_link_local={}\nipv6_global={}\nipv6_gateway={}\nipv6_dns={}\nipv6_ndp_count={}\ntls_strict_verify={}\nroot_ca_count={}\ncwd={}\n",
+                "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\npanel_show_kbd={}\npanel_show_battery_pct={}\nairplane={}\nhotspot={}\nlocation_enabled={}\nlocation_mode={}\nlocation_preset={}\nlocation_lat={}\nlocation_lon={}\nlocation_alt={}\nlocation_acc={}\nlocation_sats={}\nlocation_fix={}\nlocation_provider={}\nlocation_last_app={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\ndisplay_name={}\nrole={}\nadmin_active={}\nboot_login={}\nsession={}\nuac_mode={}\nperm_count={}\nvolume={}\naudio_muted={}\naudio_output={}\naudio_hp_plugged={}\naudio_active_hp={}\nmic_present={}\nmic_muted={}\nmic_vol={}\nmic_recording={}\nbrightness={}\nnight_light={}\ndisplay_scale={}\ndnd={}\nwifi={}\nwifi_ssid={}\nwifi_autoconnect={}\nwifi_rand_mac={}\nwifi_band={}\neth_metered={}\neth_auto_dhcp={}\nnet_dns={}\nvpn={}\nvpn_profile={}\nvpn_protocol={}\nvpn_killswitch={}\nvpn_autoconnect={}\nvpn_dns_protect={}\nbt={}\nbt_disc={}\nbt_autoconnect={}\nbt_profile={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\nclock_show_seconds={}\ndesktop_icon_size={}\nipv6_enabled={}\nipv6_slaac={}\nipv6_link_local={}\nipv6_global={}\nipv6_gateway={}\nipv6_dns={}\nipv6_ndp_count={}\ntls_strict_verify={}\nroot_ca_count={}\nlauncher_mode={}\nlauncher_view={}\ncwd={}\n",
                 theme.as_cfg_str(),
                 accent,
                 wp_cur,
@@ -994,8 +1166,21 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 dalign.as_cfg_str(),
                 qs_fs,
                 qs_cols,
+                crate::ui::panel_show_kbd(),
+                crate::ui::panel_show_battery_pct(),
                 crate::drivers::net::airplane_mode(),
                 crate::drivers::net::hotspot_enabled(),
+                loc_snap.enabled,
+                loc_snap.mode.slug(),
+                loc_snap.preset,
+                crate::drivers::location::format_coord(loc_snap.lat_e6, 'N', 'S'),
+                crate::drivers::location::format_coord(loc_snap.lon_e6, 'E', 'W'),
+                crate::drivers::location::format_altitude(loc_snap.alt_dm),
+                loc_snap.accuracy_m,
+                loc_snap.satellites,
+                loc_snap.has_fix,
+                loc_snap.provider_name,
+                loc_snap.last_access_app,
                 fx.window_blur,
                 fx.window_alpha,
                 fx.panel_blur,
@@ -1018,9 +1203,13 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 crate::font::active_font_id(),
                 crate::font::active_font_size().slug(),
                 user.username,
+                user.display_name,
                 user.role.label(),
+                crate::security::is_admin_active(),
                 crate::security::require_login_on_boot(),
                 crate::security::session_state().as_str(),
+                crate::security::admin_auth_mode().as_str(),
+                crate::security::runtime_permissions_count(),
                 aud_snap.volume,
                 aud_snap.muted,
                 aud_snap.output_mode.as_str(),
@@ -1032,7 +1221,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 aud_snap.mic_recording,
                 disp_snap.brightness,
                 disp_snap.night_light,
-                disp_snap.scale_pct,
+                disp_scale,
                 crate::ui::notifications::is_dnd(),
                 net_snap.wifi_enabled,
                 net_snap.wifi_ssid,
@@ -1058,6 +1247,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 rtc::timezone_offset_mins(),
                 rtc::date_format().slug(),
                 rtc::time_format().slug(),
+                rtc::show_seconds(),
                 desk_icon_sz,
                 net_snap.ipv6.enabled,
                 net_snap.ipv6.slaac_enabled,
@@ -1080,6 +1270,8 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 net_snap.ipv6.ndp_count,
                 net_snap.tls_strict_verify,
                 net_snap.root_ca_count,
+                lnch_mode.as_cfg_str(),
+                lnch_view.as_cfg_str(),
                 crate::shell::current_dir(),
             );
             let b = out.as_bytes();
@@ -1452,13 +1644,14 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 ""
             };
             let (pid, name, _, _) = crate::task::current_task_meta();
+            let app_id = crate::task::current_task_app_id();
             let src = if name.is_empty() {
                 format!("PID {}", pid)
             } else {
                 name
             };
             let tone = crate::ui::notifications::NotifyTone::from_u32(desc.tone);
-            crate::ui::notifications::push(&src, title, body, tone);
+            crate::ui::notifications::push_from_app(&app_id, &src, title, body, tone);
             f.rax = 0;
             frame
         }
@@ -2938,7 +3131,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     write_out_str(&mut desc, &snap, 16384)
                 }
                 shell_op::SET_REGIONS => {
-                    let count = (desc.in_len as usize).min(12);
+                    let count = (desc.in_len as usize).min(16);
                     let byte_len = count.saturating_mul(size_of::<ShellRegion>());
                     if count > 0 && !vmm::is_user_range_accessible(desc.in_ptr, byte_len, false) {
                         false
@@ -3070,7 +3263,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                                 title,
                                 prompt: body,
                                 initial: init,
-                                password: false,
+                                password: desc.color_rgb != 0,
                                 ok_label: crate::i18n::tr("common.ok", "OK"),
                             },
                             dialog_kind::FILE_OPEN => DialogRequest::File {
@@ -3103,10 +3296,19 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                                     title
                                 },
                                 prompt: if body.is_empty() {
-                                    crate::i18n::tr(
-                                        "uac.prompt",
-                                        "Enter Administrator password to continue:",
-                                    )
+                                    if crate::security::admin_auth_mode()
+                                        == crate::security::AdminAuthMode::Confirm
+                                    {
+                                        crate::i18n::tr(
+                                            "uac.confirm_prompt",
+                                            "Allow this operation to proceed with administrator privileges?",
+                                        )
+                                    } else {
+                                        crate::i18n::tr(
+                                            "uac.prompt",
+                                            "Enter Administrator password to continue:",
+                                        )
+                                    }
                                 } else {
                                     body
                                 },
@@ -3120,6 +3322,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                                     title
                                 },
                                 initial_rgb: desc.color_rgb & 0x00FF_FFFF,
+                            },
+                            dialog_kind::PROPERTIES => DialogRequest::Properties {
+                                tag,
+                                path: body,
                             },
                             _ => DialogRequest::Message {
                                 tag,
@@ -3145,6 +3351,27 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             unsafe {
                                 core::ptr::copy_nonoverlapping(
                                     text.as_ptr(),
+                                    desc.out_ptr as *mut u8,
+                                    take,
+                                );
+                            }
+                            desc.out_len = take as u64;
+                        } else {
+                            desc.out_len = 0;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                dialog_op::TAKE_OPEN_ARGS => {
+                    if let Some(args) = crate::ui::ipc::take_open_args(pid, desc.win_handle) {
+                        let cap = (desc.out_cap as usize).min(1024);
+                        let take = args.len().min(cap);
+                        if take > 0 && vmm::is_user_range_accessible(desc.out_ptr, take, true) {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    args.as_ptr(),
                                     desc.out_ptr as *mut u8,
                                     take,
                                 );
@@ -3210,6 +3437,113 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 return frame;
             }
             let mut desc = unsafe { core::ptr::read_unaligned(arg1 as *const FsOpDesc) };
+
+            // Async file operation job control / status / submit may have `path_len == 0`
+            match arg0 {
+                fs_op::JOB_STATUS => {
+                    desc.node_kind = crate::fs::fileops::active_count();
+                    desc.total_size = crate::fs::fileops::completed_gen();
+                    unsafe {
+                        core::ptr::write_unaligned(arg1 as *mut FsOpDesc, desc);
+                    }
+                    f.rax = 0;
+                    return frame;
+                }
+                fs_op::JOB_CTL => {
+                    f.rax = if crate::fs::fileops::control_job(desc.offset, desc.flags) {
+                        0
+                    } else {
+                        SYSCALL_ERR
+                    };
+                    return frame;
+                }
+                fs_op::JOB_SUBMIT => {
+                    let Some(kind) = crate::fs::fileops::FileOpKind::from_u32(desc.flags) else {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    };
+                    let blen = (desc.buf_len as usize).min(16384);
+                    if blen == 0 || !vmm::is_user_range_accessible(desc.buf_ptr, blen, false) {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                    let src_bytes =
+                        unsafe { core::slice::from_raw_parts(desc.buf_ptr as *const u8, blen) };
+                    let Ok(src_str) = core::str::from_utf8(src_bytes) else {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    };
+                    let sources: alloc::vec::Vec<String> = src_str
+                        .lines()
+                        .map(|l| l.trim())
+                        .filter(|l| !l.is_empty())
+                        .map(String::from)
+                        .collect();
+                    if sources.is_empty() {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+
+                    let dlen = (desc.path_len as usize).min(256);
+                    let dest_dir = if dlen > 0 {
+                        if !vmm::is_user_range_accessible(desc.path_ptr, dlen, false) {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        }
+                        let db = unsafe {
+                            core::slice::from_raw_parts(desc.path_ptr as *const u8, dlen)
+                        };
+                        let Ok(ds) = core::str::from_utf8(db) else {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        };
+                        String::from(ds)
+                    } else {
+                        String::new()
+                    };
+
+                    if matches!(
+                        kind,
+                        crate::fs::fileops::FileOpKind::Copy
+                            | crate::fs::fileops::FileOpKind::Move
+                            | crate::fs::fileops::FileOpKind::Trash
+                    ) {
+                        if dest_dir.is_empty()
+                            || !require_write_path(&dest_dir, "SYS_FS_OP::JOB_SUBMIT")
+                        {
+                            f.rax = SYSCALL_ERR;
+                            return frame;
+                        }
+                    }
+                    if matches!(
+                        kind,
+                        crate::fs::fileops::FileOpKind::Move
+                            | crate::fs::fileops::FileOpKind::Delete
+                            | crate::fs::fileops::FileOpKind::Trash
+                    ) {
+                        for s in &sources {
+                            if !require_write_path(s, "SYS_FS_OP::JOB_SUBMIT") {
+                                f.rax = SYSCALL_ERR;
+                                return frame;
+                            }
+                        }
+                    }
+
+                    match crate::fs::fileops::submit_job(kind, sources, dest_dir) {
+                        Ok(job_id) => {
+                            desc.offset = job_id;
+                            unsafe {
+                                core::ptr::write_unaligned(arg1 as *mut FsOpDesc, desc);
+                            }
+                            f.rax = job_id;
+                        }
+                        Err(_) => f.rax = SYSCALL_ERR,
+                    }
+                    return frame;
+                }
+                _ => {}
+            }
+
             let p1_len = (desc.path_len as usize).min(256);
             if p1_len == 0 || !vmm::is_user_range_accessible(desc.path_ptr, p1_len, false) {
                 f.rax = SYSCALL_ERR;
@@ -3449,9 +3783,28 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             }
             frame
         }
-        SYS_EXIT => {
-            let exit_code = arg0 as i32;
-            crate::task::exit_current_task_from_frame(frame, exit_code)
+        SYS_LOCATION_OP => {
+            if !vmm::is_user_range_accessible(arg1, size_of::<LocationFix>(), true) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
+            let app_id = crate::task::current_task_app_id();
+            let res = match arg0 {
+                loc_op::GET_FIX => crate::drivers::location::query_fix_for_app(&app_id, false),
+                loc_op::REFRESH => crate::drivers::location::query_fix_for_app(&app_id, true),
+                loc_op::STATUS => Ok(crate::drivers::location::status_for_app(&app_id)),
+                _ => Err("Unknown location op"),
+            };
+            match res {
+                Ok(fix) => {
+                    unsafe {
+                        core::ptr::write_unaligned(arg1 as *mut LocationFix, fix);
+                    }
+                    f.rax = 0;
+                }
+                Err(_) => f.rax = SYSCALL_ERR,
+            }
+            frame
         }
         unknown => {
             serial_println!(

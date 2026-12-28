@@ -132,6 +132,20 @@ pub struct NotifEntry {
     pub body: String,
 }
 
+#[derive(Clone)]
+pub struct FileOpCard {
+    pub id: u64,
+    pub kind: u32,
+    pub state: u32,
+    pub pct: u8,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub done_items: u32,
+    pub total_items: u32,
+    pub current_name: String,
+    pub dest_label: String,
+}
+
 pub struct ShellState {
     pub panel_mode: PanelMode,
     pub floating: bool,
@@ -177,6 +191,13 @@ pub struct ShellState {
     pub brightness: u8,
     pub night_light: bool,
     pub kbd_badge: String,
+    pub date_fmt: String,
+    pub time_fmt: String,
+    pub clock_show_seconds: bool,
+    pub panel_show_kbd: bool,
+    pub panel_show_bat_pct: bool,
+    pub location_on: bool,
+    pub location_active: bool,
     pub safe_mode: bool,
     pub recording: bool,
     pub rec_secs: u32,
@@ -191,6 +212,7 @@ pub struct ShellState {
     pub notifications: Vec<NotifEntry>,
     pub tray_icons: Vec<AppTrayIcon>,
     pub mixer_rows: Vec<MixerRow>,
+    pub file_ops: Vec<FileOpCard>,
 }
 
 impl ShellState {
@@ -244,6 +266,13 @@ impl ShellState {
             brightness: 100,
             night_light: false,
             kbd_badge: String::from("TR-Q"),
+            date_fmt: String::from("dmy"),
+            time_fmt: String::from("24h"),
+            clock_show_seconds: true,
+            panel_show_kbd: false,
+            panel_show_bat_pct: true,
+            location_on: false,
+            location_active: false,
             safe_mode: false,
             recording: false,
             rec_secs: 0,
@@ -257,6 +286,7 @@ impl ShellState {
             notifications: Vec::new(),
             tray_icons: Vec::new(),
             mixer_rows: Vec::new(),
+            file_ops: Vec::new(),
         }
     }
 
@@ -270,6 +300,7 @@ impl ShellState {
         self.notifications.clear();
         self.tray_icons.clear();
         self.mixer_rows.clear();
+        self.file_ops.clear();
 
         let parse_tone = |s: &str| match s {
             "1" => ToastTone::Success,
@@ -387,6 +418,17 @@ impl ShellState {
                         self.mic_peak = p[34].parse().unwrap_or(0);
                         self.cam_active = p[35] == "1";
                     }
+                    if p.len() >= 41 {
+                        self.date_fmt = String::from(p[36]);
+                        self.time_fmt = String::from(p[37]);
+                        self.clock_show_seconds = p[38] == "1";
+                        self.panel_show_kbd = p[39] == "1";
+                        self.panel_show_bat_pct = p[40] == "1";
+                    }
+                    if p.len() >= 43 {
+                        self.location_on = p[41] == "1";
+                        self.location_active = p[42] == "1";
+                    }
                 }
                 "MX" if p.len() >= 6 => {
                     if let Ok(id) = p[1].parse::<u32>() {
@@ -440,6 +482,22 @@ impl ShellState {
                             source: String::from(p[5]),
                             title: String::from(p[6]),
                             body: String::from(p[7]),
+                        });
+                    }
+                }
+                "FOP" if p.len() >= 11 => {
+                    if let Ok(id) = p[1].parse::<u64>() {
+                        self.file_ops.push(FileOpCard {
+                            id,
+                            kind: p[2].parse().unwrap_or(1),
+                            state: p[3].parse().unwrap_or(0),
+                            pct: p[4].parse().unwrap_or(0),
+                            done_bytes: p[5].parse().unwrap_or(0),
+                            total_bytes: p[6].parse().unwrap_or(0),
+                            done_items: p[7].parse().unwrap_or(0),
+                            total_items: p[8].parse().unwrap_or(1),
+                            current_name: String::from(p[9]),
+                            dest_label: String::from(p[10]),
                         });
                     }
                 }

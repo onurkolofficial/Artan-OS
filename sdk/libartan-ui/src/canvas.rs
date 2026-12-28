@@ -149,15 +149,26 @@ pub struct Canvas<'a> {
     width: i32,
     height: i32,
     clip: Option<Rect>,
+    blur_radius: u8,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(pixels: &'a mut [u32], width: i32, height: i32) -> Self {
+        Self::new_with_blur(pixels, width, height, 8)
+    }
+
+    pub fn new_with_blur(
+        pixels: &'a mut [u32],
+        width: i32,
+        height: i32,
+        blur_radius: u8,
+    ) -> Self {
         Self {
             pixels,
             width,
             height,
             clip: None,
+            blur_radius: blur_radius.min(16),
         }
     }
 
@@ -218,11 +229,23 @@ impl<'a> Canvas<'a> {
         let dg = (dst >> 8) & 0xFF;
         let db = dst & 0xFF;
         let inv = 255 - a;
-        let nr = (sr * a + dr * inv + 127) / 255;
-        let ng = (sg * a + dg * inv + 127) / 255;
-        let nb = (sb * a + db * inv + 127) / 255;
-        let na = a + (da * inv + 127) / 255;
-        self.pixels[idx] = ((na.min(255)) << 24) | (nr << 16) | (ng << 8) | nb;
+        if da == 255 {
+            let nr = (sr * a + dr * inv + 127) / 255;
+            let ng = (sg * a + dg * inv + 127) / 255;
+            let nb = (sb * a + db * inv + 127) / 255;
+            self.pixels[idx] = (0xFF << 24) | (nr << 16) | (ng << 8) | nb;
+        } else {
+            let rem_da = (da * inv + 127) / 255;
+            let na = (a + rem_da).min(255);
+            if na == 0 {
+                return;
+            }
+            let half = na / 2;
+            let nr = ((sr * a + dr * rem_da + half) / na).min(255);
+            let ng = ((sg * a + dg * rem_da + half) / na).min(255);
+            let nb = ((sb * a + db * rem_da + half) / na).min(255);
+            self.pixels[idx] = (na << 24) | (nr << 16) | (ng << 8) | nb;
+        }
     }
 
     pub fn fill_rect(&mut self, r: Rect, color: Color) {
@@ -911,6 +934,215 @@ impl<'a> Canvas<'a> {
         }
         self.stroke_rounded_rect(Rect::new(cx - r, cy - r, r * 2, r * 2), r, color);
     }
+
+    #[inline]
+    fn rounded_fill_cov(lx: i32, ly: i32, w: i32, h: i32, radius: i32) -> u32 {
+        let r = radius.clamp(0, (w / 2).min(h / 2));
+        if r <= 0 {
+            return 255;
+        }
+        let dx2 = if lx < r {
+            2 * r - (2 * lx + 1)
+        } else if lx >= w - r {
+            (2 * lx + 1) - 2 * (w - r)
+        } else {
+            return 255;
+        };
+        let dy2 = if ly < r {
+            2 * r - (2 * ly + 1)
+        } else if ly >= h - r {
+            (2 * ly + 1) - 2 * (h - r)
+        } else {
+            return 255;
+        };
+        Self::sd_to_fill_cov(Self::corner_sd_q4(dx2, dy2, r))
+    }
+
+    /// Applies a multi-pass separable `O(1)`-per-pixel integer box blur over `self.pixels`
+    /// in premultiplied ARGB space inside `rect` clipped to `corner_radius`.
+    pub fn blur_rounded_rect(
+        &mut self,
+        rect: Rect,
+        corner_radius: i32,
+        blur_radius: u8,
+        passes: u8,
+    ) {
+        if blur_radius == 0 || passes == 0 || rect.w <= 2 || rect.h <= 2 {
+            return;
+        }
+        let mut x0 = rect.x.max(0);
+        let mut y0 = rect.y.max(0);
+        let mut x1 = rect.right().min(self.width);
+        let mut y1 = rect.bottom().min(self.height);
+        if let Some(c) = self.clip {
+            x0 = x0.max(c.x);
+            y0 = y0.max(c.y);
+            x1 = x1.min(c.right());
+            y1 = y1.min(c.bottom());
+        }
+        if x1 - x0 <= 2 || y1 - y0 <= 2 {
+            return;
+        }
+
+        let rw = (x1 - x0) as usize;
+        let rh = (y1 - y0) as usize;
+        let r = (blur_radius as usize)
+            .min((rw / 2).max(1))
+            .min((rh / 2).max(1));
+        if r == 0 {
+            return;
+        }
+
+        let stride = self.width as usize;
+        let total = rw * rh;
+        let mut work = vec![0u32; total];
+        let mut scratch = vec![0u32; total];
+
+        // Pack into premultiplied ARGB so transparent pixels never bleed dark halos.
+        for ry in 0..rh {
+            let src_row = (y0 as usize + ry) * stride + (x0 as usize);
+            let dst_row = ry * rw;
+            for rx in 0..rw {
+                let p = self.pixels[src_row + rx];
+                let a = (p >> 24) & 0xFF;
+                if a == 0 {
+                    work[dst_row + rx] = 0;
+                } else if a == 255 {
+                    work[dst_row + rx] = p;
+                } else {
+                    let pr = (((p >> 16) & 0xFF) * a + 127) / 255;
+                    let pg = (((p >> 8) & 0xFF) * a + 127) / 255;
+                    let pb = ((p & 0xFF) * a + 127) / 255;
+                    work[dst_row + rx] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                }
+            }
+        }
+
+        let diam = (2 * r + 1) as u32;
+        let inv = ((1u32 << 16) + (diam >> 1)) / diam;
+        let total_passes = passes.min(2);
+
+        for _ in 0..total_passes {
+            // Horizontal pass: work -> scratch
+            for ry in 0..rh {
+                let row = ry * rw;
+                let p0 = work[row];
+                let mult = (r + 1) as u32;
+                let mut sa = ((p0 >> 24) & 0xFF) * mult;
+                let mut sr = ((p0 >> 16) & 0xFF) * mult;
+                let mut sg = ((p0 >> 8) & 0xFF) * mult;
+                let mut sb = (p0 & 0xFF) * mult;
+
+                for i in 1..=r {
+                    let p = work[row + i.min(rw - 1)];
+                    sa += (p >> 24) & 0xFF;
+                    sr += (p >> 16) & 0xFF;
+                    sg += (p >> 8) & 0xFF;
+                    sb += p & 0xFF;
+                }
+
+                for rx in 0..rw {
+                    let aa = ((sa * inv + 32768) >> 16).min(255);
+                    let ar = ((sr * inv + 32768) >> 16).min(255);
+                    let ag = ((sg * inv + 32768) >> 16).min(255);
+                    let ab = ((sb * inv + 32768) >> 16).min(255);
+                    scratch[row + rx] = (aa << 24) | (ar << 16) | (ag << 8) | ab;
+
+                    let out_p = work[row + rx.saturating_sub(r)];
+                    let in_p = work[row + (rx + r + 1).min(rw - 1)];
+                    sa = sa + ((in_p >> 24) & 0xFF) - ((out_p >> 24) & 0xFF);
+                    sr = sr + ((in_p >> 16) & 0xFF) - ((out_p >> 16) & 0xFF);
+                    sg = sg + ((in_p >> 8) & 0xFF) - ((out_p >> 8) & 0xFF);
+                    sb = sb + (in_p & 0xFF) - (out_p & 0xFF);
+                }
+            }
+
+            // Vertical pass: scratch -> work
+            for rx in 0..rw {
+                let p0 = scratch[rx];
+                let mult = (r + 1) as u32;
+                let mut sa = ((p0 >> 24) & 0xFF) * mult;
+                let mut sr = ((p0 >> 16) & 0xFF) * mult;
+                let mut sg = ((p0 >> 8) & 0xFF) * mult;
+                let mut sb = (p0 & 0xFF) * mult;
+
+                for i in 1..=r {
+                    let p = scratch[i.min(rh - 1) * rw + rx];
+                    sa += (p >> 24) & 0xFF;
+                    sr += (p >> 16) & 0xFF;
+                    sg += (p >> 8) & 0xFF;
+                    sb += p & 0xFF;
+                }
+
+                for ry in 0..rh {
+                    let aa = ((sa * inv + 32768) >> 16).min(255);
+                    let ar = ((sr * inv + 32768) >> 16).min(255);
+                    let ag = ((sg * inv + 32768) >> 16).min(255);
+                    let ab = ((sb * inv + 32768) >> 16).min(255);
+                    work[ry * rw + rx] = (aa << 24) | (ar << 16) | (ag << 8) | ab;
+
+                    let out_p = scratch[ry.saturating_sub(r) * rw + rx];
+                    let in_p = scratch[(ry + r + 1).min(rh - 1) * rw + rx];
+                    sa = sa + ((in_p >> 24) & 0xFF) - ((out_p >> 24) & 0xFF);
+                    sr = sr + ((in_p >> 16) & 0xFF) - ((out_p >> 16) & 0xFF);
+                    sg = sg + ((in_p >> 8) & 0xFF) - ((out_p >> 8) & 0xFF);
+                    sb = sb + (in_p & 0xFF) - (out_p & 0xFF);
+                }
+            }
+        }
+
+        // Unpremultiply and write back with smooth Q4 SDF rounded-corner clipping.
+        let clip_corners = corner_radius > 0;
+        for ry in 0..rh {
+            let py = y0 + (ry as i32);
+            let ly = py - rect.y;
+            let dst_row = (py as usize) * stride + (x0 as usize);
+            let src_row = ry * rw;
+            for rx in 0..rw {
+                let cov = if clip_corners {
+                    let lx = (x0 + rx as i32) - rect.x;
+                    Self::rounded_fill_cov(lx, ly, rect.w, rect.h, corner_radius)
+                } else {
+                    255
+                };
+                if cov == 0 {
+                    continue;
+                }
+                let p = work[src_row + rx];
+                let pa = (p >> 24) & 0xFF;
+                let blur_px = if pa == 0 {
+                    0u32
+                } else if pa == 255 {
+                    p
+                } else {
+                    let half = pa / 2;
+                    let ur = ((((p >> 16) & 0xFF) * 255 + half) / pa).min(255);
+                    let ug = ((((p >> 8) & 0xFF) * 255 + half) / pa).min(255);
+                    let ub = (((p & 0xFF) * 255 + half) / pa).min(255);
+                    (pa << 24) | (ur << 16) | (ug << 8) | ub
+                };
+                if cov == 255 {
+                    self.pixels[dst_row + rx] = blur_px;
+                } else {
+                    let dst = self.pixels[dst_row + rx];
+                    let inv_c = 255 - cov;
+                    let da = (dst >> 24) & 0xFF;
+                    let dr = (dst >> 16) & 0xFF;
+                    let dg = (dst >> 8) & 0xFF;
+                    let db = dst & 0xFF;
+                    let ba = (blur_px >> 24) & 0xFF;
+                    let br = (blur_px >> 16) & 0xFF;
+                    let bg = (blur_px >> 8) & 0xFF;
+                    let bb = blur_px & 0xFF;
+                    let oa = (ba * cov + da * inv_c + 127) / 255;
+                    let or = (br * cov + dr * inv_c + 127) / 255;
+                    let og = (bg * cov + dg * inv_c + 127) / 255;
+                    let ob = (bb * cov + db * inv_c + 127) / 255;
+                    self.pixels[dst_row + rx] = (oa << 24) | (or << 16) | (og << 8) | ob;
+                }
+            }
+        }
+    }
 }
 
 impl<'a> artan_ui::UiPainter for Canvas<'a> {
@@ -977,6 +1209,62 @@ impl<'a> artan_ui::UiPainter for Canvas<'a> {
     #[inline]
     fn set_clip(&mut self, rect: Option<Rect>) {
         Canvas::set_clip(self, rect);
+    }
+
+    fn draw_glass_rect(
+        &mut self,
+        rect: Rect,
+        radius: i32,
+        tint: Color,
+        border: Color,
+        opacity: u8,
+        is_light: bool,
+    ) {
+        if opacity <= 4 || rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let fill = tint.scale_alpha(opacity);
+        if self.blur_radius > 0 && fill.a() < 255 {
+            self.blur_rounded_rect(rect, radius, self.blur_radius, 2);
+        }
+        if fill.a() > 0 {
+            self.fill_rounded_rect(rect, radius, fill);
+        }
+        let hi_base: u32 = if is_light { 112 } else { 34 };
+        let hi_a = ((hi_base * (opacity as u32) + 127) / 255) as u8;
+        let r = radius.clamp(0, (rect.w / 2).min(rect.h / 2));
+        if hi_a > 0 && rect.w > r * 2 {
+            self.fill_rect(
+                Rect::new(rect.x + r, rect.y + 1, rect.w - r * 2, 1),
+                Color::rgba(255, 255, 255, hi_a),
+            );
+        }
+        let rim = border.scale_alpha(opacity);
+        if rim.a() > 0 {
+            self.stroke_rounded_rect(rect, radius, rim);
+        }
+    }
+
+    fn draw_soft_shadow(&mut self, rect: Rect, radius: i32, spread: i32, alpha: u8) {
+        if alpha <= 4 || spread <= 0 || rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let s1 = spread.clamp(3, 14);
+        let s2 = (s1 * 2) / 3;
+        let s3 = (s1 / 3).max(1);
+        let a1 = (((alpha as u32) * 14) / 255).min(24) as u8;
+        let a2 = (((alpha as u32) * 26) / 255).min(42) as u8;
+        let a3 = (((alpha as u32) * 44) / 255).min(68) as u8;
+        let shells = [(s1, 3, a1), (s2, 2, a2), (s3, 1, a3)];
+        for (pad, dy, a) in shells {
+            if a > 0 {
+                self.fill_rounded_rect(
+                    Rect::new(rect.x - pad, rect.y - pad + dy, rect.w + pad * 2, rect.h + pad * 2),
+                    radius + pad,
+                    Color::rgba(0, 0, 0, a),
+                );
+            }
+        }
     }
 
     #[inline]

@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [media]
-title=Artan Medya Oynatıcı
+title=Medya Oynatıcı
 play=Parçayı Çal
 prev=Önceki
 next=Sonraki

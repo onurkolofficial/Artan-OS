@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [notepad]
-title=Artan Notepad
+title=Notepad
 untitled=Untitled
 new=New
 open=Open

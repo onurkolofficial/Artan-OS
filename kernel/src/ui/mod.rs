@@ -132,6 +132,18 @@ static PENDING_SAVE_STATES: AtomicBool = AtomicBool::new(false);
 static PENDING_DIALOG: IrqSpinLock<Option<(dialog::DialogRequest, Option<(u64, u32)>)>> =
     IrqSpinLock::new(None);
 
+/// Pending single-instance window focus requests (`app_id`) queued by `spawn_artapp_from_vfs`.
+static PENDING_FOCUS_APP: IrqSpinLock<Vec<String>> = IrqSpinLock::new(Vec::new());
+
+/// Tracks whether the graphical Artan Desktop compositor loop is currently running.
+static DESKTOP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` once the interactive Artan Desktop UI loop is running.
+#[inline]
+pub fn is_desktop_active() -> bool {
+    DESKTOP_ACTIVE.load(Ordering::Acquire)
+}
+
 /// Pending Phase 10 Lock Screen request from shell (`lock`).
 static PENDING_LOCK_SESSION: AtomicBool = AtomicBool::new(false);
 
@@ -152,6 +164,11 @@ static PENDING_REDRAW: AtomicBool = AtomicBool::new(false);
 
 /// Flag requesting persistence of updated per-surface Effects FX settings into `desktop.cfg`.
 static PENDING_SAVE_EFFECTS: AtomicBool = AtomicBool::new(false);
+
+/// Live lock-free mirrors for panel status capsule indicator visibility (persisted via `DesktopConfig`).
+static PANEL_SHOW_KBD: AtomicBool = AtomicBool::new(false);
+static PANEL_SHOW_BAT_PCT: AtomicBool = AtomicBool::new(true);
+static PENDING_SAVE_PANEL_INDICATORS: AtomicBool = AtomicBool::new(false);
 
 /// Flag requesting live transition into the Ring 0 Kernel Recovery Environment (`recovery`).
 static PENDING_RECOVERY_ENTER: AtomicBool = AtomicBool::new(false);
@@ -474,6 +491,57 @@ pub fn pending_wallpaper_override() -> Option<Option<String>> {
     })
 }
 
+/// Peeks at any queued theme mode switch not yet drained by the compositor loop.
+pub fn pending_theme_mode_override() -> Option<ThemeMode> {
+    *PENDING_THEME_MODE.lock()
+}
+
+/// Peeks at any queued custom accent color update not yet drained by the compositor loop.
+pub fn pending_accent_override() -> Option<Option<u32>> {
+    *PENDING_ACCENT_COLOR.lock()
+}
+
+/// Peeks at any queued panel layout switch not yet drained by the compositor loop.
+pub fn pending_panel_mode_override() -> Option<PanelMode> {
+    *PENDING_PANEL_MODE.lock()
+}
+
+/// Peeks at any queued floating panel toggle not yet drained by the compositor loop.
+pub fn pending_panel_floating_override() -> Option<bool> {
+    *PENDING_PANEL_FLOATING.lock()
+}
+
+/// Peeks at any queued Dockbar display mode switch not yet drained by the compositor loop.
+pub fn pending_dock_mode_override() -> Option<DockDisplayMode> {
+    *PENDING_DOCK_MODE.lock()
+}
+
+/// Peeks at any queued Dockbar width mode switch not yet drained by the compositor loop.
+pub fn pending_dock_width_override() -> Option<DockWidthMode> {
+    *PENDING_DOCK_WIDTH.lock()
+}
+
+/// Peeks at any queued Dockbar alignment switch not yet drained by the compositor loop.
+pub fn pending_dock_align_override() -> Option<DockAlignment> {
+    *PENDING_DOCK_ALIGN.lock()
+}
+
+/// Peeks at any queued Quick Settings layout change not yet drained by the compositor loop.
+pub fn pending_quick_config_override() -> Option<(Option<bool>, Option<u8>)> {
+    *PENDING_QUICK_CONFIG.lock()
+}
+
+/// Peeks at any queued DPI display scaling change not yet drained by the compositor loop.
+pub fn pending_display_scale_override() -> Option<u16> {
+    let v = PENDING_DISPLAY_SCALE.load(Ordering::Acquire);
+    if v == 0 { None } else { Some(v) }
+}
+
+/// Peeks at any queued Start Launcher layout update not yet drained by the compositor loop.
+pub fn pending_launcher_override() -> Option<PendingLauncherUpdate> {
+    *PENDING_LAUNCHER_UPDATE.lock()
+}
+
 /// Schedules a live & persistent panel layout switch (`TopOnly`, `BottomOnly`, `TopAndBottom`).
 pub fn request_panel_mode(mode: PanelMode) {
     *PENDING_PANEL_MODE.lock() = Some(mode);
@@ -589,6 +657,13 @@ pub fn request_save_all_states() {
     PENDING_SAVE_STATES.store(true, Ordering::Relaxed);
 }
 
+/// Schedules focusing/restoring an already-open single-instance application window by `app_id`.
+pub fn request_focus_app(app_id: &str) {
+    if !app_id.is_empty() {
+        PENDING_FOCUS_APP.lock().push(String::from(app_id));
+    }
+}
+
 /// Schedules opening an Artan UI modal dialog on `Layer 5` (Phase 9).
 pub fn request_dialog(req: dialog::DialogRequest) {
     *PENDING_DIALOG.lock() = Some((req, None));
@@ -637,6 +712,40 @@ pub fn request_session_welcome() {
 /// Schedules switching active Virtual Workspace (`0..4`) from shell (`ws <1-4>`).
 pub fn request_switch_workspace(ws: u8) {
     PENDING_WS_SWITCH.store(ws.min(3) + 1, Ordering::Release);
+}
+
+/// Returns whether the keyboard layout badge is visible in the panel status capsule.
+#[inline]
+pub fn panel_show_kbd() -> bool {
+    PANEL_SHOW_KBD.load(Ordering::Acquire)
+}
+
+/// Returns whether the battery percentage text is visible in the panel status capsule.
+#[inline]
+pub fn panel_show_battery_pct() -> bool {
+    PANEL_SHOW_BAT_PCT.load(Ordering::Acquire)
+}
+
+/// Synchronizes live panel indicator atomics from a freshly loaded `DesktopConfig` without re-saving.
+pub fn sync_panel_indicators_from_config(show_kbd: bool, show_bat_pct: bool) {
+    PANEL_SHOW_KBD.store(show_kbd, Ordering::Release);
+    PANEL_SHOW_BAT_PCT.store(show_bat_pct, Ordering::Release);
+}
+
+/// Immediately updates panel keyboard indicator visibility, notifies the shell, and queues persistence.
+pub fn set_panel_show_kbd(show: bool) {
+    PANEL_SHOW_KBD.store(show, Ordering::Release);
+    PENDING_SAVE_PANEL_INDICATORS.store(true, Ordering::Release);
+    shell_svc::notify_panel_state_changed();
+    request_redraw();
+}
+
+/// Immediately updates panel battery percentage visibility, notifies the shell, and queues persistence.
+pub fn set_panel_show_battery_pct(show: bool) {
+    PANEL_SHOW_BAT_PCT.store(show, Ordering::Release);
+    PENDING_SAVE_PANEL_INDICATORS.store(true, Ordering::Release);
+    shell_svc::notify_panel_state_changed();
+    request_redraw();
 }
 
 /// Schedules moving the focused window to Virtual Workspace (`0..4`) from shell (`ws move <1-4>`).
@@ -835,6 +944,20 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
         dirty = true;
     }
 
+    let focus_apps: Vec<String> = {
+        let mut q = PENDING_FOCUS_APP.lock();
+        if q.is_empty() {
+            Vec::new()
+        } else {
+            core::mem::take(&mut *q)
+        }
+    };
+    for app_id in focus_apps {
+        if desktop.focus_app_by_id(&app_id) {
+            dirty = true;
+        }
+    }
+
     if let Some(accent) = PENDING_ACCENT_COLOR.lock().take() {
         desktop.set_accent_color(accent);
         dirty = true;
@@ -862,6 +985,11 @@ fn apply_shell_ui_requests(desktop: &mut ArtanDesktop, comp: &mut Compositor) ->
 
     if PENDING_SAVE_EFFECTS.swap(false, Ordering::AcqRel) {
         desktop.sync_and_save_effects();
+        dirty = true;
+    }
+
+    if PENDING_SAVE_PANEL_INDICATORS.swap(false, Ordering::AcqRel) {
+        desktop.sync_and_save_panel_indicators();
         dirty = true;
     }
 
@@ -959,8 +1087,10 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
     let mut last_periodic_tick = 0u64;
     let mut last_scene_tick = 0u64;
     let mut last_cursor_anim_tick = 0u64;
+    let mut last_usb_hotplug_tick = 0u64;
     let mut deferred_drag_dirty = false;
     let mut was_animating = false;
+    DESKTOP_ACTIVE.store(true, Ordering::Release);
 
     loop {
         task::reap_zombies();
@@ -1128,8 +1258,14 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
 
         // 2. Ring 3 `terminal.artapp` drains `task::take_console_output()` via `SYS_POLL_CONSOLE`.
 
-        // 2b. Poll USB 3.x xHCI Event Ring for live USB HID Keyboard, Mouse & Seamless USB Tablet reports.
+        // 2b. Poll USB 3.x xHCI Event Ring & drain async hot-plug USB Mass Storage mounts (every 250ms).
         crate::drivers::usb_xhci::poll();
+        if now_ticks.saturating_sub(last_usb_hotplug_tick) >= 25 {
+            last_usb_hotplug_tick = now_ticks;
+            if crate::fs::poll_hotplug_usb_mounts() {
+                scene_dirty = true;
+            }
+        }
 
         // 3. Process all queued PS/2 & USB HID keyboard events.
         while let Some(ch) = keyboard::pop_char() {

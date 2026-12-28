@@ -3,6 +3,7 @@
 //! Initializes core Phase 2 platform peripherals (8254 PIT timer, 8042 PS/2
 //! keyboard, and dual 8259A PICs) and dispatches hardware IRQs (`0..=15`).
 
+pub mod acpi_aml;
 pub mod ahci;
 pub mod apic;
 pub mod artdrv;
@@ -15,6 +16,7 @@ pub mod cpu;
 pub mod display;
 pub mod gpu;
 pub mod keyboard;
+pub mod location;
 pub mod mouse;
 pub mod net;
 pub mod nvme;
@@ -144,12 +146,14 @@ pub fn init(boot_info: &BootInfo) {
     camera::init();
     crate::ui::boot_splash::pump_spinner_once();
     bluetooth::init();
+    location::init();
     battery::init();
     display::init(boot_info.framebuffer);
     crate::ui::boot_splash::pump_spinner_once();
     gpu::init();
     storage::init();
     cpu::init(boot_info.rsdp_addr);
+    acpi_aml::init();
     crate::ui::boot_splash::pump_spinner_once();
     apic::init();
     usb_xhci::init();

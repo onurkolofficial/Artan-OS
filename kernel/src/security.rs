@@ -111,6 +111,45 @@ static SECURITY: IrqSpinLock<SecurityState> = IrqSpinLock::new(SecurityState {
     boot_bypass: true,
 });
 
+/// System-wide verification mode used by all Administrator & Permission dialogs (UAC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AdminAuthMode {
+    /// Require entering an Administrator password.
+    Password = 0,
+    /// Show a Security confirmation dialog (`Cancel` / `Allow`) without requiring a password.
+    Confirm = 1,
+}
+
+impl AdminAuthMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Confirm => "confirm",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        let t = s.trim();
+        if t.eq_ignore_ascii_case("confirm")
+            || t.eq_ignore_ascii_case("approval")
+            || t.eq_ignore_ascii_case("allow")
+            || t == "1"
+        {
+            Self::Confirm
+        } else {
+            Self::Password
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Confirm,
+            _ => Self::Password,
+        }
+    }
+}
+
 /// Lock-free mirror indicating whether the active session has Admin/elevated write clearance.
 static HAS_ADMIN_CLEARANCE: AtomicBool = AtomicBool::new(true);
 
@@ -120,6 +159,9 @@ static SESSION_STATE: AtomicU8 = AtomicU8::new(SessionState::Active as u8);
 /// When `true`, Artan OS opens directly to the full-screen Sign-In screen after boot.
 static REQUIRE_LOGIN_ON_BOOT: AtomicBool = AtomicBool::new(false);
 
+/// System-wide Administrator permission prompt mode (`Password` or `Confirm`).
+static ADMIN_AUTH_MODE: AtomicU8 = AtomicU8::new(AdminAuthMode::Password as u8);
+
 /// Executes a kernel-internal VFS write with temporary system clearance and restores prior clearance.
 pub fn with_system_write<T>(f: impl FnOnce() -> T) -> T {
     let prev = HAS_ADMIN_CLEARANCE.swap(true, Ordering::AcqRel);
@@ -128,21 +170,27 @@ pub fn with_system_write<T>(f: impl FnOnce() -> T) -> T {
     res
 }
 
-fn save_session_cfg(last_user: &str, require_login: bool) {
+fn save_session_cfg(last_user: &str, require_login: bool, uac_mode: AdminAuthMode) {
     let sk = &crate::constants::SYSTEM.SECURITY.KEY;
     let body = format!(
-        "# Artan OS Session Manager Configuration\n{}={}\n{}={}\n",
-        sk.LAST_USER, last_user, sk.REQUIRE_LOGIN, require_login
+        "# Artan OS Session Manager Configuration\n{}={}\n{}={}\n{}={}\n",
+        sk.LAST_USER,
+        last_user,
+        sk.REQUIRE_LOGIN,
+        require_login,
+        sk.UAC_MODE,
+        uac_mode.as_str()
     );
     with_system_write(|| {
         let _ = fs::write_file(SESSION_CFG_PATH, body.as_bytes());
     });
 }
 
-fn load_session_cfg() -> (Option<String>, bool) {
+fn load_session_cfg() -> (Option<String>, bool, AdminAuthMode) {
     let sk = &crate::constants::SYSTEM.SECURITY.KEY;
     let mut last_user: Option<String> = None;
     let mut req_login = false;
+    let mut uac_mode = AdminAuthMode::Password;
     if let Ok(bytes) = fs::read_file(SESSION_CFG_PATH) {
         if let Ok(txt) = core::str::from_utf8(&bytes) {
             for line in txt.lines() {
@@ -153,12 +201,14 @@ fn load_session_cfg() -> (Option<String>, bool) {
                         last_user = Some(String::from(val));
                     } else if key == sk.REQUIRE_LOGIN {
                         req_login = crate::constants::parse_bool_flag(val).unwrap_or(false);
+                    } else if key == sk.UAC_MODE {
+                        uac_mode = AdminAuthMode::from_str(val);
                     }
                 }
             }
         }
     }
-    (last_user, req_login)
+    (last_user, req_login, uac_mode)
 }
 
 /// Deterministic salted iterative 64-bit password hash (`#![no_std]`, zero external deps).
@@ -328,8 +378,9 @@ pub fn init() {
         let _ = fs::sync();
     }
 
-    let (saved_last_user, req_login) = load_session_cfg();
+    let (saved_last_user, req_login, uac_mode) = load_session_cfg();
     REQUIRE_LOGIN_ON_BOOT.store(req_login, Ordering::Release);
+    ADMIN_AUTH_MODE.store(uac_mode as u8, Ordering::Release);
 
     let initial_idx = saved_last_user
         .as_deref()
@@ -357,6 +408,7 @@ pub fn init() {
         Ordering::Release,
     );
     crate::shell::set_current_dir(&active_home);
+    init_permissions();
     serial_println!(
         "[SECURITY] Initialized {} user account(s); active='{}' ({}, require_login={}).",
         count,
@@ -374,6 +426,9 @@ pub fn session_state() -> SessionState {
 
 /// Marks the active session as locked (`true`) or unlocked (`false`).
 pub fn set_locked(locked: bool) {
+    if locked {
+        crate::fs::vault::lock_vault();
+    }
     let next = if locked {
         SessionState::Locked
     } else {
@@ -384,6 +439,7 @@ pub fn set_locked(locked: bool) {
 
 /// Signs out the current user session, dropping any temporary elevation and clearing active session state.
 pub fn sign_out() {
+    crate::fs::vault::lock_vault();
     let prev_name = {
         let mut st = SECURITY.lock();
         st.elevated = false;
@@ -410,8 +466,26 @@ pub fn set_require_login_on_boot(enabled: bool) -> Result<(), &'static str> {
     }
     REQUIRE_LOGIN_ON_BOOT.store(enabled, Ordering::Release);
     let cur = active_user();
-    save_session_cfg(&cur.username, enabled);
+    save_session_cfg(&cur.username, enabled, admin_auth_mode());
     serial_println!("[SECURITY] Boot sign-in screen require_login={}.", enabled);
+    Ok(())
+}
+
+/// Returns the active system-wide Administrator permission prompt mode (`Password` or `Confirm`).
+#[inline]
+pub fn admin_auth_mode() -> AdminAuthMode {
+    AdminAuthMode::from_u8(ADMIN_AUTH_MODE.load(Ordering::Acquire))
+}
+
+/// Updates and persists the system-wide Administrator permission prompt mode (`Password` or `Confirm`).
+pub fn set_admin_auth_mode(mode: AdminAuthMode) -> Result<(), &'static str> {
+    if !can_write_system() {
+        return Err("Administrator privileges required");
+    }
+    ADMIN_AUTH_MODE.store(mode as u8, Ordering::Release);
+    let cur = active_user();
+    save_session_cfg(&cur.username, require_login_on_boot(), mode);
+    serial_println!("[SECURITY] Administrator permission mode set to '{}'.", mode.as_str());
     Ok(())
 }
 
@@ -464,8 +538,9 @@ pub fn login(username: &str, password: &str) -> Result<UserAccount, &'static str
     if !fs::dir_exists(&user.home_dir) {
         let _ = fs::create_dir(&user.home_dir);
     }
+    crate::fs::vault::lock_vault();
     SESSION_STATE.store(SessionState::Active as u8, Ordering::Release);
-    save_session_cfg(&user.username, require_login_on_boot());
+    save_session_cfg(&user.username, require_login_on_boot(), admin_auth_mode());
     crate::shell::set_current_dir(&user.home_dir);
 
     serial_println!(
@@ -492,11 +567,59 @@ pub fn elevate(admin_password: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Elevates the current session via user confirmation when [`AdminAuthMode::Confirm`] is active.
+pub fn elevate_confirmed() -> Result<(), &'static str> {
+    if admin_auth_mode() != AdminAuthMode::Confirm {
+        return Err("Administrator password verification is required");
+    }
+    let mut st = SECURITY.lock();
+    st.elevated = true;
+    refresh_clearance(&st);
+    serial_println!("[SECURITY] Session elevated to Administrator privileges (confirm-only mode).");
+    Ok(())
+}
+
 /// Drops temporary elevation back to the logged-in user's native role.
 pub fn drop_elevation() {
     let mut st = SECURITY.lock();
     st.elevated = false;
     refresh_clearance(&st);
+}
+
+/// Updates an existing account's [`UserRole`] (`Admin` or `Standard`), guarding against demoting
+/// the last Administrator account.
+pub fn set_user_role(username: &str, new_role: UserRole) -> Result<(), &'static str> {
+    if !can_write_system() {
+        return Err("Administrator privileges required (sudo/admin)");
+    }
+    let clean = username.trim();
+    let mut st = SECURITY.lock();
+    let Some(idx) = st
+        .users
+        .iter()
+        .position(|u| u.username.eq_ignore_ascii_case(clean))
+    else {
+        return Err("User not found");
+    };
+    if st.users[idx].role == UserRole::Admin && new_role != UserRole::Admin {
+        let admin_count = st
+            .users
+            .iter()
+            .filter(|u| u.role == UserRole::Admin)
+            .count();
+        if admin_count <= 1 {
+            return Err("Cannot demote the last Administrator account");
+        }
+    }
+    let uname = st.users[idx].username.clone();
+    st.users[idx].role = new_role;
+    refresh_clearance(&st);
+    let snapshot = st.users.clone();
+    drop(st);
+
+    save_accounts_locked(&snapshot);
+    serial_println!("[SECURITY] Updated role for '{}' -> '{}'.", uname, new_role.as_str());
+    Ok(())
 }
 
 /// Creates a new local user account (requires Admin clearance) and persists `/Data/System/users.cfg`.
@@ -839,4 +962,300 @@ pub fn check_app_write_access(app_id: &str, caps: AppCapabilities, vfs_path: &st
         return true;
     }
     false
+}
+
+// ============================================================================
+// Phase 25A: Interactive Runtime Permission Prompts & Persistent Policy Store
+// ============================================================================
+
+/// Persistent runtime capability override policy (`/Data/System/permissions.cfg`).
+pub const PERMISSIONS_CFG_PATH: &str = "/Data/System/permissions.cfg";
+
+/// Persisted user decision for an application capability override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermDecision {
+    Undecided,
+    Allowed,
+    Denied,
+}
+
+#[derive(Clone)]
+struct RuntimePermEntry {
+    app_id: String,
+    cap_name: String,
+    cap_flag: u32,
+    allow: bool,
+}
+
+static RUNTIME_PERMS: IrqSpinLock<Vec<RuntimePermEntry>> = IrqSpinLock::new(Vec::new());
+static PENDING_PERM_PROMPTS: IrqSpinLock<Vec<(String, String)>> = IrqSpinLock::new(Vec::new());
+
+/// Maps a single capability bitflag to its canonical short permission identifier.
+pub const fn cap_name_from_flag(flag: u32) -> &'static str {
+    match flag {
+        AppCapabilities::STORAGE_APPDATA => "appdata",
+        AppCapabilities::STORAGE_READ => "fs.read",
+        AppCapabilities::STORAGE_WRITE => "fs.write",
+        AppCapabilities::STORAGE_APPS => "fs.apps",
+        AppCapabilities::NETWORK => "net",
+        AppCapabilities::AUDIO => "audio",
+        AppCapabilities::VIDEO_CAPTURE => "capture",
+        AppCapabilities::HARDWARE => "hw",
+        AppCapabilities::SYSTEM_CONFIG => "sys.cfg",
+        AppCapabilities::PROCESS_CTRL => "proc",
+        AppCapabilities::SHELL_EXEC => "shell",
+        AppCapabilities::DESKTOP => "desktop",
+        AppCapabilities::TELEMETRY => "telemetry",
+        AppCapabilities::DRIVER_HW => "driver.hw",
+        AppCapabilities::SYSTEM_SHELL => "sys.shell",
+        AppCapabilities::CAMERA => "camera",
+        _ => "unknown",
+    }
+}
+
+/// Parses a canonical or manifest-style capability name into its bitflag.
+pub fn cap_flag_from_name(name: &str) -> Option<u32> {
+    let t = name.trim();
+    if t.eq_ignore_ascii_case("appdata") || t.eq_ignore_ascii_case("storage.appdata") {
+        Some(AppCapabilities::STORAGE_APPDATA)
+    } else if t.eq_ignore_ascii_case("fs.read") || t.eq_ignore_ascii_case("storage.read") {
+        Some(AppCapabilities::STORAGE_READ)
+    } else if t.eq_ignore_ascii_case("fs.write") || t.eq_ignore_ascii_case("storage.write") {
+        Some(AppCapabilities::STORAGE_WRITE)
+    } else if t.eq_ignore_ascii_case("fs.apps") || t.eq_ignore_ascii_case("storage.apps") {
+        Some(AppCapabilities::STORAGE_APPS)
+    } else if t.eq_ignore_ascii_case("net") || t.eq_ignore_ascii_case("network") {
+        Some(AppCapabilities::NETWORK)
+    } else if t.eq_ignore_ascii_case("audio") {
+        Some(AppCapabilities::AUDIO)
+    } else if t.eq_ignore_ascii_case("capture") || t.eq_ignore_ascii_case("video") {
+        Some(AppCapabilities::VIDEO_CAPTURE)
+    } else if t.eq_ignore_ascii_case("camera") {
+        Some(AppCapabilities::CAMERA)
+    } else if t.eq_ignore_ascii_case("hw")
+        || t.eq_ignore_ascii_case("hardware")
+        || t.eq_ignore_ascii_case("hardware.control")
+    {
+        Some(AppCapabilities::HARDWARE)
+    } else if t.eq_ignore_ascii_case("sys.cfg") || t.eq_ignore_ascii_case("system.config") {
+        Some(AppCapabilities::SYSTEM_CONFIG)
+    } else if t.eq_ignore_ascii_case("proc") || t.eq_ignore_ascii_case("process.kill") {
+        Some(AppCapabilities::PROCESS_CTRL)
+    } else if t.eq_ignore_ascii_case("shell") || t.eq_ignore_ascii_case("shell.exec") {
+        Some(AppCapabilities::SHELL_EXEC)
+    } else if t.eq_ignore_ascii_case("desktop") || t.eq_ignore_ascii_case("desktop.shortcuts") {
+        Some(AppCapabilities::DESKTOP)
+    } else if t.eq_ignore_ascii_case("telemetry") || t.eq_ignore_ascii_case("system.telemetry") {
+        Some(AppCapabilities::TELEMETRY)
+    } else if t.eq_ignore_ascii_case("sys.shell") || t.eq_ignore_ascii_case("system.shell") {
+        Some(AppCapabilities::SYSTEM_SHELL)
+    } else {
+        None
+    }
+}
+
+fn cap_human_description(flag: u32) -> &'static str {
+    match flag {
+        AppCapabilities::STORAGE_READ => "read files across user storage",
+        AppCapabilities::STORAGE_WRITE => "create or modify files outside its sandbox",
+        AppCapabilities::STORAGE_APPS => "install or modify system applications",
+        AppCapabilities::NETWORK => "access network sockets and the internet",
+        AppCapabilities::AUDIO => "play or record system audio",
+        AppCapabilities::VIDEO_CAPTURE => "capture the screen or video streams",
+        AppCapabilities::CAMERA => "access the system camera device",
+        AppCapabilities::HARDWARE => "query or control system hardware",
+        AppCapabilities::SYSTEM_CONFIG => "change system configuration settings",
+        AppCapabilities::PROCESS_CTRL => "launch or terminate other processes",
+        AppCapabilities::SHELL_EXEC => "execute system shell commands",
+        AppCapabilities::DESKTOP => "manage desktop shortcuts",
+        AppCapabilities::TELEMETRY => "read system performance telemetry",
+        _ => "access a protected system capability",
+    }
+}
+
+fn save_permissions_locked(entries: &[RuntimePermEntry]) {
+    let mut out = String::from("# Artan OS Runtime Permission Overrides (app_id:cap:allow|deny)\n");
+    for e in entries {
+        out.push_str(&format!(
+            "{}:{}:{}\n",
+            e.app_id,
+            e.cap_name,
+            if e.allow { "allow" } else { "deny" }
+        ));
+    }
+    with_system_write(|| {
+        let _ = fs::write_file(PERMISSIONS_CFG_PATH, out.as_bytes());
+    });
+}
+
+/// Loads persisted runtime permission decisions from `/Data/System/permissions.cfg`.
+pub fn init_permissions() {
+    let mut loaded = Vec::new();
+    if let Ok(bytes) = fs::read_file(PERMISSIONS_CFG_PATH) {
+        if let Ok(txt) = core::str::from_utf8(&bytes) {
+            for line in txt.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let parts: Vec<&str> = trimmed.split(':').collect();
+                if parts.len() == 3 && !parts[0].is_empty() {
+                    if let Some(flag) = cap_flag_from_name(parts[1]) {
+                        let allow = parts[2].eq_ignore_ascii_case("allow")
+                            || parts[2].eq_ignore_ascii_case("true")
+                            || parts[2] == "1";
+                        loaded.push(RuntimePermEntry {
+                            app_id: String::from(parts[0]),
+                            cap_name: String::from(cap_name_from_flag(flag)),
+                            cap_flag: flag,
+                            allow,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let count = loaded.len();
+    *RUNTIME_PERMS.lock() = loaded;
+    serial_println!(
+        "[SECURITY] Loaded {} persisted runtime permission override(s).",
+        count
+    );
+}
+
+/// Looks up any persisted runtime permission override for `(app_id, cap_flag)`.
+pub fn check_runtime_permission(app_id: &str, cap_flag: u32) -> PermDecision {
+    if app_id.is_empty() {
+        return PermDecision::Undecided;
+    }
+    let perms = RUNTIME_PERMS.lock();
+    for e in perms.iter() {
+        if e.app_id.eq_ignore_ascii_case(app_id) && e.cap_flag == cap_flag {
+            return if e.allow {
+                PermDecision::Allowed
+            } else {
+                PermDecision::Denied
+            };
+        }
+    }
+    PermDecision::Undecided
+}
+
+/// Persists a runtime permission decision (`allow` or `deny`) and updates live Ring 3 tasks immediately.
+pub fn set_runtime_permission(
+    app_id: &str,
+    cap_flag: u32,
+    allow: bool,
+) -> Result<(), &'static str> {
+    let clean_app = app_id.trim();
+    if clean_app.is_empty() || clean_app.contains(':') {
+        return Err("Invalid application ID");
+    }
+    let cname = cap_name_from_flag(cap_flag);
+    if cname == "unknown" {
+        return Err("Unknown capability flag");
+    }
+    let snapshot = {
+        let mut perms = RUNTIME_PERMS.lock();
+        if let Some(existing) = perms
+            .iter_mut()
+            .find(|e| e.app_id.eq_ignore_ascii_case(clean_app) && e.cap_flag == cap_flag)
+        {
+            existing.allow = allow;
+        } else {
+            perms.push(RuntimePermEntry {
+                app_id: String::from(clean_app),
+                cap_name: String::from(cname),
+                cap_flag,
+                allow,
+            });
+        }
+        perms.clone()
+    };
+    save_permissions_locked(&snapshot);
+    let updated = crate::task::update_app_capability(clean_app, cap_flag, allow);
+    serial_println!(
+        "[PERM] {} '{}' for '{}' (live tasks updated={})",
+        if allow { "GRANTED" } else { "DENIED" },
+        cname,
+        clean_app,
+        updated
+    );
+    Ok(())
+}
+
+/// Clears runtime permission overrides for `app_id` (or all apps when `None`).
+pub fn reset_runtime_permissions(app_id: Option<&str>) {
+    let snapshot = {
+        let mut perms = RUNTIME_PERMS.lock();
+        if let Some(target) = app_id {
+            perms.retain(|e| !e.app_id.eq_ignore_ascii_case(target));
+        } else {
+            perms.clear();
+        }
+        perms.clone()
+    };
+    PENDING_PERM_PROMPTS.lock().clear();
+    save_permissions_locked(&snapshot);
+}
+
+/// Returns all persisted runtime permission rules as `(app_id, cap_name, allow)`.
+pub fn list_runtime_permissions() -> Vec<(String, String, bool)> {
+    RUNTIME_PERMS
+        .lock()
+        .iter()
+        .map(|e| (e.app_id.clone(), e.cap_name.clone(), e.allow))
+        .collect()
+}
+
+/// Returns the number of active persisted runtime permission overrides.
+pub fn runtime_permissions_count() -> usize {
+    RUNTIME_PERMS.lock().len()
+}
+
+/// Removes an answered `(app_id, cap_name)` prompt from the pending deduplication set.
+pub fn clear_pending_prompt(app_id: &str, cap_name: &str) {
+    let mut pend = PENDING_PERM_PROMPTS.lock();
+    pend.retain(|(a, c)| !(a.eq_ignore_ascii_case(app_id) && c.eq_ignore_ascii_case(cap_name)));
+}
+
+/// Queues a Layer 5 Security Confirmation Dialog asking the user whether to grant `cap_flag` to `app_id`.
+/// Returns `true` if a new prompt was queued (deduplicates concurrent prompts for the same pair).
+pub fn request_runtime_permission_prompt(app_id: &str, cap_flag: u32, op_detail: &str) -> bool {
+    let clean_app = app_id.trim();
+    let cname = cap_name_from_flag(cap_flag);
+    if clean_app.is_empty() || cname == "unknown" {
+        return false;
+    }
+    {
+        let mut pend = PENDING_PERM_PROMPTS.lock();
+        if pend
+            .iter()
+            .any(|(a, c)| a.eq_ignore_ascii_case(clean_app) && c.eq_ignore_ascii_case(cname))
+        {
+            return false;
+        }
+        if pend.len() < 16 {
+            pend.push((String::from(clean_app), String::from(cname)));
+        }
+    }
+
+    let desc = cap_human_description(cap_flag);
+    let body = format!(
+        "Application '{}' wants permission to {} (capability: {}, op: {}).\n\nAllow this application to proceed?",
+        clean_app, desc, cname, op_detail
+    );
+    crate::ui::request_dialog(crate::ui::dialog::DialogRequest::AdminAuth {
+        tag: format!("perm:{}:{}", clean_app, cname),
+        title: crate::i18n::tr("perm.title", "Permission Request"),
+        prompt: body,
+        app_name: format!("{} ({})", clean_app, cname),
+    });
+    serial_println!(
+        "[PERM] Queued interactive permission prompt for '{}' requesting '{}' ({}).",
+        clean_app,
+        cname,
+        op_detail
+    );
+    true
 }

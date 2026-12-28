@@ -9,4 +9,5 @@ description_key=app.settings.desc
 entry=settings
 min_os_version=1.0.0.2701
 icon=assets/icon.png
+single_instance=true
 permissions=system.config,shell.exec,audio,hardware.read,hardware.control,fs.read,fs.write

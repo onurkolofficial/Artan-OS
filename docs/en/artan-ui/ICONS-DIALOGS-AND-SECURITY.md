@@ -11,12 +11,17 @@ This document summarizes the visual identity, desktop interaction, and security 
 
 ## 3. Phase 8B — Desktop Shortcuts, Marquee Selection & Context Menus
 - **`kernel/src/ui/surface.rs`:** Draggable `86x90`-grid shortcuts persisted in `/Data/Artan/desktop_icons.cfg`, live rubber-band **Marquee selection rectangle**, double-click/`Enter` launch, and `Delete` removal.
-- **`kernel/src/ui/context_menu.rs`:** Frosted-glass right-click desktop menu for quick launches, theme/floating toggles, shortcut reset, session lock, and the About dialog.
+- **`kernel/src/ui/context_menu.rs`:** Frosted-glass `40px` outline SVG right-click menus with cascading submenus, upward-anchored menus (`open_above_anchor`, used by the Launcher Power menu), and **`disabled` item states** (`ContextMenuItem::with_disabled`, automatically disabling Desktop `Paste`/`Cut`/`Copy` when no copied/cut file paths exist in the clipboard).
 
-## 4. Phase 9 — Artan UI Modal Dialogs
-- **`kernel/src/ui/dialog.rs`:** Reusable `Layer 5` modal dialogs (`MessageBox`, `ConfirmDialog`, `InputDialog`, and VFS `FileDialog` Open/Save As) built with Artan UI Kit widgets, testable via `dialog <info|confirm|input|open|save>`.
+## 4. Phase 9 — Artan UI Modal Dialogs (`Layer 5`)
+- **`kernel/src/ui/dialog.rs`:** Reusable `Layer 5` frosted-glass modal dialogs built with unified `artan-ui` widgets (`Button`, `TextInput`, `Breadcrumb`, `SegmentedControl`, `ColorPicker`) and exposed to Ring 3 via `SYS_DIALOG (53)`:
+  - **Message / Confirm / Input / Password / Color Picker:** System alerts, destructive confirmations, single-line text/password prompts, and the HSV system color picker (`dialog <info|confirm|input|open|save>`).
+  - **Modern `740×480` File Open / Save As Dialog:** Left `Places` & `Storage` sidebar, Back / Up / New Folder toolbar, clickable editable **`Breadcrumb`**, and upward-expanding file-type filter selector.
+  - **File / Folder / Shortcut Properties & POSIX Permissions Dialog (`dialog_kind::PROPERTIES = 7`):** Features a top **`General` | `Permissions`** `SegmentedControl` (`Tab` shortcut), shared identity card + live octal mode pill, **VFS / Folder Path** card with one-click **Copy Path** clipboard action (`"Copied"` confirmation), general metadata table, interactive 3×3 Owner/Group/Others × Read/Write/Execute POSIX matrix with quick presets (`Read-Only`, `Standard`, `Executable` / `Owner Only`), and a non-closing **`Apply` -> `OK`** workflow (`fs::chmod` + `fs::sync()` keeps the dialog open and turns `Apply` back into `OK`).
 
-## 5. Phase 10 — User Accounts, Privileges & Lock Screen
-- **`kernel/src/security.rs`:** Salted iterative password hashing persisted in `/Data/System/users.cfg` with default `artan` (`artan`, **Admin**) and `misafir` (empty password, **Standard**) accounts and `/Artan/Users/<user>` home directories.
-- **System Write Protection:** Standard users cannot modify `/Data/System` or `/System/ui/Themes` without elevation (`sudo on` or an Admin session).
-- **`kernel/src/ui/lock_screen.rs`:** `Layer 6` frosted-glass Lock / Switch-User overlay reachable via `lock`, the Start Menu `Kilitle` button, or the desktop right-click menu.
+## 5. Phase 10 & 25A — User Accounts, `AdminAuthMode`, Runtime Permissions & Notification Policy
+- **`kernel/src/security.rs`:** Salted iterative password hashing persisted in `/Data/System/users.cfg` with default `artan` (`artan`, **Admin**) and `guest` (empty password, **Standard**) accounts, `/Artan/Users/<user>` home directories, and full account management in **System Settings -> Users**.
+- **Configurable `AdminAuthMode` (`Password` vs `Confirm Only`):** Applies uniformly to all Administrator elevation (UAC) and protected-action dialogs, configurable in **System Settings -> Users -> Administrator Settings** or via the `uac` CLI.
+- **Interactive Runtime Permission Prompts (Phase 25A):** Capability-gated requests prompt the user in `Layer 5` and persist allow/deny decisions in `/Data/System/permissions.cfg` (`perm` CLI).
+- **Per-App Notification Allow/Block Policy (`kernel/src/ui/notifications.rs`):** Enforced in `SYS_NOTIFY` and `notifications::push`, persisted in `/Data/System/notifications.cfg`, and managed per application under **System Settings -> Apps & Notifications**.
+- **`kernel/src/ui/lock_screen.rs`:** `Layer 6` frosted-glass Lock / Switch-User overlay reachable via `lock` or the Launcher's blurred Power menu.

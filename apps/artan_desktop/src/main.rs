@@ -31,12 +31,12 @@ use alloc::vec::Vec;
 use libartan::artcut::{ArtCutKind, ArtCutRef, ARTCUT_EXT};
 use libartan::{
     clipboard_clear_if_cut, clipboard_get_files, clipboard_get_with_mime, clipboard_mime,
-    clipboard_set_files, copy_tree, create_dir, cursor_kind, is_video_extension, list_dir_entries,
-    move_tree, notify, notify_tone, path_exists, read_file_vec, remove_tree, rename_path,
-    shell_cmd, shell_get_active_user, shell_get_desktop_gen, shell_get_work_area,
-    shell_has_window_at, shell_list_installed_apps, shell_open_desktop_menu, shell_open_path,
-    shell_register_desktop, stat_path, sync, translate_system, unique_dest_path, uptime_ms,
-    write_file, InstalledAppInfo, WorkAreaInfo,
+    clipboard_set_files, create_dir, cursor_kind, file_op_status, fop_kind, is_video_extension,
+    list_dir_entries, notify, notify_tone, path_exists, read_file_vec, rename_path, shell_cmd,
+    shell_get_active_user, shell_get_desktop_gen, shell_get_work_area, shell_has_window_at,
+    shell_list_installed_apps, shell_open_desktop_menu, shell_open_path, shell_register_desktop,
+    stat_path, submit_file_op, sync, translate_system, unique_dest_path, uptime_ms, write_file,
+    InstalledAppInfo, WorkAreaInfo,
 };
 use libartan_ui::{
     draw_icon, keys, AppHandler, ArtanApp, ArtanWindow, Canvas, Color, IconId, PointerEvent, Rect,
@@ -119,6 +119,7 @@ struct DesktopShell {
     last_menu_pos: Option<(i32, i32)>,
     last_click: Option<(usize, u64)>,
     last_gens: (u64, u64, u64),
+    last_fop_gen: u64,
     last_poll_ms: u64,
     dnd_refresh_at_ms: Option<u64>,
 }
@@ -141,6 +142,7 @@ impl DesktopShell {
             last_menu_pos: None,
             last_click: None,
             last_gens: (u64::MAX, u64::MAX, u64::MAX),
+            last_fop_gen: file_op_status().map(|s| s.1).unwrap_or(0),
             last_poll_ms: 0,
             dnd_refresh_at_ms: None,
         }
@@ -246,32 +248,11 @@ impl DesktopShell {
         None
     }
 
-    fn move_item_to_trash(&self, src: &str) -> bool {
-        let trash_dir = format!("/Artan/Users/{}/.Trash", self.username);
-        let _ = create_dir(&trash_dir);
-        let name = src.rsplit('/').next().unwrap_or("item");
-        let is_dir = stat_path(src).map(|s| s.is_dir).unwrap_or(false);
-        let dst = unique_dest_path(&trash_dir, name, is_dir);
-        let dst_name = dst.rsplit('/').next().unwrap_or(name);
-        let info = format!("{}/{}.trashinfo", trash_dir, dst_name);
-        let meta = format!("orig={}\n", src);
-        if move_tree(src, &dst) {
-            let _ = write_file(&info, meta.as_bytes());
-            return true;
-        }
-        false
-    }
-
     fn move_icons_into_folder(&mut self, indices: &[usize], target_idx: usize) -> bool {
         let Some((target_dir, is_trash)) = self.folder_target_dir(target_idx) else {
             return false;
         };
-        let target_label = self
-            .shortcuts
-            .get(target_idx)
-            .map(|sc| self.display_label(sc))
-            .unwrap_or_else(|| String::from("Folder"));
-        let mut moved_count = 0usize;
+        let mut sources: Vec<String> = Vec::new();
         for &idx in indices {
             let Some(sc) = self.shortcuts.get(idx) else {
                 continue;
@@ -282,41 +263,18 @@ impl DesktopShell {
             if is_same_or_descendant(&sc.source_file, &target_dir) {
                 continue;
             }
-            if is_trash {
-                if self.move_item_to_trash(&sc.source_file) {
-                    moved_count += 1;
-                }
-                continue;
-            }
-            let Some(st) = stat_path(&sc.source_file) else {
-                continue;
-            };
-            let leaf = sc.source_file.rsplit('/').next().unwrap_or("item");
-            let direct = format!("{}/{}", target_dir.trim_end_matches('/'), leaf);
-            let dst = if path_exists(&direct) {
-                unique_dest_path(&target_dir, leaf, st.is_dir)
-            } else {
-                direct
-            };
-            if move_tree(&sc.source_file, &dst) {
-                moved_count += 1;
+            if stat_path(&sc.source_file).is_some() {
+                sources.push(sc.source_file.clone());
             }
         }
-        if moved_count > 0 {
-            let _ = sync();
-            self.sync_from_desktop_dir(false);
-            self.save_positions();
-            if let Some(g) = shell_get_desktop_gen() {
-                self.last_gens = g;
-            }
-            notify(
-                &target_label,
-                &format!("Moved {} item(s)", moved_count),
-                notify_tone::SUCCESS,
-            );
-            return true;
+        if sources.is_empty() {
+            return false;
         }
-        false
+        let kind = if is_trash { fop_kind::TRASH } else { fop_kind::MOVE };
+        if is_trash {
+            let _ = create_dir(&target_dir);
+        }
+        submit_file_op(kind, &sources, &target_dir).is_some()
     }
 
     fn marquee_rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
@@ -1000,91 +958,35 @@ impl DesktopShell {
         false
     }
 
-    fn paste_clipboard_to_desktop(&mut self, win: &mut ArtanWindow, at_pos: Option<(i32, i32)>) -> bool {
+    fn paste_clipboard_to_desktop(&mut self, _win: &mut ArtanWindow, at_pos: Option<(i32, i32)>) -> bool {
         let _ = create_dir(&self.desktop_dir);
         let (pref_c, pref_r) = at_pos
             .map(|(x, y)| self.point_to_cell(x, y))
             .unwrap_or((0, 0));
 
         if let Some((paths, is_cut)) = clipboard_get_files() {
-            win.setCursor(cursor_kind::WAIT);
-            let mut placed: Vec<(String, (usize, usize))> = Vec::new();
-            let mut extra_occ: Vec<(usize, usize)> = self.shortcuts.iter().map(|s| (s.col, s.row)).collect();
-            let (cols, rows) = self.grid_dims();
-
+            let mut valid: Vec<String> = Vec::new();
             for src in &paths {
-                let Some(st) = stat_path(src) else {
+                if stat_path(src).is_none() {
                     continue;
-                };
+                }
                 let base = src.rsplit('/').next().unwrap_or("item");
-                let dst = if is_cut {
+                if is_cut {
                     let direct = format!("{}/{}", self.desktop_dir, base);
                     if direct.eq_ignore_ascii_case(src) {
                         continue;
                     }
-                    if path_exists(&direct) {
-                        unique_dest_path(&self.desktop_dir, base, st.is_dir)
-                    } else {
-                        direct
-                    }
-                } else {
-                    unique_dest_path(&self.desktop_dir, base, st.is_dir)
-                };
-                let ok = if is_cut {
-                    move_tree(src, &dst)
-                } else {
-                    copy_tree(src, &dst)
-                };
-                if ok {
-                    // Pick nearest free grid cell to preferred drop/right-click location
-                    let mut chosen = (pref_c, pref_r);
-                    let mut best_dist = i32::MAX;
-                    for c in 0..cols {
-                        for r in 0..rows {
-                            if extra_occ.contains(&(c, r)) {
-                                continue;
-                            }
-                            let d = (c as i32 - pref_c as i32).abs() + (r as i32 - pref_r as i32).abs();
-                            if d < best_dist {
-                                best_dist = d;
-                                chosen = (c, r);
-                            }
-                        }
-                    }
-                    extra_occ.push(chosen);
-                    let leaf_low = dst
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(base)
-                        .to_ascii_lowercase();
-                    placed.push((format!("desk:{}", leaf_low), chosen));
                 }
+                valid.push(src.clone());
             }
-
-            if is_cut && !placed.is_empty() {
-                clipboard_clear_if_cut();
+            if valid.is_empty() {
+                return false;
             }
-            let _ = sync();
-            win.setCursor(cursor_kind::ARROW);
-
-            if !placed.is_empty() {
-                self.sync_from_desktop_dir(false);
-                for sc in &mut self.shortcuts {
-                    sc.selected = false;
+            let kind = if is_cut { fop_kind::MOVE } else { fop_kind::COPY };
+            if submit_file_op(kind, &valid, &self.desktop_dir).is_some() {
+                if is_cut {
+                    clipboard_clear_if_cut();
                 }
-                for (id, (c, r)) in &placed {
-                    if let Some(sc) = self.shortcuts.iter_mut().find(|s| s.id == *id) {
-                        sc.col = *c;
-                        sc.row = *r;
-                        sc.selected = true;
-                    }
-                }
-                self.save_positions();
-                if let Some(g) = shell_get_desktop_gen() {
-                    self.last_gens = g;
-                }
-                let ttl = translate_system("common.paste").unwrap_or_else(|| String::from("Paste"));
-                notify(&ttl, &format!("{} item(s)", placed.len()), notify_tone::SUCCESS);
                 return true;
             }
             return false;
@@ -1177,21 +1079,22 @@ impl DesktopShell {
     }
 
     fn delete_selected_items(&mut self) -> bool {
-        let mut removed_any = false;
-        for sc in &self.shortcuts {
-            if sc.selected && remove_tree(&sc.source_file) {
-                removed_any = true;
-            }
+        let targets: Vec<String> = self
+            .shortcuts
+            .iter()
+            .filter(|sc| sc.selected && sc.id != "sys:trash" && !sc.source_file.is_empty())
+            .map(|sc| sc.source_file.clone())
+            .collect();
+        if targets.is_empty() {
+            return false;
         }
-        if removed_any {
-            let _ = sync();
-            self.shortcuts.retain(|s| !s.selected);
-            self.save_positions();
-            if let Some(g) = shell_get_desktop_gen() {
-                self.last_gens = g;
+        if submit_file_op(fop_kind::DELETE, &targets, "").is_some() {
+            for sc in &mut self.shortcuts {
+                sc.selected = false;
             }
+            return true;
         }
-        removed_any
+        false
     }
 }
 
@@ -1241,6 +1144,12 @@ impl AppHandler for DesktopShell {
             }
             shell_cmd::RENAME_SELECTED => self.begin_inline_rename_selected(),
             shell_cmd::DELETE_SELECTED => self.delete_selected_items(),
+            shell_cmd::PROPERTIES_SELECTED => {
+                if let Some(sc) = self.shortcuts.iter().find(|s| s.selected) {
+                    let _ = win.propertiesDialog(10, &sc.source_file);
+                }
+                false
+            }
             shell_cmd::NEW_FOLDER_INLINE => self.create_new_item_inline(true),
             shell_cmd::NEW_TEXT_INLINE => self.create_new_item_inline(false),
             shell_cmd::RESET_SHORTCUTS => {
@@ -1280,9 +1189,17 @@ impl AppHandler for DesktopShell {
             return false;
         }
         self.last_poll_ms = now_ms;
+        let mut need_sync = false;
+        let mut user_changed = false;
+        if let Some((_, fop_gen)) = file_op_status() {
+            if fop_gen != self.last_fop_gen {
+                self.last_fop_gen = fop_gen;
+                need_sync = true;
+            }
+        }
         if let Some(gens) = shell_get_desktop_gen() {
             if gens != self.last_gens {
-                let user_changed = gens.1 != self.last_gens.1;
+                user_changed = gens.1 != self.last_gens.1;
                 let reset_req = gens.2 != self.last_gens.2;
                 self.last_gens = gens;
                 if user_changed {
@@ -1291,9 +1208,12 @@ impl AppHandler for DesktopShell {
                 if reset_req {
                     self.seed_default_artcuts();
                 }
-                self.sync_from_desktop_dir(user_changed);
-                return true;
+                need_sync = true;
             }
+        }
+        if need_sync {
+            self.sync_from_desktop_dir(user_changed);
+            return true;
         }
         false
     }
@@ -1605,65 +1525,47 @@ impl AppHandler for DesktopShell {
                 }
             }
 
-            win.setCursor(cursor_kind::WAIT);
-            if let Some((target_dir, target_label, is_trash)) = drop_folder {
-                let mut count = 0usize;
+            let _ = win;
+            if let Some((target_dir, _target_label, is_trash)) = drop_folder {
+                let mut trash_batch: Vec<String> = Vec::new();
+                let mut move_batch: Vec<String> = Vec::new();
+                let mut copy_batch: Vec<String> = Vec::new();
                 for src in &lines {
-                    if is_same_or_descendant(src, &target_dir) {
+                    if is_same_or_descendant(src, &target_dir) || stat_path(src).is_none() {
                         continue;
                     }
                     if is_trash {
-                        if self.move_item_to_trash(src) {
-                            count += 1;
+                        trash_batch.push(String::from(*src));
+                    } else {
+                        let is_sys = src.to_ascii_lowercase().starts_with("/system/");
+                        if mime == clipboard_mime::FILE_CUT && !is_sys {
+                            move_batch.push(String::from(*src));
+                        } else {
+                            copy_batch.push(String::from(*src));
                         }
-                        continue;
-                    }
-                    let Some(st) = stat_path(src) else {
-                        continue;
-                    };
-                    let base = src.rsplit('/').next().unwrap_or("item");
-                    let direct = format!("{}/{}", target_dir.trim_end_matches('/'), base);
-                    let dst = if path_exists(&direct) {
-                        unique_dest_path(&target_dir, base, st.is_dir)
-                    } else {
-                        direct
-                    };
-                    let is_sys = src.to_ascii_lowercase().starts_with("/system/");
-                    let ok = if mime == clipboard_mime::FILE_CUT && !is_sys {
-                        move_tree(src, &dst)
-                    } else {
-                        copy_tree(src, &dst)
-                    };
-                    if ok {
-                        count += 1;
                     }
                 }
-                let _ = sync();
-                win.setCursor(cursor_kind::ARROW);
-                if count > 0 {
-                    self.sync_from_desktop_dir(false);
-                    if let Some(g) = shell_get_desktop_gen() {
-                        self.last_gens = g;
-                    }
-                    notify(
-                        &target_label,
-                        &format!("Dropped {} item(s)", count),
-                        notify_tone::SUCCESS,
-                    );
-                    return true;
+                let mut ok = false;
+                if !trash_batch.is_empty() {
+                    let _ = create_dir(&target_dir);
+                    ok |= submit_file_op(fop_kind::TRASH, &trash_batch, &target_dir).is_some();
                 }
-                return false;
+                if !move_batch.is_empty() {
+                    ok |= submit_file_op(fop_kind::MOVE, &move_batch, &target_dir).is_some();
+                }
+                if !copy_batch.is_empty() {
+                    ok |= submit_file_op(fop_kind::COPY, &copy_batch, &target_dir).is_some();
+                }
+                return ok;
             }
 
             // Drop onto empty Desktop area (supports single or multi-file drag from File Manager)
-            let (pc, pr) = self.point_to_cell(x, y);
-            let mut placed: Vec<(String, (usize, usize))> = Vec::new();
-            let mut occ: Vec<(usize, usize)> = self.shortcuts.iter().map(|s| (s.col, s.row)).collect();
-            let (cols, rows) = self.grid_dims();
+            let mut move_batch: Vec<String> = Vec::new();
+            let mut copy_batch: Vec<String> = Vec::new();
             for src in &lines {
-                let Some(st) = stat_path(src) else {
+                if stat_path(src).is_none() {
                     continue;
-                };
+                }
                 let is_sys = src.to_ascii_lowercase().starts_with("/system/");
                 let do_move = mime == clipboard_mime::FILE_CUT && !is_sys;
                 let base = src.rsplit('/').next().unwrap_or("item");
@@ -1671,56 +1573,21 @@ impl AppHandler for DesktopShell {
                 if do_move && direct.eq_ignore_ascii_case(src) {
                     continue;
                 }
-                let dst = if do_move && !path_exists(&direct) {
-                    direct
+                if do_move {
+                    move_batch.push(String::from(*src));
                 } else {
-                    unique_dest_path(&self.desktop_dir, base, st.is_dir)
-                };
-                let ok = if do_move {
-                    move_tree(src, &dst)
-                } else {
-                    copy_tree(src, &dst)
-                };
-                if ok {
-                    let mut chosen = (pc, pr);
-                    let mut best_d = i32::MAX;
-                    for c in 0..cols {
-                        for r in 0..rows {
-                            if occ.contains(&(c, r)) {
-                                continue;
-                            }
-                            let d = (c as i32 - pc as i32).abs() + (r as i32 - pr as i32).abs();
-                            if d < best_d {
-                                best_d = d;
-                                chosen = (c, r);
-                            }
-                        }
-                    }
-                    occ.push(chosen);
-                    let leaf_low = dst.rsplit('/').next().unwrap_or(base).to_ascii_lowercase();
-                    placed.push((format!("desk:{}", leaf_low), chosen));
+                    copy_batch.push(String::from(*src));
                 }
             }
-            let _ = sync();
-            win.setCursor(cursor_kind::ARROW);
-            if !placed.is_empty() {
-                self.sync_from_desktop_dir(false);
-                for sc in &mut self.shortcuts {
-                    sc.selected = false;
-                }
-                for (id, (c, r)) in &placed {
-                    if let Some(sc) = self.shortcuts.iter_mut().find(|s| s.id == *id) {
-                        sc.col = *c;
-                        sc.row = *r;
-                        sc.selected = true;
-                    }
-                }
-                self.save_positions();
-                if let Some(g) = shell_get_desktop_gen() {
-                    self.last_gens = g;
-                }
-                return true;
+            let _ = create_dir(&self.desktop_dir);
+            let mut ok = false;
+            if !move_batch.is_empty() {
+                ok |= submit_file_op(fop_kind::MOVE, &move_batch, &self.desktop_dir).is_some();
             }
+            if !copy_batch.is_empty() {
+                ok |= submit_file_op(fop_kind::COPY, &copy_batch, &self.desktop_dir).is_some();
+            }
+            return ok;
         }
         false
     }
@@ -1941,7 +1808,7 @@ fn run(_args: &str) -> i32 {
     ArtanApp::run_layer_background(
         WindowConfig {
             app_id: "artan.desktop",
-            title: "Artan Desktop Workspace Shell",
+            title: "Desktop Workspace Shell",
             width: wa.width.max(160) as u32,
             height: wa.height.max(64) as u32,
             min_width: 160,

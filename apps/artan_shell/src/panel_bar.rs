@@ -5,9 +5,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan::{
-    datetime, shell_region_flags, shell_region_style, ShellRegion,
+    datetime, fop_state, shell_region_flags, shell_region_style, ShellRegion,
 };
-use libartan_ui::{draw_icon, Canvas, Color, IconId, Rect, Theme, UiPainter};
+use libartan_ui::{draw_icon, draw_outline_icon, Canvas, Color, IconId, Rect, Theme, UiPainter};
 
 use crate::state::{
     icon_for_app_id, pinned_app_meta, tr, DockAlign, DockDisplayMode, DockWidthMode, PanelMode,
@@ -26,6 +26,7 @@ pub enum PanelHit {
     Brand,
     Workspace(u8),
     StopRec,
+    FileOps,
     Clock,
     Tray,
     AppTray(usize),
@@ -55,6 +56,7 @@ pub struct PanelLayout {
     pub ws_capsule: Rect,
     pub active_pill: Rect,
     pub rec_rect: Option<Rect>,
+    pub fop_rect: Option<Rect>,
     pub clock_rect: Rect,
     pub tray_rect: Rect,
     pub app_tray_rects: Vec<Rect>,
@@ -220,13 +222,23 @@ impl PanelLayout {
             Rect::default()
         };
 
-        // Auto-sized Clock & System Tray pills (larger 18px reactive icons + compact 13px text)
-        let clock_w = (Canvas::measure_text("00:00:00  -  00.00.0000", 1) + 28).max(166);
-        let tray_txt = format!("%{} {}", st.bat_pct, st.kbd_badge);
+        // Auto-sized Clock & System Tray pills (respects 12h/24h, date format, seconds, bat %, kbd badge)
+        let clock_sample = panel_clock_sample(st);
+        let clock_w = (Canvas::measure_text(&clock_sample, 1) + 28).max(128);
+        let tray_txt = format_tray_text(st);
         let show_mic_ind = st.mic_active || st.mic_muted || st.mic_present;
         let show_cam_ind = st.cam_active;
-        let extra_ind_w = (if show_mic_ind { 23 } else { 0 }) + (if show_cam_ind { 23 } else { 0 });
-        let tray_w = (Canvas::measure_text_px(&tray_txt, 13) + 114 + extra_ind_w).max(182 + extra_ind_w);
+        let show_loc_ind = st.location_on;
+        let extra_ind_w = (if show_mic_ind { 23 } else { 0 })
+            + (if show_cam_ind { 23 } else { 0 })
+            + (if show_loc_ind { 23 } else { 0 });
+        let icons_w = 99 + extra_ind_w;
+        let text_w = if tray_txt.is_empty() {
+            0
+        } else {
+            6 + Canvas::measure_text_px(&tray_txt, 13)
+        };
+        let tray_w = icons_w + text_w + 12;
 
         // Dual mode (`TopAndBottom`): centered Clock, right-aligned [REC?] [AppTray...] [Tray] [Bell]
         // Single-panel mode (`TopOnly` / `BottomOnly`): far-right Clock -> [REC?] [AppTray...] [Tray] [Bell] [Clock]
@@ -254,6 +266,19 @@ impl PanelLayout {
         } else {
             None
         };
+        let fop_anchor_x = rec_rect.map(|r| r.x - 6).unwrap_or(atx);
+        let fop_rect = if !st.file_ops.is_empty() {
+            let (active_cnt, pct, _, _) = aggregate_file_ops(st);
+            let lbl = if active_cnt > 1 {
+                format!("{} · {}%", active_cnt, pct)
+            } else {
+                format!("{}%", pct)
+            };
+            let fw = (Canvas::measure_text_px(&lbl, 12) + 34).clamp(64, 112);
+            Some(Rect::new(fop_anchor_x - fw, cy - 14, fw, 28))
+        } else {
+            None
+        };
 
         // Position dock slots
         if let Some(dock_bar) = if st.panel_mode == PanelMode::TopOnly {
@@ -265,7 +290,10 @@ impl PanelLayout {
                 (dock_bar.x + 14, (dock_bar.w - 28).max(40))
             } else {
                 let left = ws_capsule.right() + 12;
-                let right_cluster = rec_rect.map(|r| r.x).unwrap_or(atx);
+                let right_cluster = fop_rect
+                    .map(|r| r.x)
+                    .or_else(|| rec_rect.map(|r| r.x))
+                    .unwrap_or(atx);
                 let right = right_cluster - 10;
                 (left, (right - left).max(40))
             };
@@ -291,6 +319,7 @@ impl PanelLayout {
             ws_capsule,
             active_pill,
             rec_rect,
+            fop_rect,
             clock_rect,
             tray_rect,
             app_tray_rects,
@@ -342,6 +371,11 @@ impl PanelLayout {
         if let Some(rr) = self.rec_rect {
             if rr.contains(mx, my) {
                 return PanelHit::StopRec;
+            }
+        }
+        if let Some(fr) = self.fop_rect {
+            if fr.contains(mx, my) {
+                return PanelHit::FileOps;
             }
         }
         if self.clock_rect.contains(mx, my) {
@@ -458,10 +492,7 @@ impl PanelLayout {
             tz_offset_mins: 180,
             _pad: 0,
         });
-        let clk_txt = format!(
-            "{:02}:{:02}:{:02}  -  {:02}.{:02}.{:04}",
-            dt.hour, dt.minute, dt.second, dt.day, dt.month, dt.year
-        );
+        let clk_txt = format_panel_clock(dt, st);
         canvas.draw_text_centered(self.clock_rect, &clk_txt, theme.text_primary, 1);
 
         // 5. Optional Live Recording Pill (`● REC MM:SS`)
@@ -475,6 +506,59 @@ impl PanelLayout {
             canvas.fill_circle(rr.x + 12, rr.y + rr.h / 2, 4, Color::rgb(255, 255, 255));
             let rec_txt = format!("REC {:02}:{:02}", st.rec_secs / 60, st.rec_secs % 60);
             canvas.draw_text(rr.x + 22, rr.y + 6, &rec_txt, Color::rgb(255, 255, 255), rr.w - 26);
+        }
+
+        // 5a. Live Asynchronous File Operations Progress Ring Capsule
+        if let Some(fr) = self.fop_rect {
+            let (active_cnt, pct, all_paused, all_done) = aggregate_file_ops(st);
+            let ring_col = if all_done {
+                theme.ok_green
+            } else if all_paused {
+                theme.warn_amber
+            } else {
+                theme.accent
+            };
+            let bg = if *hovered == PanelHit::FileOps {
+                hov_bg
+            } else {
+                ring_col.with_alpha(if theme.is_light { 34 } else { 44 })
+            };
+            canvas.fill_rounded_rect(fr, 13, bg);
+            canvas.stroke_rounded_rect(fr, 13, ring_col.with_alpha(115));
+
+            // Pure-integer 24-point clockwise circular progress ring (zero floats)
+            let cx = fr.x + 15;
+            let cy = fr.y + fr.h / 2;
+            let track_col = if theme.is_light {
+                Color::rgba(0, 0, 0, 38)
+            } else {
+                Color::rgba(255, 255, 255, 42)
+            };
+            const RING24: [(i8, i8); 24] = [
+                (0, -7), (2, -7), (4, -6), (5, -5), (6, -4), (7, -2),
+                (7, 0), (7, 2), (6, 4), (5, 5), (4, 6), (2, 7),
+                (0, 7), (-2, 7), (-4, 6), (-5, 5), (-6, 4), (-7, 2),
+                (-7, 0), (-7, -2), (-6, -4), (-5, -5), (-4, -6), (-2, -7),
+            ];
+            let filled = (((pct as usize).saturating_mul(24) + 50) / 100).min(24);
+            for (idx, &(dx, dy)) in RING24.iter().enumerate() {
+                let col = if idx < filled { ring_col } else { track_col };
+                canvas.fill_rect(Rect::new(cx + dx as i32 - 1, cy + dy as i32 - 1, 2, 2), col);
+            }
+
+            let lbl = if active_cnt > 1 {
+                format!("{} · {}%", active_cnt, pct)
+            } else {
+                format!("{}%", pct)
+            };
+            canvas.draw_text_px(
+                fr.x + 28,
+                fr.y + 7,
+                &lbl,
+                theme.text_primary,
+                12,
+                (fr.w - 32).max(20),
+            );
         }
 
         // 5b. Registered Ring 3 Application System Tray Icons
@@ -605,6 +689,20 @@ impl PanelLayout {
             tx += 23;
         }
 
+        // Live Location / GPS indicator inside Quick Settings capsule when Location Services is ON
+        if st.location_on {
+            let loc_col = if st.location_active {
+                theme.ok_green
+            } else {
+                theme.accent
+            };
+            draw_outline_icon(canvas, IconId::Location, tx, ty, 18, loc_col, 255);
+            if st.location_active {
+                canvas.fill_circle(tx + 15, ty + 3, 3, theme.ok_green);
+            }
+            tx += 23;
+        }
+
         // Dynamic vector Battery icon proportional to `bat_pct` + charging bolt!
         let by = self.tray_rect.y + (self.tray_rect.h - 12) / 2;
         let body = Rect::new(tx, by, 18, 12);
@@ -633,15 +731,17 @@ impl PanelLayout {
         }
         tx += 24;
 
-        let bat_txt = format!("%{} {}", st.bat_pct, st.kbd_badge);
-        canvas.draw_text_px(
-            tx,
-            self.tray_rect.y + (self.tray_rect.h - 13) / 2,
-            &bat_txt,
-            theme.text_primary,
-            13,
-            self.tray_rect.right() - tx - 6,
-        );
+        let bat_txt = format_tray_text(st);
+        if !bat_txt.is_empty() {
+            canvas.draw_text_px(
+                tx,
+                self.tray_rect.y + (self.tray_rect.h - 13) / 2,
+                &bat_txt,
+                theme.text_primary,
+                13,
+                (self.tray_rect.right() - tx - 6).max(8),
+            );
+        }
 
         // 7. Notification Bell Button
         let bell_act = open_menu == 4;
@@ -745,5 +845,87 @@ impl PanelLayout {
                 }
             }
         }
+    }
+}
+
+/// Computes `(active_count, aggregate_pct, all_paused, all_done)` across live `file_ops`.
+fn aggregate_file_ops(st: &ShellState) -> (usize, u8, bool, bool) {
+    let mut active_cnt: usize = 0;
+    let mut running_cnt: usize = 0;
+    let mut sum_pct: u32 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut done_bytes: u64 = 0;
+    for j in &st.file_ops {
+        if j.state == fop_state::RUNNING || j.state == fop_state::PAUSED {
+            active_cnt += 1;
+            if j.state == fop_state::RUNNING {
+                running_cnt += 1;
+            }
+            sum_pct += j.pct as u32;
+            total_bytes = total_bytes.saturating_add(j.total_bytes);
+            done_bytes = done_bytes.saturating_add(j.done_bytes.min(j.total_bytes));
+        }
+    }
+    if active_cnt == 0 {
+        let all_ok = !st.file_ops.is_empty()
+            && st.file_ops.iter().all(|j| j.state == fop_state::COMPLETED);
+        return (0, 100, false, all_ok);
+    }
+    let pct = if total_bytes > 0 {
+        ((done_bytes.saturating_mul(100)) / total_bytes).min(100) as u8
+    } else {
+        (sum_pct / (active_cnt as u32)).min(100) as u8
+    };
+    (active_cnt, pct, running_cnt == 0, false)
+}
+
+fn panel_clock_sample(st: &ShellState) -> String {
+    let is_12h = st.time_fmt == "12h";
+    let t = match (is_12h, st.clock_show_seconds) {
+        (true, true) => "00:00:00 PM",
+        (true, false) => "00:00 PM",
+        (false, true) => "00:00:00",
+        (false, false) => "00:00",
+    };
+    let d = match st.date_fmt.as_str() {
+        "ymd" => "0000-00-00",
+        "mdy" => "00/00/0000",
+        _ => "00.00.0000",
+    };
+    format!("{}  -  {}", t, d)
+}
+
+fn format_panel_clock(dt: libartan::RtcDateTime, st: &ShellState) -> String {
+    let time_s = if st.time_fmt == "12h" {
+        let pm = dt.hour >= 12;
+        let h12 = match dt.hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let ap = if pm { "PM" } else { "AM" };
+        if st.clock_show_seconds {
+            format!("{:02}:{:02}:{:02} {}", h12, dt.minute, dt.second, ap)
+        } else {
+            format!("{:02}:{:02} {}", h12, dt.minute, ap)
+        }
+    } else if st.clock_show_seconds {
+        format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)
+    } else {
+        format!("{:02}:{:02}", dt.hour, dt.minute)
+    };
+    let date_s = match st.date_fmt.as_str() {
+        "ymd" => format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day),
+        "mdy" => format!("{:02}/{:02}/{:04}", dt.month, dt.day, dt.year),
+        _ => format!("{:02}.{:02}.{:04}", dt.day, dt.month, dt.year),
+    };
+    format!("{}  -  {}", time_s, date_s)
+}
+
+fn format_tray_text(st: &ShellState) -> String {
+    match (st.panel_show_bat_pct, st.panel_show_kbd) {
+        (true, true) => format!("%{} {}", st.bat_pct, st.kbd_badge),
+        (true, false) => format!("%{}", st.bat_pct),
+        (false, true) => st.kbd_badge.clone(),
+        (false, false) => String::new(),
     }
 }

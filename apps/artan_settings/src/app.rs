@@ -245,10 +245,22 @@ pub(crate) struct SettingsWindow {
     pub(crate) trash_items: usize,
     pub(crate) trash_bytes: u64,
     pub(crate) sys_snap: Option<SystemInfoSnapshot>,
+    pub(crate) app_search: TextInput,
+    pub(crate) apps: Vec<AppRecord>,
+    pub(crate) apps_loaded: bool,
+    pub(crate) selected_app_id: String,
+    pub(crate) selected_app_data_bytes: u64,
+    pub(crate) selected_app_cache_bytes: u64,
+    pub(crate) users: Vec<UserRecord>,
+    pub(crate) users_loaded: bool,
+    pub(crate) selected_user: String,
+    pub(crate) pending_new_user: String,
+    pub(crate) blocked_notif_apps: Vec<String>,
+    pub(crate) blocked_loc_apps: Vec<String>,
 }
 
 impl SettingsWindow {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(initial_args: &str) -> Self {
         let loc = LocaleCatalog::for_current_app("artan.settings");
         let status = loc.tr("settings.status.synced", "Settings synced with Artan OS");
         let mut search = TextInput::new(&loc.tr(
@@ -258,6 +270,14 @@ impl SettingsWindow {
         .with_max_len(64);
         search.leading_icon = Some("search");
         search.show_clear_btn = true;
+
+        let mut app_search = TextInput::new(&loc.tr(
+            "settings.apps.search_placeholder",
+            "Search applications...",
+        ))
+        .with_max_len(64);
+        app_search.leading_icon = Some("search");
+        app_search.show_clear_btn = true;
 
         let mut s = Self {
             ui: UiState::new(),
@@ -327,11 +347,231 @@ impl SettingsWindow {
             trash_items: 0,
             trash_bytes: 0,
             sys_snap: get_sysinfo(),
+            app_search,
+            apps: Vec::new(),
+            apps_loaded: false,
+            selected_app_id: String::new(),
+            selected_app_data_bytes: 0,
+            selected_app_cache_bytes: 0,
+            users: Vec::new(),
+            users_loaded: false,
+            selected_user: String::new(),
+            pending_new_user: String::new(),
+            blocked_notif_apps: Vec::new(),
+            blocked_loc_apps: Vec::new(),
         };
         s.reload();
         s.sync_accent_from_cfg();
         s.refresh_hw_status();
+        let _ = s.handle_launch_args(initial_args);
         s
+    }
+
+    fn dir_size_bytes(dir: &str, depth: usize) -> u64 {
+        if depth >= 4 {
+            return 0;
+        }
+        let mut total = 0u64;
+        for ent in list_dir_entries(dir) {
+            if ent.is_dir {
+                let sub = format!("{}/{}", dir.trim_end_matches('/'), ent.name);
+                total = total.saturating_add(Self::dir_size_bytes(&sub, depth + 1));
+            } else {
+                total = total.saturating_add(parse_entry_size_bytes(&ent.size_label));
+            }
+        }
+        total
+    }
+
+    pub(crate) fn refresh_selected_app_sizes(&mut self) {
+        if self.selected_app_id.is_empty() {
+            self.selected_app_data_bytes = 0;
+            self.selected_app_cache_bytes = 0;
+            return;
+        }
+        let id = self.selected_app_id.clone();
+        self.selected_app_data_bytes = Self::dir_size_bytes(&format!("/Data/Apps/{}", id), 0);
+        let c1 = Self::dir_size_bytes(&format!("/Data/Apps/{}/cache", id), 0);
+        let c2 = Self::dir_size_bytes(&format!("/Data/Logs/{}", id), 0);
+        self.selected_app_cache_bytes = c1.saturating_add(c2);
+    }
+
+    pub(crate) fn refresh_apps(&mut self) {
+        let raw = exec_shell("artapp list_raw");
+        let mut list = Vec::new();
+        for line in raw.lines() {
+            let Some(rest) = line.trim().strip_prefix("APP|") else {
+                continue;
+            };
+            let cols: Vec<&str> = rest.split('|').collect();
+            if cols.len() >= 11 {
+                list.push(AppRecord {
+                    id: String::from(cols[0]),
+                    name: String::from(cols[1]),
+                    version: String::from(cols[2]),
+                    category: String::from(cols[3]),
+                    path: String::from(cols[4]),
+                    file_size: cols[5].parse::<u64>().unwrap_or(0),
+                    is_critical: cols[6] == "1",
+                    running_pid: cols[7].parse::<u64>().unwrap_or(0),
+                    permissions: String::from(cols[8]),
+                    description: String::from(cols[9]),
+                    signature: String::from(cols[10]),
+                });
+            }
+        }
+        list.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        });
+        self.apps = list;
+        self.apps_loaded = true;
+        if !self.selected_app_id.is_empty() {
+            self.refresh_selected_app_sizes();
+        }
+    }
+
+    pub(crate) fn selected_app(&self) -> Option<&AppRecord> {
+        if self.selected_app_id.is_empty() {
+            return None;
+        }
+        self.apps
+            .iter()
+            .find(|a| a.id.eq_ignore_ascii_case(&self.selected_app_id))
+    }
+
+    pub(crate) fn open_app_detail_by_id(&mut self, app_id: &str) -> bool {
+        let clean = app_id.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        self.refresh_apps();
+        let matched = self
+            .apps
+            .iter()
+            .find(|a| a.id.eq_ignore_ascii_case(clean) || a.name.eq_ignore_ascii_case(clean))
+            .map(|a| a.id.clone());
+        let Some(id) = matched else {
+            self.navigate(PAGE_APPS);
+            return true;
+        };
+        self.selected_app_id = id;
+        self.refresh_selected_app_sizes();
+        self.sub_hide_sidebar = false;
+        if self.history_pos + 1 < self.history.len() {
+            self.history.truncate(self.history_pos + 1);
+        }
+        if self.page != PAGE_APPS {
+            self.history.push((PAGE_APPS, SubScreen::None));
+        }
+        self.history.push((PAGE_APPS, SubScreen::AppDetail));
+        self.history_pos = self.history.len() - 1;
+        self.set_page_and_sub(PAGE_APPS, SubScreen::AppDetail);
+        true
+    }
+
+    pub(crate) fn refresh_notif_policy(&mut self) {
+        let raw = exec_shell("notify policy_raw");
+        let mut blocked = Vec::new();
+        for line in raw.lines() {
+            if let Some(id) = line.trim().strip_prefix("BLOCKED|") {
+                let clean = id.trim();
+                if !clean.is_empty() {
+                    blocked.push(String::from(clean));
+                }
+            }
+        }
+        self.blocked_notif_apps = blocked;
+    }
+
+    pub(crate) fn is_app_notif_allowed(&self, app_id: &str) -> bool {
+        !self
+            .blocked_notif_apps
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(app_id.trim()))
+    }
+
+    pub(crate) fn refresh_loc_policy(&mut self) {
+        let raw = exec_shell("location policy_raw");
+        let mut blocked = Vec::new();
+        for line in raw.lines() {
+            if let Some(id) = line.trim().strip_prefix("BLOCKED|") {
+                let clean = id.trim();
+                if !clean.is_empty() {
+                    blocked.push(String::from(clean));
+                }
+            }
+        }
+        self.blocked_loc_apps = blocked;
+    }
+
+    pub(crate) fn is_app_loc_allowed(&self, app_id: &str) -> bool {
+        !self
+            .blocked_loc_apps
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(app_id.trim()))
+    }
+
+    pub(crate) fn refresh_users(&mut self) {
+        let raw = exec_shell("users list_raw");
+        let mut list = Vec::new();
+        for line in raw.lines() {
+            let Some(rest) = line.trim().strip_prefix("USER|") else {
+                continue;
+            };
+            let cols: Vec<&str> = rest.split('|').collect();
+            if cols.len() >= 6 {
+                list.push(UserRecord {
+                    username: String::from(cols[0]),
+                    display_name: String::from(cols[1]),
+                    role: String::from(cols[2]),
+                    home_dir: String::from(cols[3]),
+                    has_password: cols[4] == "1",
+                    is_active: cols[5] == "1",
+                });
+            }
+        }
+        self.users = list;
+        self.users_loaded = true;
+    }
+
+    pub(crate) fn selected_user_record(&self) -> Option<&UserRecord> {
+        if self.selected_user.is_empty() {
+            return None;
+        }
+        self.users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(&self.selected_user))
+    }
+
+    pub(crate) fn open_user_detail(&mut self, username: &str) {
+        let clean = username.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.refresh_users();
+        self.selected_user = String::from(clean);
+        self.sub_hide_sidebar = false;
+        self.open_sub_screen(SubScreen::UserDetail);
+    }
+
+    pub(crate) fn handle_launch_args(&mut self, args: &str) -> bool {
+        let trimmed = args.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(rest) = trimmed.strip_prefix("--app ") {
+            return self.open_app_detail_by_id(rest.trim());
+        }
+        if let Some(rest) = trimmed.strip_prefix("app:") {
+            return self.open_app_detail_by_id(rest.trim());
+        }
+        if trimmed.eq_ignore_ascii_case("--apps") {
+            self.navigate(PAGE_APPS);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn sync_accent_from_cfg(&mut self) {
@@ -861,7 +1101,16 @@ impl SettingsWindow {
             SubScreen::StorageMaintenance => {
                 self.loc.tr("settings.storage.maint", "Storage Maintenance")
             }
+            SubScreen::AppDetail => self
+                .selected_app()
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| self.loc.tr("settings.apps.detail", "Application Details")),
+            SubScreen::UserDetail => self
+                .selected_user_record()
+                .map(|u| u.display_name.clone())
+                .unwrap_or_else(|| self.loc.tr("settings.users.detail", "User Account")),
             SubScreen::BluetoothHardware
+            | SubScreen::LocationHardware
             | SubScreen::DisplayHardware
             | SubScreen::SoundHardware
             | SubScreen::MouseHardware
@@ -941,6 +1190,7 @@ impl SettingsWindow {
                     | SubScreen::TlsCertificates
                     | SubScreen::VpnHardware
                     | SubScreen::BluetoothHardware
+                    | SubScreen::LocationHardware
                     | SubScreen::DisplayHardware
                     | SubScreen::SoundHardware
                     | SubScreen::MouseHardware
@@ -950,6 +1200,17 @@ impl SettingsWindow {
             )
         {
             self.refresh_hw_status();
+        }
+        if page == PAGE_APPS || page == PAGE_NOTIFICATIONS {
+            self.refresh_apps();
+            self.refresh_notif_policy();
+        }
+        if page == PAGE_LOCATION {
+            self.refresh_apps();
+            self.refresh_loc_policy();
+        }
+        if page == PAGE_USERS || page == PAGE_ADMIN {
+            self.refresh_users();
         }
         if page == PAGE_STORAGE && sub == SubScreen::None {
             let want_mp = self
@@ -1407,15 +1668,25 @@ impl AppHandler for SettingsWindow {
         self.loc.reload();
         self.reload();
         self.update_search_placeholder();
+        self.app_search.placeholder = self
+            .loc
+            .tr("settings.apps.search_placeholder", "Search applications...");
+        if self.apps_loaded {
+            self.refresh_apps();
+        }
         win.setTitle(&self.loc.tr("settings.title", "System Settings"));
         self.status = self
             .loc
             .tr("settings.status.synced", "Settings synced with Artan OS");
     }
 
+    fn onOpenArgs(&mut self, _win: &mut ArtanWindow, args: &str) -> bool {
+        self.handle_launch_args(args)
+    }
+
     fn onDialogResult(
         &mut self,
-        _win: &mut ArtanWindow,
+        win: &mut ArtanWindow,
         tag: u32,
         accepted: bool,
         _color_rgb: u32,
@@ -1434,6 +1705,125 @@ impl AppHandler for SettingsWindow {
                 );
                 return true;
             }
+        } else if tag == TAG_APP_CLEAR_DATA && accepted && !self.selected_app_id.is_empty() {
+            let id = self.selected_app_id.clone();
+            let _ = exec_shell(&format!("artapp clear_data {}", id));
+            self.refresh_apps();
+            self.status = self.loc.tr(
+                "settings.apps.data_cleared",
+                "Application data cleared",
+            );
+            return true;
+        } else if tag == TAG_APP_UNINSTALL && accepted && !self.selected_app_id.is_empty() {
+            let id = self.selected_app_id.clone();
+            let out = exec_shell(&format!("artapp uninstall {}", id));
+            self.selected_app_id.clear();
+            self.refresh_apps();
+            self.navigate(PAGE_APPS);
+            self.status = if out.to_ascii_lowercase().contains("failed") {
+                String::from(out.trim())
+            } else {
+                self.loc.tr(
+                    "settings.apps.uninstalled",
+                    "Application uninstalled",
+                )
+            };
+            return true;
+        } else if tag == TAG_USER_ADD_NAME {
+            if accepted {
+                let clean: String = value
+                    .trim()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                if clean.is_empty() {
+                    self.status = self.loc.tr(
+                        "settings.users.invalid_name",
+                        "Please enter a valid username (letters, digits, _ or -)",
+                    );
+                } else {
+                    self.pending_new_user = clean.clone();
+                    let title = self.loc.tr("settings.users.add_pass_title", "Set Account Password");
+                    let prompt = self.loc.tr_fmt(
+                        "settings.users.add_pass_prompt",
+                        "Enter a password for '{user}' (leave blank for no password):",
+                        &[("user", &clean)],
+                    );
+                    let _ = win.passwordDialog(TAG_USER_ADD_PASS, 4, &title, &prompt);
+                }
+            } else {
+                self.pending_new_user.clear();
+            }
+            return true;
+        } else if tag == TAG_USER_ADD_PASS {
+            let uname = core::mem::take(&mut self.pending_new_user);
+            if accepted && !uname.is_empty() {
+                let pass = value.trim();
+                let cmd = if pass.is_empty() {
+                    format!("useradd {} standard", uname)
+                } else {
+                    format!("useradd {} standard {}", uname, pass)
+                };
+                let out = exec_shell(&cmd);
+                self.refresh_users();
+                self.reload();
+                let msg = out.trim();
+                self.status = if msg.is_empty() {
+                    self.loc.tr("settings.users.added", "User account created")
+                } else {
+                    String::from(msg)
+                };
+            }
+            return true;
+        } else if tag == TAG_USER_PASSWD && accepted && !self.selected_user.is_empty() {
+            let uname = self.selected_user.clone();
+            let pass = value.trim();
+            let cmd = format!("passwd {} {}", uname, pass);
+            let out = exec_shell(&cmd);
+            self.refresh_users();
+            let msg = out.trim();
+            self.status = if msg.is_empty() {
+                self.loc.tr("settings.users.passwd_updated", "Password updated")
+            } else {
+                String::from(msg)
+            };
+            return true;
+        } else if tag == TAG_USER_DELETE && accepted && !self.selected_user.is_empty() {
+            let uname = self.selected_user.clone();
+            let out = exec_shell(&format!("userdel {}", uname));
+            self.selected_user.clear();
+            self.refresh_users();
+            self.reload();
+            self.navigate(PAGE_USERS);
+            let msg = out.trim();
+            self.status = if msg.is_empty() {
+                self.loc.tr("settings.users.deleted", "User account removed")
+            } else {
+                String::from(msg)
+            };
+            return true;
+        } else if tag == TAG_ADMIN_TEST {
+            self.reload();
+            self.status = if accepted {
+                self.loc.tr(
+                    "settings.admin.test_granted",
+                    "Administrator permission granted",
+                )
+            } else {
+                self.loc.tr(
+                    "settings.admin.test_cancelled",
+                    "Administrator permission cancelled",
+                )
+            };
+            return true;
+        } else if tag == TAG_ADMIN_RESET_PERM && accepted {
+            let _ = exec_shell("perm reset");
+            self.reload();
+            self.status = self.loc.tr(
+                "settings.admin.perms_reset",
+                "Saved application permissions reset",
+            );
+            return true;
         }
         false
     }
@@ -1481,6 +1871,15 @@ impl AppHandler for SettingsWindow {
     }
 
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        if self.page == PAGE_APPS && self.sub_screen == SubScreen::None && self.app_search.focused {
+            match self.app_search.handle_key_ex(None, ch) {
+                WidgetEvent::TextChanged => {
+                    self.page_scroll.offset = 0;
+                    return true;
+                }
+                ev => return ev.is_dirty(),
+            }
+        }
         if !self.search.focused {
             return false;
         }
@@ -1548,7 +1947,7 @@ impl AppHandler for SettingsWindow {
 }
 
 /// Convenience constructor used by the app entry point.
-pub(crate) fn run_settings() -> i32 {
+pub(crate) fn run_settings(args: &str) -> i32 {
     libartan_ui::ArtanApp::run_csd(
         WindowConfig {
             app_id: "artan.settings",
@@ -1558,6 +1957,6 @@ pub(crate) fn run_settings() -> i32 {
             min_width: 760,
             min_height: 500,
         },
-        SettingsWindow::new(),
+        SettingsWindow::new(args),
     )
 }

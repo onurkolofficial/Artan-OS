@@ -5,7 +5,7 @@
 @fallback=en-US
 
 [video]
-title=Artan Video Oynatıcı
+title=Video Oynatıcı
 play=Oynat
 pause=Duraklat
 loop=Döngü

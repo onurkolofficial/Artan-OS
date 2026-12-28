@@ -31,6 +31,7 @@ pub enum ContextMenuRow<'a> {
         icon: IconId,
         label: &'a str,
         checked: bool,
+        disabled: bool,
     },
     Submenu {
         icon: IconId,
@@ -123,38 +124,64 @@ pub fn draw_context_menu_animated<P: UiPainter>(
                 icon,
                 label,
                 checked,
+                disabled,
             } => {
-                let h_str = hover.strength(i, now_tick);
-                let base_ic = theme.text_primary.mix(theme.text_muted, 92);
-                let ic_col = if theme.is_light {
-                    base_ic.mix(theme.accent, h_str)
-                } else {
-                    base_ic.mix(theme.text_primary, h_str)
-                };
-                draw_outline_icon(painter, icon, ir.x + 12, ir.y + (ir.h - 16) / 2, 16, ic_col, op);
-                if op >= 72 {
-                    let fg = if theme.is_light {
-                        theme.text_primary.mix(theme.accent, h_str)
-                    } else {
-                        theme.text_primary
-                    };
-                    let right_pad = if checked { 32 } else { 10 };
-                    painter.draw_text(
-                        ir.x + 38,
+                if disabled {
+                    draw_outline_icon(
+                        painter,
+                        icon,
+                        ir.x + 12,
                         ir.y + (ir.h - 16) / 2,
-                        label,
-                        fg,
-                        (ir.w - 38 - right_pad).max(0),
+                        16,
+                        theme.text_muted,
+                        modulate_alpha(115, op),
                     );
-                    if checked {
-                        let cx = ir.right() - 16;
-                        let cy_mid = ir.y + ir.h / 2;
-                        let chk_c = theme.accent.with_alpha(op);
-                        for k in 0..3 {
-                            painter.fill_rect(Rect::new(cx - 4 + k, cy_mid + k, 2, 2), chk_c);
-                        }
-                        for k in 0..6 {
-                            painter.fill_rect(Rect::new(cx - 1 + k, cy_mid + 2 - k, 2, 2), chk_c);
+                    if op >= 72 {
+                        let fg = theme
+                            .text_muted
+                            .mix(theme.surface, if theme.is_light { 90 } else { 80 });
+                        let right_pad = if checked { 32 } else { 10 };
+                        painter.draw_text(
+                            ir.x + 38,
+                            ir.y + (ir.h - 16) / 2,
+                            label,
+                            fg,
+                            (ir.w - 38 - right_pad).max(0),
+                        );
+                    }
+                } else {
+                    let h_str = hover.strength(i, now_tick);
+                    let base_ic = theme.text_primary.mix(theme.text_muted, 92);
+                    let ic_col = if theme.is_light {
+                        base_ic.mix(theme.accent, h_str)
+                    } else {
+                        base_ic.mix(theme.text_primary, h_str)
+                    };
+                    draw_outline_icon(painter, icon, ir.x + 12, ir.y + (ir.h - 16) / 2, 16, ic_col, op);
+                    if op >= 72 {
+                        let fg = if theme.is_light {
+                            theme.text_primary.mix(theme.accent, h_str)
+                        } else {
+                            theme.text_primary
+                        };
+                        let right_pad = if checked { 32 } else { 10 };
+                        painter.draw_text(
+                            ir.x + 38,
+                            ir.y + (ir.h - 16) / 2,
+                            label,
+                            fg,
+                            (ir.w - 38 - right_pad).max(0),
+                        );
+                        if checked {
+                            let cx = ir.right() - 16;
+                            let cy_mid = ir.y + ir.h / 2;
+                            let chk_c = theme.accent.with_alpha(op);
+                            for k in 0..3 {
+                                painter.fill_rect(Rect::new(cx - 4 + k, cy_mid + k, 2, 2), chk_c);
+                            }
+                            for k in 0..6 {
+                                painter.fill_rect(Rect::new(cx - 1 + k, cy_mid + 2 - k, 2, 2), chk_c);
+                            }
                         }
                     }
                 }
@@ -412,11 +439,16 @@ impl ContextMenuState {
             return;
         }
         let panel = Rect::new(self.x, self.y, self.w, self.total_height());
+        let menu_alpha = if theme.is_light {
+            theme.launcher_alpha.saturating_add(12).min(255)
+        } else {
+            theme.launcher_alpha
+        };
         painter.draw_soft_shadow(panel, 10, 10, theme.shadow_focused);
         painter.draw_glass_rect(
             panel,
             10,
-            theme.surface.with_alpha(248),
+            theme.surface.with_alpha(menu_alpha),
             theme.border.with_alpha(150),
             255,
             theme.is_light,

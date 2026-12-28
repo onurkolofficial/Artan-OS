@@ -116,6 +116,7 @@ pub enum IconId {
     SortAlpha,
     Code,
     ExternalOpen,
+    Location,
 }
 
 #[inline]
@@ -289,6 +290,7 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::SortAlpha => ("sort_alpha", Some(fg)),
         IconId::Code => ("code", Some(fg)),
         IconId::ExternalOpen => ("folder_open", Some(fg)),
+        IconId::Location => ("location", Some(accent)),
     }
 }
 
@@ -392,6 +394,7 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::IconSize => Some("icon_size"),
         IconId::SortAlpha => Some("sort_alpha"),
         IconId::Code => Some("code"),
+        IconId::Location => None,
     }
 }
 
@@ -466,6 +469,44 @@ pub fn draw_outline_icon<P: UiPainter>(
             painter.stroke_rounded_rect(body, 3, c);
             let cx = x + size / 2;
             painter.fill_rect(Rect::new(cx - 1, y + size / 2 - 2, 2, 4), c);
+        }
+        IconId::Location => {
+            // Crisp pure-integer stroked GPS Map Pin (teardrop outline + inner center ring)
+            let cx = x + size / 2;
+            let r_outer = ((size * 5) / 16).clamp(4, 9);
+            let cy = y + r_outer + 2;
+            let tip_y = (y + size - 2).max(cy + r_outer + 2);
+            let r2_hi = r_outer * r_outer + r_outer;
+            let r2_lo = (r_outer - 2).max(1) * (r_outer - 2).max(1);
+            // Upper circular dome + shoulders (above horizontal equator + slight taper)
+            for dy in -r_outer..=(r_outer / 3) {
+                for dx in -r_outer..=r_outer {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r2_hi && d2 >= r2_lo {
+                        painter.fill_rect(Rect::new(cx + dx, cy + dy, 1, 1), c);
+                    }
+                }
+            }
+            // Smooth converging lower teardrop sides down to bottom pin tip
+            let start_y = cy + r_outer / 3;
+            let span_y = (tip_y - start_y).max(1);
+            for sy in 0..=span_y {
+                let half_x = (r_outer * (span_y - sy) + span_y / 2) / span_y;
+                let py = start_y + sy;
+                if half_x <= 0 {
+                    painter.fill_rect(Rect::new(cx, py, 1, 1), c);
+                } else {
+                    painter.fill_rect(Rect::new(cx - half_x, py, 2, 1), c);
+                    painter.fill_rect(Rect::new(cx + half_x - 1, py, 2, 1), c);
+                }
+            }
+            // Inner center dot / small circle
+            let inner_r = (r_outer / 3).clamp(1, 3);
+            painter.fill_rounded_rect(
+                Rect::new(cx - inner_r, cy - inner_r, inner_r * 2 + 1, inner_r * 2 + 1),
+                inner_r,
+                c,
+            );
         }
         _ => {
             painter.stroke_rounded_rect(
@@ -792,6 +833,9 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, purple, alpha);
             icon_rect(painter, x, y, size, 3, 4, 10, 8, 2, white, alpha);
             icon_rect(painter, x, y, size, 6, 6, 4, 4, 1, purple, alpha);
+        }
+        IconId::Location => {
+            draw_outline_icon(painter, IconId::Location, x, y, size, accent, alpha);
         }
         _ => {
             icon_rect(painter, x, y, size, 2, 2, 12, 12, 3, accent, alpha);

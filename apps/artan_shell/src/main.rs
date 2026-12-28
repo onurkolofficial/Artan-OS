@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+mod file_ops;
 mod launcher;
 mod panel_bar;
 mod popups;
@@ -36,6 +37,7 @@ use libartan_ui::{
     AppHandler, ArtanApp, ArtanWindow, Canvas, Color, Rect, Theme, Tooltip, WindowConfig,
 };
 
+use crate::file_ops::FileOpsOverlay;
 use crate::launcher::LauncherOverlay;
 use crate::panel_bar::{PanelDrag, PanelHit, PanelLayout};
 use crate::popups::{CalendarOverlay, NotificationsOverlay, QuickSettingsOverlay};
@@ -51,11 +53,13 @@ struct ShellApp {
     qs: QuickSettingsOverlay,
     cal: CalendarOverlay,
     notif: NotificationsOverlay,
+    fop: FileOpsOverlay,
     tooltip: Tooltip,
     hovered_panel: PanelHit,
     dock_drag: Option<PanelDrag>,
     last_dock_hover: Option<(Vec<u32>, Rect)>,
     last_sec: u8,
+    last_min: u8,
     last_toast_poll_ms: u64,
     last_regions: Vec<ShellRegion>,
     last_modal: bool,
@@ -72,11 +76,13 @@ impl ShellApp {
             qs: QuickSettingsOverlay::new(),
             cal: CalendarOverlay::new(),
             notif: NotificationsOverlay::new(),
+            fop: FileOpsOverlay::new(),
             tooltip: Tooltip::new(),
             hovered_panel: PanelHit::None,
             dock_drag: None,
             last_dock_hover: None,
             last_sec: 255,
+            last_min: 255,
             last_toast_poll_ms: 0,
             last_regions: Vec::new(),
             last_modal: false,
@@ -167,6 +173,19 @@ impl ShellApp {
                     self.tooltip.clear()
                 }
             }
+            PanelHit::FileOps => {
+                if let Some(r) = layout.fop_rect {
+                    self.tooltip.set_hover(
+                        0x5348_0025,
+                        r,
+                        &tr("fop.panel_tip", "File Operations"),
+                        None,
+                        now_ms,
+                    )
+                } else {
+                    self.tooltip.clear()
+                }
+            }
             PanelHit::Clock => self.tooltip.set_hover(
                 0x5348_0021,
                 layout.clock_rect,
@@ -241,8 +260,9 @@ impl ShellApp {
             self.qs.push_region(&mut regs, self.sw, self.sh, layout.tray_rect, &self.st);
             self.cal.push_region(&mut regs, self.sw, self.sh, layout.clock_rect, &self.st);
             self.notif.push_regions(&mut regs, self.sw, self.sh, &self.st);
+            self.fop.push_regions(&mut regs, self.sw, self.sh, &self.st);
             if let Some(tr_rect) = self.tooltip.bounds_rect(Rect::new(0, 0, self.sw, self.sh)) {
-                if regs.len() < 12 {
+                if regs.len() < 16 {
                     let pad = 8;
                     let x0 = (tr_rect.x - pad).max(0);
                     let y0 = (tr_rect.y - pad).max(0);
@@ -322,6 +342,7 @@ impl AppHandler for ShellApp {
     fn onCreate(&mut self, _win: &mut ArtanWindow) {
         let _ = shell_register_panel();
         self.st.refresh();
+        self.fop.sync_jobs(&self.st);
         let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
         self.sync_regions(&layout);
     }
@@ -416,6 +437,7 @@ impl AppHandler for ShellApp {
             }
             shell_cmd::STATE_CHANGED => {
                 self.st.refresh();
+                self.fop.sync_jobs(&self.st);
                 self.last_regions.clear();
                 let layout = PanelLayout::compute(self.sw, self.sh, &self.st);
                 self.sync_regions(&layout);
@@ -442,17 +464,25 @@ impl AppHandler for ShellApp {
             dirty = true;
         }
         if let Some(dt) = datetime() {
-            if dt.second != self.last_sec {
+            let clock_ticked = if self.st.clock_show_seconds {
+                dt.second != self.last_sec
+            } else {
+                dt.minute != self.last_min
+            };
+            if clock_ticked {
                 self.last_sec = dt.second;
+                self.last_min = dt.minute;
                 self.st.refresh();
+                self.fop.sync_jobs(&self.st);
                 dirty = true;
             }
         }
-        if (!self.st.toasts.is_empty() || self.st.recording)
-            && now_ms.saturating_sub(self.last_toast_poll_ms) >= 200
+        if (!self.st.toasts.is_empty() || self.st.recording || !self.st.file_ops.is_empty())
+            && now_ms.saturating_sub(self.last_toast_poll_ms) >= 180
         {
             self.last_toast_poll_ms = now_ms;
             self.st.refresh();
+            self.fop.sync_jobs(&self.st);
             dirty = true;
         }
         if dirty {
@@ -517,6 +547,9 @@ impl AppHandler for ShellApp {
         if self.notif.open && self.notif.on_mouse_move(x, y, self.sw, self.sh, &self.st) {
             dirty = true;
         }
+        if self.fop.on_mouse_move(x, y, self.sw, self.sh, &self.st) {
+            dirty = true;
+        }
 
         let nh = if self.launcher.is_fullscreen(&self.st) {
             PanelHit::None
@@ -540,7 +573,11 @@ impl AppHandler for ShellApp {
         } else {
             self.dismiss_dock_hover();
         }
-        win.setCursor(if nh != PanelHit::None || (self.launcher.open && self.launcher.is_hovering()) || (self.has_modal() && !self.launcher.is_fullscreen(&self.st)) {
+        win.setCursor(if nh != PanelHit::None
+            || self.fop.is_hovering()
+            || (self.launcher.open && self.launcher.is_hovering())
+            || (self.has_modal() && !self.launcher.is_fullscreen(&self.st))
+        {
             cursor_kind::HAND
         } else {
             cursor_kind::ARROW
@@ -565,8 +602,20 @@ impl AppHandler for ShellApp {
             layout.hit_test(x, y)
         };
 
-        // Right-click (`button == 2`) -> 44px Dockbar item or Panel context menu!
+        // Right-click (`button == 2`) -> Launcher App Context Menu, 44px Dockbar item, or Panel context menu!
         if button == 2 {
+            if self.launcher.open {
+                if let Some((app_id, app_path, app_name)) =
+                    self.launcher.hit_test_app_context(x, y, self.sw, self.sh, &self.st)
+                {
+                    let safe_name = app_name.replace('|', " ");
+                    let _ = shell_mutate(&format!(
+                        "ctx_launcher {}|{}|{} {} {}",
+                        app_id, app_path, safe_name, x, y
+                    ));
+                    return true;
+                }
+            }
             self.close_all_overlays();
             if let PanelHit::DockItem(idx) = phit {
                 if let Some(slot) = layout.dock_slots.get(idx) {
@@ -653,6 +702,13 @@ impl AppHandler for ShellApp {
                 let _ = shell_mutate("rec stop");
                 return true;
             }
+            PanelHit::FileOps => {
+                self.fop.toggle_collapsed(&self.st);
+                self.st.refresh();
+                let new_layout = PanelLayout::compute(self.sw, self.sh, &self.st);
+                self.sync_regions(&new_layout);
+                return true;
+            }
             PanelHit::DockItem(idx) => {
                 self.close_all_overlays();
                 self.dock_drag = Some(PanelDrag {
@@ -667,13 +723,17 @@ impl AppHandler for ShellApp {
             PanelHit::None => {}
         }
 
-        // 2. Active modal overlays (Launcher, Quick Settings, Calendar, Notifications, Toasts)
+        // 2. Active modal overlays (Launcher, Quick Settings, Calendar, Notifications, File Ops, Toasts)
         let dirty = if self.launcher.open {
             self.launcher.on_click(x, y, self.sw, self.sh, &mut self.st)
         } else if self.qs.open {
             self.qs.on_mouse_down(x, y, self.sw, self.sh, layout.tray_rect, &mut self.st)
         } else if self.cal.open {
             self.cal.on_click(x, y, self.sw, self.sh, layout.clock_rect, &self.st)
+        } else if self.fop.on_click(x, y, self.sw, self.sh, &self.st) {
+            self.st.refresh();
+            self.fop.sync_jobs(&self.st);
+            true
         } else {
             self.notif.on_click(x, y, self.sw, self.sh, &self.st)
         };
@@ -782,6 +842,7 @@ impl AppHandler for ShellApp {
         self.qs.render(canvas, theme, self.sw, self.sh, layout.tray_rect, &self.st);
         self.cal.render(canvas, theme, self.sw, self.sh, layout.clock_rect, &self.st);
         self.notif.render(canvas, theme, self.sw, self.sh, &self.st);
+        self.fop.render(canvas, theme, self.sw, self.sh, &self.st);
         self.tooltip.draw(canvas, theme, Rect::new(0, 0, self.sw, self.sh));
     }
 }
@@ -801,7 +862,7 @@ fn run(_args: &str) -> i32 {
     ArtanApp::run_layer_panel(
         WindowConfig {
             app_id: "artan.shell",
-            title: "Artan Panel, Dock & Launcher Shell",
+            title: "Panel, Dock & Launcher Shell",
             width: sw as u32,
             height: sh as u32,
             min_width: 320,
