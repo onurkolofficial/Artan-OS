@@ -148,6 +148,9 @@ impl DesktopApp for RemoteWindowApp {
     }
 
     fn onClose(&mut self, ctx: &mut AppContext) -> bool {
+        if !ipc::request_client_close(self.handle) {
+            return false;
+        }
         self.closing = true;
         crate::crash::unregister_window_owner(ctx.window_id);
         ipc::mark_wm_closed(self.handle);
@@ -160,6 +163,7 @@ impl DesktopApp for RemoteWindowApp {
             WinEvent {
                 kind: win_event::KEY_CHAR,
                 a: (ch as u32) as i32,
+                c: crate::drivers::keyboard::modifiers_mask() as i32,
                 ..WinEvent::default()
             },
         );
@@ -168,6 +172,7 @@ impl DesktopApp for RemoteWindowApp {
 
     fn onMouse(&mut self, _ctx: &mut AppContext, ev: AppMouseEvent) -> bool {
         let buttons = (if ev.left_held { 1 } else { 0 }) | (if ev.right_pressed { 2 } else { 0 });
+        let mods = crate::drivers::keyboard::modifiers_mask() as i32;
         let out_of_bounds = ev.x < 0 || ev.y < 0 || ev.x >= ev.client_w || ev.y >= ev.client_h;
         let mx = if out_of_bounds && !ev.left_held && !ev.left_released { -1 } else { ev.x };
         let my = if out_of_bounds && !ev.left_held && !ev.left_released { -1 } else { ev.y };
@@ -182,6 +187,7 @@ impl DesktopApp for RemoteWindowApp {
                     a: mx,
                     b: my,
                     c: buttons,
+                    d: mods,
                     ..WinEvent::default()
                 },
             );
@@ -196,6 +202,7 @@ impl DesktopApp for RemoteWindowApp {
                     b: ev.y,
                     c: (if ev.left_pressed { 1 } else { 0 })
                         | (if ev.right_pressed { 2 } else { 0 }),
+                    d: mods,
                     ..WinEvent::default()
                 },
             );
@@ -209,6 +216,7 @@ impl DesktopApp for RemoteWindowApp {
                     a: ev.x,
                     b: ev.y,
                     c: 1,
+                    d: mods,
                     ..WinEvent::default()
                 },
             );

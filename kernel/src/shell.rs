@@ -11,6 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use crate::arch::{self, syscall};
 use crate::drivers::{ahci, keyboard, mouse, rtc, timer};
@@ -103,32 +104,190 @@ pub fn resolve_path(input: &str) -> String {
     }
 }
 
-/// Searches for a Ring 3 `.artapp` package or ELF64 executable matching `prog` across explicit paths, `/Artan/Apps`, and `/System/Apps`.
-fn locate_elf_binary(prog: &str) -> Option<String> {
-    if prog.contains('/')
-        || prog.ends_with(".artapp")
-        || prog.ends_with(".ARTAPP")
-        || prog.ends_with(".elf")
-        || prog.ends_with(".ELF")
+/// Global executable & script search paths (`$PATHS`), semicolon-separated.
+/// When empty, dynamically defaults to `/System/Apps;/Artan/Apps;/System/Scripts;/Artan/Users/<user>/Scripts`.
+static GLOBAL_PATHS: IrqSpinLock<String> = IrqSpinLock::new(String::new());
+
+/// Returns the default semicolon-separated `$PATHS` string for the active user.
+pub fn default_paths() -> String {
+    let user = security::active_user().username;
+    format!(
+        "/System/Apps;/Artan/Apps;/System/Scripts;/Artan/Users/{}/Scripts",
+        user
+    )
+}
+
+/// Returns the active global `$PATHS` string (`"path1;path2;..."`).
+pub fn get_paths() -> String {
+    let g = GLOBAL_PATHS.lock();
+    if g.is_empty() {
+        drop(g);
+        default_paths()
+    } else {
+        g.clone()
+    }
+}
+
+/// Sets the global `$PATHS` value. Passing an empty string resets to [`default_paths`].
+pub fn set_paths(val: &str) {
+    let mut g = GLOBAL_PATHS.lock();
+    g.clear();
+    let trimmed = val.trim();
+    if !trimmed.is_empty() {
+        g.push_str(trimmed);
+    }
+}
+
+/// Expands `$PATHS` into an ordered, deduplicated list of normalized VFS directories.
+pub fn path_dirs() -> Vec<String> {
+    let raw = get_paths();
+    let user = security::active_user().username;
+    let home = format!("/Artan/Users/{}", user);
+    let mut out: Vec<String> = Vec::new();
+    for seg in raw.split(';') {
+        let mut t = seg.trim().trim_matches('"').trim_matches('\'');
+        if t.is_empty() {
+            continue;
+        }
+        let expanded = if t == "~" {
+            home.clone()
+        } else if let Some(rest) = t.strip_prefix("~/") {
+            format!("{}/{}", home, rest)
+        } else {
+            let mut s = String::from(t);
+            if s.contains("$HOME") {
+                s = s.replace("$HOME", &home);
+            }
+            if s.contains("$USER") {
+                s = s.replace("$USER", &user);
+            }
+            s
+        };
+        t = expanded.trim();
+        let norm = if t == "/" {
+            String::from("/")
+        } else {
+            let trimmed_slash = t.trim_end_matches('/');
+            if trimmed_slash.starts_with('/') {
+                String::from(trimmed_slash)
+            } else {
+                format!("/{}", trimmed_slash)
+            }
+        };
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&norm)) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// Resolves a command, app, or `.artsc` script name across explicit paths and `$PATHS` in order.
+/// Returns `Some((vfs_path, is_script))` on match.
+pub fn resolve_in_paths(name: &str) -> Option<(String, bool)> {
+    let raw = name.trim().trim_matches('"').trim_matches('\'');
+    if raw.is_empty() {
+        return None;
+    }
+    let low = raw.to_ascii_lowercase();
+    if raw.contains('/')
+        || low.ends_with(".artapp")
+        || low.ends_with(".artsc")
+        || low.ends_with(".elf")
     {
-        let candidate = resolve_path(prog);
+        let candidate = resolve_path(raw);
         if fs::read_file(&candidate).is_ok() {
-            return Some(candidate);
+            return Some((candidate, low.ends_with(".artsc")));
+        }
+        return None;
+    }
+
+    let dirs = path_dirs();
+    let installed = task::artapp::installed_apps();
+
+    for dir in &dirs {
+        let prefix = if dir == "/" {
+            String::new()
+        } else {
+            String::from(dir.trim_end_matches('/'))
+        };
+
+        let cand_app = format!("{}/{}.artapp", prefix, raw);
+        if fs::read_file(&cand_app).is_ok() {
+            return Some((cand_app, false));
+        }
+
+        let cand_script = format!("{}/{}.artsc", prefix, raw);
+        if fs::read_file(&cand_script).is_ok() {
+            return Some((cand_script, true));
+        }
+
+        let cand_elf = format!("{}/{}.elf", prefix, raw);
+        if fs::read_file(&cand_elf).is_ok() {
+            return Some((cand_elf, false));
+        }
+
+        // Also match installed `.artapp` packages residing in this `$PATHS` directory by
+        // `manifest.entry`, short `manifest.id` suffix (e.g. `artan.calculator` -> `calculator`),
+        // full `manifest.id`, or case-insensitive package stem.
+        for app in &installed {
+            let parent = match app.path.rfind('/') {
+                Some(0) => "/",
+                Some(idx) => &app.path[..idx],
+                None => "/",
+            };
+            if !parent.eq_ignore_ascii_case(dir) {
+                continue;
+            }
+            let stem = app
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .strip_suffix(".artapp")
+                .or_else(|| {
+                    app.path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .strip_suffix(".ARTAPP")
+                })
+                .unwrap_or("");
+            let short_id = app.manifest.id.rsplit('.').next().unwrap_or("");
+            if app.manifest.entry.eq_ignore_ascii_case(raw)
+                || short_id.eq_ignore_ascii_case(raw)
+                || app.manifest.id.eq_ignore_ascii_case(raw)
+                || (!stem.is_empty() && stem.eq_ignore_ascii_case(raw))
+            {
+                return Some((app.path.clone(), false));
+            }
         }
     }
 
-    // Prefer native `.artapp` packages first, then fallback to raw `.elf`.
-    for candidate in [
-        format!("/Artan/Apps/{}.artapp", prog),
-        format!("/System/Apps/{}.artapp", prog),
-        format!("/System/Apps/{}.elf", prog),
-        format!("/Artan/Apps/{}.elf", prog),
-    ] {
-        if fs::read_file(&candidate).is_ok() {
-            return Some(candidate);
+    None
+}
+
+/// Searches for a Ring 3 `.artapp` package or ELF64 executable matching `prog` across explicit paths and `$PATHS`.
+fn locate_elf_binary(prog: &str) -> Option<String> {
+    if let Some((path, false)) = resolve_in_paths(prog) {
+        return Some(path);
+    }
+    let raw = prog.trim().trim_matches('"').trim_matches('\'');
+    if raw.is_empty() || raw.contains('/') {
+        return None;
+    }
+    for dir in path_dirs() {
+        let prefix = if dir == "/" {
+            String::new()
+        } else {
+            String::from(dir.trim_end_matches('/'))
+        };
+        for ext in [".artapp", ".elf"] {
+            let candidate = format!("{}/{}{}", prefix, raw, ext);
+            if fs::read_file(&candidate).is_ok() {
+                return Some(candidate);
+            }
         }
     }
-
     None
 }
 
@@ -175,9 +334,23 @@ pub fn launch_elf_gui(target: &str, raw_args: &str, sink: &mut dyn ShellSink) ->
     tracked_pid
 }
 
-/// Internal ELF64 launcher supporting both synchronous (`blocking_fg = true`) and non-blocking GUI execution.
+/// Internal ELF64 / `.artapp` launcher supporting both synchronous and non-blocking GUI execution.
 fn launch_elf_internal(
     target: &str,
+    raw_args: &str,
+    sink: &mut dyn ShellSink,
+    blocking_fg: bool,
+) -> (bool, Option<u64>) {
+    let elf_path = match locate_elf_binary(target) {
+        Some(p) => p,
+        None => return (false, None),
+    };
+    launch_elf_path(&elf_path, raw_args, sink, blocking_fg)
+}
+
+/// Spawns a pre-resolved Ring 3 `.artapp` or ELF64 path.
+fn launch_elf_path(
+    elf_path: &str,
     raw_args: &str,
     sink: &mut dyn ShellSink,
     blocking_fg: bool,
@@ -188,21 +361,17 @@ fn launch_elf_internal(
         (raw_args.trim(), false)
     };
 
-    let elf_path = match locate_elf_binary(target) {
-        Some(p) => p,
-        None => return (false, None),
-    };
-
     let ok_green = RgbColor::new(63, 185, 80);
     let warn_amber = RgbColor::new(210, 153, 34);
 
-    let spawn_res = if task::artapp::is_artapp_path(&elf_path) {
-        task::artapp::spawn_artapp_from_vfs(&elf_path, clean_args)
+    let spawn_res = if task::artapp::is_artapp_path(elf_path) {
+        task::artapp::spawn_artapp_from_vfs(elf_path, clean_args)
     } else {
-        task::elf_loader::spawn_elf_from_vfs(&elf_path, clean_args)
+        task::elf_loader::spawn_elf_from_vfs(elf_path, clean_args)
     };
     match spawn_res {
         Ok((pid, entry)) => {
+            LAST_EXIT_CODE.store(0, Ordering::Relaxed);
             serial_println!(
                 "[EXEC] Spawned '{}' args='{}' -> PID={} entry=0x{:x} bg={}",
                 elf_path,
@@ -224,15 +393,33 @@ fn launch_elf_internal(
                 wait_foreground_process(pid, sink);
                 (true, None)
             } else {
+                sink.set_color(ok_green);
+                let _ = writeln!(SinkWriter(sink), "Launched '{}' (PID={})", elf_path, pid);
                 (true, Some(pid))
             }
         }
         Err(err) => {
+            LAST_EXIT_CODE.store(1, Ordering::Relaxed);
             sink.set_color(warn_amber);
             let _ = writeln!(SinkWriter(sink), "exec error ({}): {}", elf_path, err);
             (true, None)
         }
     }
+}
+
+static LAST_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
+
+/// Returns the integer exit status (`0` = success) of the most recent shell command or script.
+#[allow(dead_code)]
+pub fn last_exit_code() -> i32 {
+    LAST_EXIT_CODE.load(Ordering::Relaxed)
+}
+
+/// Executes a command line and returns its integer exit code (`0` = success, non-zero = error).
+pub fn execute_command_with_status(line: &str, sink: &mut dyn ShellSink) -> i32 {
+    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+    let _ = execute_command_internal(line, sink, false);
+    LAST_EXIT_CODE.load(Ordering::Relaxed)
 }
 
 /// Executes a single command line synchronously (blocking on foreground ELF processes).
@@ -247,12 +434,12 @@ pub fn execute_command_gui(line: &str, sink: &mut dyn ShellSink) -> Option<u64> 
     execute_command_internal(line, sink, false)
 }
 
-struct StringShellSink {
-    buf: String,
+pub struct StringShellSink {
+    pub buf: String,
 }
 
 impl StringShellSink {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { buf: String::new() }
     }
 }
@@ -425,13 +612,100 @@ fn run_pipe_filter(stage: &str, input: &str) -> Result<String, String> {
     }
 }
 
+fn has_trailing_bg_amp(s: &str) -> Option<&str> {
+    let t = s.trim_end();
+    if !t.ends_with('&') || t.ends_with("&&") {
+        return None;
+    }
+    let mut in_s = false;
+    let mut in_d = false;
+    for b in t.bytes().take(t.len() - 1) {
+        if b == b'\'' && !in_d {
+            in_s = !in_s;
+        } else if b == b'"' && !in_s {
+            in_d = !in_d;
+        }
+    }
+    if in_s || in_d {
+        return None;
+    }
+    let inner = t[..t.len() - 1].trim();
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner)
+    }
+}
+
 fn execute_command_internal(
     line: &str,
     sink: &mut dyn ShellSink,
     blocking_fg: bool,
 ) -> Option<u64> {
+    // Multi-line `.artsc` block submitted from interactive Terminal (`if`/`for`/`while`/`fn` ... `end`)
+    if let Some(block_src) = line.strip_prefix("__artsc_block\n") {
+        let code = crate::script::run_interactive_source(block_src, sink);
+        LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+        return None;
+    }
+
     let trimmed = line.trim();
     if trimmed.is_empty() {
+        return None;
+    }
+
+    // Top-level interactive help triggers (`?`, `? <cmd>`, `help <cmd>`, `<cmd> help|-?|/?|?|--help|-h`)
+    // and interactive `.artsc` scripting (`set`, `let`, `unset`, `vars`, `echo`, `$var`, `$((...))`, `&&`/`||`/`;`).
+    if !crate::script::is_in_script() {
+        if trimmed == "?" {
+            let code = crate::help::dispatch_help("", sink);
+            LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+            return None;
+        }
+        if let Some(q_arg) = trimmed.strip_prefix("? ") {
+            let code = crate::help::dispatch_help(q_arg, sink);
+            LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+            return None;
+        }
+        let (head, tail) = match trimmed.find(|c: char| c.is_ascii_whitespace()) {
+            Some(i) => (&trimmed[..i], trimmed[i + 1..].trim()),
+            None => (trimmed, ""),
+        };
+        if head.eq_ignore_ascii_case("help") && !tail.contains('|') && !tail.contains('>') {
+            let code = crate::help::dispatch_help(tail, sink);
+            LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+            return None;
+        }
+        if !head.is_empty() && crate::help::is_help_flag(tail) {
+            if crate::help::print_detail(head, sink) {
+                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                return None;
+            }
+        }
+    }
+
+    // Background execution via trailing `&` (`sysinfo &`, `artsc /System/Scripts/hello.artsc &`)
+    if let Some(bg_cmd) = has_trailing_bg_amp(trimmed) {
+        match task::jobs::submit_bg_job(bg_cmd) {
+            Ok(jid) => {
+                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                sink.set_color(RgbColor::new(88, 166, 255));
+                let _ = writeln!(SinkWriter(sink), "[job #{}] started: {}", jid, bg_cmd);
+            }
+            Err(e) => {
+                LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                sink.set_color(RgbColor::new(210, 153, 34));
+                let _ = writeln!(SinkWriter(sink), "bg error: {}", e);
+            }
+        }
+        return None;
+    }
+
+    // Interactive `.artsc` script evaluation for top-level Terminal lines (outside pipes/redirection of shell cmds,
+    // or whenever script syntax/variables/chaining are present).
+    if !crate::script::is_in_script() && crate::script::needs_script_eval(trimmed) {
+        let code = crate::script::run_interactive_source(trimmed, sink);
+        LAST_EXIT_CODE.store(code, Ordering::Relaxed);
         return None;
     }
 
@@ -488,12 +762,38 @@ fn execute_command_internal(
     execute_single_command(trimmed, sink, blocking_fg)
 }
 
+fn redact_shell_log(trimmed: &str) -> String {
+    let mut parts = trimmed.split_whitespace();
+    let Some(cmd) = parts.next() else {
+        return String::new();
+    };
+    if cmd.eq_ignore_ascii_case("passwd")
+        || cmd.eq_ignore_ascii_case("useradd")
+        || cmd.eq_ignore_ascii_case("login")
+        || cmd.eq_ignore_ascii_case("sudo")
+    {
+        return format!("{} [REDACTED]", cmd);
+    }
+    if cmd.eq_ignore_ascii_case("vault") {
+        if let Some(sub) = parts.next() {
+            if sub.eq_ignore_ascii_case("init")
+                || sub.eq_ignore_ascii_case("unlock")
+                || sub.eq_ignore_ascii_case("passwd")
+                || sub.eq_ignore_ascii_case("rekey")
+            {
+                return format!("{} {} [REDACTED]", cmd, sub);
+            }
+        }
+    }
+    String::from(trimmed)
+}
+
 fn execute_single_command(
     trimmed: &str,
     sink: &mut dyn ShellSink,
     blocking_fg: bool,
 ) -> Option<u64> {
-    serial_println!("[SHELL] > {}", trimmed);
+    serial_println!("[SHELL] > {}", redact_shell_log(trimmed));
 
     let (cmd, rest) = match trimmed.find(' ') {
         Some(idx) => (&trimmed[..idx], trimmed[idx + 1..].trim()),
@@ -506,154 +806,9 @@ fn execute_single_command(
     let warn_amber = RgbColor::new(210, 153, 34);
 
     match cmd {
-        "help" => {
-            let filter = rest.trim().to_ascii_lowercase();
-            let show_all = filter.is_empty();
-            let show_fs = show_all || filter == "fs" || filter == "files" || filter == "disk";
-            let show_apps = show_all || filter == "apps" || filter == "app" || filter == "artapp";
-            let show_ui = show_all || filter == "ui" || filter == "desktop" || filter == "panel";
-            let show_sys = show_all || filter == "sys" || filter == "system" || filter == "users";
-            let show_hw = show_all || filter == "hw" || filter == "hardware" || filter == "net";
-
-            let mut printed = false;
-            if show_all {
-                sink.set_color(dir_cyan);
-                let _ = writeln!(
-                    SinkWriter(sink),
-                    "Artan OS Shell Commands (scroll with wheel, or: help <fs|apps|ui|sys|hw>):"
-                );
-            }
-
-            if show_fs {
-                printed = true;
-                sink.set_color(dir_cyan);
-                let _ = writeln!(SinkWriter(sink), "[Files & Storage]");
-                sink.set_color(text_primary);
-                for line in [
-                    "  ls [path]                  - List directory contents",
-                    "  cd [path]                  - Change active directory",
-                    "  pwd                        - Print working directory",
-                    "  cat <path>                 - Display text file contents",
-                    "  write <path> <text>        - Write text to a file",
-                    "  mkdir <path>               - Create a directory",
-                    "  rm <path>                  - Remove a file or directory",
-                    "  stat <path>                - Show FS type, inode, mode & symlink info",
-                    "  mount [img <mp>|list]      - List or mount AFS/FAT32/NTFS/ext4 volumes",
-                    "  unmount <mountpoint>       - Unmount & sync a mounted volume",
-                    "  mkfs afs <img_path> [kib] [label] - Format a journaled AFS image",
-                    "  chmod <octal> <path>       - Set POSIX permissions (AFS/ext4)",
-                    "  chown <user> <path>        - Set file owner (AFS/ext4, Admin)",
-                    "  ln -s <target> <link>      - Create a symbolic link (AFS/ext4)",
-                    "  sync                       - Flush disk caches & all mounted volumes",
-                    "  disk                       - Show storage & root filesystem status",
-                ] {
-                    let _ = writeln!(SinkWriter(sink), "{}", line);
-                }
-            }
-
-            if show_apps {
-                printed = true;
-                sink.set_color(dir_cyan);
-                let _ = writeln!(SinkWriter(sink), "[Apps & Packages]");
-                sink.set_color(text_primary);
-                for line in [
-                    "  open <app>                 - Open system app (terminal, settings, ...)",
-                    "  run <path> [args]          - Launch a .artapp or ELF64 binary",
-                    "  artapp <list|info|install|scan> - Manage .artapp packages",
-                    "  autostart <list|enable|disable|add|remove|run> - Startup apps",
-                    "  wm                         - List open desktop windows",
-                    "  tasks                      - List running kernel & Ring 3 tasks",
-                    "  kill <pid>                 - Terminate a Ring 3 process",
-                    "  crashes                    - List saved application crash logs",
-                ] {
-                    let _ = writeln!(SinkWriter(sink), "{}", line);
-                }
-            }
-
-            if show_ui {
-                printed = true;
-                sink.set_color(dir_cyan);
-                let _ = writeln!(SinkWriter(sink), "[Desktop & UI]");
-                sink.set_color(text_primary);
-                for line in [
-                    "  theme [dark|light|toggle]  - Switch system color theme",
-                    "  panel <top|bottom|both>    - Change panel layout",
-                    "  panel float [on|off]       - Toggle floating panel mode",
-                    "  panel dock <icon|title>    - Toggle icon-only or titled dock",
-                    "  panel dockwidth <full|content> - Full-width or fit-content dock",
-                    "  panel dockalign <left|center|right> - Align dock / dock icons",
-                    "  fx [blur|alpha|reset]      - Adjust frosted glass effects",
-                    "  anim [on|off|slow|fast]    - Configure UI animations",
-                    "  perf [dirty <on|off>]      - Compositor FPS & dirty-rect stats",
-                    "  ws [1..4 | move <1..4>]    - Switch/move virtual workspaces",
-                    "  snap <left|right|tl..|pin> - Snap or pin focused window",
-                    "  clip [set <text> | clear]  - Inspect or set system clipboard",
-                    "  notify [title|body|dnd|clear|toggle] - Notifications & DND",
-                    "  capture | screenshot [full|region] - Screen capture & PNG",
-                    "  record [start [full|region] [fps]|stop] - Screen video (.avi)",
-                    "  video info <path>          - Inspect video container & codec",
-                    "  font [list|next|prev|set]  - Switch active TrueType font",
-                    "  start | calendar | quick   - Toggle desktop popups",
-                    "  lock | logout | switchuser - Lock, sign out or switch user",
-                ] {
-                    let _ = writeln!(SinkWriter(sink), "{}", line);
-                }
-            }
-
-            if show_sys {
-                printed = true;
-                sink.set_color(dir_cyan);
-                let _ = writeln!(SinkWriter(sink), "[System, Time & Users]");
-                sink.set_color(text_primary);
-                for line in [
-                    "  date | tz <offset> | datefmt - Clock, timezone & date format",
-                    "  kbd [trq|trf|us]           - Switch keyboard layout",
-                    "  lang [list|next|set|tr]    - Manage .artloc system languages",
-                    "  fsck [repair | afs <mp|img>] - Audit/repair FAT16/32 & AFS volumes",
-                    "  secinfo | caps [pid]       - ASLR, W^X, guard pages & app capabilities",
-                    "  ver | uname                - Show Artan OS & kernel version",
-                    "  recovery [enter|status|verify|safe-once|boot-once|normal]",
-                    "  bootscreen [preview|update|welcome|stage-update [ver]]",
-                    "  session [status|lock|logout|switch|bootlogin <on|off>]",
-                    "  whoami | users | su | sudo - User accounts & elevation",
-                    "  useradd | userdel | passwd - Manage local user accounts",
-                    "  mem | uptime | clear       - Memory, uptime & clear screen",
-                    "  reboot | shutdown          - Restart or power off system",
-                ] {
-                    let _ = writeln!(SinkWriter(sink), "{}", line);
-                }
-            }
-
-            if show_hw {
-                printed = true;
-                sink.set_color(dir_cyan);
-                let _ = writeln!(SinkWriter(sink), "[Hardware & Network]");
-                sink.set_color(text_primary);
-                for line in [
-                    "  net | dhcp | ping <host>   - Network status, DHCP & ICMP ping",
-                    "  dns <host> | ntp [server]  - RFC 1035 DNS lookup & SNTP clock sync",
-                    "  curl <http://|https://...> - HTTP/1.1 & TLS 1.3 HTTPS fetch",
-                    "  crypto <test|sha256|verify|sign|keys|trust> - Crypto & Ed25519",
-                    "  audio [0..100|mute]        - Master audio volume control",
-                    "  bt [on|off|scan]           - Bluetooth controller",
-                    "  battery [profile]          - Power & battery status",
-                    "  display [brightness|night] - Display brightness & night light",
-                    "  cpuinfo | gpu | storage | usb | lspci - Hardware inventory",
-                    "  drv <list|info|verify|load|unload|restart|install|scan> - .artdrv drivers",
-                    "  service <list|start|stop|restart> [id] - Manage system driver services",
-                ] {
-                    let _ = writeln!(SinkWriter(sink), "{}", line);
-                }
-            }
-
-            if !printed {
-                sink.set_color(warn_amber);
-                let _ = writeln!(
-                    SinkWriter(sink),
-                    "Unknown help topic '{}'. Try: help [fs | apps | ui | sys | hw]",
-                    filter
-                );
-            }
+        "help" | "?" => {
+            let code = crate::help::dispatch_help(rest, sink);
+            LAST_EXIT_CODE.store(code, Ordering::Relaxed);
         }
         "pwd" => {
             let cwd = current_dir();
@@ -1079,6 +1234,26 @@ fn execute_single_command(
                 ui::request_spawn_app(kind);
                 sink.set_color(ok_green);
                 let _ = writeln!(SinkWriter(sink), "Opening window: {:?}", kind);
+            } else if !first.contains('/')
+                && matches!(resolve_in_paths(first), Some((_, false)))
+            {
+                if let Some((pkg, false)) = resolve_in_paths(first) {
+                    let resolved_arg = if tail.is_empty() {
+                        String::new()
+                    } else {
+                        resolve_path(tail)
+                    };
+                    match crate::task::artapp::spawn_artapp_from_vfs(&pkg, &resolved_arg) {
+                        Ok((pid, _)) => {
+                            sink.set_color(ok_green);
+                            let _ = writeln!(SinkWriter(sink), "Opened {} (PID={})", pkg, pid);
+                        }
+                        Err(e) => {
+                            sink.set_color(warn_amber);
+                            let _ = writeln!(SinkWriter(sink), "Failed to open {}: {}", pkg, e);
+                        }
+                    }
+                }
             } else {
                 // Phase 19D: MIME file-type association launch for any VFS file or directory path!
                 let path = resolve_path(rest);
@@ -1111,6 +1286,41 @@ fn execute_single_command(
                             sink.set_color(warn_amber);
                             let _ = writeln!(SinkWriter(sink), "Launch error: {}", e);
                         }
+                    }
+                } else if !fs::dir_exists(&path) {
+                    if let Some(handler) = crate::ui::file_assoc::resolve_file_handler(&path) {
+                        match crate::ui::file_assoc::launch_with_handler(&handler, &path) {
+                            Ok(pid) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Opened '{}' (PID={})",
+                                    path,
+                                    pid
+                                );
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "Launch error: {}", e);
+                            }
+                        }
+                    } else if fs::read_file(&path).is_ok() {
+                        crate::ui::shell_svc::queue_action(
+                            crate::ui::shell_svc::ShellPendingAction::OpenPath(path.clone()),
+                        );
+                        sink.set_color(ok_green);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Opening '{}' (Open With dialog)...",
+                            path
+                        );
+                    } else {
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Unknown app or file '{}'. Try: notepad, photos, clock, video, media, archive, settings, terminal, filemanager, devices",
+                            rest
+                        );
                     }
                 } else if let Some((pkg, arg)) = assoc {
                     match crate::task::artapp::spawn_artapp_from_vfs(pkg, arg) {
@@ -1760,7 +1970,7 @@ fn execute_single_command(
             if rest.trim().eq_ignore_ascii_case("list_raw") {
                 for u in crate::security::list_users() {
                     let is_act = if u.username == active.username { 1 } else { 0 };
-                    let has_pw = if u.pass_hash != 0 { 1 } else { 0 };
+                    let has_pw = if u.has_password() { 1 } else { 0 };
                     let _ = writeln!(
                         SinkWriter(sink),
                         "USER|{}|{}|{}|{}|{}|{}",
@@ -2253,19 +2463,10 @@ fn execute_single_command(
                 pid
             );
         }
-        "ring3" => match task::artapp::spawn_artapp_from_vfs("/System/Apps/sysinfo.artapp", "") {
-            Ok((pid, _)) => {
-                if blocking_fg {
-                    wait_foreground_process(pid, sink);
-                } else {
-                    return Some(pid);
-                }
-            }
-            Err(err) => {
-                sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "Failed to spawn Ring 3 package: {}", err);
-            }
-        },
+        "ring3" => {
+            let code = crate::script::run_script_file("/System/Scripts/sysinfo.artsc", &[], sink);
+            LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+        }
         "ring3fault" => match task::artapp::spawn_artapp_from_vfs("/Artan/Apps/crashtest.artapp", "pf") {
             Ok((pid, _)) => {
                 if blocking_fg {
@@ -5630,47 +5831,57 @@ fn execute_single_command(
                     }
                 }
             } else if args[0].eq_ignore_ascii_case("grant") && args.len() >= 3 {
-                match security::cap_flag_from_name(args[2]) {
-                    Some(flag) => match security::set_runtime_permission(args[1], flag, true) {
-                        Ok(()) => {
-                            sink.set_color(ok_green);
-                            let _ = writeln!(
-                                SinkWriter(sink),
-                                "Granted '{}' to '{}' (persisted & applied to live tasks).",
-                                security::cap_name_from_flag(flag),
-                                args[1]
-                            );
-                        }
-                        Err(e) => {
+                if !security::can_write_system() {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Access denied: administrator privileges required.");
+                } else {
+                    match security::cap_flag_from_name(args[2]) {
+                        Some(flag) => match security::set_runtime_permission(args[1], flag, true) {
+                            Ok(()) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Granted '{}' to '{}' (persisted & applied to live tasks).",
+                                    security::cap_name_from_flag(flag),
+                                    args[1]
+                                );
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "perm grant failed: {}", e);
+                            }
+                        },
+                        None => {
                             sink.set_color(warn_amber);
-                            let _ = writeln!(SinkWriter(sink), "perm grant failed: {}", e);
+                            let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
                         }
-                    },
-                    None => {
-                        sink.set_color(warn_amber);
-                        let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
                     }
                 }
             } else if args[0].eq_ignore_ascii_case("revoke") && args.len() >= 3 {
-                match security::cap_flag_from_name(args[2]) {
-                    Some(flag) => match security::set_runtime_permission(args[1], flag, false) {
-                        Ok(()) => {
-                            sink.set_color(ok_green);
-                            let _ = writeln!(
-                                SinkWriter(sink),
-                                "Revoked '{}' for '{}' (persisted & applied to live tasks).",
-                                security::cap_name_from_flag(flag),
-                                args[1]
-                            );
-                        }
-                        Err(e) => {
+                if !security::can_write_system() {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Access denied: administrator privileges required.");
+                } else {
+                    match security::cap_flag_from_name(args[2]) {
+                        Some(flag) => match security::set_runtime_permission(args[1], flag, false) {
+                            Ok(()) => {
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Revoked '{}' for '{}' (persisted & applied to live tasks).",
+                                    security::cap_name_from_flag(flag),
+                                    args[1]
+                                );
+                            }
+                            Err(e) => {
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "perm revoke failed: {}", e);
+                            }
+                        },
+                        None => {
                             sink.set_color(warn_amber);
-                            let _ = writeln!(SinkWriter(sink), "perm revoke failed: {}", e);
+                            let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
                         }
-                    },
-                    None => {
-                        sink.set_color(warn_amber);
-                        let _ = writeln!(SinkWriter(sink), "Unknown capability '{}'.", args[2]);
                     }
                 }
             } else if args[0].eq_ignore_ascii_case("prompt") && args.len() >= 3 {
@@ -5696,14 +5907,19 @@ fn execute_single_command(
                     }
                 }
             } else if args[0].eq_ignore_ascii_case("reset") {
-                let target = args.get(1).copied();
-                security::reset_runtime_permissions(target);
-                sink.set_color(ok_green);
-                let _ = writeln!(
-                    SinkWriter(sink),
-                    "Reset runtime permissions for {}.",
-                    target.unwrap_or("ALL apps")
-                );
+                if !security::can_write_system() {
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "Access denied: administrator privileges required.");
+                } else {
+                    let target = args.get(1).copied();
+                    security::reset_runtime_permissions(target);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Reset runtime permissions for {}.",
+                        target.unwrap_or("ALL apps")
+                    );
+                }
             } else {
                 sink.set_color(warn_amber);
                 let _ = writeln!(
@@ -6794,23 +7010,466 @@ fn execute_single_command(
                 let _ = writeln!(SinkWriter(sink), "Usage: kill <pid>");
             }
         }
+        "artsc" => {
+            let mut toks = split_args_quoted(rest);
+            if toks.is_empty() {
+                LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                sink.set_color(warn_amber);
+                let _ = writeln!(
+                    SinkWriter(sink),
+                    "Usage: artsc <script.artsc | name> [args...]  (scripts in /System/Scripts or ~/Scripts)"
+                );
+            } else {
+                let target = toks.remove(0);
+                let code = crate::script::run_script_file(&target, &toks, sink);
+                LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+            }
+        }
+        "bg" => {
+            if rest.is_empty() {
+                LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: bg <command | script.artsc>  (or append '&')");
+            } else {
+                match task::jobs::submit_bg_job(rest) {
+                    Ok(jid) => {
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(dir_cyan);
+                        let _ = writeln!(SinkWriter(sink), "[job #{}] started: {}", jid, rest);
+                    }
+                    Err(e) => {
+                        LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "bg error: {}", e);
+                    }
+                }
+            }
+        }
+        "jobs" => {
+            let list = task::jobs::list_jobs();
+            sink.set_color(dir_cyan);
+            let _ = writeln!(SinkWriter(sink), "Background Jobs ({}):", list.len());
+            if list.is_empty() {
+                sink.set_color(text_primary);
+                let _ = writeln!(SinkWriter(sink), "  (no background jobs)");
+            } else {
+                for j in &list {
+                    let dur = if j.finished_ms >= j.started_ms && j.finished_ms > 0 {
+                        j.finished_ms - j.started_ms
+                    } else {
+                        timer::uptime_ms().saturating_sub(j.started_ms)
+                    };
+                    let extra = match j.state {
+                        task::jobs::BgJobState::Done(c) => format!("exit={}", c),
+                        other => String::from(other.label()),
+                    };
+                    sink.set_color(match j.state {
+                        task::jobs::BgJobState::Done(0) => ok_green,
+                        task::jobs::BgJobState::Running | task::jobs::BgJobState::Queued => dir_cyan,
+                        _ => warn_amber,
+                    });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  #{}  [PID {}]  {:<10} {:>6}ms  {}",
+                        j.id, j.pid, extra, dur, j.command
+                    );
+                }
+            }
+            LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+        }
+        "joblog" => {
+            if let Ok(jid) = rest.trim().trim_start_matches('#').parse::<u32>() {
+                match task::jobs::job_output(jid) {
+                    Some((cmd, st, out)) => {
+                        sink.set_color(dir_cyan);
+                        let _ = writeln!(SinkWriter(sink), "=== Job #{} ({}) : {} ===", jid, st.label(), cmd);
+                        sink.set_color(text_primary);
+                        if out.is_empty() {
+                            let _ = writeln!(SinkWriter(sink), "(no output)");
+                        } else {
+                            sink.write_text(&out);
+                            if !out.ends_with('\n') {
+                                sink.write_text("\n");
+                            }
+                        }
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                    }
+                    None => {
+                        LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "joblog: job #{} not found", jid);
+                    }
+                }
+            } else {
+                LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: joblog <job_id>");
+            }
+        }
+        "jobkill" => {
+            if let Ok(jid) = rest.trim().trim_start_matches('#').parse::<u32>() {
+                if task::jobs::cancel_job(jid) {
+                    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Cancelled job #{}.", jid);
+                } else {
+                    LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(SinkWriter(sink), "jobkill: job #{} is not running/queued.", jid);
+                }
+            } else {
+                LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                sink.set_color(warn_amber);
+                let _ = writeln!(SinkWriter(sink), "Usage: jobkill <job_id>");
+            }
+        }
+        "artand" => {
+            let toks = split_args_quoted(rest);
+            let sub = toks.first().map(|s| s.as_str()).unwrap_or("list");
+            match sub {
+                "status" => {
+                    let running = task::artand::is_running();
+                    let pid = task::artand::daemon_pid();
+                    let tasks = task::artand::list_tasks();
+                    let enabled_n = tasks.iter().filter(|t| t.enabled).count();
+                    sink.set_color(if running { ok_green } else { warn_amber });
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "artand ({}): {} (PID={}) | {}/{} tasks enabled | cfg={}",
+                        task::artand::ARTAND_SVC_ID,
+                        if running { "Running" } else { "Stopped" },
+                        pid,
+                        enabled_n,
+                        tasks.len(),
+                        task::artand::ARTAND_CFG_PATH
+                    );
+                    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                }
+                "list" => {
+                    let tasks = task::artand::list_tasks();
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Scheduled Tasks ({}, {} entries):",
+                        task::artand::ARTAND_CFG_PATH,
+                        tasks.len()
+                    );
+                    for t in &tasks {
+                        sink.set_color(if t.enabled { ok_green } else { text_primary });
+                        let last = match t.last_exit {
+                            Some(c) => format!("runs={} exit={}", t.run_count, c),
+                            None => format!("runs={}", t.run_count),
+                        };
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "  [{}] {:<16} {:<16} {}  ({})",
+                            if t.enabled { "ON " } else { "OFF" },
+                            t.id,
+                            t.schedule,
+                            t.command,
+                            last
+                        );
+                    }
+                    sink.set_color(text_primary);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: artand <status|list|add <id> <sched> <cmd>|enable <id>|disable <id>|run <id>|remove <id>|log|start|stop|restart>"
+                    );
+                    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                }
+                "add" => {
+                    if toks.len() < 4 {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(
+                            SinkWriter(sink),
+                            "Usage: artand add <id> <@boot|@every 5m|\"*/5 * * * *\"> <command...>"
+                        );
+                    } else {
+                        let cmd_str = toks[3..].join(" ");
+                        match task::artand::add_task(&toks[1], &toks[2], &cmd_str, "") {
+                            Ok(()) => {
+                                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "Saved scheduled task '{}'.", toks[1]);
+                            }
+                            Err(e) => {
+                                LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "artand add failed: {}", e);
+                            }
+                        }
+                    }
+                }
+                "enable" | "disable" => {
+                    let en = sub == "enable";
+                    if let Some(id) = toks.get(1) {
+                        match task::artand::set_task_enabled(id, en) {
+                            Ok(()) => {
+                                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                                sink.set_color(ok_green);
+                                let _ = writeln!(
+                                    SinkWriter(sink),
+                                    "Task '{}' {}.",
+                                    id,
+                                    if en { "enabled" } else { "disabled" }
+                                );
+                            }
+                            Err(e) => {
+                                LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "artand: {}", e);
+                            }
+                        }
+                    } else {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artand {} <id>", sub);
+                    }
+                }
+                "remove" | "rm" => {
+                    if let Some(id) = toks.get(1) {
+                        match task::artand::remove_task(id) {
+                            Ok(()) => {
+                                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                                sink.set_color(ok_green);
+                                let _ = writeln!(SinkWriter(sink), "Removed scheduled task '{}'.", id);
+                            }
+                            Err(e) => {
+                                LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "artand: {}", e);
+                            }
+                        }
+                    } else {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artand remove <id>");
+                    }
+                }
+                "run" => {
+                    if let Some(id) = toks.get(1) {
+                        match task::artand::run_task_now(id) {
+                            Ok(code) => {
+                                LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+                                sink.set_color(if code == 0 { ok_green } else { warn_amber });
+                                let _ = writeln!(SinkWriter(sink), "Executed '{}' -> exit={}", id, code);
+                            }
+                            Err(e) => {
+                                LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                                sink.set_color(warn_amber);
+                                let _ = writeln!(SinkWriter(sink), "artand: {}", e);
+                            }
+                        }
+                    } else {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: artand run <id>");
+                    }
+                }
+                "log" => {
+                    let log = task::artand::read_log();
+                    if log.trim().is_empty() {
+                        sink.set_color(text_primary);
+                        let _ = writeln!(SinkWriter(sink), "(artand.log is empty)");
+                    } else {
+                        let lines: Vec<&str> = log.lines().collect();
+                        let start = lines.len().saturating_sub(30);
+                        sink.set_color(text_primary);
+                        for l in &lines[start..] {
+                            let _ = writeln!(SinkWriter(sink), "{}", l);
+                        }
+                    }
+                    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                }
+                "start" => match task::artand::start_daemon() {
+                    Ok(pid) => {
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Started artand (PID={}).", pid);
+                    }
+                    Err(e) => {
+                        LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "artand start failed: {}", e);
+                    }
+                },
+                "stop" => match task::artand::stop_daemon() {
+                    Ok(()) => {
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Stopped artand.");
+                    }
+                    Err(e) => {
+                        LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "artand stop failed: {}", e);
+                    }
+                },
+                "restart" => match task::artand::restart_daemon() {
+                    Ok(pid) => {
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "Restarted artand (PID={}).", pid);
+                    }
+                    Err(e) => {
+                        LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "artand restart failed: {}", e);
+                    }
+                },
+                _ => {
+                    LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: artand <status|list|add|enable|disable|run|remove|log|start|stop|restart>"
+                    );
+                }
+            }
+        }
+        "paths" => {
+            let mut it = rest.split_whitespace();
+            let sub = it.next().unwrap_or("");
+            let arg = rest
+                .strip_prefix(sub)
+                .map(str::trim)
+                .unwrap_or("")
+                .trim_matches('"')
+                .trim_matches('\'');
+            match sub.to_ascii_lowercase().as_str() {
+                "" | "list" | "show" => {
+                    sink.set_color(dir_cyan);
+                    let _ = writeln!(SinkWriter(sink), "PATHS={}", get_paths());
+                    sink.set_color(text_primary);
+                    for (idx, d) in path_dirs().iter().enumerate() {
+                        let status = if fs::dir_exists(d) { "OK" } else { "missing" };
+                        let _ = writeln!(SinkWriter(sink), "  [{}] {} ({})", idx + 1, d, status);
+                    }
+                    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                }
+                "add" => {
+                    if arg.is_empty() {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: paths add <directory>");
+                    } else {
+                        let norm = resolve_path(arg);
+                        let mut dirs = path_dirs();
+                        if !dirs.iter().any(|d| d.eq_ignore_ascii_case(&norm)) {
+                            dirs.push(norm.clone());
+                            set_paths(&dirs.join(";"));
+                        }
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "PATHS={}", get_paths());
+                    }
+                }
+                "remove" | "rm" => {
+                    if arg.is_empty() {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: paths remove <directory>");
+                    } else {
+                        let norm = resolve_path(arg);
+                        let dirs: Vec<String> = path_dirs()
+                            .into_iter()
+                            .filter(|d| !d.eq_ignore_ascii_case(&norm))
+                            .collect();
+                        set_paths(&dirs.join(";"));
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "PATHS={}", get_paths());
+                    }
+                }
+                "set" => {
+                    if arg.is_empty() {
+                        LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "Usage: paths set <dir1;dir2;...>");
+                    } else {
+                        set_paths(arg);
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(ok_green);
+                        let _ = writeln!(SinkWriter(sink), "PATHS={}", get_paths());
+                    }
+                }
+                "reset" => {
+                    set_paths("");
+                    LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                    sink.set_color(ok_green);
+                    let _ = writeln!(SinkWriter(sink), "Reset PATHS={}", get_paths());
+                }
+                _ => {
+                    LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                    sink.set_color(warn_amber);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "Usage: paths [show|add <dir>|remove <dir>|set <p1;p2>|reset]"
+                    );
+                }
+            }
+        }
         "clear" => {
             sink.clear();
         }
         other => {
-            let (found, pid) = launch_elf_internal(other, rest, sink, blocking_fg);
-            if !found {
-                sink.set_color(warn_amber);
-                let _ = writeln!(
-                    SinkWriter(sink),
-                    "Unknown command or app '{}'. Type 'help'.",
-                    other
-                );
+            if let Some((resolved, is_script)) = resolve_in_paths(other) {
+                if is_script {
+                    let s_args = split_args_quoted(rest);
+                    let code = crate::script::run_script_file(&resolved, &s_args, sink);
+                    LAST_EXIT_CODE.store(code, Ordering::Relaxed);
+                    return None;
+                }
+                let (_, pid) = launch_elf_path(&resolved, rest, sink, blocking_fg);
+                return pid;
             }
-            return pid;
+            LAST_EXIT_CODE.store(127, Ordering::Relaxed);
+            sink.set_color(warn_amber);
+            let _ = writeln!(
+                SinkWriter(sink),
+                "Unknown command, script, or app '{}'. Type 'help'.",
+                other
+            );
+            return None;
         }
     }
     None
+}
+
+/// Tokenizes space-separated shell arguments while respecting single/double quotes.
+fn split_args_quoted(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has = false;
+    for ch in s.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {
+                cur.push(ch);
+                has = true;
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                has = true;
+            }
+            None if ch.is_ascii_whitespace() => {
+                if has {
+                    out.push(core::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            None => {
+                cur.push(ch);
+                has = true;
+            }
+        }
+    }
+    if has {
+        out.push(cur);
+    }
+    out
 }
 
 /// Parses timezone strings like `"+3"`, `"-5"`, `"0"`, `"+5:30"`, or `"-03:30"` into minutes.

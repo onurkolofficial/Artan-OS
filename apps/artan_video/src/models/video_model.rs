@@ -1,0 +1,10 @@
+pub const TAG_OPEN: u32 = 1;
+pub const CTX_PLAY: u32 = 1;
+pub const CTX_LOOP: u32 = 2;
+pub const CTX_SPEED: u32 = 3;
+pub const CTX_PLAYLIST: u32 = 4;
+pub const CTX_FULLSCREEN: u32 = 5;
+pub const CTX_OPEN: u32 = 6;
+pub const MAX_FRAME_W: u32 = 768;
+pub const MAX_FRAME_H: u32 = 480;
+pub const SPEED_LABELS: [&str; 3] = ["0.5x", "1x", "2x"];

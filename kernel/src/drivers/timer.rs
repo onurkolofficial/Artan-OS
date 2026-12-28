@@ -47,6 +47,12 @@ pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
 
+/// Returns monotonic kernel uptime in milliseconds (`100 Hz` PIT = `10 ms` per tick).
+#[inline]
+pub fn uptime_ms() -> u64 {
+    ticks().saturating_mul(10)
+}
+
 /// Returns system uptime decomposed into `(whole_seconds, deciseconds_0_to_9)`.
 #[inline]
 pub fn uptime_parts() -> (u64, u64) {

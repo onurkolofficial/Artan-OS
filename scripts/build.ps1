@@ -93,20 +93,18 @@ if (-not $BootOnly) {
         @{ Dir = "apps\artan_photos";      Bin = "photos";      Dest = "System\Apps\photos.artapp"     },
         @{ Dir = "apps\artan_clock";       Bin = "clock";       Dest = "System\Apps\clock.artapp"      },
         @{ Dir = "apps\artan_video";       Bin = "video";       Dest = "System\Apps\video.artapp"      },
+        @{ Dir = "apps\artan_camera";      Bin = "camera";      Dest = "System\Apps\camera.artapp"     },
         @{ Dir = "apps\artan_media";       Bin = "media";       Dest = "System\Apps\media.artapp"      },
         @{ Dir = "apps\artan_archive";     Bin = "archive";     Dest = "System\Apps\archive.artapp"    },
         @{ Dir = "apps\artan_desktop";     Bin = "desktop";     Dest = "System\Apps\desktop.artapp"    },
-        @{ Dir = "apps\artan_shell";       Bin = "shell";       Dest = "System\Apps\shell.artapp"      }
+        @{ Dir = "apps\artan_shell";       Bin = "shell";       Dest = "System\Apps\shell.artapp"      },
+        @{ Dir = "apps\artan_crashtest";   Bin = "crashtest";   Dest = "Artan\Apps\crashtest.artapp"   }
     )
     foreach ($app in $StandaloneApps) {
         $appDir = Join-Path $RootDir $app.Dir
         if (Test-Path (Join-Path $appDir "Cargo.toml")) {
             Invoke-CargoBuild -Label ("artan-" + $app.Bin) -WorkDir $appDir -TargetTriple "x86_64-unknown-none" -TargetOutDir $UserTargetDir
         }
-    }
-    $CliDir = Join-Path $RootDir "apps\artan_cli"
-    if (Test-Path (Join-Path $CliDir "Cargo.toml")) {
-        Invoke-CargoBuild -Label "artan-cli" -WorkDir $CliDir -TargetTriple "x86_64-unknown-none" -TargetOutDir $UserTargetDir
     }
 
     $StandaloneDrivers = @(
@@ -120,6 +118,7 @@ if (-not $BootOnly) {
         @{ Dir = "drivers\artan_drv_net_virtio";  Bin = "net_virtio";        Dest = "System\Drivers\net_virtio.artdrv";       Fw = "";                    System = $true  },
         @{ Dir = "drivers\artan_drv_net_rtl81xx"; Bin = "net_rtl81xx";       Dest = "System\Drivers\net_rtl81xx.artdrv";      Fw = "";                    System = $true  },
         @{ Dir = "drivers\artan_drv_usb_xhci";    Bin = "usb_xhci";          Dest = "System\Drivers\usb_xhci.artdrv";         Fw = "";                    System = $true  },
+        @{ Dir = "drivers\artan_drv_camera";      Bin = "camera_uvc";        Dest = "System\Drivers\camera_uvc.artdrv";       Fw = "";                    System = $true  },
         @{ Dir = "drivers\artan_drv_vgpu_probe";  Bin = "sample_vendor_gpu"; Dest = "Artan\Drivers\sample_vendor_gpu.artdrv"; Fw = "";                    System = $false }
     )
     foreach ($drv in $StandaloneDrivers) {
@@ -144,12 +143,14 @@ if (-not $BootOnly) {
         "Artan\Users\artan\Downloads",
         "Artan\Users\artan\Music",
         "Artan\Users\artan\Pictures",
+        "Artan\Users\artan\Scripts",
         "Artan\Users\artan\Videos",
         "Artan\Users\guest\Desktop",
         "Artan\Users\guest\Documents",
         "Artan\Users\guest\Downloads",
         "Artan\Users\guest\Music",
         "Artan\Users\guest\Pictures",
+        "Artan\Users\guest\Scripts",
         "Artan\Users\guest\Videos",
         "Artan\Apps",
         "Artan\Drivers",
@@ -166,6 +167,7 @@ if (-not $BootOnly) {
         "System\Drivers",
         "System\Fonts",
         "System\Languages",
+        "System\Scripts",
         "System\Security",
         "System\Logs"
     )
@@ -241,28 +243,6 @@ if (-not $BootOnly) {
         }
     }
 
-    # Pack CLI & diagnostic Ring 3 utilities from `apps/artan_cli` into native `.artapp` containers.
-    $CliPackages = @(
-        @{ Bin = "crashtest"; Dest = "Artan\Apps\crashtest.artapp"; Icon = "" },
-        @{ Bin = "sysinfo";   Dest = "System\Apps\sysinfo.artapp";  Icon = "" },
-        @{ Bin = "listdir";   Dest = "System\Apps\listdir.artapp";  Icon = "" }
-    )
-    foreach ($cli in $CliPackages) {
-        $elfPath = Join-Path $UserBinDir $cli.Bin
-        if (Test-Path $elfPath) {
-            $manPath = Join-Path $RootDir ("apps\artan_cli\manifests\" + $cli.Bin + ".manifest")
-            $cliIcon = if ($cli.Icon -ne "") { Join-Path $RootDir $cli.Icon } else { "" }
-            if ($cliIcon -ne "" -and -not (Test-Path $cliIcon)) { $cliIcon = "" }
-            $outBytes = $PackerType::Pack(
-                $manPath,
-                $elfPath,
-                $cliIcon,
-                (Join-Path $EspRoot $cli.Dest)
-            )
-            Write-Host "[Artan OS] Packed /$($cli.Dest.Replace('\','/')) ($outBytes B)" -ForegroundColor Green
-        }
-    }
-
     # Pack Ring 3 modular `.artdrv` System & 3rd-Party drivers (CRC32 + Ed25519 signed).
     foreach ($drv in $StandaloneDrivers) {
         $elfPath = Join-Path $UserBinDir $drv.Bin
@@ -298,6 +278,14 @@ if (-not $BootOnly) {
         Get-ChildItem -Path $AssetsWpDir -File | ForEach-Object {
             Copy-Item -Force $_.FullName (Join-Path $EspRoot "System\ui\Wallpapers\$($_.Name)")
         }
+    }
+    $AssetsScriptsDir = Join-Path $RootDir "assets\Scripts"
+    if (Test-Path $AssetsScriptsDir) {
+        $scFiles = Get-ChildItem -Path $AssetsScriptsDir -Filter "*.artsc" -File
+        foreach ($sc in $scFiles) {
+            Copy-Item -Force $sc.FullName (Join-Path $EspRoot "System\Scripts\$($sc.Name)")
+        }
+        Write-Host "[Artan OS] Staged $($scFiles.Count) system .artsc script(s) into /System/Scripts" -ForegroundColor Cyan
     }
     $AssetsIconDir = Join-Path $RootDir "assets\Icons"
     if (Test-Path $AssetsIconDir) {

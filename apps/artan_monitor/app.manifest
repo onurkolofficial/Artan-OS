@@ -11,3 +11,7 @@ min_os_version=1.0.0.2701
 icon=assets/icon.png
 single_instance=true
 permissions=system.telemetry,process.kill,process.spawn,hardware.read,hardware.control,fs.read,fs.write
+help_summary=Single-instance System Monitor (Apps, Processes, Services, Startup, Performance)
+help_usage=monitor
+help_details=Services tab manages .artdrv drivers, artan.desktop, artan.shell, and artan.svc.artand.
+help_examples=monitor|open monitor

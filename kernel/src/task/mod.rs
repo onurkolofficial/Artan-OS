@@ -10,9 +10,11 @@
 //! - Per-process `CR3` isolation, ASLR heaps/SHM, hardware stack guard pages, and
 //!   zero-leak zombie reclamation.
 
+pub mod artand;
 pub mod artapp;
 pub mod autostart;
 pub mod elf_loader;
+pub mod jobs;
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -1398,6 +1400,16 @@ pub fn kill_pid_checked(pid: u64) -> KillOutcome {
     }
     if let Some((svc_id, svc_name)) = crate::drivers::artdrv::is_protected_driver_pid(pid)
         .or_else(|| crate::ui::shell_svc::is_protected_shell_pid(pid))
+        .or_else(|| {
+            if artand::is_artand_pid(pid) {
+                Some((
+                    String::from(artand::ARTAND_SVC_ID),
+                    String::from(artand::ARTAND_SVC_NAME),
+                ))
+            } else {
+                None
+            }
+        })
     {
         serial_println!(
             "[SECURITY] Blocked direct kill of protected system service '{}' (id='{}', PID={}). Use Services Manager or 'service stop'.",
@@ -1673,7 +1685,8 @@ pub fn snapshot_tasks() -> Vec<TaskSnapshot> {
                         cpu_ticks: t.cpu_ticks,
                         last_cpu: t.last_cpu,
                         is_service: t.caps.has(AppCapabilities::DRIVER_HW)
-                            || t.caps.has(AppCapabilities::SYSTEM_SHELL),
+                            || t.caps.has(AppCapabilities::SYSTEM_SHELL)
+                            || artand::is_artand_pid(t.pid),
                         mem_kib: 0,
                     },
                     t.owned_frames.len(),

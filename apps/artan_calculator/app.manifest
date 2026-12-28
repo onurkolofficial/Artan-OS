@@ -11,3 +11,7 @@ entry=calculator
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.appdata
+help_summary=Precision pure-integer desktop calculator with persistent history & memory
+help_usage=calculator
+help_details=Reference Artan MVC application with pure-integer arithmetic and saved calculation tape.
+help_examples=calculator|open calculator

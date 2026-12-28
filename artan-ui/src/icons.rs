@@ -69,6 +69,7 @@ pub enum IconId {
     Download,
     FilePdf,
     FileCode,
+    FileScript,
     FileDoc,
     FileSheet,
     WifiOff,
@@ -210,6 +211,7 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Capture => ("camera", Some(accent)),
         IconId::FilePdf => ("file_pdf", None),
         IconId::FileCode => ("file_code", None),
+        IconId::FileScript => ("file_script", None),
         IconId::FileDoc => ("file_doc", None),
         IconId::FileSheet => ("file_sheet", None),
         IconId::PowerOff => ("power", Some(white)),
@@ -311,6 +313,7 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::FileText | IconId::FileDoc | IconId::FilePdf | IconId::FileCode | IconId::FileSheet => {
             Some("document")
         }
+        IconId::FileScript => None,
         IconId::FilePlus => Some("file_plus"),
         IconId::FileBinary | IconId::Package => Some("package"),
         IconId::FileImage => Some("image"),
@@ -420,7 +423,7 @@ pub fn draw_outline_icon<P: UiPainter>(
 
     let c = color.with_alpha(alpha);
     match id {
-        IconId::Terminal => {
+        IconId::Terminal | IconId::FileScript => {
             // Crisp 1px stroked terminal frame with `>_` prompt inside
             let frame = Rect::new(x + 1, y + 2, (size - 2).max(8), (size - 4).max(8));
             painter.stroke_rounded_rect(frame, 3, c);
@@ -629,6 +632,14 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 5, 5, 6, 1, 0, fg, alpha);
             icon_rect(painter, x, y, size, 5, 8, 6, 1, 0, muted, alpha);
             icon_rect(painter, x, y, size, 5, 11, 4, 1, 0, muted, alpha);
+        }
+        IconId::FileScript => {
+            icon_rect(painter, x, y, size, 2, 1, 12, 14, 2, teal, alpha);
+            icon_rect(painter, x, y, size, 3, 6, 10, 6, 1, badge_dark, alpha);
+            icon_rect(painter, x, y, size, 4, 8, 2, 1, 0, green, alpha);
+            icon_rect(painter, x, y, size, 6, 9, 2, 1, 0, green, alpha);
+            icon_rect(painter, x, y, size, 4, 10, 2, 1, 0, green, alpha);
+            icon_rect(painter, x, y, size, 9, 10, 3, 1, 0, white, alpha);
         }
         IconId::FileBinary => {
             icon_rect(painter, x, y, size, 2, 2, 12, 12, 3, green, alpha);

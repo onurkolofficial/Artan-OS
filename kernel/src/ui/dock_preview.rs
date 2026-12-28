@@ -618,12 +618,12 @@ impl DockPreview {
                 let ty = tbox.y + ((tbox.h - img.height as i32) / 2).max(2);
                 comp.blit_image(img, tx, ty, op);
             } else if op >= 96 {
-                let msg = "Preparing preview...";
-                let mw = Compositor::measure_text_px(msg);
+                let msg = crate::i18n::tr("dock_preview.preparing", "Preparing preview...");
+                let mw = Compositor::measure_text_px(&msg);
                 comp.draw_text_clipped(
                     tbox.x + ((tbox.w - mw) / 2).max(6),
                     tbox.y + (tbox.h - 16) / 2,
-                    msg,
+                    &msg,
                     theme.text_muted,
                     tbox.w - 12,
                 );
@@ -632,18 +632,18 @@ impl DockPreview {
             // Footer state strip
             if op >= 96 {
                 let state_txt = if entry.is_focused {
-                    "Focused Window"
+                    crate::i18n::tr("dock_preview.focused", "Focused Window")
                 } else if entry.is_minimized {
-                    "Minimized"
+                    crate::i18n::tr("dock_preview.minimized", "Minimized")
                 } else {
-                    "Open (Background)"
+                    crate::i18n::tr("dock_preview.background", "Open (Background)")
                 };
                 let badge = entry.app_state.as_str();
                 let bw = Compositor::measure_text_px(badge);
                 comp.draw_text_clipped(
                     card.x + 10,
                     tbox.bottom() + 4,
-                    state_txt,
+                    &state_txt,
                     theme.text_muted,
                     (card.w - bw - 26).max(40),
                 );

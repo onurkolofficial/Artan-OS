@@ -459,6 +459,9 @@ pub mod audio_op {
     pub const MIC_STOP: u64 = 8;
     pub const MIC_SAVE_WAV: u64 = 9;
     pub const GET_ENDPOINTS: u64 = 10;
+    pub const STOP: u64 = 11;
+    pub const SET_PAUSE: u64 = 12;
+    pub const PLAY_STATE: u64 = 13;
 }
 
 /// Request/response descriptor for `SYS_AUDIO_OP` (`.wav`, `.flac`, `.mp3`, `.ogg`, `.opus`, `.aiff`, `.au`, `.m4a`, `.aac`, `.artau`, mixer & mic).
@@ -740,6 +743,8 @@ pub mod win_flags {
     pub const LAYER_PANEL: u32 = 1 << 7;
     /// Hybrid Layer-Shell (`Layer 4`): reserved for Ring 3 launcher / popup overlays.
     pub const LAYER_OVERLAY: u32 = 1 << 8;
+    /// Ask the Ring 3 application to confirm close via `CLOSE_REQ` (`onCloseRequest`) before destroying the window.
+    pub const CONFIRM_CLOSE: u32 = 1 << 9;
 }
 
 /// Descriptor passed to `SYS_WIN_CREATE` when a Ring 3 app opens a managed Artan UI window.
@@ -1070,6 +1075,10 @@ pub mod shell_cmd {
     pub const STATE_CHANGED: i32 = 15;
     /// Open native Properties dialog for the selected desktop file or shortcut.
     pub const PROPERTIES_SELECTED: i32 = 16;
+    /// Open the selected desktop file (e.g. `.artsc` script or text file) in Notepad for editing.
+    pub const EDIT_SELECTED: i32 = 17;
+    /// Open native Open With system dialog for the selected desktop file.
+    pub const OPEN_WITH_SELECTED: i32 = 18;
     /// Delivered to an app window when the user clicks its registered System Tray icon.
     pub const TRAY_ACTIVATED: i32 = 20;
     /// Delivered to the source window after a cross-app file drag-and-drop finishes on another window.
@@ -1159,6 +1168,7 @@ pub mod dialog_kind {
     pub const ADMIN_AUTH: u32 = 5;
     pub const COLOR_PICKER: u32 = 6;
     pub const PROPERTIES: u32 = 7;
+    pub const OPEN_WITH: u32 = 8;
 }
 
 /// Descriptor passed to `SYS_DIALOG (53)` (`OPEN` and `TAKE_RESULT`).

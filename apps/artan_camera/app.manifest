@@ -10,3 +10,7 @@ entry=camera
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=camera,capture,audio,storage.read,storage.write,process.spawn
+help_summary=UVC Camera studio for photo (.png) and MJPEG video (.avi) capture
+help_usage=camera
+help_details=Powered by camera_uvc.artdrv & SYS_CAMERA_OP with timer, grid, mirror, and 5 color filters.
+help_examples=camera|open camera

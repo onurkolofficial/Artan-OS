@@ -76,6 +76,8 @@ pub enum ShellPendingAction {
         x: i32,
         y: i32,
         on_shortcut: bool,
+        can_edit: bool,
+        can_open_with: bool,
     },
     TriggerAction(i32),
     ControlWindow {

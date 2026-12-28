@@ -47,7 +47,7 @@ exclude = [
     "apps/artan_archive",
     "apps/artan_desktop",
     "apps/artan_shell",
-    "apps/artan_cli",
+    "apps/artan_crashtest",
     "tools/artapp-pack",
 ]
 

@@ -16,6 +16,7 @@ pub struct UiRuntime {
     pub clipboard_set: fn(&str),
     pub uptime_ms: fn() -> u64,
     pub shift_held: fn() -> bool,
+    pub ctrl_held: fn() -> bool,
 }
 
 fn fallback_measure_text(text: &str, scale: i32) -> i32 {
@@ -37,12 +38,17 @@ fn fallback_shift_held() -> bool {
     false
 }
 
+fn fallback_ctrl_held() -> bool {
+    false
+}
+
 static FALLBACK_RUNTIME: UiRuntime = UiRuntime {
     measure_text: fallback_measure_text,
     clipboard_get: fallback_clipboard_get,
     clipboard_set: fallback_clipboard_set,
     uptime_ms: fallback_uptime_ms,
     shift_held: fallback_shift_held,
+    ctrl_held: fallback_ctrl_held,
 };
 
 static ACTIVE_RUNTIME: AtomicPtr<UiRuntime> = AtomicPtr::new(core::ptr::null_mut());
@@ -97,6 +103,12 @@ pub fn uptime_ms() -> u64 {
 #[inline]
 pub fn shift_held() -> bool {
     (active().shift_held)()
+}
+
+/// Returns `true` if either Ctrl key is currently held on the host keyboard.
+#[inline]
+pub fn ctrl_held() -> bool {
+    (active().ctrl_held)()
 }
 
 /// Returns `true` if `ch` is a printable UI character (excluding ASCII controls and PUA shortcuts).

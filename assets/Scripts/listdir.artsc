@@ -1,0 +1,12 @@
+#!/System/artsc
+# @help_summary: Built-in .artsc directory listing script
+# @help_usage: listdir [path]
+# @help_details: Lists files and directories in the given VFS path or $CWD when omitted.
+# @help_examples: listdir|listdir /System/Scripts
+# Artan OS Directory Listing Script (/System/Scripts/listdir.artsc)
+set target = "$1"
+if empty $target
+    set target = "$CWD"
+end
+echo "[listdir.artsc] Contents of '$target':"
+ls $target

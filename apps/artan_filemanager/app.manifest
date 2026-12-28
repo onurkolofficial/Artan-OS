@@ -10,3 +10,7 @@ entry=filemanager
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.read,storage.write,process.spawn
+help_summary=Modern VFS File Manager with breadcrumb bar, thumbnails, Trash & USB eject
+help_usage=filemanager [dir]
+help_details=Shortcuts: F2 Rename, Ctrl+C/X/V, Del Trash, Ctrl+F Search; double-click .artsc to run in Terminal.
+help_examples=filemanager|filemanager /System/Scripts

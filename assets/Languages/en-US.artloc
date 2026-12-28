@@ -931,6 +931,7 @@ col.modified=Modified Date
 col.size=Size
 type.folder=Folder
 type.app=Application
+type.script=Artan Script
 type.driver=System Driver
 type.shortcut=Shortcut
 type.image=Image
@@ -1087,6 +1088,7 @@ new_folder_default=New Folder
 new_text_default=New Text Document.txt
 ctx.new_folder=Create New Folder
 ctx.new_text_file=New Text File
+ctx.run_script=Run Script
 ctx.open_terminal=Open This Folder in Terminal
 menu.sort_name=Sort by Name
 menu.sort_type=Sort by Type
@@ -1425,6 +1427,14 @@ props.type_symlink=Symbolic Link
 props.items={count} item(s)
 props.apply=Apply
 props.updated=Properties updated
+open_with.title=Open With
+open_with.apps_label=Choose an application
+open_with.cmd_label=Optional terminal command
+open_with.cmd_placeholder=e.g. cat {file} or command...
+open_with.always_ext=Always open {ext} files with this application
+open_with.no_ext=Always open with this app (no extension)
+open_with.default_badge=Default
+open_with.no_apps=No applications installed
 
 [common]
 properties=Properties
@@ -1459,3 +1469,234 @@ hide=Hide to Panel
 more=+{n} more operation(s)
 items=item(s)
 panel_tip=File Operations
+
+
+[task_switcher]
+window=Window
+hint=Release Alt: Switch | Esc: Cancel
+no_preview=No preview
+focused=Focused
+minimized=Minimized
+open=Open
+counter={idx} / {total} Windows  |  Use Tab / Arrow Keys to Navigate
+
+[dock_preview]
+preparing=Preparing preview...
+focused=Focused Window
+minimized=Minimized
+background=Open (Background)
+
+[lock]
+default_user=Artan User
+
+[common]
+browse=Browse...
+items=items
+select_all=Select All
+
+[desktop]
+ctx.run_admin=Run as Administrator
+
+[filemanager]
+ctx.eject=Safe Eject
+
+[installer]
+browse_title=Open .artapp Package
+
+[camera]
+no_captures=No captures yet
+
+[archive]
+ctx.copy_name=Copy Entry Name
+ctx.extract_all=Extract All Entries...
+ctx.extract_one=Extract Selected Entry...
+ctx.open=Open Archive...
+no_files=No readable files found at {path}
+save_tar=Save TAR Archive
+save_zip=Save ZIP Archive
+
+[devices]
+act.auto_disp=Auto Detect
+act.balanced=Balanced
+act.chime=Audio Chime
+act.dhcp=Renew DHCP
+act.lspci=Refresh PCI
+act.night_light=Night Light
+act.perf=Performance
+act.ping_gw=Ping Gateway
+act.smp_ping=SMP Ping
+act.sync=Flush Disks
+act.usb=List USB
+copied_all=Copied {n} hardware lines to clipboard
+copied_one=Copied selected hardware line to clipboard
+copy_report=Copy Report
+ctx.copy_all=Copy Full Tab Report
+ctx.copy_one=Copy Selected Entry
+ctx.refresh=Refresh Hardware
+drv.restart=Restart Driver
+drv.select=Select a driver entry first
+drv.start=Start Driver
+drv.stop=Stop Driver
+empty=No matching hardware entries
+enumerated=Enumerated {n} hardware item(s)
+select_hint=Select any hardware entry above to inspect details
+synced=Hardware inventory synchronized
+tab.drivers=Drivers
+
+[media]
+chime=Chime
+chime_played=Played C-Major Hardware DMA Test Chord
+loop=Loop
+pause=Pause
+paused=Playback paused
+resumed=Resumed playback
+scan=Scan
+shuffle=Shuf
+stop=Stop
+stopped=Playback stopped
+
+[notepad]
+all=All
+discard=Discard
+unsaved_tab='{name}' has unsaved changes. Discard and close this tab?
+unsaved_title=Unsaved Changes
+unsaved_window=One or more tabs have unsaved changes. Discard changes and close?
+wrap=Wrap
+
+[terminal]
+clear_term=Clear Terminal
+copy_output=Copy Output
+
+[uikit]
+btn.operator=Operator
+btn.primary=Primary
+btn.standard=Standard
+checkbox_demo=Enable Live Effects
+controls_hdr=Artan UI Interactive Controls  (Clicks: {n})
+dialog_hint=Click any dialog button to test native Layer 5 system dialogs
+dlg.confirm=Confirm Dialog
+dlg.file=Open File...
+dlg.info=Info Dialog
+glass_toggle=Frosted Glass Surface
+progress_lbl=Linked Progress Bar: {pct}%
+radio.a=Option A
+radio.b=Option B
+radio.c=Option C
+seg.balanced=Balanced
+seg.comfortable=Comfortable
+seg.compact=Compact
+tab.controls=Controls
+tab.dialogs=Color & Dialogs
+tab.theme=Theme & Metrics
+tab.views=Views
+views_hdr=SplitPane: 44px ListView | GridView & Scrollable TextView
+
+[settings]
+appearance.wp_dialog_err=Unable to open system dialog
+bluetooth.quick_pair=Nearby & Paired Devices
+bluetooth.quick_pair_desc=Pair and connect a Bluetooth audio or HID device
+desktop.icon_size_desc=Choose Small, Medium, or Large shortcut icons on the Desktop
+desktop.icons_section=Desktop Icons & Launcher
+desktop.icons_section_desc=Adjust desktop icon scale and default Start Launcher presentation
+desktop.launcher_mode=Launcher Mode
+desktop.launcher_mode_desc=Open Start Launcher as a floating panel or full-screen overlay
+desktop.launcher_view=Launcher Layout
+desktop.launcher_view_desc=Switch default Start Launcher catalog between List and Grid
+fonts.active_preview=Active Style
+fonts.preview=Live Typography Preview
+location.accuracy=Accuracy
+location.altitude=Altitude
+location.app_allowed=Location access allowed
+location.app_blocked=Location access blocked
+location.apps_section=Application Location Access
+location.apps_sub=Applications with disabled permission are denied GPS coordinates by the kernel
+location.current_pos=Current GPS Position
+location.enable=Location Access
+location.enable_desc=Allow the system and permitted apps to access GPS location; displays the location icon in the Quick Settings capsule
+location.hw_card=GNSS / GPS Receiver Hardware
+location.hw_desc=GNSS receiver driver, NMEA-0183 protocol and satellite telemetry
+location.hw_sub=GNSS/GPS receiver hardware, NMEA-0183 feed and coordinate telemetry
+location.last_access=Last Accessing App
+location.latitude=Latitude
+location.longitude=Longitude
+location.mode_battery=Battery Saving
+location.mode_battery_desc=Wi-Fi and network-assisted positioning only (±80 m)
+location.mode_gps=Device GPS Only
+location.mode_gps_desc=Use local GNSS receiver only without network assistance (±12 m)
+location.mode_high=High Accuracy
+location.mode_high_desc=GPS / GNSS satellites + Network assisted positioning (±5 m)
+location.mode_section=Location Accuracy
+location.mode_sub=Choose positioning providers and battery efficiency balance
+location.none=None yet
+location.preset_section=Test Region (Virtual GNSS)
+location.preset_sub=Select a simulated GPS coordinate region when running without physical GPS hardware
+location.provider=Provider
+location.refresh=Refresh GPS Fix
+location.refresh_desc=Request a fresh coordinate and satellite telemetry reading
+location.reset_all=Allow All Applications
+location.reset_all_desc=Restore default location access permission for all installed applications
+location.satellites=Satellites
+location.section=Location Services
+location.status_app_allowed=Application location access enabled
+location.status_app_blocked=Application location access blocked
+location.status_apps_reset=All application location permissions reset
+location.status_enabled=Location services: {val}
+location.status_locked=Locked (GPS/GNSS Active)
+location.status_mode=Location accuracy: {val}
+location.status_off=Off
+location.status_refreshed=GPS fix updated: {val}
+location.subtitle=Manage the GPS / GNSS receiver, location accuracy and application access permissions
+mouse.btn_left=Left (Standard)
+mouse.btn_right=Right (Left-Handed)
+mouse.natural_scroll=Natural Scrolling
+mouse.natural_scroll_desc=Reverse vertical scroll wheel direction to follow content movement
+mouse.primary_btn=Primary Mouse Button
+mouse.primary_btn_desc=Swap primary and secondary click buttons for left-handed comfort
+mouse.speed=Pointer Speed
+mouse.speed_desc=Adjust PS/2 and USB HID cursor sensitivity (50% - 200%)
+panel.show_bat_pct=Show Battery Percentage
+panel.show_bat_pct_desc=Display the battery charge percentage in the panel status capsule
+panel.show_kbd=Show Keyboard Layout Indicator
+panel.show_kbd_desc=Display the active keyboard layout badge in the panel status capsule
+panel.status_bat_pct=Panel battery percentage: {val}
+panel.status_kbd=Panel keyboard indicator: {val}
+power.ac_plugged=Plugged in (AC Power Adapter)
+power.charge=Battery Charge
+power.on_battery=Running on Battery Power
+quick.capsule_desc=Choose which indicators are visible inside the panel quick settings capsule
+quick.capsule_section=Status Capsule Indicators
+recovery.normal=Normal Boot
+recovery.reset_ui=Reset UI
+recovery.safe_once=Next Boot: Safe
+recovery.security_card=Kernel Security & Sandbox
+recovery.tools=Maintenance & Boot Options
+recovery.tools_desc=Verify system packages, schedule Safe Mode, or reset UI defaults
+recovery.verify=Verify Packages
+region.date_fmt=Date Format
+region.date_fmt_desc=Choose the date order used across panels and applications
+region.fmt_12h=12-Hour (AM/PM)
+region.fmt_24h=24-Hour
+region.section=Date, Time & Time Zone
+region.show_seconds=Show Seconds in Panel Clock
+region.show_seconds_desc=Include live seconds in the system panel clock display
+region.status_date_fmt=Date format: {val}
+region.status_seconds=Show seconds: {val}
+region.status_time_fmt=Clock format: {val}
+region.subtitle=Configure local UTC offset and panel clock display formats
+region.time_fmt=Clock Format
+region.time_fmt_desc=Display system time in 24-hour or 12-hour AM/PM format
+region.timezone=Time Zone
+region.timezone_desc=Choose the regional UTC offset persisted to RTC config
+storage.empty_trash=Empty Trash
+storage.fsck_btn=Verify FS (fsck)
+storage.maint=Storage Maintenance
+storage.maint_desc=Trash cleanup, temp files, disk cache sync and filesystem verification
+storage.open_fm=File Manager
+storage.sync_btn=Flush Cache
+storage.trash_emptied=Trash emptied
+storage.trash_items=item(s) in Trash
+storage.trash_title=User Trash Cleanup
+users.account=Account
+users.home_dir=Home Directory
+users.profile=User Profile
+users.session_state=Session State

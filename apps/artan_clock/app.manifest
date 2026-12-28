@@ -10,3 +10,7 @@ entry=clock
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.appdata,audio
+help_summary=World Clock, Alarms, Stopwatch & Countdown Timer with System Tray icon
+help_usage=clock
+help_details=Hold Shift while stepping alarm minutes for 5-minute increments; persists alarms in AppData.
+help_examples=clock|open clock

@@ -207,7 +207,7 @@ impl LockScreen {
     }
 
     fn refresh_placeholder(&mut self) {
-        let no_pass = self.selected_user().map(|u| u.pass_hash == 0).unwrap_or(false);
+        let no_pass = self.selected_user().map(|u| !u.has_password()).unwrap_or(false);
         self.pass_input.placeholder = if no_pass {
             crate::i18n::tr("lock.no_password_hint", "No password required — press Enter")
         } else {
@@ -1026,9 +1026,10 @@ impl LockScreen {
 
         let cur = self.selected_user();
         let is_admin = cur.map(|u| u.role == UserRole::Admin).unwrap_or(false);
+        let def_user = crate::i18n::tr("lock.default_user", "Artan User");
         let disp_name = cur
             .map(|u| u.display_name.as_str())
-            .unwrap_or("Artan User");
+            .unwrap_or(def_user.as_str());
         let uname = cur.map(|u| u.username.as_str()).unwrap_or("artan");
 
         // Circular glowing user avatar badge (`66x66`)

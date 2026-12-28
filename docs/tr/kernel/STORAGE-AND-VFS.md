@@ -105,4 +105,13 @@ Detaylı disk yerleşimi, WAL günlük kurtarma ve güvenlik modeli için [`AFS-
   - `ls [yol]`, `cat <yol>`, `write <yol> <metin>`, `mkdir <yol>`, `rm <yol>`, `stat <yol>`, `chmod`, `chown`, `ln -s`
 - **Sistem Çağrıları (`kernel/src/arch/syscall.rs`):**
   - `SYS_READ_FILE (6)`, `SYS_WRITE_FILE (7)`, `SYS_MKDIR (9)`, `SYS_REMOVE (10)`, `SYS_SYNC (11)`
-  - `SYS_FS_OP (55)` — `STAT`, atomik `RENAME`, büyük dosyalar için parçalı `READ_RANGE` ve `WRITE_CHUNK`
+  - `SYS_FS_OP (55)` — `STAT`, atomik `RENAME`, büyük dosyalar için parçalı `READ_RANGE` / `WRITE_CHUNK` ve **Hibrit Eşzamansız Dosya İşlemleri** (`JOB_SUBMIT`, `JOB_STATUS`, `JOB_CTL`)
+
+---
+
+## 7. Hibrit Eşzamansız Dosya İşlemleri ve Kasa/Kurtarma Tutarlılığı
+
+- **Çekirdek Arka Plan İşçisi (`kernel/src/fs/fileops.rs`):** `SYS_FS_OP::JOB_SUBMIT` üzerinden gönderilen kopyalama, taşıma, çöp kutusuna gönderme ve kalıcı silme işlemleri kesilebilir çekirdek işçisinde `64 KiB` dilimler hâlinde yürütülür; çoklu eşzamanlı iş kuyruğunu, `JOB_CTL` ile `Duraklat` / `Sürdür` / `İptal` / `Kapat` denetimini (`STORAGE_WRITE` veya güvenilir kabuk/dosya yöneticisi izniyle), başlangıç/bitiş masaüstü bildirimlerini ve panel halka göstergesi / yüzen iş kartları için `FOP|...` canlı telemetrisini destekler.
+- **Açık VFS Hata Yayılımı:** `CreateDir`, `RemoveFile` ve `RemoveEmptyDir` adımları sessizce yutulmak yerine gerçek VFS hatalarını iş durumuna yansıtır.
+- **Şifreli Kasa Sınır Güvenliği (`kernel/src/fs/mod.rs`, `vault.rs`):** `read_file_range`, `write_file_chunk` ve `rename` işlemleri aktif `/Artan/Users/<kullanıcı>/Vault/*` yollarını otomatik algılar; parçalı aktarımlarda ve kasa içi/dışı taşımalarda yola bağlı AEAD AAD ile şeffaf çözümleme ve yeniden şifreleme uygular.
+- **AFS Destekli Kurtarma `fsck` (`kernel/src/recovery.rs`):** Kurtarma Modu `run_fsck`, yerel AFS kök bağlamasını (`fs::is_root_afs()`) algılayarak `fs::fsck_afs("/")` üzerinden AFS süperblok, yedek süperblok, WAL günlüğü, inode ve blok eşlemini denetler; yalnızca FAT tabanlı disklerde FAT denetimine düşer.

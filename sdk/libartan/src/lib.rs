@@ -1592,6 +1592,47 @@ pub struct AudioEndpointStatus {
     pub master_muted: bool,
 }
 
+/// Stops and clears any queued hardware DMA audio playback for the calling app.
+pub fn audio_stop() -> bool {
+    let mut desc = AudioOpDesc::default();
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::STOP,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) != SYSCALL_ERR
+}
+
+/// Pauses or resumes hardware DMA audio playback for the calling app's mixer channel.
+pub fn audio_set_paused(paused: bool) -> bool {
+    let mut desc = AudioOpDesc {
+        param0: if paused { 1 } else { 0 },
+        ..AudioOpDesc::default()
+    };
+    syscall2(
+        SYS_AUDIO_OP,
+        audio_op::SET_PAUSE,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) != SYSCALL_ERR
+}
+
+/// Returns `(has_queued_audio, is_paused, remaining_ms)` for the calling app's mixer channel.
+pub fn audio_play_state() -> (bool, bool, u32) {
+    let mut desc = AudioOpDesc::default();
+    if syscall2(
+        SYS_AUDIO_OP,
+        audio_op::PLAY_STATE,
+        (&mut desc as *mut AudioOpDesc) as u64,
+    ) == SYSCALL_ERR
+    {
+        return (false, false, 0);
+    }
+    (
+        (desc.param0 & 1) != 0,
+        (desc.param0 & 2) != 0,
+        desc.duration_ms as u32,
+    )
+}
+
 /// Queries live headphone jack sense, active audio output, and microphone status.
 pub fn audio_get_endpoints() -> Option<AudioEndpointStatus> {
     let mut desc = AudioOpDesc::default();
@@ -2103,7 +2144,30 @@ pub fn is_text_extension(name: &str) -> bool {
         || ends(b".artloc")
         || ends(b".manifest")
         || ends(b".afnt")
-        || ends(b".cur")
+        || ends(b".py")
+        || ends(b".js")
+        || ends(b".c")
+        || ends(b".h")
+        || ends(b".sh")
+        || ends(b".xml")
+        || ends(b".html")
+        || ends(b".css")
+        || ends(b".yaml")
+        || ends(b".yml")
+}
+
+/// Returns `true` if `name` is a script (`.artsc`), shortcut (`.artcut`), or plain-text document
+/// that should expose the `"Edit"` context menu item to open in Notepad.
+pub fn is_editable_text_or_script(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let ends = |ext: &[u8]| -> bool {
+        bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..]
+                .iter()
+                .zip(ext.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    };
+    ends(b".artsc") || ends(b".artcut") || is_text_extension(name)
 }
 
 /// Returns `true` if `name` has a recognized archive extension (`.zip`, `.tar`).
@@ -2319,11 +2383,20 @@ pub fn shell_open_path(path: &str) -> bool {
     syscall2(SYS_SHELL_OP, shell_op::OPEN_PATH, (&mut desc as *mut ShellOpDesc) as u64) == 0
 }
 
-pub fn shell_open_desktop_menu(screen_x: i32, screen_y: i32, on_shortcut: bool) -> bool {
+pub fn shell_open_desktop_menu(
+    screen_x: i32,
+    screen_y: i32,
+    on_shortcut: bool,
+    can_edit: bool,
+    can_open_with: bool,
+) -> bool {
+    let flags = (if on_shortcut { 1 } else { 0 })
+        | (if can_edit { 2 } else { 0 })
+        | (if can_open_with { 4 } else { 0 });
     let mut desc = ShellOpDesc {
         a: screen_x,
         b: screen_y,
-        c: if on_shortcut { 1 } else { 0 },
+        c: flags,
         ..ShellOpDesc::default()
     };
     syscall2(

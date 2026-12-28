@@ -8,3 +8,7 @@ description=Isolated Ring 3 Layer 3/4 Panel, Dockbar, 2-Mode Start Menu, Spotlig
 entry=shell
 min_os_version=1.0.0.2701
 permissions=system.shell,storage.read,process.spawn
+help_summary=Hybrid Layer 3/4 Panel, Dock, Launcher & Popups service (artan.shell)
+help_usage=shell panel <status|start|stop|restart|crash-test>
+help_details=Protected [SVC] shell hosting Top/Bottom Panels, Dockbar, Start Menu, Quick Settings & Calendar.
+help_examples=shell panel status|shell panel restart

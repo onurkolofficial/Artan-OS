@@ -6,6 +6,7 @@
 pub mod breadcrumb;
 pub mod button;
 pub mod card;
+pub mod checkbox;
 pub mod colorpicker;
 pub mod contextmenu;
 pub mod dialog;
@@ -19,6 +20,7 @@ pub mod option_list;
 pub mod option_row;
 pub mod osd;
 pub mod progressbar;
+pub mod radio;
 pub mod scrollview;
 pub mod segmented;
 pub mod selectbox;
@@ -26,6 +28,7 @@ pub mod sidebar;
 pub mod slider;
 pub mod snapflyout;
 pub mod spinner;
+pub mod splitpane;
 pub mod stackedbar;
 pub mod subpage;
 pub mod tabbar;
@@ -44,6 +47,7 @@ pub use button::{
     BUTTON_HEIGHT_LARGE,
 };
 pub use card::{draw_card, draw_divider, Divider};
+pub use checkbox::{draw_checkbox, draw_checkbox_compact, Checkbox, CHECKBOX_HEIGHT};
 pub use colorpicker::{hsv_to_rgb24, rgb24_to_hsv, ColorPicker, ARTAN_ACCENT_SWATCHES};
 pub use contextmenu::{
     draw_context_menu_animated, ContextMenuRow, ContextMenuState, MenuEntry,
@@ -66,6 +70,7 @@ pub use option_row::{
 };
 pub use osd::{draw_osd_pill, OsdKind, OSD_HEIGHT, OSD_WIDTH};
 pub use progressbar::draw_progress_bar;
+pub use radio::{draw_radio, RadioButton, RADIO_HEIGHT};
 pub use scrollview::ScrollState;
 pub use segmented::{draw_segmented_control, SegmentedControl, SEGMENTED_HEIGHT};
 pub use selectbox::{SelectBox, SELECT_BOX_HEIGHT, SELECT_BOX_ITEM_HEIGHT};
@@ -80,6 +85,7 @@ pub use snapflyout::{
     SnapZone, SNAP_FLYOUT_H, SNAP_FLYOUT_W, SNAP_TILE_COUNT,
 };
 pub use spinner::draw_spinner;
+pub use splitpane::{SplitOrientation, SplitPane};
 pub use stackedbar::{draw_stacked_bar, BarSegment};
 pub use subpage::{
     draw_pixel_chevron, draw_subpage_nav_row, SubPage, SubPageAction, SUBPAGE_HEADER_HEIGHT,

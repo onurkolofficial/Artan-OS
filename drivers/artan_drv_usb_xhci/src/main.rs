@@ -29,6 +29,7 @@ const TRB_DATA_STAGE: u32 = 3;
 const TRB_STATUS_STAGE: u32 = 4;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
+const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_EP: u32 = 12;
 const TRB_TRANSFER_EVENT: u32 = 32;
@@ -187,6 +188,14 @@ struct ActiveMscDevice {
     block_size: u32,
 }
 
+struct ActiveSlotResources {
+    port: u8,
+    slot_id: u8,
+    _dev_ctx: DmaBuffer,
+    _in_ctx: DmaBuffer,
+    _ep0_ring: TransferRing,
+}
+
 struct XhciHw {
     mmio: MmioRegion,
     op_off: usize,
@@ -205,9 +214,7 @@ struct XhciHw {
     evt_cycle: bool,
     deferred_events: Vec<Trb>,
     dma_scratch: DmaBuffer,
-    _dev_ctxs: Vec<DmaBuffer>,
-    _in_ctxs: Vec<DmaBuffer>,
-    _ep0_rings: Vec<TransferRing>,
+    slot_resources: Vec<ActiveSlotResources>,
     hid_eps: Vec<ActiveHidEndpoint>,
     msc_devs: Vec<ActiveMscDevice>,
     port_connected: [bool; 32],
@@ -1103,10 +1110,28 @@ impl XhciHw {
         }
 
         if any_bound {
-            self._dev_ctxs.push(dev_ctx);
-            self._in_ctxs.push(in_ctx_dma);
-            self._ep0_rings.push(ep0_ring);
+            self.slot_resources.push(ActiveSlotResources {
+                port,
+                slot_id,
+                _dev_ctx: dev_ctx,
+                _in_ctx: in_ctx_dma,
+                _ep0_ring: ep0_ring,
+            });
+        } else {
+            self.disable_slot(slot_id);
         }
+    }
+
+    fn disable_slot(&mut self, slot_id: u8) {
+        if slot_id == 0 || slot_id > self.max_slots {
+            return;
+        }
+        let _ = self.run_command(0, 0, (TRB_DISABLE_SLOT << 10) | ((slot_id as u32) << 24));
+        unsafe {
+            let dcbaa = self.dcbaa.virt_addr() as *mut u64;
+            ptr::write_volatile(dcbaa.add(slot_id as usize), 0);
+        }
+        fence(Ordering::SeqCst);
     }
 
     fn poll_hotplug(&mut self, ctx: &DriverContext) -> bool {
@@ -1123,8 +1148,18 @@ impl XhciHw {
                 changed = true;
             } else if !now_conn && was_conn {
                 self.port_connected[idx] = false;
+                let mut slots_to_disable = Vec::new();
+                for res in &self.slot_resources {
+                    if res.port == port && !slots_to_disable.contains(&res.slot_id) {
+                        slots_to_disable.push(res.slot_id);
+                    }
+                }
                 self.hid_eps.retain(|e| e.port != port);
                 self.msc_devs.retain(|m| m.port != port);
+                for sid in slots_to_disable {
+                    self.disable_slot(sid);
+                }
+                self.slot_resources.retain(|s| s.port != port);
                 let _ = ctx.detach_usb_port(port);
                 changed = true;
             }
@@ -1591,9 +1626,7 @@ impl ArtanDriver for UsbXhciDriver {
                                     evt_cycle: true,
                                     deferred_events: Vec::new(),
                                     dma_scratch,
-                                    _dev_ctxs: Vec::new(),
-                                    _in_ctxs: Vec::new(),
-                                    _ep0_rings: Vec::new(),
+                                    slot_resources: Vec::new(),
                                     hid_eps: Vec::new(),
                                     msc_devs: Vec::new(),
                                     port_connected: [false; 32],

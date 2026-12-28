@@ -10,3 +10,7 @@ entry=installer
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.read,storage.apps,desktop.shortcuts,process.spawn
+help_summary=Graphical .artapp package & setup installer wizard with drag-and-drop
+help_usage=installer [pkg.artapp]
+help_details=Verifies CRC32 checksum, manifest metadata, and capabilities before installing into /Artan/Apps.
+help_examples=installer|installer /Artan/Apps/my_app.artapp

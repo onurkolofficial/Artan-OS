@@ -1,20 +1,21 @@
-//! # Artan Calculator — Standalone Ring 3 Modular GUI Application
+//! # Calculator (`calculator.artapp`) — Standard Artan MVC Application
 //!
-//! First flagship standalone Ring 3 graphical application built with
-//! `sdk/libartan` + `sdk/libartan-ui`, running in an isolated per-process
-//! `CR3` address space and presenting pixels via Artan OS SHM Window Server IPC.
+//! Pure `#![no_std]` + `alloc` Ring 3 desktop calculator built on Artan UI's
+//! MVC architecture (`id`, `data`, `models`, `controllers`, `layouts`, `views`)
+//! with `ViewTree::getById` element addressing.
 
 #![no_std]
 #![no_main]
+#![allow(non_snake_case)]
 
 extern crate alloc;
 
 mod app;
 mod controllers;
-mod core;
 mod data;
+mod id;
 mod layouts;
+mod models;
 mod views;
-mod window;
 
-libartan::entry_point!(app::CalculatorApp::run);
+libartan::entry_point!(app::run);

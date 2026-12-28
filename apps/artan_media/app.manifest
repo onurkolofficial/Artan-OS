@@ -10,3 +10,7 @@ entry=media
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.read,audio,shell.exec
+help_summary=Audio player & playlist manager (WAV, MP3, Ogg Vorbis) with 12-band visualizer
+help_usage=media [audio_path]
+help_details=Powered by SYS_AUDIO_OP and the 8-channel software PCM mixer over HDA/AC'97 DMA.
+help_examples=media|open media

@@ -931,6 +931,7 @@ col.modified=Değiştirme Tarihi
 col.size=Boyut
 type.folder=Klasör
 type.app=Uygulama
+type.script=Artan Betiği
 type.driver=Sistem Sürücüsü
 type.shortcut=Kısayol
 type.image=Görsel
@@ -1087,6 +1088,7 @@ new_folder_default=Yeni Klasör
 new_text_default=Yeni Metin Belgesi.txt
 ctx.new_folder=Yeni Klasör Oluştur
 ctx.new_text_file=Yeni Metin Dosyası
+ctx.run_script=Betiği Çalıştır
 ctx.open_terminal=Bu Klasörü Terminalde Aç
 menu.sort_name=Ada Göre Sırala
 menu.sort_type=Türe Göre Sırala
@@ -1425,6 +1427,14 @@ props.type_symlink=Sembolik Bağlantı
 props.items={count} öğe
 props.apply=Uygula
 props.updated=Özellikler güncellendi
+open_with.title=Birlikte Aç
+open_with.apps_label=Bir uygulama seçin
+open_with.cmd_label=İsteğe bağlı terminal komutu
+open_with.cmd_placeholder=Örn: cat {file} veya komut...
+open_with.always_ext={ext} dosyalarını her zaman bu uygulama ile aç
+open_with.no_ext=Her zaman bu uygulama ile aç (uzantı yok)
+open_with.default_badge=Varsayılan
+open_with.no_apps=Yüklü uygulama bulunamadı
 
 [common]
 properties=Özellikler
@@ -1459,3 +1469,234 @@ hide=Panele Gizle
 more=+{n} diğer işlem
 items=öğe
 panel_tip=Dosya İşlemleri
+
+
+[task_switcher]
+window=Pencere
+hint=Alt'ı Bırak: Geçiş Yap | Esc: İptal
+no_preview=Önizleme yok
+focused=Odakta
+minimized=Simge Durumunda
+open=Açık
+counter={idx} / {total} Pencere  |  Gezinmek için Tab / Ok Tuşlarını Kullanın
+
+[dock_preview]
+preparing=Önizleme hazırlanıyor...
+focused=Etkin Pencere
+minimized=Simge Durumunda
+background=Açık (Arka Planda)
+
+[lock]
+default_user=Artan Kullanıcısı
+
+[common]
+browse=Gözat...
+items=öğe
+select_all=Tümünü Seç
+
+[desktop]
+ctx.run_admin=Yönetici Olarak Çalıştır
+
+[filemanager]
+ctx.eject=Güvenli Çıkar
+
+[installer]
+browse_title=.artapp Paketi Aç
+
+[camera]
+no_captures=Henüz çekim yok
+
+[archive]
+ctx.copy_name=Öğe Adını Kopyala
+ctx.extract_all=Tüm Öğeleri Çıkar...
+ctx.extract_one=Seçili Öğeyi Çıkar...
+ctx.open=Arşiv Aç...
+no_files={path} konumunda okunabilir dosya bulunamadı
+save_tar=TAR Arşivini Kaydet
+save_zip=ZIP Arşivini Kaydet
+
+[devices]
+act.auto_disp=Otomatik Algıla
+act.balanced=Dengeli
+act.chime=Ses Testi
+act.dhcp=DHCP Yenile
+act.lspci=PCI Yenile
+act.night_light=Gece Işığı
+act.perf=Performans
+act.ping_gw=Ağ Geçidine Ping
+act.smp_ping=SMP Ping
+act.sync=Diskleri Eşitle
+act.usb=USB Listele
+copied_all={n} donanım satırı panoya kopyalandı
+copied_one=Seçili donanım satırı panoya kopyalandı
+copy_report=Raporu Kopyala
+ctx.copy_all=Tüm Sekme Raporunu Kopyala
+ctx.copy_one=Seçili Öğeyi Kopyala
+ctx.refresh=Donanımı Yenile
+drv.restart=Sürücüyü Yeniden Başlat
+drv.select=Önce bir sürücü öğesi seçin
+drv.start=Sürücüyü Başlat
+drv.stop=Sürücüyü Durdur
+empty=Eşleşen donanım öğesi yok
+enumerated={n} donanım öğesi listelendi
+select_hint=Ayrıntıları incelemek için yukarıdan bir donanım öğesi seçin
+synced=Donanım envanteri eşitlendi
+tab.drivers=Sürücüler
+
+[media]
+chime=Test Sesi
+chime_played=Do Majör Donanım DMA Test Akoru Çalındı
+loop=Tekrar
+pause=Duraklat
+paused=Oynatma duraklatıldı
+resumed=Oynatma sürdürüldü
+scan=Tara
+shuffle=Karışık
+stop=Durdur
+stopped=Oynatma durduruldu
+
+[notepad]
+all=Tümü
+discard=Vazgeç
+unsaved_tab='{name}' dosyasında kaydedilmemiş değişiklikler var. Vazgeçilip bu sekme kapatılsın mı?
+unsaved_title=Kaydedilmemiş Değişiklikler
+unsaved_window=Bir veya daha fazla sekmede kaydedilmemiş değişiklikler var. Değişikliklerden vazgeçilip kapatılsın mı?
+wrap=Kaydır
+
+[terminal]
+clear_term=Terminali Temizle
+copy_output=Çıktıyı Kopyala
+
+[uikit]
+btn.operator=Operatör
+btn.primary=Birincil
+btn.standard=Standart
+checkbox_demo=Canlı Efektleri Etkinleştir
+controls_hdr=Artan UI Etkileşimli Kontroller  (Tıklama: {n})
+dialog_hint=Yerel Katman 5 sistem diyaloglarını test etmek için herhangi bir düğmeye tıklayın
+dlg.confirm=Onay Diyaloğu
+dlg.file=Dosya Aç...
+dlg.info=Bilgi Diyaloğu
+glass_toggle=Buzlu Cam Yüzey
+progress_lbl=Bağlı İlerleme Çubuğu: %{pct}
+radio.a=Seçenek A
+radio.b=Seçenek B
+radio.c=Seçenek C
+seg.balanced=Dengeli
+seg.comfortable=Rahat
+seg.compact=Sıkı
+tab.controls=Kontroller
+tab.dialogs=Renk ve Diyaloglar
+tab.theme=Tema ve Metrikler
+tab.views=Görünümler
+views_hdr=SplitPane: 44px ListView | GridView ve Kaydırılabilir TextView
+
+[settings]
+appearance.wp_dialog_err=Sistem diyaloğu açılamadı
+bluetooth.quick_pair=Yakındaki ve Eşleştirilmiş Cihazlar
+bluetooth.quick_pair_desc=Bir Bluetooth ses veya HID cihazını eşleştirin ve bağlayın
+desktop.icon_size_desc=Masaüstü kısayol simgeleri için Küçük, Orta veya Büyük boyut seçin
+desktop.icons_section=Masaüstü Simgeleri ve Başlatıcı
+desktop.icons_section_desc=Masaüstü simge ölçeğini ve varsayılan Başlatıcı görünümünü ayarlayın
+desktop.launcher_mode=Başlatıcı Modu
+desktop.launcher_mode_desc=Başlatıcıyı yüzer panel veya tam ekran katman olarak açın
+desktop.launcher_view=Başlatıcı Düzeni
+desktop.launcher_view_desc=Varsayılan Başlatıcı kataloğunu Liste ve Izgara arasında değiştirin
+fonts.active_preview=Etkin Stil
+fonts.preview=Canlı Tipografi Önizlemesi
+location.accuracy=Doğruluk
+location.altitude=Rakım
+location.app_allowed=Konum erişimine izin veriliyor
+location.app_blocked=Konum erişimi engellendi
+location.apps_section=Uygulama Konum Erişimi
+location.apps_sub=İzni kapalı olan uygulamalara çekirdek tarafından GPS koordinatı verilmez
+location.current_pos=Güncel GPS Konumu
+location.enable=Konum Erişimi
+location.enable_desc=Sistemin ve izin verilen uygulamaların GPS konumuna erişmesine izin verin; Hızlı Ayarlar kapsülünde konum simgesi gösterilir
+location.hw_card=GNSS / GPS Alıcı Donanımı
+location.hw_desc=GNSS alıcı sürücüsü, NMEA-0183 protokolü ve uydu telemetrisi
+location.hw_sub=GNSS/GPS alıcı donanımı, NMEA-0183 akışı ve koordinat telemetrisi
+location.last_access=Son Erişen Uygulama
+location.latitude=Enlem
+location.longitude=Boylam
+location.mode_battery=Pil Tasarrufu
+location.mode_battery_desc=Yalnızca Wi-Fi ve ağ destekli konumlandırma (±80 m)
+location.mode_gps=Yalnızca Cihaz GPS'i
+location.mode_gps_desc=Ağ desteği olmadan yalnızca yerel GNSS alıcısını kullan (±12 m)
+location.mode_high=Yüksek Doğruluk
+location.mode_high_desc=GPS / GNSS uyduları + Ağ destekli konumlandırma (±5 m)
+location.mode_section=Konum Doğruluğu
+location.mode_sub=Konum sağlayıcıları ile pil verimliliği dengesini seçin
+location.none=Henüz yok
+location.preset_section=Test Bölgesi (Sanal GNSS)
+location.preset_sub=Fiziksel GPS donanımı olmadan çalışırken simüle edilmiş GPS koordinat bölgesi seçin
+location.provider=Sağlayıcı
+location.refresh=GPS Konumunu Yenile
+location.refresh_desc=Yeni koordinat ve uydu telemetrisi okuması isteyin
+location.reset_all=Tüm Uygulamalara İzin Ver
+location.reset_all_desc=Yüklü tüm uygulamalar için varsayılan konum erişim iznini geri yükleyin
+location.satellites=Uydular
+location.section=Konum Hizmetleri
+location.status_app_allowed=Uygulama konum erişimi etkinleştirildi
+location.status_app_blocked=Uygulama konum erişimi engellendi
+location.status_apps_reset=Tüm uygulama konum izinleri sıfırlandı
+location.status_enabled=Konum hizmetleri: {val}
+location.status_locked=Kilitli (GPS/GNSS Etkin)
+location.status_mode=Konum doğruluğu: {val}
+location.status_off=Kapalı
+location.status_refreshed=GPS konumu güncellendi: {val}
+location.subtitle=GPS / GNSS alıcısını, konum doğruluğunu ve uygulama erişim izinlerini yönetin
+mouse.btn_left=Sol (Standart)
+mouse.btn_right=Sağ (Solak)
+mouse.natural_scroll=Doğal Kaydırma
+mouse.natural_scroll_desc=İçerik hareketini izlemek için dikey fare tekerleği yönünü ters çevirin
+mouse.primary_btn=Birincil Fare Düğmesi
+mouse.primary_btn_desc=Solak kullanımı için birincil ve ikincil tıklama düğmelerini değiştirin
+mouse.speed=İşaretçi Hızı
+mouse.speed_desc=PS/2 ve USB HID imleç hassasiyetini ayarlayın (%50 - %200)
+panel.show_bat_pct=Pil Yüzdesini Göster
+panel.show_bat_pct_desc=Panel durum kapsülünde pil şarj yüzdesini göster
+panel.show_kbd=Klavye Düzeni Göstergesini Göster
+panel.show_kbd_desc=Panel durum kapsülünde etkin klavye düzeni rozetini göster
+panel.status_bat_pct=Panel pil yüzdesi: {val}
+panel.status_kbd=Panel klavye göstergesi: {val}
+power.ac_plugged=Prize takılı (AC Güç Adaptörü)
+power.charge=Pil Şarjı
+power.on_battery=Pil Gücüyle Çalışıyor
+quick.capsule_desc=Panel hızlı ayarlar kapsülünde hangi göstergelerin görüneceğini seçin
+quick.capsule_section=Durum Kapsülü Göstergeleri
+recovery.normal=Normal Önyükleme
+recovery.reset_ui=Arayüzü Sıfırla
+recovery.safe_once=Sonraki Açılış: Güvenli
+recovery.security_card=Çekirdek Güvenliği ve Korumalı Alan
+recovery.tools=Bakım ve Önyükleme Seçenekleri
+recovery.tools_desc=Sistem paketlerini doğrulayın, Güvenli Mod zamanlayın veya arayüz varsayılanlarını sıfırlayın
+recovery.verify=Paketleri Doğrula
+region.date_fmt=Tarih Biçimi
+region.date_fmt_desc=Panellerde ve uygulamalarda kullanılacak tarih sırasını seçin
+region.fmt_12h=12 Saat (ÖÖ/ÖS)
+region.fmt_24h=24 Saat
+region.section=Tarih, Saat ve Saat Dilimi
+region.show_seconds=Panel Saatinde Saniyeyi Göster
+region.show_seconds_desc=Sistem paneli saat görünümüne canlı saniyeyi dahil et
+region.status_date_fmt=Tarih biçimi: {val}
+region.status_seconds=Saniyeyi göster: {val}
+region.status_time_fmt=Saat biçimi: {val}
+region.subtitle=Yerel UTC farkını ve panel saat görüntüleme biçimlerini yapılandırın
+region.time_fmt=Saat Biçimi
+region.time_fmt_desc=Sistem saatini 24 saat veya 12 saat ÖÖ/ÖS biçiminde gösterin
+region.timezone=Saat Dilimi
+region.timezone_desc=RTC yapılandırmasına kaydedilen bölgesel UTC farkını seçin
+storage.empty_trash=Çöp Kutusunu Boşalt
+storage.fsck_btn=Dosya Sistemini Doğrula (fsck)
+storage.maint=Depolama Bakımı
+storage.maint_desc=Çöp kutusu temizliği, geçici dosyalar, disk önbelleği eşitleme ve dosya sistemi doğrulaması
+storage.open_fm=Dosya Yöneticisi
+storage.sync_btn=Önbelleği Yaz
+storage.trash_emptied=Çöp kutusu boşaltıldı
+storage.trash_items=öğe Çöp Kutusunda
+storage.trash_title=Kullanıcı Çöp Kutusu Temizliği
+users.account=Hesap
+users.home_dir=Ana Dizin
+users.profile=Kullanıcı Profili
+users.session_state=Oturum Durumu

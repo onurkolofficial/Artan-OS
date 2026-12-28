@@ -87,7 +87,7 @@ impl CsdState {
             return true;
         }
         if ui.interact(ID_CSD_CLOSE, Self::close_btn(w), ev) {
-            win.requestClose();
+            win.signalCloseRequest();
             return true;
         }
 
@@ -169,7 +169,7 @@ impl CsdState {
             return CsdAction::None;
         }
         if ui.interact(ID_CSD_CLOSE, Self::close_btn(w), ev) {
-            win.requestClose();
+            win.signalCloseRequest();
             return CsdAction::None;
         }
         if allow_new && ui.interact(ID_CSD_NEW_TAB, plus_r, ev) {

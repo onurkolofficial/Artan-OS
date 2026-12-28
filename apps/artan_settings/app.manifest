@@ -11,3 +11,7 @@ min_os_version=1.0.0.2701
 icon=assets/icon.png
 single_instance=true
 permissions=system.config,shell.exec,audio,hardware.read,hardware.control,fs.read,fs.write
+help_summary=Single-instance System Settings (Appearance, Network, Display, Users, Storage)
+help_usage=settings [section | app:<id>]
+help_details=Supports deep-link arguments via onOpenArgs (e.g. 'settings display' or 'settings app:artan.notepad').
+help_examples=settings|settings display|settings app:artan.terminal

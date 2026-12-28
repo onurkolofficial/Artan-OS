@@ -1,0 +1,26 @@
+#!/System/artsc
+# @help_summary: Sample Artan Script showcasing functions, loops, arithmetic & variables
+# @help_usage: hello [name]
+# @help_details: Located at /System/Scripts/hello.artsc. Right-click -> Edit to open in Notepad.
+# @help_examples: hello|hello Developer
+# Artan OS Sample Script (/System/Scripts/hello.artsc)
+# Demonstrates variables, integer arithmetic, functions, loops, conditionals, and command substitution.
+
+fn greet
+    echo "Hello $1 from Artan OS $OS_VERSION!"
+    return 0
+end
+
+set who = "$1"
+if empty $who
+    set who = "$USER"
+end
+
+greet $who
+
+set total = 0
+for i in 1..=5
+    set total = $((total + i))
+end
+
+echo "Sum 1..=5 = $total | Date: $DATE $TIME | CWD: $CWD"

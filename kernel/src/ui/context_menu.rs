@@ -79,6 +79,8 @@ impl ContextMenuItem {
 pub enum ContextMenuCommand {
     Desktop(DesktopAction),
     OpenSelectedShortcuts,
+    DesktopOpenWithSelected,
+    DesktopEditSelected,
     RunSelectedAsAdmin,
     DesktopCutSelected,
     DesktopCopySelected,

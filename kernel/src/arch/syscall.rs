@@ -114,6 +114,15 @@ pub fn capability_denials() -> u64 {
     CAP_DENIALS.load(Ordering::Relaxed)
 }
 
+/// Returns `true` if `path` points to kernel authentication or Vault secret metadata
+/// that unprivileged Ring 3 tasks must never read directly.
+fn is_sensitive_auth_path(path: &str) -> bool {
+    let clean = path.trim().trim_start_matches('/').to_ascii_lowercase();
+    clean == "data/system/users.cfg"
+        || clean.starts_with("data/system/vault")
+        || (clean.starts_with("artan/users/") && clean.ends_with("/.vault.meta"))
+}
+
 /// Checks whether the active Ring 3 task holds capability `required_flag`; checks runtime permission
 /// overrides and queues an interactive Layer 5 security prompt on first undecided access.
 fn require_cap(required_flag: u32, op_name: &str) -> bool {
@@ -471,6 +480,11 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     return frame;
                 }
             };
+            if is_sensitive_auth_path(path_str) && !crate::security::can_write_system() {
+                CAP_DENIALS.fetch_add(1, Ordering::Relaxed);
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             match crate::fs::read_file(path_str) {
                 Ok(data) => {
                     let copy_len = data.len().min(out_cap);
@@ -1154,6 +1168,32 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 .unwrap_or_else(crate::ui::start_menu::current_view_mode);
             let aud_snap = crate::drivers::audio::snapshot();
             let loc_snap = crate::drivers::location::snapshot();
+            let (_, caller_app_id, _) = crate::task::current_task_security();
+            let loc_allowed = caller_app_id.is_empty()
+                || caller_app_id == "artan.settings"
+                || caller_app_id == "artan.shell"
+                || caller_app_id == "artan.desktop"
+                || crate::drivers::location::is_app_allowed(&caller_app_id);
+            let loc_preset = if loc_allowed { loc_snap.preset.as_str() } else { "" };
+            let loc_lat = if loc_allowed {
+                crate::drivers::location::format_coord(loc_snap.lat_e6, 'N', 'S')
+            } else {
+                String::from("--")
+            };
+            let loc_lon = if loc_allowed {
+                crate::drivers::location::format_coord(loc_snap.lon_e6, 'E', 'W')
+            } else {
+                String::from("--")
+            };
+            let loc_alt = if loc_allowed {
+                crate::drivers::location::format_altitude(loc_snap.alt_dm)
+            } else {
+                String::from("--")
+            };
+            let loc_acc = if loc_allowed { loc_snap.accuracy_m } else { 0 };
+            let loc_sats = if loc_allowed { loc_snap.satellites } else { 0 };
+            let loc_fix = if loc_allowed { loc_snap.has_fix } else { false };
+            let loc_last = if loc_allowed { loc_snap.last_access_app.as_str() } else { "" };
             let out = format!(
                 "theme={}\naccent=#{:06X}\nwallpaper={}\npanel={}\nfloating={}\ndock={}\ndock_width={}\ndock_align={}\nqs_fullscreen={}\nqs_columns={}\npanel_show_kbd={}\npanel_show_battery_pct={}\nairplane={}\nhotspot={}\nlocation_enabled={}\nlocation_mode={}\nlocation_preset={}\nlocation_lat={}\nlocation_lon={}\nlocation_alt={}\nlocation_acc={}\nlocation_sats={}\nlocation_fix={}\nlocation_provider={}\nlocation_last_app={}\nblur={}\nalpha={}\npanel_blur={}\npanel_alpha={}\nwindow_blur={}\nwindow_alpha={}\nlauncher_blur={}\nlauncher_alpha={}\nshadow={}\nradius={}\nanim={}\npower_profile={}\npower_saver={}\nbattery_pct={}\nbattery_ac={}\nlang={}\nlang_name={}\nkbd={}\nfont={}\nfont_id={}\nfont_size={}\nuser={}\ndisplay_name={}\nrole={}\nadmin_active={}\nboot_login={}\nsession={}\nuac_mode={}\nperm_count={}\nvolume={}\naudio_muted={}\naudio_output={}\naudio_hp_plugged={}\naudio_active_hp={}\nmic_present={}\nmic_muted={}\nmic_vol={}\nmic_recording={}\nbrightness={}\nnight_light={}\ndisplay_scale={}\ndnd={}\nwifi={}\nwifi_ssid={}\nwifi_autoconnect={}\nwifi_rand_mac={}\nwifi_band={}\neth_metered={}\neth_auto_dhcp={}\nnet_dns={}\nvpn={}\nvpn_profile={}\nvpn_protocol={}\nvpn_killswitch={}\nvpn_autoconnect={}\nvpn_dns_protect={}\nbt={}\nbt_disc={}\nbt_autoconnect={}\nbt_profile={}\nmouse_speed={}\nmouse_left={}\nmouse_natural={}\ntz_mins={}\ndate_fmt={}\ntime_fmt={}\nclock_show_seconds={}\ndesktop_icon_size={}\nipv6_enabled={}\nipv6_slaac={}\nipv6_link_local={}\nipv6_global={}\nipv6_gateway={}\nipv6_dns={}\nipv6_ndp_count={}\ntls_strict_verify={}\nroot_ca_count={}\nlauncher_mode={}\nlauncher_view={}\ncwd={}\n",
                 theme.as_cfg_str(),
@@ -1172,15 +1212,15 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 crate::drivers::net::hotspot_enabled(),
                 loc_snap.enabled,
                 loc_snap.mode.slug(),
-                loc_snap.preset,
-                crate::drivers::location::format_coord(loc_snap.lat_e6, 'N', 'S'),
-                crate::drivers::location::format_coord(loc_snap.lon_e6, 'E', 'W'),
-                crate::drivers::location::format_altitude(loc_snap.alt_dm),
-                loc_snap.accuracy_m,
-                loc_snap.satellites,
-                loc_snap.has_fix,
+                loc_preset,
+                loc_lat,
+                loc_lon,
+                loc_alt,
+                loc_acc,
+                loc_sats,
+                loc_fix,
                 loc_snap.provider_name,
-                loc_snap.last_access_app,
+                loc_last,
                 fx.window_blur,
                 fx.window_alpha,
                 fx.panel_blur,
@@ -1288,7 +1328,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 return frame;
             }
             let _busy = crate::ui::BusyGuard::enter();
-            let cmd_len = (arg1 as usize).min(512);
+            let cmd_len = (arg1 as usize).min(4096);
             let out_cap = (arg3 as usize).min(16 * 1024);
             if !vmm::is_user_range_accessible(arg0, cmd_len, false)
                 || !vmm::is_user_range_accessible(arg2, out_cap, true)
@@ -1428,6 +1468,13 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_INSTALL_APP => {
+            if !require_cap(
+                crate::security::AppCapabilities::STORAGE_APPS,
+                "SYS_INSTALL_APP",
+            ) {
+                f.rax = SYSCALL_ERR;
+                return frame;
+            }
             let _busy = crate::ui::BusyGuard::enter();
             let path_len = (arg1 as usize).min(256);
             if path_len == 0 || !vmm::is_user_range_accessible(arg0, path_len, false) {
@@ -1892,6 +1939,7 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
         SYS_AUDIO_OP => {
             if arg0 != audio_op::GET_ENDPOINTS
                 && arg0 != audio_op::GET_MIXER
+                && arg0 != audio_op::PLAY_STATE
                 && !require_cap(crate::security::AppCapabilities::AUDIO, "SYS_AUDIO_OP")
             {
                 f.rax = SYSCALL_ERR;
@@ -2066,6 +2114,26 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                             f.rax = SYSCALL_ERR;
                         }
                     }
+                }
+                audio_op::STOP => {
+                    let pid = crate::task::current_pid();
+                    crate::drivers::audio::stop_app_playback(pid);
+                    f.rax = 0;
+                }
+                audio_op::SET_PAUSE => {
+                    let pid = crate::task::current_pid();
+                    let ok = crate::drivers::audio::set_app_paused(pid, desc.param0 != 0);
+                    f.rax = if ok { 0 } else { SYSCALL_ERR };
+                }
+                audio_op::PLAY_STATE => {
+                    let pid = crate::task::current_pid();
+                    let (active, paused, rem_ms) = crate::drivers::audio::app_playback_state(pid);
+                    desc.param0 = (if active { 1 } else { 0 }) | (if paused { 2 } else { 0 });
+                    desc.duration_ms = rem_ms as u64;
+                    unsafe {
+                        core::ptr::write_unaligned(arg1 as *mut AudioOpDesc, desc);
+                    }
+                    f.rax = 0;
                 }
                 _ => {
                     f.rax = SYSCALL_ERR;
@@ -2846,6 +2914,8 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 256) {
                         let res = if let Some(r) = crate::ui::shell_svc::start_by_id(&target) {
                             r
+                        } else if let Some(r) = crate::task::artand::start_by_id(&target) {
+                            r
                         } else {
                             crate::drivers::artdrv::load_driver(&target, desc.flags_or_aux != 0)
                         };
@@ -2863,6 +2933,8 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                 drv_op::UNLOAD_DRIVER => {
                     if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 128) {
                         if let Some(r) = crate::ui::shell_svc::stop_by_id(&target) {
+                            r.is_ok()
+                        } else if let Some(r) = crate::task::artand::stop_by_id(&target) {
                             r.is_ok()
                         } else {
                             crate::drivers::artdrv::unload_driver(&target).is_ok()
@@ -2937,6 +3009,8 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     if let Some(target) = read_in_str(desc.in_ptr, desc.in_len, 128) {
                         let res = if let Some(r) = crate::ui::shell_svc::restart_by_id(&target) {
                             r
+                        } else if let Some(r) = crate::task::artand::restart_by_id(&target) {
+                            r
                         } else {
                             crate::drivers::artdrv::restart_driver(&target)
                         };
@@ -2986,16 +3060,26 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
         }
         SYS_SHELL_OP => {
             // Any Ring 3 application may register/unregister its own System Tray icon;
-            // all other shell operations require the privileged SYSTEM_SHELL capability.
-            if arg0 != shell_op::TRAY_REGISTER
-                && arg0 != shell_op::TRAY_UNREGISTER
-                && !require_cap(
+            // `OPEN_PATH` requires `PROCESS_SPAWN` (used by Desktop and File Manager);
+            // all other shell operations require the privileged `SYSTEM_SHELL` capability.
+            let is_tray =
+                arg0 == shell_op::TRAY_REGISTER || arg0 == shell_op::TRAY_UNREGISTER;
+            if !is_tray {
+                if arg0 == shell_op::OPEN_PATH {
+                    if !require_cap(
+                        crate::security::AppCapabilities::PROCESS_CTRL,
+                        "SYS_SHELL_OP::OPEN_PATH",
+                    ) {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
+                } else if !require_cap(
                     crate::security::AppCapabilities::SYSTEM_SHELL,
                     "SYS_SHELL_OP",
-                )
-            {
-                f.rax = SYSCALL_ERR;
-                return frame;
+                ) {
+                    f.rax = SYSCALL_ERR;
+                    return frame;
+                }
             }
             let need = size_of::<ShellOpDesc>();
             if !vmm::is_user_range_accessible(arg1, need, true) {
@@ -3059,7 +3143,9 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                         crate::ui::shell_svc::ShellPendingAction::OpenDesktopMenu {
                             x: desc.a,
                             y: desc.b,
-                            on_shortcut: desc.c != 0,
+                            on_shortcut: (desc.c & 1) != 0,
+                            can_edit: (desc.c & 2) != 0,
+                            can_open_with: (desc.c & 4) != 0,
                         },
                     );
                     true
@@ -3327,6 +3413,10 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                                 tag,
                                 path: body,
                             },
+                            dialog_kind::OPEN_WITH => DialogRequest::OpenWith {
+                                tag,
+                                path: body,
+                            },
                             _ => DialogRequest::Message {
                                 tag,
                                 tone,
@@ -3450,6 +3540,19 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     return frame;
                 }
                 fs_op::JOB_CTL => {
+                    let (_, caller_app_id, _) = crate::task::current_task_security();
+                    let trusted_shell = caller_app_id == "artan.shell"
+                        || caller_app_id == "artan.filemanager"
+                        || caller_app_id == "artan.desktop";
+                    if !trusted_shell
+                        && !require_cap(
+                            crate::security::AppCapabilities::STORAGE_WRITE,
+                            "SYS_FS_OP::JOB_CTL",
+                        )
+                    {
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
                     f.rax = if crate::fs::fileops::control_job(desc.offset, desc.flags) {
                         0
                     } else {
@@ -3608,6 +3711,11 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
                     }
                 }
                 fs_op::READ_RANGE => {
+                    if is_sensitive_auth_path(path1) && !crate::security::can_write_system() {
+                        CAP_DENIALS.fetch_add(1, Ordering::Relaxed);
+                        f.rax = SYSCALL_ERR;
+                        return frame;
+                    }
                     let cap = (desc.buf_len as usize).min(4 * 1024 * 1024);
                     if cap > 0 && !vmm::is_user_range_accessible(desc.buf_ptr, cap, true) {
                         f.rax = SYSCALL_ERR;
@@ -3662,15 +3770,15 @@ pub extern "sysv64" fn syscall_dispatch(frame: *mut InterruptFrame) -> *mut Inte
             frame
         }
         SYS_CAMERA_OP => {
-            if arg0 != camera_op::STATUS
-                && !require_cap(crate::security::AppCapabilities::CAMERA, "SYS_CAMERA_OP")
-                && !require_cap(
-                    crate::security::AppCapabilities::VIDEO_CAPTURE,
-                    "SYS_CAMERA_OP",
-                )
-            {
-                f.rax = SYSCALL_ERR;
-                return frame;
+            if arg0 != camera_op::STATUS {
+                let (_, _, caps) = crate::task::current_task_security();
+                if !caps.has(crate::security::AppCapabilities::CAMERA)
+                    && !caps.has(crate::security::AppCapabilities::VIDEO_CAPTURE)
+                    && !require_cap(crate::security::AppCapabilities::CAMERA, "SYS_CAMERA_OP")
+                {
+                    f.rax = SYSCALL_ERR;
+                    return frame;
+                }
             }
             if !vmm::is_user_range_accessible(arg1, size_of::<CameraOpDesc>(), true) {
                 f.rax = SYSCALL_ERR;

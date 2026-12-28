@@ -1,78 +1,76 @@
-//! # Clickable Calculation History Drawer (`views/history_view.rs`)
+//! # Clickable Calculation History Drawer View (`src/views/history_view.rs`)
 
 use libartan::locale::LocaleCatalog;
 use libartan_ui::{
     draw_button, draw_card, draw_divider, ButtonVariant, Canvas, PointerEvent, Rect, Theme,
-    UiState, WidgetId, BUTTON_HEIGHT_COMPACT,
+    UiState, ViewTree,
 };
 
-use crate::controllers::calc_controller::{CalcAction, CalcController};
-
-const ID_BTN_CLEAR_HIST: WidgetId = 300;
-const ID_HIST_ITEM_BASE: WidgetId = 310;
-const ITEM_H: i32 = 42;
-
-fn clear_btn_rect(area: Rect) -> Rect {
-    Rect::new(area.right() - 78, area.y + 6, 70, BUTTON_HEIGHT_COMPACT)
-}
-
-fn item_rect(area: Rect, idx: usize) -> Rect {
-    Rect::new(
-        area.x + 8,
-        area.y + 46 + (idx as i32) * (ITEM_H + 4),
-        area.w - 16,
-        ITEM_H,
-    )
-}
+use crate::controllers::calc_controller::CalcAction;
+use crate::id;
+use crate::layouts::calc_layout::CalcLayout;
+use crate::models::calc_model::CalcModel;
 
 pub fn handle_pointer(
-    area: Rect,
-    ctrl: &CalcController,
+    tree: &ViewTree,
+    layout: &CalcLayout,
     ui: &mut UiState,
     ev: PointerEvent,
-) -> (Option<CalcAction>, Option<usize>) {
-    if ui.interact(ID_BTN_CLEAR_HIST, clear_btn_rect(area), ev) {
-        return (Some(CalcAction::ClearHistory), None);
+) -> Option<CalcAction> {
+    if !tree.isVisible(id::HISTORY_DRAWER) {
+        return None;
     }
-
-    let max_visible = ((area.h - 52) / (ITEM_H + 4)).max(0) as usize;
-    for (idx, _) in ctrl.history.items().iter().take(max_visible).enumerate() {
-        let r = item_rect(area, idx);
-        if ui.interact(ID_HIST_ITEM_BASE + idx as WidgetId, r, ev) {
-            return (None, Some(idx));
+    if tree.interact(ui, id::BTN_CLEAR_HISTORY, ev) {
+        return Some(CalcAction::ClearHistory);
+    }
+    for idx in 0..layout.visible_history_rows {
+        if tree.interact(ui, id::history_item(idx), ev) {
+            return Some(CalcAction::SelectHistory {
+                index: idx,
+                close_overlay: !layout.side_by_side_history,
+            });
         }
     }
-
-    (None, None)
+    None
 }
 
 pub fn render(
     canvas: &mut Canvas<'_>,
     theme: &Theme,
     ui: &UiState,
+    tree: &ViewTree,
+    layout: &CalcLayout,
     loc: &LocaleCatalog,
-    area: Rect,
-    ctrl: &CalcController,
+    model: &CalcModel,
 ) {
+    let Some(drawer) = tree.getById(id::HISTORY_DRAWER) else {
+        return;
+    };
+    if !drawer.visible {
+        return;
+    }
+    let area = drawer.rect;
     draw_card(canvas, theme, area, 10);
-    // Custom app `.artloc` key (`calc.history`) + shared OS system `.artloc` key (`common.clear`)!
+
     let title = loc.tr("calc.history", "History");
     let clear_lbl = loc.tr("common.clear", "Clear");
     canvas.draw_text(area.x + 10, area.y + 13, &title, theme.text_primary, area.w - 96);
-    draw_button(
-        canvas,
-        theme,
-        ui,
-        ID_BTN_CLEAR_HIST,
-        clear_btn_rect(area),
-        &clear_lbl,
-        ButtonVariant::Subtle,
-        1,
-    );
+
+    if let Some(clear_btn) = tree.getById(id::BTN_CLEAR_HISTORY) {
+        draw_button(
+            canvas,
+            theme,
+            ui,
+            clear_btn.id,
+            clear_btn.rect,
+            &clear_lbl,
+            ButtonVariant::Subtle,
+            1,
+        );
+    }
     draw_divider(canvas, theme, area.x + 8, area.y + 41, area.w - 16);
 
-    let items = ctrl.history.items();
-    if items.is_empty() {
+    if model.history.is_empty() {
         let empty_lbl = loc.tr("calc.history.empty", "No calculations yet");
         canvas.draw_text_centered(
             Rect::new(area.x + 8, area.y + 40, area.w - 16, area.h - 48),
@@ -83,11 +81,17 @@ pub fn render(
         return;
     }
 
-    let max_visible = ((area.h - 52) / (ITEM_H + 4)).max(0) as usize;
-    for (idx, rec) in items.iter().take(max_visible).enumerate() {
-        let r = item_rect(area, idx);
-        let id = ID_HIST_ITEM_BASE + idx as WidgetId;
-        if ui.is_hovered(id) {
+    for (idx, rec) in model
+        .history
+        .iter()
+        .take(layout.visible_history_rows)
+        .enumerate()
+    {
+        let Some(node) = tree.getById(id::history_item(idx)) else {
+            continue;
+        };
+        let r = node.rect;
+        if ui.is_hovered(node.id) {
             canvas.fill_rounded_rect(r, 7, theme.surface_alt.with_alpha(225));
             canvas.stroke_rounded_rect(r, 7, theme.accent.with_alpha(150));
         } else {

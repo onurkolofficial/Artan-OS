@@ -24,9 +24,9 @@ crashes            # List saved crash* reports in /Data/Logs/System
 
 ---
 
-## 2. Standard Modular Application Directory Layout
+## 2. Standard Artan MVC Application Directory Layout
 
-Reference implementation: [`apps/artan_calculator/`](../../../apps/artan_calculator/)
+Reference implementations: [`apps/artan_calculator/`](../../../apps/artan_calculator/), [`apps/artan_notepad/`](../../../apps/artan_notepad/), and [`docs/en/sdk/MVC-ARCHITECTURE.md`](../sdk/MVC-ARCHITECTURE.md)
 
 ```text
 apps/artan_<name>/
@@ -36,18 +36,20 @@ apps/artan_<name>/
 ├── assets/
 │   └── icon.png              # 48x48 RGBA PNG icon embedded into .artapp
 ├── locales/
-│   ├── en.cfg
-│   └── tr.cfg
+│   ├── en-US.artloc          # English .artloc catalog
+│   └── tr-TR.artloc          # Turkish .artloc catalog
 └── src/
-    ├── main.rs               # libartan::entry_point!(app::MyApp::run)
-    ├── app.rs                # Bootstrap & AppSettings persistence
-    ├── window.rs             # libartan_ui::AppHandler lifecycle & event routing
-    ├── core/                 # Pure domain logic (UI-independent)
-    ├── controllers/          # Mediates Views <-> Core <-> Data
-    ├── views/                # Modular UI views rendered on Canvas
-    ├── layouts/              # Responsive geometry for arbitrary window sizes
-    └── data/                 # Persistent app storage under /Data/Apps/{app.id}/ (logs in /Data/Logs/{app.id}/log.txt)
+    ├── main.rs               # Minimal root: module wiring + libartan::entry_point!(app::run)
+    ├── app.rs                # Window state, libartan_ui::AppHandler lifecycle & run()
+    ├── id.rs                 # Compile-time UI IDs (artan_ids! -> getById(id::...) / getById("..."))
+    ├── data/                 # Persistent app storage under /Data/Apps/{app.id}/ & service adapters
+    ├── models/               # Pure domain state, value types, and AppRoute enums
+    ├── layouts/              # Responsive integer geometry + ViewTree registration
+    ├── controllers/          # Event handling, shortcuts, commands & state mutations
+    └── views/                # Modular UI views rendered on Canvas via ViewTree::rectOf
 ```
+
+Scaffold a new project in this layout anytime with `python scripts/new-app.py <name> --layout csd|tabs|sidebar|split|cli`.
 
 ---
 

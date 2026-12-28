@@ -1071,9 +1071,20 @@ fn worker_loop() {
             } => {
                 job_id = jid;
                 unit_step_idx = step_idx;
-                let _ = fs::create_dir(&dst);
-                step_done = true;
-                items_delta = 1;
+                match fs::create_dir(&dst) {
+                    Ok(()) => {
+                        step_done = true;
+                        items_delta = 1;
+                    }
+                    Err(e) => {
+                        if fs::dir_exists(&dst) {
+                            step_done = true;
+                            items_delta = 1;
+                        } else {
+                            err_opt = Some(e);
+                        }
+                    }
+                }
             }
             WorkUnit::CopyChunk {
                 job_id: jid,
@@ -1182,12 +1193,16 @@ fn worker_loop() {
             } => {
                 job_id = jid;
                 unit_step_idx = step_idx;
-                let _ = fs::remove(&path);
-                if let Some(ti) = also_trashinfo {
-                    let _ = fs::remove(&ti);
+                match fs::remove(&path) {
+                    Ok(()) => {
+                        if let Some(ti) = also_trashinfo {
+                            let _ = fs::remove(&ti);
+                        }
+                        items_delta = 1;
+                        step_done = true;
+                    }
+                    Err(e) => err_opt = Some(e),
                 }
-                items_delta = 1;
-                step_done = true;
             }
             WorkUnit::RemoveEmptyDir {
                 job_id: jid,
@@ -1196,9 +1211,13 @@ fn worker_loop() {
             } => {
                 job_id = jid;
                 unit_step_idx = step_idx;
-                let _ = fs::remove(&path);
-                items_delta = 1;
-                step_done = true;
+                match fs::remove(&path) {
+                    Ok(()) => {
+                        items_delta = 1;
+                        step_done = true;
+                    }
+                    Err(e) => err_opt = Some(e),
+                }
             }
         }
 

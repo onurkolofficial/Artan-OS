@@ -1,0 +1,11 @@
+#!/System/artsc
+# @help_summary: Built-in .artsc system inspection & report script
+# @help_usage: sysinfo
+# @help_details: Prints OS version, RTC date/time, uptime, active user & theme, and writes /Data/Temp/last_sysinfo.txt.
+# @help_examples: sysinfo|sysinfo &
+# Artan OS System Inspector Script (/System/Scripts/sysinfo.artsc)
+echo "[sysinfo.artsc v$OS_VERSION] $DATE $TIME | Uptime=${UPTIME_MS}ms | User=$USER | Theme=$THEME"
+write_file /Data/Temp/last_sysinfo.txt "version=$OS_VERSION | date=$DATE $TIME | uptime_ms=$UPTIME_MS | user=$USER | theme=$THEME"
+if $? == 0
+    echo "[sysinfo.artsc] Saved report to /Data/Temp/last_sysinfo.txt"
+end

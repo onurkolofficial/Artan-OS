@@ -105,4 +105,13 @@ See [`AFS-MULTIFS-AND-SECURITY.md`](AFS-MULTIFS-AND-SECURITY.md) for the on-disk
   - `ls [path]`, `cat <path>`, `write <path> <text>`, `mkdir <path>`, `rm <path>`, `stat <path>`, `chmod`, `chown`, `ln -s`
 - **Syscalls (`kernel/src/arch/syscall.rs`):**
   - `SYS_READ_FILE (6)`, `SYS_WRITE_FILE (7)`, `SYS_MKDIR (9)`, `SYS_REMOVE (10)`, `SYS_SYNC (11)`
-  - `SYS_FS_OP (55)` — `STAT`, atomic `RENAME`, and chunked `READ_RANGE` / `WRITE_CHUNK` for large files
+  - `SYS_FS_OP (55)` — `STAT`, atomic `RENAME`, chunked `READ_RANGE` / `WRITE_CHUNK` for large files, and **Hybrid Asynchronous File Operations** (`JOB_SUBMIT`, `JOB_STATUS`, `JOB_CTL`)
+
+---
+
+## 7. Hybrid Asynchronous File Operations & Vault/Recovery Consistency
+
+- **Kernel Background Worker (`kernel/src/fs/fileops.rs`):** Copy, move, trash, and permanent delete requests submitted via `SYS_FS_OP::JOB_SUBMIT` run in a dedicated preemptible kernel worker in `64 KiB` streaming chunks (`CHUNK_BYTES`), supporting multiple concurrent jobs, `Pause` / `Resume` / `Cancel` / `Dismiss` via `JOB_CTL` (gated by `STORAGE_WRITE` or trusted shell/filemanager apps), start/finish desktop toast notifications, and live progress telemetry (`FOP|...`) for the panel indicator ring and floating job cards.
+- **Explicit VFS Error Propagation:** Directory creation (`CreateDir`), file removal (`RemoveFile`), and directory cleanup (`RemoveEmptyDir`) propagate underlying VFS errors cleanly to the active job state instead of failing silently.
+- **Encrypted Vault Boundary Safety (`kernel/src/fs/mod.rs`, `vault.rs`):** `read_file_range`, `write_file_chunk`, and `rename` transparently detect active `/Artan/Users/<user>/Vault/*` paths so chunked transfers and cross-Vault or intra-Vault renames always decrypt/re-seal with path-bound AEAD AAD rather than leaking or corrupting `ARTANVLT` ciphertext.
+- **AFS-Aware Recovery `fsck` (`kernel/src/recovery.rs`):** Recovery Mode `run_fsck` detects native AFS root mounts (`fs::is_root_afs()`) and audits the AFS superblock, backup superblock, WAL journal, inodes, and block bitmap via `fs::fsck_afs("/")`, falling back to FAT audit only on FAT-backed disks.

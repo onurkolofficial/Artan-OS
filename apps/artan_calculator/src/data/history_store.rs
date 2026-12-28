@@ -1,30 +1,23 @@
-//! # Persistent Calculation History Store (`data/history_store.rs`)
-//!
-//! Persists the most recent calculations to `/Data/Apps/artan.calculator/history.dat`
-//! so history survives application restarts and system reboots.
+//! # Persistent History & Preferences Stores (`src/data/history_store.rs`)
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use libartan::settings::ensure_app_data_dir;
+use libartan::settings::{ensure_app_data_dir, AppSettings};
 use libartan::{read_file_vec, sync, write_file};
 
-use crate::core::engine::CalcRecord;
+use crate::models::calc_model::CalcRecord;
 
 const APP_ID: &str = "artan.calculator";
 const HISTORY_PATH: &str = "/Data/Apps/artan.calculator/history.dat";
-const LEGACY_HISTORY_PATH: &str = "/Data/Artan/apps/calculator.history";
-const MAX_HISTORY_ITEMS: usize = 24;
+pub const MAX_HISTORY_ITEMS: usize = 24;
 
-pub struct HistoryStore {
-    items: Vec<CalcRecord>,
-}
+pub struct HistoryStore;
 
 impl HistoryStore {
-    pub fn load() -> Self {
+    pub fn load() -> Vec<CalcRecord> {
         let mut items = Vec::new();
-        let bytes_opt = read_file_vec(HISTORY_PATH).or_else(|| read_file_vec(LEGACY_HISTORY_PATH));
-        if let Some(bytes) = bytes_opt {
+        if let Some(bytes) = read_file_vec(HISTORY_PATH) {
             if let Ok(text) = core::str::from_utf8(&bytes) {
                 for line in text.lines() {
                     if let Some((expr, res)) = line.split_once('|') {
@@ -36,31 +29,14 @@ impl HistoryStore {
                 }
             }
         }
-        Self { items }
+        items.truncate(MAX_HISTORY_ITEMS);
+        items
     }
 
-    pub fn items(&self) -> &[CalcRecord] {
-        &self.items
-    }
-
-    pub fn push(&mut self, record: CalcRecord) {
-        self.items.insert(0, record);
-        if self.items.len() > MAX_HISTORY_ITEMS {
-            self.items.truncate(MAX_HISTORY_ITEMS);
-        }
-        self.save();
-    }
-
-    pub fn clear(&mut self) {
-        self.items.clear();
-        self.save();
-    }
-
-    fn save(&self) {
+    pub fn save(items: &[CalcRecord]) {
         let _ = ensure_app_data_dir(APP_ID);
-
         let mut buf = String::new();
-        for item in &self.items {
+        for item in items.iter().take(MAX_HISTORY_ITEMS) {
             buf.push_str(&item.expression);
             buf.push('|');
             buf.push_str(&item.result);
@@ -69,5 +45,27 @@ impl HistoryStore {
         if write_file(HISTORY_PATH, buf.as_bytes()).is_some() {
             let _ = sync();
         }
+    }
+}
+
+pub struct PrefsStore {
+    settings: AppSettings,
+}
+
+impl PrefsStore {
+    pub fn load() -> Self {
+        Self {
+            settings: AppSettings::load(APP_ID),
+        }
+    }
+
+    pub fn show_history(&self) -> bool {
+        self.settings.get_bool("show_history", false)
+    }
+
+    pub fn save_show_history(&mut self, show: bool) {
+        self.settings
+            .set("show_history", if show { "true" } else { "false" });
+        let _ = self.settings.save();
     }
 }

@@ -1228,6 +1228,19 @@ pub fn read_file_range(
         return Err("Cannot read root directory '/' as a file");
     }
 
+    // Encrypted Home Vault files must be AEAD-authenticated & decrypted as a whole
+    // before slicing a byte range (never leak raw `ARTANVLT` ciphertext).
+    if vault::is_active_vault_path(rel) {
+        let data = read_file(path)?;
+        let total = data.len();
+        if offset >= total || out.is_empty() {
+            return Ok((0, total));
+        }
+        let n = (total - offset).min(out.len());
+        out[..n].copy_from_slice(&data[offset..offset + n]);
+        return Ok((n, total));
+    }
+
     {
         let mounts = MOUNTS.lock();
         if let Some((idx, sub)) = match_mount_locked(&mounts, rel) {
@@ -1404,7 +1417,12 @@ pub fn write_file_chunk(
         return Err("Target system directory is write-protected");
     }
 
-    if !is_ephemeral_temp(rel) && !MOUNTS.lock().iter().any(|m| has_path_prefix(rel, &m.mount_rel)) {
+    // Encrypted Home Vault files must pass through `write_file` so ChaCha20-Poly1305
+    // seals the complete plaintext blob rather than writing raw plaintext chunks.
+    if !vault::is_active_vault_path(rel)
+        && !is_ephemeral_temp(rel)
+        && !MOUNTS.lock().iter().any(|m| has_path_prefix(rel, &m.mount_rel))
+    {
         let mut root_afs = ROOT_AFS.lock();
         if let Some(ref mut r) = *root_afs {
             let (uid, gid) = crate::security::current_uid_gid();
@@ -1602,8 +1620,12 @@ pub fn rename(old_path: &str, new_path: &str) -> Result<(), &'static str> {
         }
     }
 
-    // Fast O(1) path: both paths reside on Root AFS `/`
-    let in_sub_or_temp = is_ephemeral_temp(old_rel)
+    // Fast O(1) path: both paths reside on Root AFS `/` and neither touches an active
+    // Encrypted Home Vault (Vault blobs bind AEAD AAD to their path and must be
+    // transparently re-sealed/unsealed when crossing or moving within a Vault).
+    let touches_vault = vault::is_active_vault_path(old_rel) || vault::is_active_vault_path(new_rel);
+    let in_sub_or_temp = touches_vault
+        || is_ephemeral_temp(old_rel)
         || is_ephemeral_temp(new_rel)
         || MOUNTS
             .lock()

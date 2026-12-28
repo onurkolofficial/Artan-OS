@@ -1622,6 +1622,7 @@ pub fn op_complete_work(
 pub fn format_services_table() -> String {
     let mut out = String::new();
     out.push_str(&crate::ui::shell_svc::format_service_lines());
+    out.push_str(&crate::task::artand::format_service_line());
     for d in snapshot_drivers() {
         let tier = if d.is_system { "SYS" } else { "3P" };
         let pid_num = d.pid.unwrap_or(0);

@@ -41,5 +41,13 @@ This document covers the bare-metal hardware and hypervisor drivers delivered ac
 
 ## 5. Phase 25A & 25B — True Multi-Core AP Scheduling, USB BOT/SCSI Mass Storage & Real ACPI AML
 - **True Multi-Core AP Task Scheduling (Phase 25A):** Builds on Phase 16A AP bring-up with per-CPU runqueues, Chase-Lev work stealing, idle-AP IPI wakeup, and `TASK_STACK_BUSY` safe stack handoff so Ring 3/0 tasks run concurrently across all online cores.
-- **Hot-Plug USB Mass Storage (BOT/SCSI) & UAC/UVC Discovery (Phase 25B):** `usb_xhci.rs` and `usb_xhci.artdrv` implement xHCI Bulk-Only Transport + SCSI (`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`), hot-plug `/Volumes/<label>` auto-mounting (`DiskKind::Usb(0..7)`), Safe Eject (`eject` CLI & File Manager sidebar), and USB Audio (UAC) / USB Video (UVC) class discovery.
+- **Hot-Plug USB Mass Storage (BOT/SCSI), Slot Reclamation & UAC/UVC Discovery (Phase 25B):** `usb_xhci.rs` and `usb_xhci.artdrv` implement xHCI Bulk-Only Transport + SCSI (`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`), hot-plug `/Volumes/<label>` auto-mounting (`DiskKind::Usb(0..7)`), Safe Eject (`eject` CLI & File Manager sidebar), USB Audio (UAC) / USB Video (UVC) class discovery, and clean hot-unplug reclamation issuing xHCI **`Disable Slot` (TRB Type 10)**, clearing `DCBAA[slot_id]`, and releasing per-port device/input/EP0 DMA buffers (`ActiveSlotResources`).
 - **Real ACPI AML Bytecode Parser (`kernel/src/drivers/acpi_aml.rs`):** Walks ACPI `DSDT`, `SSDT`, and `ECDT` tables to evaluate `_BIF`, `_BST`, `_PSR`, `_TMP`, and `_CRT` methods for live battery, AC adapter, and thermal zone telemetry (`acpi`, `thermal`, `power` commands).
+
+## 6. GPS / GNSS & Location Services (`kernel/src/drivers/location.rs`)
+- **Multi-Source Provider Architecture (`Auto`, `NMEA Serial`, `Simulated`):**
+  - Polls standard **NMEA-0183** serial GNSS streams (`$GPGGA`/`$GNGGA` and `$GPRMC`/`$GNRMC`) on `COM2` (`0x2F8`) and `COM3` (`0x3E8`) using pure-integer fixed-point microdegree (`10^-6` deg) and decimeter altitude parsing — zero floating-point arithmetic.
+  - Supports deterministic simulated city presets (`istanbul`, `ankara`, `izmir`, `london`, `tokyo`, `newyork`) and custom coordinates persisted in `/Data/System/location.cfg` for hypervisor/QEMU development.
+- **Per-App Privacy & Syscall API (`SYS_LOCATION_OP = 57`):**
+  - Exposes `location_op::{GET_FIX, STATUS, SET_CONFIG, SET_APP_PERM, LIST_APP_PERMS}` alongside `libartan::{location_get_fix, location_status}` and `location` shell subcommands.
+  - Enforces per-app location access rules persisted in `/Data/System/location_perms.cfg`, records the most recent accessing application (`last_access_app`), redacts coordinates in `SYS_SYS_CONFIG` for unauthorized apps, and surfaces a live Location pin indicator in the Quick Settings capsule whenever Location Services are active.

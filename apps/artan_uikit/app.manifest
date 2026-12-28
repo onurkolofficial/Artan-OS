@@ -10,3 +10,7 @@ entry=uikit
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.appdata
+help_summary=Interactive Artan UI Showcase demonstrating all unified UI Kit components
+help_usage=uikit
+help_details=Live gallery of Artan UI buttons, cards, lists, grids, sliders, tabs, breadcrumbs, and dialogs.
+help_examples=uikit|open uikit

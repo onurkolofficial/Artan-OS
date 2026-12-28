@@ -10,6 +10,7 @@
 #![allow(non_snake_case)]
 
 use alloc::string::String;
+use core::sync::atomic::{AtomicU8, Ordering};
 use artan_ui::{register_runtime, UiCursorHost, UiRuntime};
 use libartan::{
     clipboard_get, clipboard_set, cursor_kind, dialog_kind, dialog_open, dialog_take_result,
@@ -25,6 +26,33 @@ use crate::canvas::{clear_font_cache, Canvas};
 
 pub use artan_ui::Theme;
 
+/// Live modifier key bitmask mirrored from Ring 0 (`bit0=Shift, bit1=Ctrl, bit2=Alt, bit3=Super`).
+static MOD_STATE: AtomicU8 = AtomicU8::new(0);
+
+/// Returns the live modifier key bitmask (`bit0=Shift, bit1=Ctrl, bit2=Alt, bit3=Super`).
+#[inline]
+pub fn modifiers_mask() -> u8 {
+    MOD_STATE.load(Ordering::Relaxed)
+}
+
+/// Returns `true` if either Shift key was held on the most recent keyboard or mouse event.
+#[inline]
+pub fn shift_held() -> bool {
+    (MOD_STATE.load(Ordering::Relaxed) & 1) != 0
+}
+
+/// Returns `true` if either Ctrl key was held on the most recent keyboard or mouse event.
+#[inline]
+pub fn ctrl_held() -> bool {
+    (MOD_STATE.load(Ordering::Relaxed) & 2) != 0
+}
+
+/// Returns `true` if Left Alt was held on the most recent keyboard or mouse event.
+#[inline]
+pub fn alt_held() -> bool {
+    (MOD_STATE.load(Ordering::Relaxed) & 4) != 0
+}
+
 static RING3_UI_RUNTIME: UiRuntime = UiRuntime {
     measure_text: Canvas::measure_text,
     clipboard_get,
@@ -32,7 +60,8 @@ static RING3_UI_RUNTIME: UiRuntime = UiRuntime {
         let _ = clipboard_set(s);
     },
     uptime_ms,
-    shift_held: || false,
+    shift_held,
+    ctrl_held,
 };
 
 /// Fetches the active Artan OS Light/Dark theme from the kernel via `SYS_GET_THEME`.
@@ -65,6 +94,7 @@ pub struct ArtanWindow {
     cur_cursor: u32,
     pub theme: Theme,
     should_close: bool,
+    close_pending: bool,
 }
 
 impl ArtanWindow {
@@ -111,6 +141,7 @@ impl ArtanWindow {
             cur_cursor: cursor_kind::ARROW,
             theme: current_theme(),
             should_close: false,
+            close_pending: false,
         })
     }
 
@@ -272,6 +303,20 @@ impl ArtanWindow {
         )
     }
 
+    /// Opens a native `Layer 5` "Open With" application & command picker dialog for `path`.
+    pub fn openWithDialog(&self, tag: u32, path: &str) -> bool {
+        dialog_open(
+            self.handle,
+            dialog_kind::OPEN_WITH,
+            0,
+            tag,
+            0,
+            "",
+            path,
+            "",
+        )
+    }
+
     /// Polls low-latency raw keyboard & relative mouse state (focused window only).
     pub fn pollRawInput(&self) -> Option<RawInputState> {
         input_poll(self.handle)
@@ -288,6 +333,11 @@ impl ArtanWindow {
     /// Initiates a cross-app drag-and-drop operation (`Phase 17A`) with `payload` and `mime`.
     pub fn beginDrag(&self, payload: &str, mime: u32) -> bool {
         dnd_begin(self.handle, payload, mime)
+    }
+
+    /// Requests a soft close that invokes [`AppHandler::onCloseRequest`] before exiting.
+    pub fn signalCloseRequest(&mut self) {
+        self.close_pending = true;
     }
 
     pub fn requestClose(&mut self) {
@@ -413,6 +463,12 @@ pub trait AppHandler {
         false
     }
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme);
+    /// Invoked before closing when the user clicks the CSD close button or `win_flags::CONFIRM_CLOSE`
+    /// intercepts a WM close request (`Alt+F4` / Dockbar Close). Return `false` to cancel closing
+    /// (e.g. to show an unsaved-changes confirmation dialog).
+    fn onCloseRequest(&mut self, _win: &mut ArtanWindow) -> bool {
+        true
+    }
     fn onSaveState(&mut self) {}
     fn onClose(&mut self) {}
 }
@@ -429,6 +485,11 @@ impl ArtanApp {
     /// where the app draws its own Chrome-style header/tabs and handles free-area dragging.
     pub fn run_csd<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
         Self::run_with_flags(cfg, win_flags::HIDE_TITLEBAR, handler)
+    }
+
+    /// Launches a CSD application that intercepts WM close requests via [`AppHandler::onCloseRequest`].
+    pub fn run_csd_confirm_close<H: AppHandler>(cfg: WindowConfig<'_>, handler: H) -> i32 {
+        Self::run_with_flags(cfg, win_flags::HIDE_TITLEBAR | win_flags::CONFIRM_CLOSE, handler)
     }
 
     /// Launches a Hybrid Layer-Shell (`win_flags::LAYER_BACKGROUND`) Ring 3 Desktop Workspace surface.
@@ -485,17 +546,20 @@ impl ArtanApp {
                 match win_poll_event(win.handle) {
                     Ok(Some(ev)) => match ev.kind {
                         win_event::MOUSE_MOVE => {
+                            MOD_STATE.store((ev.d & 0xFF) as u8, Ordering::Relaxed);
                             if handler.onMouseMove(&mut win, ev.a, ev.b, (ev.c & 1) != 0) {
                                 dirty = true;
                             }
                         }
                         win_event::MOUSE_DOWN => {
+                            MOD_STATE.store((ev.d & 0xFF) as u8, Ordering::Relaxed);
                             let btn = if (ev.c & 1) != 0 { 1 } else if (ev.c & 2) != 0 { 2 } else { 0 };
                             if handler.onMouseDown(&mut win, ev.a, ev.b, btn) {
                                 dirty = true;
                             }
                         }
                         win_event::MOUSE_UP => {
+                            MOD_STATE.store((ev.d & 0xFF) as u8, Ordering::Relaxed);
                             let btn = if (ev.c & 1) != 0 { 1 } else if (ev.c & 2) != 0 { 2 } else { 1 };
                             if handler.onMouseUp(&mut win, ev.a, ev.b, btn) {
                                 dirty = true;
@@ -507,6 +571,7 @@ impl ArtanApp {
                             }
                         }
                         win_event::KEY_CHAR => {
+                            MOD_STATE.store((ev.c & 0xFF) as u8, Ordering::Relaxed);
                             if let Some(ch) = char::from_u32(ev.a as u32) {
                                 if handler.onKey(&mut win, ch) {
                                     dirty = true;
@@ -585,8 +650,17 @@ impl ArtanApp {
                             }
                         }
                         win_event::CLOSE_REQ => {
-                            win.should_close = true;
-                            break;
+                            if (win.flags & win_flags::CONFIRM_CLOSE) != 0 {
+                                if handler.onCloseRequest(&mut win) {
+                                    win.requestClose();
+                                    break;
+                                } else {
+                                    dirty = true;
+                                }
+                            } else {
+                                win.should_close = true;
+                                break;
+                            }
                         }
                         _ => {}
                     },
@@ -595,6 +669,15 @@ impl ArtanApp {
                         win.should_close = true;
                         break;
                     }
+                }
+            }
+
+            if win.close_pending {
+                win.close_pending = false;
+                if handler.onCloseRequest(&mut win) {
+                    win.requestClose();
+                } else {
+                    dirty = true;
                 }
             }
 

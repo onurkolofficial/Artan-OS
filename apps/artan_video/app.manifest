@@ -10,3 +10,7 @@ entry=video
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.read,video,audio
+help_summary=Multi-format video player with playlist drawer, scrubber & F11 fullscreen
+help_usage=video [video_path]
+help_details=Playback speeds 0.5x/1x/2x, Space play/pause, L loop, P playlist; supports AVI, MJPEG, Y4M & ARTVid.
+help_examples=video|open video

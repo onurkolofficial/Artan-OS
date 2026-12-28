@@ -19,6 +19,7 @@ pub mod desktop;
 pub mod dialog;
 pub mod dock_preview;
 pub mod effects;
+pub mod file_assoc;
 pub mod icons;
 pub mod ipc;
 pub mod lifecycle;

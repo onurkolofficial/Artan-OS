@@ -28,4 +28,15 @@ To remain on **stable Rust** without unstable interrupt calling conventions, ent
 
 - **Dual 8259A PIC (`pic.rs`):** Remaps Master PIC to `32..39` and Slave PIC to `40..47` with spurious `IRQ7`/`IRQ15` filtering and `EOI` signaling. Unmasks `IRQ0` (Timer) and `IRQ1` (Keyboard).
 - **8254 PIT Timer (`timer.rs`):** Programs Channel 0 in Mode 3 at `100 Hz` (`10 ms` tick) and tracks monotonic ticks and uptime.
-- **8042 PS/2 Keyboard (`keyboard.rs`):** Flushes firmware-leftover bytes, enables Port 1 interrupt and Scancode Set 1 translation, tracks `Shift`/`Caps Lock`, and pushes decoded ASCII characters into a lock-free ring buffer (`KEY_BUFFER`).
+- **8042 PS/2 & USB HID Keyboard (`keyboard.rs`):** Flushes firmware-leftover bytes, decodes Scancode Set 1 and USB HID boot keyboard reports across live-switchable **US QWERTY**, **Turkish Q**, and **Turkish F** layouts (`Alt+Shift`), tracks `Shift`/`Ctrl`/`Alt`/`AltGr`/`Super`/`CapsLock`, and pushes decoded Unicode characters into a lock-free ring buffer (`KEY_BUFFER`).
+
+## 4. Modifier Propagation & Global Desktop Shortcuts
+
+- **Lock-Free Modifier Mask (`keyboard::modifiers_mask()`):** Exposes a live bitmask (`MOD_SHIFT = 1`, `MOD_CTRL = 2`, `MOD_ALT = 4`, `MOD_SUPER = 8`) attached to Ring 0 → Ring 3 `WinEvent` packets (`WinEvent.c` on `KEY_CHAR`, `WinEvent.d` on `MOUSE_MOVE`/`MOUSE_DOWN`/`MOUSE_UP`) and mirrored by `libartan_ui::{modifiers_mask, shift_held, ctrl_held, alt_held}`. This enables `Shift+Arrow`/`Shift+Home`/`Shift+End`/`Shift+PageUp`/`Shift+PageDown`/`Shift+Click` selection across all Ring 3 `TextInput` and `TextBox` widgets.
+- **Global Shortcuts (`kernel/src/ui/desktop.rs`):**
+  - `Alt+Tab` / `Alt+Shift+Tab`: Task switcher (bare `Tab` is delivered directly to the focused app for Terminal completion and Notepad indentation).
+  - `Super` tap: Toggles the Start Menu / Application Launcher.
+  - `Super+L`: Locks the active session and zeroizes unlocked Home Vault keys.
+  - `Super+D`: Toggles Show Desktop (minimizes visible windows / restores saved batch).
+  - `Alt+F4`: Closes the currently focused window; `F11` toggles edge-to-edge fullscreen.
+  - `Ctrl+L`, `PageUp`, `PageDown`, `PrintScreen` / `Shift+PrintScreen`, and hardware `Fn+` volume/brightness keys emit canonical `artan_ui::keys` codes.

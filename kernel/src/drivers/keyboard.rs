@@ -30,6 +30,7 @@ pub const KEY_CTRL_A: char = '\x01';
 pub const KEY_CTRL_C: char = '\x03';
 pub const KEY_CTRL_X: char = '\x04';
 pub const KEY_CTRL_V: char = '\x05';
+pub const KEY_CTRL_L: char = '\x0C';
 pub const KEY_UP: char = '\x11';
 pub const KEY_DOWN: char = '\x12';
 pub const KEY_LEFT: char = '\x13';
@@ -87,6 +88,12 @@ pub const KEY_CTRL_H: char = '\u{E027}';
 pub const KEY_F2: char = '\u{E028}';
 pub const KEY_F5: char = '\u{E029}';
 pub const KEY_CTRL_T: char = '\u{E02A}';
+pub const KEY_PAGE_UP: char = '\u{E02B}';
+pub const KEY_PAGE_DOWN: char = '\u{E02C}';
+pub const KEY_ALT_F4: char = '\u{E02D}';
+pub const KEY_SUPER_TAP: char = '\u{E02E}';
+pub const KEY_SUPER_L: char = '\u{E02F}';
+pub const KEY_SUPER_D: char = '\u{E035}';
 /// Hardware `Fn+` / Multimedia Volume & Brightness hotkey codes (Unicode PUA).
 pub const KEY_VOL_MUTE: char = '\u{E030}';
 pub const KEY_VOL_DOWN: char = '\u{E031}';
@@ -174,8 +181,34 @@ static CTRL_HELD: AtomicBool = AtomicBool::new(false);
 static ALT_HELD: AtomicBool = AtomicBool::new(false);
 static ALTGR_HELD: AtomicBool = AtomicBool::new(false);
 static SUPER_HELD: AtomicBool = AtomicBool::new(false);
+static SUPER_COMBO_USED: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 static EXTENDED_PREFIX: AtomicBool = AtomicBool::new(false);
+
+/// Modifier bitmask flags propagated across Ring 0 -> Ring 3 IPC events.
+pub const MOD_SHIFT: u8 = 1 << 0;
+pub const MOD_CTRL: u8 = 1 << 1;
+pub const MOD_ALT: u8 = 1 << 2;
+pub const MOD_SUPER: u8 = 1 << 3;
+
+/// Returns a lock-free bitmask of currently held modifier keys (`MOD_SHIFT|MOD_CTRL|MOD_ALT|MOD_SUPER`).
+#[inline]
+pub fn modifiers_mask() -> u8 {
+    let mut m = 0u8;
+    if SHIFT_HELD.load(Ordering::Relaxed) {
+        m |= MOD_SHIFT;
+    }
+    if CTRL_HELD.load(Ordering::Relaxed) {
+        m |= MOD_CTRL;
+    }
+    if ALT_HELD.load(Ordering::Relaxed) {
+        m |= MOD_ALT;
+    }
+    if SUPER_HELD.load(Ordering::Relaxed) {
+        m |= MOD_SUPER;
+    }
+    m
+}
 
 /// Returns `true` if either Shift key is currently held down.
 #[inline]
@@ -333,6 +366,10 @@ pub fn process_scancode_byte(scancode: u8) {
         }
     }
 
+    if !is_break && SUPER_HELD.load(Ordering::Relaxed) {
+        SUPER_COMBO_USED.store(true, Ordering::Relaxed);
+    }
+
     match scancode {
             // Right Ctrl pressed (`0xE0 0x1D`) / released (`0xE0 0x9D`)
             0x1D => {
@@ -350,12 +387,20 @@ pub fn process_scancode_byte(scancode: u8) {
             }
             // Left/Right Super (Windows/Meta) key (`0xE0 0x5B`/`0x5C` make, `0xE0 0xDB`/`0xDC` break)
             0x5B | 0x5C => {
-                SUPER_HELD.store(true, Ordering::Relaxed);
+                if !SUPER_HELD.swap(true, Ordering::Relaxed) {
+                    SUPER_COMBO_USED.store(false, Ordering::Relaxed);
+                }
             }
             0xDB | 0xDC => {
-                SUPER_HELD.store(false, Ordering::Relaxed);
+                let was_held = SUPER_HELD.swap(false, Ordering::Relaxed);
+                if was_held && !SUPER_COMBO_USED.swap(false, Ordering::Relaxed) {
+                    push_char(KEY_SUPER_TAP);
+                }
             }
             code if (code & 0x80) == 0 => {
+                if SUPER_HELD.load(Ordering::Relaxed) {
+                    SUPER_COMBO_USED.store(true, Ordering::Relaxed);
+                }
                 let snap_mod = SUPER_HELD.load(Ordering::Relaxed)
                     || (CTRL_HELD.load(Ordering::Relaxed) && ALT_HELD.load(Ordering::Relaxed));
                 let nav = match code {
@@ -365,6 +410,8 @@ pub fn process_scancode_byte(scancode: u8) {
                     0x4D => Some(if snap_mod { KEY_SNAP_RIGHT } else { KEY_RIGHT }),
                     0x47 => Some(KEY_HOME),
                     0x4F => Some(KEY_END),
+                    0x49 => Some(KEY_PAGE_UP),
+                    0x51 => Some(KEY_PAGE_DOWN),
                     0x53 => Some(KEY_DELETE),
                     0x20 => Some(KEY_VOL_MUTE),
                     0x2E => Some(KEY_VOL_DOWN),
@@ -406,6 +453,10 @@ pub fn process_scancode_byte(scancode: u8) {
         } else {
             KEY_STATE_HI.fetch_or(bit, Ordering::Relaxed);
         }
+    }
+
+    if !is_break && SUPER_HELD.load(Ordering::Relaxed) {
+        SUPER_COMBO_USED.store(true, Ordering::Relaxed);
     }
 
     match scancode {
@@ -452,6 +503,17 @@ pub fn process_scancode_byte(scancode: u8) {
         }
         0x41 if ALT_HELD.load(Ordering::Relaxed) || SUPER_HELD.load(Ordering::Relaxed) => {
             push_char(KEY_BRIGHT_UP);
+        }
+        // Alt+F4 (0x3E) -> close focused window
+        0x3E if ALT_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_ALT_F4);
+        }
+        // Super+L (0x26) -> Lock Session; Super+D (0x20) -> Show Desktop
+        0x26 if SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_SUPER_L);
+        }
+        0x20 if SUPER_HELD.load(Ordering::Relaxed) => {
+            push_char(KEY_SUPER_D);
         }
         // Function keys F2 (0x3C = Inline Rename), F5 (0x3F = Refresh), F8 (Safe Boot), F9 (Recovery)
         0x3C => {
@@ -539,6 +601,7 @@ pub fn process_scancode_byte(scancode: u8) {
                         'w' | 'W' => push_char(KEY_CTRL_W),
                         'h' | 'H' => push_char(KEY_CTRL_H),
                         't' | 'T' => push_char(KEY_CTRL_T),
+                        'l' | 'L' => push_char(KEY_CTRL_L),
                         _ => {}
                     }
                 } else {
@@ -601,7 +664,13 @@ pub fn inject_usb_hid_report(prev_mods: u8, prev_keys: &[u8; 6], report: &[u8; 8
         ALTGR_HELD.store((mods & 0x40) != 0, Ordering::Relaxed);
     }
     if (changed_mods & 0x88) != 0 {
-        SUPER_HELD.store((mods & 0x88) != 0, Ordering::Relaxed);
+        let now_super = (mods & 0x88) != 0;
+        let was_super = SUPER_HELD.swap(now_super, Ordering::Relaxed);
+        if now_super && !was_super {
+            SUPER_COMBO_USED.store(false, Ordering::Relaxed);
+        } else if was_super && !now_super && !SUPER_COMBO_USED.swap(false, Ordering::Relaxed) {
+            push_char(KEY_SUPER_TAP);
+        }
     }
 
     // Emit newly pressed USB HID Usage IDs (present in `report[2..8]` and absent from `prev_keys`)
@@ -680,8 +749,10 @@ fn usb_hid_usage_to_set1(u: u8) -> Option<(bool, u8)> {
         0x45 => (false, 0x58), // F12
         0x46 => (true, 0x37),  // PrintScreen
         0x4A => (true, 0x47),  // Home
+        0x4B => (true, 0x49),  // PageUp
         0x4C => (true, 0x53),  // Delete
         0x4D => (true, 0x4F),  // End
+        0x4E => (true, 0x51),  // PageDown
         0x4F => (true, 0x4D),  // Right
         0x50 => (true, 0x4B),  // Left
         0x51 => (true, 0x50),  // Down

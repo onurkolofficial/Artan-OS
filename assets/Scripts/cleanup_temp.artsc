@@ -1,0 +1,12 @@
+#!/System/artsc
+# @help_summary: Scheduled maintenance script that cleans temporary report files
+# @help_usage: cleanup_temp
+# @help_details: Removes /Data/Temp/last_sysinfo.txt when present; scheduled by artand (@every 60m).
+# @help_examples: cleanup_temp|artand run temp_cleanup
+# Artan OS Scheduled Temporary File Maintenance (/System/Scripts/cleanup_temp.artsc)
+if exists /Data/Temp/last_sysinfo.txt
+    rm /Data/Temp/last_sysinfo.txt
+    echo "[cleanup_temp.artsc] Removed /Data/Temp/last_sysinfo.txt"
+else
+    echo "[cleanup_temp.artsc] /Data/Temp is already clean"
+end

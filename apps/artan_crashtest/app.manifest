@@ -1,0 +1,13 @@
+id=artan.crashtest
+name=Crash Isolation Test
+version=1.0.0.2701
+category=Diagnostic
+author=Artan OS Team
+description=Intentional Ring 3 fault generator (pf, div0, ud, panic)
+entry=crashtest
+min_os_version=1.0.0.2701
+permissions=diagnostic
+help_summary=Ring 3 hardware fault-isolation diagnostic utility (pf, div0, ud, panic)
+help_usage=crashtest [pf | div0 | ud | panic]
+help_details=Verifies isolated CR3 teardown, persistent crash log, and Crash Feedback Dialog.
+help_examples=crashtest pf|crashtest div0|crashtest panic

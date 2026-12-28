@@ -39,6 +39,7 @@ static KERNEL_UI_RUNTIME: UiRuntime = UiRuntime {
     clipboard_set: clipboard_copy,
     uptime_ms: kernel_uptime_ms,
     shift_held: keyboard::is_shift_held,
+    ctrl_held: keyboard::is_ctrl_held,
 };
 
 /// Registers the Ring 0 kernel host runtime with the unified [`artan_ui`] crate.

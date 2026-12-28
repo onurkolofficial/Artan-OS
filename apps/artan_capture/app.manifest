@@ -10,3 +10,7 @@ entry=capture
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=capture,audio,storage.write
+help_summary=Floating top bar for PNG screenshots, AVI screen recording & WAV voice recording
+help_usage=capture [--region | --video | --voice]
+help_details=Triggered via PrintScreen, Terminal, or Start Menu; saves directly to ~/Pictures, ~/Videos, or ~/Music.
+help_examples=capture|capture --region|capture --voice

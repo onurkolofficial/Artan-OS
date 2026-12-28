@@ -14,9 +14,10 @@ use alloc::vec::Vec;
 use crate::arch::power;
 use crate::drivers::{
     keyboard::{
-        KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_BRIGHT_DOWN, KEY_BRIGHT_UP, KEY_DOWN,
-        KEY_F11, KEY_LEFT, KEY_PRINTSCREEN, KEY_RIGHT, KEY_SHIFT_PRINTSCREEN, KEY_SNAP_DOWN,
-        KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP, KEY_UP, KEY_VOL_DOWN, KEY_VOL_MUTE, KEY_VOL_UP,
+        KEY_ALT_F4, KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_BRIGHT_DOWN,
+        KEY_BRIGHT_UP, KEY_DOWN, KEY_F11, KEY_LEFT, KEY_PRINTSCREEN, KEY_RIGHT,
+        KEY_SHIFT_PRINTSCREEN, KEY_SNAP_DOWN, KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP,
+        KEY_SUPER_D, KEY_SUPER_L, KEY_SUPER_TAP, KEY_UP, KEY_VOL_DOWN, KEY_VOL_MUTE, KEY_VOL_UP,
         KEY_WS_1, KEY_WS_2, KEY_WS_3, KEY_WS_4, KEY_WS_MOVE_1, KEY_WS_MOVE_2, KEY_WS_MOVE_3,
         KEY_WS_MOVE_4,
     },
@@ -96,6 +97,7 @@ pub struct ArtanDesktop {
     startup_fm_placed: bool,
     last_clock_second: u8,
     last_display_fx: (u8, bool),
+    show_desktop_saved: Vec<crate::ui::lifecycle::WindowId>,
 }
 
 impl ArtanDesktop {
@@ -203,6 +205,7 @@ impl ArtanDesktop {
                 crate::drivers::display::brightness(),
                 crate::drivers::display::night_light(),
             ),
+            show_desktop_saved: Vec::new(),
         };
 
         // Publish initial WorkArea geometry for Hybrid Layer-Shell services (`Phase 22`).
@@ -599,6 +602,30 @@ impl ArtanDesktop {
     }
 
     fn handle_dialog_result(&mut self, res: DialogResult) {
+        if let DialogResult::OpenWithChosen {
+            tag,
+            path,
+            handler,
+            always,
+        } = &res
+        {
+            serial_println!(
+                "[DIALOG] OpenWithChosen tag='{}' path='{}' always={}",
+                tag,
+                path,
+                always
+            );
+            if *always {
+                if let Some(ext) = crate::ui::file_assoc::extract_extension(path) {
+                    let _ = crate::ui::file_assoc::set_user_assoc(&ext, handler);
+                }
+            }
+            let _ = crate::ui::file_assoc::launch_with_handler(handler, path);
+            if let Some((handle, user_tag)) = self.dialog.take_requester() {
+                crate::ui::ipc::push_dialog_result(handle, user_tag, true, 0, path.clone());
+            }
+            return;
+        }
         if let Some((handle, user_tag)) = self.dialog.take_requester() {
             match res {
                 DialogResult::Confirmed { .. } | DialogResult::AdminAuthenticated { .. } => {
@@ -612,6 +639,9 @@ impl ArtanDesktop {
                 }
                 DialogResult::SelectedColor { rgb24, .. } => {
                     crate::ui::ipc::push_dialog_result(handle, user_tag, true, rgb24, String::new());
+                }
+                DialogResult::OpenWithChosen { path, .. } => {
+                    crate::ui::ipc::push_dialog_result(handle, user_tag, true, 0, path);
                 }
                 DialogResult::Cancelled { .. } => {
                     crate::ui::ipc::push_dialog_result(handle, user_tag, false, 0, String::new());
@@ -889,6 +919,7 @@ impl ArtanDesktop {
                     }
                 }
             }
+            DialogResult::OpenWithChosen { .. } => {}
             DialogResult::Cancelled { tag } => {
                 serial_println!("[DIALOG] Cancelled tag='{}'", tag);
                 if let Some(perm_spec) = tag.strip_prefix("perm:") {
@@ -1541,6 +1572,8 @@ impl ArtanDesktop {
                             path,
                             args: String::new(),
                         });
+                    } else if low.ends_with(".elf") {
+                        let _ = crate::task::elf_loader::spawn_elf_from_vfs(&path, "");
                     } else if low.ends_with(".artcut") {
                         if let Ok(bytes) = crate::fs::read_file(&path) {
                             if let Ok(text) = core::str::from_utf8(&bytes) {
@@ -1567,58 +1600,14 @@ impl ArtanDesktop {
                             crate::constants::PATH.APP.FILE_MANAGER,
                             &path,
                         );
-                    } else if crate::audio::is_audio_extension(&path) {
-                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
-                            crate::constants::PATH.APP.MEDIA,
-                            &path,
-                        );
-                    } else if crate::video::is_video_extension(&path) {
-                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
-                            crate::constants::PATH.APP.VIDEO,
-                            &path,
-                        );
-                    } else if crate::image::is_supported_extension(&path) {
-                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
-                            crate::constants::PATH.APP.PHOTOS,
-                            &path,
-                        );
-                    } else if low.ends_with(".zip") || low.ends_with(".tar") {
-                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
-                            crate::constants::PATH.APP.ARCHIVE,
-                            &path,
-                        );
-                    } else if low.ends_with(".txt")
-                        || low.ends_with(".cfg")
-                        || low.ends_with(".md")
-                        || low.ends_with(".log")
-                        || low.ends_with(".rs")
-                        || low.ends_with(".toml")
-                        || low.ends_with(".json")
-                        || low.ends_with(".ini")
-                        || low.ends_with(".csv")
-                        || low.ends_with(".artloc")
-                        || low.ends_with(".manifest")
-                        || low.ends_with(".afnt")
+                    } else if let Some(handler) = crate::ui::file_assoc::resolve_file_handler(&path)
                     {
-                        let _ = crate::task::artapp::spawn_artapp_from_vfs(
-                            crate::constants::PATH.APP.NOTEPAD,
-                            &path,
-                        );
-                    } else if let Ok(bytes) = crate::fs::read_file(&path) {
-                        if core::str::from_utf8(&bytes).is_ok() {
-                            let _ = crate::task::artapp::spawn_artapp_from_vfs(
-                                crate::constants::PATH.APP.NOTEPAD,
-                                &path,
-                            );
-                        } else {
-                            let body = alloc::format!("Path: {}\nBinary file ({} bytes)", path, bytes.len());
-                            self.show_dialog(DialogRequest::Message {
-                                tag: String::from("vfs_file_preview"),
-                                tone: DialogTone::Info,
-                                title: path,
-                                body,
-                            });
-                        }
+                        let _ = crate::ui::file_assoc::launch_with_handler(&handler, &path);
+                    } else {
+                        self.show_dialog(DialogRequest::OpenWith {
+                            tag: String::from("open_with"),
+                            path,
+                        });
                     }
                 }
             }
@@ -2202,8 +2191,14 @@ impl ArtanDesktop {
                 crate::ui::shell_svc::ShellPendingAction::OpenPath(path) => {
                     self.process_actions(vec![DesktopAction::OpenVfsPath(path)]);
                 }
-                crate::ui::shell_svc::ShellPendingAction::OpenDesktopMenu { x, y, on_shortcut } => {
-                    self.open_desktop_context_menu(x, y, on_shortcut);
+                crate::ui::shell_svc::ShellPendingAction::OpenDesktopMenu {
+                    x,
+                    y,
+                    on_shortcut,
+                    can_edit,
+                    can_open_with,
+                } => {
+                    self.open_desktop_context_menu(x, y, on_shortcut, can_edit, can_open_with);
                 }
                 crate::ui::shell_svc::ShellPendingAction::TriggerAction(code) => {
                     use artan_shared::shell_action;
@@ -2298,6 +2293,54 @@ impl ArtanDesktop {
                 self.publish_panel_state(true);
                 return true;
             }
+        }
+
+        // Global Alt+F4 -> close the currently focused window.
+        if ch == KEY_ALT_F4 {
+            if let Some(fid) = self.wm.focused_window_id() {
+                let acts = self.wm.close_window(fid, wa);
+                self.process_actions(acts);
+                self.publish_panel_state(true);
+                return true;
+            }
+            return false;
+        }
+
+        // Global Super tap -> toggle Start Menu / Application Launcher.
+        if ch == KEY_SUPER_TAP {
+            self.toggle_start_menu();
+            return true;
+        }
+
+        // Global Super+L -> immediately lock the active session (also zeroizes Home Vault).
+        if ch == KEY_SUPER_L {
+            self.lock_session();
+            return true;
+        }
+
+        // Global Super+D -> toggle Show Desktop (minimize all open windows / restore saved batch).
+        if ch == KEY_SUPER_D {
+            let entries = self.wm.taskbar_entries();
+            let visible_ids: Vec<crate::ui::lifecycle::WindowId> = entries
+                .iter()
+                .filter(|e| !e.is_minimized)
+                .map(|e| e.id)
+                .collect();
+            if !visible_ids.is_empty() {
+                self.show_desktop_saved = visible_ids.clone();
+                for wid in visible_ids {
+                    let acts = self.wm.minimize_window(wid, wa);
+                    self.process_actions(acts);
+                }
+            } else if !self.show_desktop_saved.is_empty() {
+                let to_restore = core::mem::take(&mut self.show_desktop_saved);
+                for wid in to_restore {
+                    let acts = self.wm.restore_window_normal(wid, wa);
+                    self.process_actions(acts);
+                }
+            }
+            self.publish_panel_state(true);
+            return true;
         }
 
         // Global PrintScreen / Shift+PrintScreen -> open Artan Capture (Screenshot + Screen Video Recorder).
@@ -2496,13 +2539,6 @@ impl ArtanDesktop {
         if crate::ui::shell_svc::has_panel_modal_overlay() {
             crate::ui::shell_svc::forward_panel_key(ch);
             return false;
-        }
-
-        if ch == '\t' {
-            self.start_menu.close(now);
-            let actions = self.wm.cycle_focus(wa);
-            self.process_actions(actions);
-            return true;
         }
 
         match self.focus_target() {
@@ -3166,7 +3202,7 @@ impl ArtanDesktop {
                 return desktop_dirty;
             }
             if just_right_pressed {
-                self.open_desktop_context_menu(mouse.x, mouse.y, false);
+                self.open_desktop_context_menu(mouse.x, mouse.y, false, false, false);
                 return true;
             }
             return desktop_dirty;
@@ -3794,7 +3830,7 @@ impl ArtanDesktop {
             return desktop_dirty;
         }
         if just_right_pressed {
-            self.open_desktop_context_menu(mouse.x, mouse.y, false);
+            self.open_desktop_context_menu(mouse.x, mouse.y, false, false, false);
             return true;
         }
         desktop_dirty
@@ -3817,7 +3853,14 @@ impl ArtanDesktop {
         1
     }
 
-    fn open_desktop_context_menu(&mut self, mx: i32, my: i32, on_shortcut: bool) {
+    fn open_desktop_context_menu(
+        &mut self,
+        mx: i32,
+        my: i32,
+        on_shortcut: bool,
+        can_edit: bool,
+        can_open_with: bool,
+    ) {
         let (clip_text, clip_mime, _) = crate::ui::ipc::clipboard_get();
         let has_file_clip = !clip_text.trim().is_empty()
             && (clip_mime == artan_shared::clipboard_mime::FILE_PATHS
@@ -3830,6 +3873,20 @@ impl ArtanDesktop {
                 crate::i18n::tr("desktop.ctx.open_selected", "Open"),
                 ContextMenuCommand::OpenSelectedShortcuts,
             ));
+            if can_open_with {
+                items.push(ContextMenuItem::action(
+                    IconId::ExternalOpen,
+                    crate::i18n::tr("dialog.open_with.title", "Open With"),
+                    ContextMenuCommand::DesktopOpenWithSelected,
+                ));
+            }
+            if can_edit {
+                items.push(ContextMenuItem::action(
+                    IconId::Edit,
+                    crate::i18n::tr("common.edit", "Edit"),
+                    ContextMenuCommand::DesktopEditSelected,
+                ));
+            }
             items.push(ContextMenuItem::action(
                 IconId::ShieldAdmin,
                 crate::i18n::tr("desktop.ctx.run_admin", "Run as Administrator"),
@@ -4290,6 +4347,18 @@ impl ArtanDesktop {
                 } else {
                     let acts = self.surface.launch_selected();
                     self.process_actions(acts);
+                }
+            }
+            ContextMenuCommand::DesktopOpenWithSelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(
+                        artan_shared::shell_cmd::OPEN_WITH_SELECTED,
+                    );
+                }
+            }
+            ContextMenuCommand::DesktopEditSelected => {
+                if crate::ui::shell_svc::is_desktop_shell_active() {
+                    crate::ui::shell_svc::send_shell_cmd(artan_shared::shell_cmd::EDIT_SELECTED);
                 }
             }
             ContextMenuCommand::DesktopCutSelected => {

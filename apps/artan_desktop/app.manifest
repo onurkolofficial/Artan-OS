@@ -8,3 +8,7 @@ description=Isolated Ring 3 Layer 1 Desktop Workspace Shell with .artcut sync, m
 entry=desktop
 min_os_version=1.0.0.2701
 permissions=system.shell,storage.write,desktop.shortcuts,process.spawn
+help_summary=Hybrid Layer 1 Desktop Workspace Shell service (artan.desktop)
+help_usage=shell desktop <status|start|stop|restart|crash-test>
+help_details=Protected [SVC] workspace shell with .artcut sync, marquee selection, inline rename & Watchdog recovery.
+help_examples=shell desktop status|shell desktop restart

@@ -10,3 +10,7 @@ entry=notepad
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.read,storage.write
+help_summary=Multi-tab text & .artsc script editor with 64-level Undo, Find/Replace & wrap
+help_usage=notepad [file_path]
+help_details=Unsaved-change close guard, line numbers, Ctrl+S/O/F/Z/Y, and direct .artsc/.artcut editing.
+help_examples=notepad|notepad /System/Scripts/hello.artsc

@@ -10,7 +10,10 @@ use crate::color::{Color, Rect, Theme};
 use crate::keys;
 use crate::kit::scrollview::ScrollState;
 use crate::painter::{UiCursorHost, UiPainter};
-use crate::runtime::{clipboard_get, clipboard_set, is_printable_ui_char, measure_text};
+use crate::runtime::{
+    clipboard_get, clipboard_set, ctrl_held, is_printable_ui_char, measure_text, shift_held,
+    uptime_ms,
+};
 use crate::state::PointerEvent;
 
 #[derive(Clone)]
@@ -20,8 +23,9 @@ struct TextSnapshot {
     cur_col: usize,
 }
 
-/// Multi-line UTF-8 text & code editor widget (`TextBox`) with line numbers, mouse/drag
-/// selection, 32-level Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), clipboard (`Ctrl+C/X/V/A`), and search highlight.
+/// Multi-line UTF-8 text & code editor widget (`TextBox`) with line numbers, word-wrap,
+/// horizontal scroll, mouse/drag & `Shift`/`Ctrl+Arrow` selection, 64-level grouped Undo/Redo,
+/// clipboard (`Ctrl+C/X/V/A`), and case-sensitive/insensitive Find & Replace.
 #[derive(Clone)]
 pub struct TextBox {
     pub lines: Vec<String>,
@@ -29,12 +33,18 @@ pub struct TextBox {
     pub cur_col: usize,
     pub sel_anchor: Option<(usize, usize)>,
     pub scroll: ScrollState,
+    pub scroll_x: i32,
     pub show_line_numbers: bool,
+    pub word_wrap: bool,
+    pub case_sensitive: bool,
     pub modified: bool,
     pub find_query: String,
     dragging_sel: bool,
     undo_stack: Vec<TextSnapshot>,
     redo_stack: Vec<TextSnapshot>,
+    last_edit_kind: u8,
+    last_edit_ms: u64,
+    last_content_w: i32,
 }
 
 impl Default for TextBox {
@@ -53,12 +63,18 @@ impl TextBox {
             cur_col: 0,
             sel_anchor: None,
             scroll: ScrollState::new(),
+            scroll_x: 0,
             show_line_numbers: true,
+            word_wrap: false,
+            case_sensitive: false,
             modified: false,
             find_query: String::new(),
             dragging_sel: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_edit_kind: 0,
+            last_edit_ms: 0,
+            last_content_w: 480,
         }
     }
 
@@ -74,9 +90,12 @@ impl TextBox {
         self.cur_col = 0;
         self.sel_anchor = None;
         self.scroll.offset = 0;
+        self.scroll_x = 0;
         self.modified = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.last_edit_kind = 0;
+        self.last_edit_ms = 0;
     }
 
     pub fn to_string_text(&self) -> String {
@@ -100,7 +119,7 @@ impl TextBox {
     }
 
     fn push_undo(&mut self) {
-        if self.undo_stack.len() >= 32 {
+        if self.undo_stack.len() >= 64 {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(TextSnapshot {
@@ -109,13 +128,39 @@ impl TextBox {
             cur_col: self.cur_col,
         });
         self.redo_stack.clear();
+        self.last_edit_kind = 0;
+        self.last_edit_ms = uptime_ms();
+    }
+
+    /// Grouped Undo: coalesces rapid consecutive typing or backspace/delete runs within 800 ms
+    /// into a single snapshot (breaking on word-boundary spaces or longer pauses).
+    fn push_undo_grouped(&mut self, kind: u8, boundary: bool) {
+        let now = uptime_ms();
+        let coalesce = kind != 0
+            && kind == self.last_edit_kind
+            && !boundary
+            && now.saturating_sub(self.last_edit_ms) <= 800
+            && !self.undo_stack.is_empty();
+        if !coalesce {
+            if self.undo_stack.len() >= 64 {
+                self.undo_stack.remove(0);
+            }
+            self.undo_stack.push(TextSnapshot {
+                lines: self.lines.clone(),
+                cur_line: self.cur_line,
+                cur_col: self.cur_col,
+            });
+            self.redo_stack.clear();
+        }
+        self.last_edit_kind = if boundary { 0 } else { kind };
+        self.last_edit_ms = now;
     }
 
     pub fn undo(&mut self) -> bool {
         let Some(snap) = self.undo_stack.pop() else {
             return false;
         };
-        if self.redo_stack.len() >= 32 {
+        if self.redo_stack.len() >= 64 {
             self.redo_stack.remove(0);
         }
         self.redo_stack.push(TextSnapshot {
@@ -128,6 +173,7 @@ impl TextBox {
         self.cur_col = snap.cur_col;
         self.sel_anchor = None;
         self.modified = true;
+        self.last_edit_kind = 0;
         true
     }
 
@@ -145,6 +191,7 @@ impl TextBox {
         self.cur_col = snap.cur_col;
         self.sel_anchor = None;
         self.modified = true;
+        self.last_edit_kind = 0;
         true
     }
 
@@ -245,22 +292,103 @@ impl TextBox {
         self.modified = true;
     }
 
+    fn is_word_char(ch: char) -> bool {
+        ch.is_alphanumeric() || ch == '_'
+    }
+
+    /// Computes wrapped `(char_start, char_end)` visual row ranges for `line` given `max_w` px.
+    fn visual_segments(line: &str, max_w: i32) -> Vec<(usize, usize)> {
+        let total_chars = line.chars().count();
+        if total_chars == 0 || max_w <= 24 {
+            return vec![(0, total_chars)];
+        }
+        let mut segs = Vec::new();
+        let mut start = 0usize;
+        let mut acc_w = 0i32;
+        let mut last_space: Option<usize> = None;
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let mut buf = [0u8; 4];
+            let cw = measure_text(chars[i].encode_utf8(&mut buf), 1);
+            if chars[i] == ' ' {
+                last_space = Some(i + 1);
+            }
+            if acc_w + cw > max_w && i > start {
+                let cut = match last_space {
+                    Some(sp) if sp > start => sp,
+                    _ => i,
+                };
+                segs.push((start, cut));
+                start = cut;
+                i = cut;
+                acc_w = 0;
+                last_space = None;
+                continue;
+            }
+            acc_w += cw;
+            i += 1;
+        }
+        segs.push((start, total_chars));
+        segs
+    }
+
+    fn total_visual_rows(&self, max_w: i32) -> usize {
+        if !self.word_wrap {
+            return self.lines.len();
+        }
+        self.lines
+            .iter()
+            .map(|l| Self::visual_segments(l, max_w).len())
+            .sum::<usize>()
+            .max(1)
+    }
+
+    fn cursor_visual_row(&self, max_w: i32) -> usize {
+        if !self.word_wrap {
+            return self.cur_line;
+        }
+        let mut row = 0usize;
+        for (li, l) in self.lines.iter().enumerate() {
+            let segs = Self::visual_segments(l, max_w);
+            if li == self.cur_line {
+                for (si, &(s0, s1)) in segs.iter().enumerate() {
+                    if self.cur_col <= s1 || si + 1 == segs.len() {
+                        let _ = s0;
+                        return row + si;
+                    }
+                }
+                return row;
+            }
+            row += segs.len();
+        }
+        row
+    }
+
     pub fn find_next(&mut self, query: &str) -> bool {
         if query.is_empty() {
             return false;
         }
         self.find_query = String::from(query);
-        let qlow = query.to_ascii_lowercase();
+        let q = if self.case_sensitive {
+            String::from(query)
+        } else {
+            query.to_ascii_lowercase()
+        };
         let qchars = query.chars().count();
         let total = self.lines.len();
         for step in 0..=total {
             let li = (self.cur_line + step) % total;
-            let line_low = self.lines[li].to_ascii_lowercase();
+            let hay = if self.case_sensitive {
+                self.lines[li].clone()
+            } else {
+                self.lines[li].to_ascii_lowercase()
+            };
             let start_char = if step == 0 { self.cur_col } else { 0 };
-            let start_b = Self::byte_index_of_char(&line_low, start_char);
-            if let Some(rel) = line_low[start_b..].find(&qlow) {
+            let start_b = Self::byte_index_of_char(&hay, start_char);
+            if let Some(rel) = hay[start_b..].find(&q) {
                 let match_b = start_b + rel;
-                let match_c = line_low[..match_b].chars().count();
+                let match_c = hay[..match_b].chars().count();
                 self.cur_line = li;
                 self.sel_anchor = Some((li, match_c));
                 self.cur_col = match_c + qchars;
@@ -271,24 +399,113 @@ impl TextBox {
         false
     }
 
+    pub fn find_prev(&mut self, query: &str) -> bool {
+        if query.is_empty() {
+            return false;
+        }
+        self.find_query = String::from(query);
+        let q = if self.case_sensitive {
+            String::from(query)
+        } else {
+            query.to_ascii_lowercase()
+        };
+        let qchars = query.chars().count();
+        let total = self.lines.len();
+        let search_before = self
+            .selection_bounds()
+            .map(|((l0, c0), _)| if l0 == self.cur_line { c0 } else { self.cur_col })
+            .unwrap_or(self.cur_col);
+        for step in 0..=total {
+            let li = (self.cur_line + total - (step % total)) % total;
+            let hay = if self.case_sensitive {
+                self.lines[li].clone()
+            } else {
+                self.lines[li].to_ascii_lowercase()
+            };
+            let end_b = if step == 0 {
+                Self::byte_index_of_char(&hay, search_before)
+            } else {
+                hay.len()
+            };
+            if let Some(match_b) = hay[..end_b].rfind(&q) {
+                let match_c = hay[..match_b].chars().count();
+                self.cur_line = li;
+                self.sel_anchor = Some((li, match_c));
+                self.cur_col = match_c + qchars;
+                self.ensure_cursor_visible();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Replaces the currently selected match (if it matches `query`) or advances to the next match.
+    pub fn replace_current(&mut self, query: &str, replacement: &str) -> bool {
+        if query.is_empty() {
+            return false;
+        }
+        let sel = self.selected_text();
+        let matches = if self.case_sensitive {
+            sel == query
+        } else {
+            sel.eq_ignore_ascii_case(query)
+        };
+        if matches {
+            self.insert_str(replacement);
+            let _ = self.find_next(query);
+            return true;
+        }
+        if self.find_next(query) {
+            self.insert_str(replacement);
+            let _ = self.find_next(query);
+            return true;
+        }
+        false
+    }
+
     pub fn replace_all(&mut self, from: &str, to: &str) -> usize {
         if from.is_empty() {
             return 0;
         }
         self.push_undo();
         let mut count = 0usize;
+        let q_low = from.to_ascii_lowercase();
+        let q_chars = from.chars().count();
         for line in &mut self.lines {
-            if line.contains(from) {
-                let mut rebuilt = String::new();
-                let mut rest = line.as_str();
-                while let Some(pos) = rest.find(from) {
-                    rebuilt.push_str(&rest[..pos]);
-                    rebuilt.push_str(to);
-                    rest = &rest[pos + from.len()..];
-                    count += 1;
+            if self.case_sensitive {
+                if line.contains(from) {
+                    let mut rebuilt = String::new();
+                    let mut rest = line.as_str();
+                    while let Some(pos) = rest.find(from) {
+                        rebuilt.push_str(&rest[..pos]);
+                        rebuilt.push_str(to);
+                        rest = &rest[pos + from.len()..];
+                        count += 1;
+                    }
+                    rebuilt.push_str(rest);
+                    *line = rebuilt;
                 }
-                rebuilt.push_str(rest);
-                *line = rebuilt;
+            } else {
+                let low = line.to_ascii_lowercase();
+                if low.contains(&q_low) {
+                    let mut rebuilt = String::new();
+                    let mut byte_pos = 0usize;
+                    let mut char_pos = 0usize;
+                    while let Some(rel) = low[byte_pos..].find(&q_low) {
+                        let abs_low = byte_pos + rel;
+                        let delta_chars = low[byte_pos..abs_low].chars().count();
+                        let orig_start = Self::byte_index_of_char(line, char_pos);
+                        let orig_match = Self::byte_index_of_char(line, char_pos + delta_chars);
+                        rebuilt.push_str(&line[orig_start..orig_match]);
+                        rebuilt.push_str(to);
+                        byte_pos = abs_low + q_low.len();
+                        char_pos += delta_chars + q_chars;
+                        count += 1;
+                    }
+                    let tail_start = Self::byte_index_of_char(line, char_pos);
+                    rebuilt.push_str(&line[tail_start..]);
+                    *line = rebuilt;
+                }
             }
         }
         if count > 0 {
@@ -299,13 +516,29 @@ impl TextBox {
     }
 
     pub fn ensure_cursor_visible(&mut self) {
-        let cy = (self.cur_line as i32) * Self::LINE_H;
+        let max_w = self.last_content_w.max(60);
+        let vis_row = self.cursor_visual_row(max_w) as i32;
+        let cy = vis_row * Self::LINE_H;
         if cy < self.scroll.offset {
             self.scroll.offset = cy;
         } else if cy + Self::LINE_H > self.scroll.offset + self.scroll.viewport_h {
             self.scroll.offset = (cy + Self::LINE_H - self.scroll.viewport_h).max(0);
         }
         self.scroll.clamp();
+
+        if self.word_wrap {
+            self.scroll_x = 0;
+        } else {
+            let line = &self.lines[self.cur_line];
+            let bi = Self::byte_index_of_char(line, self.cur_col);
+            let cx = measure_text(&line[..bi], 1);
+            let margin = 24;
+            if cx < self.scroll_x {
+                self.scroll_x = (cx - margin).max(0);
+            } else if cx > self.scroll_x + max_w - margin {
+                self.scroll_x = (cx - max_w + margin).max(0);
+            }
+        }
     }
 
     fn gutter_w(&self) -> i32 {
@@ -313,10 +546,38 @@ impl TextBox {
     }
 
     fn hit_pos(&self, rect: Rect, mx: i32, my: i32) -> (usize, usize) {
-        let content_x = rect.x + self.gutter_w() + 8;
-        let line_idx = (((my - (rect.y + 6)) + self.scroll.offset).max(0) / Self::LINE_H) as usize;
-        let li = line_idx.min(self.lines.len().saturating_sub(1));
-        let rel_x = (mx - content_x).max(0);
+        let gw = self.gutter_w();
+        let content_x = rect.x + gw + 8;
+        let content_w = (rect.w - gw - 26).max(24);
+        let target_vrow = (((my - (rect.y + 6)) + self.scroll.offset).max(0) / Self::LINE_H) as usize;
+        if self.word_wrap {
+            let mut vrow = 0usize;
+            for (li, line) in self.lines.iter().enumerate() {
+                let segs = Self::visual_segments(line, content_w);
+                if target_vrow < vrow + segs.len() {
+                    let (s0, s1) = segs[target_vrow - vrow];
+                    let rel_x = (mx - content_x).max(0);
+                    let mut acc = 0i32;
+                    let mut col = s1;
+                    for (ci, ch) in line.chars().enumerate().skip(s0).take(s1 - s0) {
+                        let mut buf = [0u8; 4];
+                        let cw = measure_text(ch.encode_utf8(&mut buf), 1);
+                        if rel_x < acc + cw / 2 {
+                            col = ci;
+                            break;
+                        }
+                        acc += cw;
+                    }
+                    return (li, col);
+                }
+                vrow += segs.len();
+            }
+            let last = self.lines.len().saturating_sub(1);
+            return (last, self.lines[last].chars().count());
+        }
+
+        let li = target_vrow.min(self.lines.len().saturating_sub(1));
+        let rel_x = (mx - content_x + self.scroll_x).max(0);
         let mut acc = 0i32;
         let mut col = self.lines[li].chars().count();
         for (ci, ch) in self.lines[li].chars().enumerate() {
@@ -333,9 +594,12 @@ impl TextBox {
 
     /// Handles mouse clicks, click-drag text selection, scrollbar, and dynamic I-Beam cursor.
     pub fn interact<H: UiCursorHost>(&mut self, host: &mut H, rect: Rect, ev: PointerEvent) -> bool {
+        let gw = self.gutter_w();
+        self.last_content_w = (rect.w - gw - 26).max(24);
         let sb_track = Rect::new(rect.right() - 12, rect.y + 4, 8, rect.h - 8);
+        let vrows = self.total_visual_rows(self.last_content_w);
         self.scroll
-            .set_bounds((self.lines.len() as i32) * Self::LINE_H + 24, rect.h - 12);
+            .set_bounds((vrows as i32) * Self::LINE_H + 24, rect.h - 12);
 
         if self.scroll.interact_scrollbar(sb_track, ev) {
             host.set_cursor(cursor_kind::ARROW);
@@ -437,7 +701,13 @@ impl TextBox {
                 ok
             }
             keys::UP => {
-                self.sel_anchor = None;
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
                 if self.cur_line > 0 {
                     self.cur_line -= 1;
                     self.clamp_cursor();
@@ -447,7 +717,13 @@ impl TextBox {
                 false
             }
             keys::DOWN => {
-                self.sel_anchor = None;
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
                 if self.cur_line + 1 < self.lines.len() {
                     self.cur_line += 1;
                     self.clamp_cursor();
@@ -457,8 +733,29 @@ impl TextBox {
                 false
             }
             keys::LEFT => {
-                self.sel_anchor = None;
-                if self.cur_col > 0 {
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
+                if ctrl_held() {
+                    if self.cur_col == 0 && self.cur_line > 0 {
+                        self.cur_line -= 1;
+                        self.cur_col = self.lines[self.cur_line].chars().count();
+                    } else {
+                        let chars: Vec<char> = self.lines[self.cur_line].chars().collect();
+                        let mut c = self.cur_col;
+                        while c > 0 && !Self::is_word_char(chars[c - 1]) {
+                            c -= 1;
+                        }
+                        while c > 0 && Self::is_word_char(chars[c - 1]) {
+                            c -= 1;
+                        }
+                        self.cur_col = c;
+                    }
+                } else if self.cur_col > 0 {
                     self.cur_col -= 1;
                 } else if self.cur_line > 0 {
                     self.cur_line -= 1;
@@ -468,9 +765,30 @@ impl TextBox {
                 true
             }
             keys::RIGHT => {
-                self.sel_anchor = None;
-                let max_c = self.lines[self.cur_line].chars().count();
-                if self.cur_col < max_c {
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
+                let chars: Vec<char> = self.lines[self.cur_line].chars().collect();
+                let max_c = chars.len();
+                if ctrl_held() {
+                    if self.cur_col >= max_c && self.cur_line + 1 < self.lines.len() {
+                        self.cur_line += 1;
+                        self.cur_col = 0;
+                    } else {
+                        let mut c = self.cur_col;
+                        while c < max_c && Self::is_word_char(chars[c]) {
+                            c += 1;
+                        }
+                        while c < max_c && !Self::is_word_char(chars[c]) {
+                            c += 1;
+                        }
+                        self.cur_col = c;
+                    }
+                } else if self.cur_col < max_c {
                     self.cur_col += 1;
                 } else if self.cur_line + 1 < self.lines.len() {
                     self.cur_line += 1;
@@ -480,13 +798,54 @@ impl TextBox {
                 true
             }
             keys::HOME => {
-                self.sel_anchor = None;
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
                 self.cur_col = 0;
                 true
             }
             keys::END => {
-                self.sel_anchor = None;
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
                 self.cur_col = self.lines[self.cur_line].chars().count();
+                true
+            }
+            keys::PAGE_UP => {
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
+                let page = ((self.scroll.viewport_h / Self::LINE_H).max(2) - 1) as usize;
+                self.cur_line = self.cur_line.saturating_sub(page);
+                self.clamp_cursor();
+                self.ensure_cursor_visible();
+                true
+            }
+            keys::PAGE_DOWN => {
+                if shift_held() {
+                    if self.sel_anchor.is_none() {
+                        self.sel_anchor = Some((self.cur_line, self.cur_col));
+                    }
+                } else {
+                    self.sel_anchor = None;
+                }
+                let page = ((self.scroll.viewport_h / Self::LINE_H).max(2) - 1) as usize;
+                let last = self.lines.len().saturating_sub(1);
+                self.cur_line = (self.cur_line + page).min(last);
+                self.clamp_cursor();
+                self.ensure_cursor_visible();
                 true
             }
             keys::ENTER => {
@@ -507,11 +866,13 @@ impl TextBox {
                 true
             }
             keys::BACKSPACE => {
-                self.push_undo();
-                if self.delete_selection() {
+                if self.selection_bounds().is_some() {
+                    self.push_undo();
+                    let _ = self.delete_selection();
                     self.ensure_cursor_visible();
                     return true;
                 }
+                self.push_undo_grouped(2, self.cur_col == 0);
                 if self.cur_col > 0 {
                     let b0 = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col - 1);
                     let b1 = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col);
@@ -529,12 +890,14 @@ impl TextBox {
                 true
             }
             keys::DELETE => {
-                self.push_undo();
-                if self.delete_selection() {
+                if self.selection_bounds().is_some() {
+                    self.push_undo();
+                    let _ = self.delete_selection();
                     self.ensure_cursor_visible();
                     return true;
                 }
                 let max_c = self.lines[self.cur_line].chars().count();
+                self.push_undo_grouped(2, self.cur_col >= max_c);
                 if self.cur_col < max_c {
                     let b0 = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col);
                     let b1 = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col + 1);
@@ -545,11 +908,16 @@ impl TextBox {
                     self.lines[self.cur_line].push_str(&next);
                     self.modified = true;
                 }
+                self.ensure_cursor_visible();
                 true
             }
             c if is_printable_ui_char(c) => {
-                self.push_undo();
-                let _ = self.delete_selection();
+                if self.selection_bounds().is_some() {
+                    self.push_undo();
+                    let _ = self.delete_selection();
+                } else {
+                    self.push_undo_grouped(1, c == ' ');
+                }
                 let bi = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col);
                 self.lines[self.cur_line].insert(bi, c);
                 self.cur_col += 1;
@@ -562,8 +930,13 @@ impl TextBox {
     }
 
     pub fn draw<P: UiPainter>(&mut self, painter: &mut P, theme: &Theme, rect: Rect) {
+        let gw = self.gutter_w();
+        let content_x = rect.x + gw + 8;
+        let content_w = (rect.w - gw - 26).max(24);
+        self.last_content_w = content_w;
+        let total_vrows = self.total_visual_rows(content_w);
         self.scroll
-            .set_bounds((self.lines.len() as i32) * Self::LINE_H + 24, rect.h - 12);
+            .set_bounds((total_vrows as i32) * Self::LINE_H + 24, rect.h - 12);
 
         let editor_bg = if theme.is_light {
             Color::rgb(255, 255, 255).with_alpha(152)
@@ -580,7 +953,6 @@ impl TextBox {
                 Color::rgba(255, 255, 255, 26)
             },
         );
-        let gw = self.gutter_w();
         if self.show_line_numbers {
             painter.fill_rounded_rect(
                 Rect::new(rect.x, rect.y, gw, rect.h),
@@ -597,87 +969,148 @@ impl TextBox {
             );
         }
 
-        let content_x = rect.x + gw + 8;
-        let content_w = (rect.w - gw - 26).max(24);
-        let first_line = (self.scroll.offset / Self::LINE_H).max(0) as usize;
-        let vis_lines = ((rect.h - 12) / Self::LINE_H + 2).max(1) as usize;
         let sel = self.selection_bounds();
-        let qlow = self.find_query.to_ascii_lowercase();
+        let q_cmp = if self.case_sensitive {
+            self.find_query.clone()
+        } else {
+            self.find_query.to_ascii_lowercase()
+        };
+        let q_chars = self.find_query.chars().count();
+        let sx_off = if self.word_wrap { 0 } else { self.scroll_x };
 
-        for li in first_line..(first_line + vis_lines).min(self.lines.len()) {
-            let py = rect.y + 6 + (li as i32) * Self::LINE_H - self.scroll.offset;
-            if py + Self::LINE_H < rect.y + 4 || py > rect.bottom() - 16 {
-                continue;
-            }
-
-            if li == self.cur_line {
-                painter.fill_rect(
-                    Rect::new(rect.x + gw + 2, py, (rect.w - gw - 16).max(8), Self::LINE_H),
-                    theme.surface_alt.with_alpha(if theme.is_light { 90 } else { 75 }),
-                );
-            }
-
-            if self.show_line_numbers {
-                let num = format!("{}", li + 1);
-                painter.draw_text_right(
-                    Rect::new(rect.x, py, gw - 4, Self::LINE_H),
-                    &num,
-                    if li == self.cur_line { theme.accent } else { theme.text_muted },
-                    1,
-                    4,
-                );
-            }
-
+        let mut vrow = 0usize;
+        for li in 0..self.lines.len() {
             let line = &self.lines[li];
-            if !qlow.is_empty() {
-                let llow = line.to_ascii_lowercase();
-                let mut pos = 0;
-                while let Some(rel) = llow[pos..].find(&qlow) {
-                    let abs = pos + rel;
-                    let pre = &line[..abs];
-                    let mt = &line[abs..(abs + qlow.len()).min(line.len())];
-                    let hx = content_x + measure_text(pre, 1);
-                    let hw = measure_text(mt, 1).max(6);
-                    if hx < content_x + content_w {
-                        painter.fill_rounded_rect(
-                            Rect::new(hx, py + 1, hw.min(content_x + content_w - hx), Self::LINE_H - 2),
-                            3,
-                            theme.warn_amber.with_alpha(85),
-                        );
-                    }
-                    pos = abs + qlow.len().max(1);
+            let segs = if self.word_wrap {
+                Self::visual_segments(line, content_w)
+            } else {
+                vec![(0, line.chars().count())]
+            };
+            let seg_count = segs.len();
+            for (si, &(s0, s1)) in segs.iter().enumerate() {
+                let py = rect.y + 6 + (vrow as i32) * Self::LINE_H - self.scroll.offset;
+                vrow += 1;
+                if py + Self::LINE_H < rect.y + 4 || py > rect.bottom() - 16 {
+                    continue;
                 }
-            }
 
-            if let Some(((l0, c0), (l1, c1))) = sel {
-                if li >= l0 && li <= l1 {
-                    let sc0 = if li == l0 { c0 } else { 0 };
-                    let sc1 = if li == l1 { c1 } else { line.chars().count() };
-                    let b0 = Self::byte_index_of_char(line, sc0);
-                    let b1 = Self::byte_index_of_char(line, sc1);
-                    let sx = content_x + measure_text(&line[..b0], 1);
-                    let sw = if sc1 > sc0 {
-                        measure_text(&line[b0..b1], 1).max(6)
+                if li == self.cur_line {
+                    painter.fill_rect(
+                        Rect::new(rect.x + gw + 2, py, (rect.w - gw - 16).max(8), Self::LINE_H),
+                        theme.surface_alt.with_alpha(if theme.is_light { 90 } else { 75 }),
+                    );
+                }
+
+                if self.show_line_numbers && si == 0 {
+                    let num = format!("{}", li + 1);
+                    painter.draw_text_right(
+                        Rect::new(rect.x, py, gw - 4, Self::LINE_H),
+                        &num,
+                        if li == self.cur_line { theme.accent } else { theme.text_muted },
+                        1,
+                        4,
+                    );
+                }
+
+                let seg_b0 = Self::byte_index_of_char(line, s0);
+                let seg_b1 = Self::byte_index_of_char(line, s1);
+                let seg_str = &line[seg_b0..seg_b1];
+
+                // For horizontal scroll (`!word_wrap`), find first char at/past `sx_off`
+                let (vis_char_start, vis_x_shift) = if sx_off > 0 {
+                    let mut acc = 0i32;
+                    let mut start_c = s0;
+                    let mut shift = 0i32;
+                    for (ci, ch) in seg_str.chars().enumerate() {
+                        let mut buf = [0u8; 4];
+                        let cw = measure_text(ch.encode_utf8(&mut buf), 1);
+                        if acc + cw > sx_off {
+                            start_c = s0 + ci;
+                            shift = acc - sx_off;
+                            break;
+                        }
+                        acc += cw;
+                        start_c = s0 + ci + 1;
+                    }
+                    (start_c, shift)
+                } else {
+                    (s0, 0)
+                };
+                let vis_b0 = Self::byte_index_of_char(line, vis_char_start);
+                let vis_str = &line[vis_b0..seg_b1];
+
+                if !q_cmp.is_empty() {
+                    let hay = if self.case_sensitive {
+                        String::from(seg_str)
                     } else {
-                        8
+                        seg_str.to_ascii_lowercase()
                     };
-                    if sx < content_x + content_w {
-                        painter.fill_rounded_rect(
-                            Rect::new(sx, py + 1, sw.min(content_x + content_w - sx), Self::LINE_H - 2),
-                            3,
-                            theme.accent.with_alpha(95),
-                        );
+                    let mut pos = 0;
+                    while let Some(rel) = hay[pos..].find(&q_cmp) {
+                        let abs = pos + rel;
+                        let mc = s0 + hay[..abs].chars().count();
+                        let mb0 = Self::byte_index_of_char(line, mc);
+                        let mb1 = Self::byte_index_of_char(line, (mc + q_chars).min(s1));
+                        let hx = content_x + measure_text(&line[seg_b0..mb0], 1) - sx_off;
+                        let hw = measure_text(&line[mb0..mb1], 1).max(6);
+                        let x0 = hx.max(content_x);
+                        let x1 = (hx + hw).min(content_x + content_w);
+                        if x1 > x0 {
+                            painter.fill_rounded_rect(
+                                Rect::new(x0, py + 1, x1 - x0, Self::LINE_H - 2),
+                                3,
+                                theme.warn_amber.with_alpha(85),
+                            );
+                        }
+                        pos = abs + q_cmp.len().max(1);
                     }
                 }
-            }
 
-            painter.draw_text(content_x, py + 2, line, theme.text_primary, content_w);
+                if let Some(((l0, c0), (l1, c1))) = sel {
+                    if li >= l0 && li <= l1 {
+                        let line_c0 = if li == l0 { c0 } else { 0 };
+                        let line_c1 = if li == l1 { c1 } else { line.chars().count() };
+                        let sc0 = line_c0.max(s0).min(s1);
+                        let sc1 = line_c1.max(s0).min(s1);
+                        if sc1 > sc0 || (line_c0 <= s1 && line_c1 >= s0 && sc0 == sc1 && si + 1 == seg_count) {
+                            let b0 = Self::byte_index_of_char(line, sc0);
+                            let b1 = Self::byte_index_of_char(line, sc1);
+                            let sx = content_x + measure_text(&line[seg_b0..b0], 1) - sx_off;
+                            let sw = if sc1 > sc0 {
+                                measure_text(&line[b0..b1], 1).max(6)
+                            } else {
+                                8
+                            };
+                            let x0 = sx.max(content_x);
+                            let x1 = (sx + sw).min(content_x + content_w);
+                            if x1 > x0 {
+                                painter.fill_rounded_rect(
+                                    Rect::new(x0, py + 1, x1 - x0, Self::LINE_H - 2),
+                                    3,
+                                    theme.accent.with_alpha(95),
+                                );
+                            }
+                        }
+                    }
+                }
 
-            if li == self.cur_line {
-                let bi = Self::byte_index_of_char(line, self.cur_col);
-                let cx = content_x + measure_text(&line[..bi], 1);
-                if cx < content_x + content_w {
-                    painter.fill_rect(Rect::new(cx, py + 2, 2, Self::LINE_H - 4), theme.accent);
+                painter.draw_text(
+                    content_x + vis_x_shift,
+                    py + 2,
+                    vis_str,
+                    theme.text_primary,
+                    (content_w - vis_x_shift).max(8),
+                );
+
+                let caret_here = li == self.cur_line
+                    && self.cur_col >= s0
+                    && (self.cur_col < s1 || (self.cur_col == s1 && si + 1 == seg_count));
+                if caret_here {
+                    let bi = Self::byte_index_of_char(line, self.cur_col);
+                    let cx = content_x + measure_text(&line[seg_b0..bi], 1) - sx_off;
+                    if cx >= content_x && cx < content_x + content_w {
+                        painter.fill_rect(Rect::new(cx, py + 2, 2, Self::LINE_H - 4), theme.accent);
+                    }
                 }
             }
         }

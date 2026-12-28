@@ -351,7 +351,7 @@ impl ContextMenuState {
         self.entries = entries;
         let total_h = self.total_height();
         self.x = x.clamp(8, (win_w - self.w - 8).max(8));
-        self.y = y.clamp(MENU_TOP_MARGIN, (win_h - total_h - 8).max(8));
+        self.y = y.clamp(MENU_TOP_MARGIN, (win_h - total_h - 8).max(MENU_TOP_MARGIN));
         self.hovered_idx = None;
         self.open = true;
     }
@@ -374,6 +374,56 @@ impl ContextMenuState {
     pub fn close(&mut self) {
         self.open = false;
         self.hovered_idx = None;
+    }
+
+    /// Handles keyboard navigation (`Up`/`Down`/`Enter`/`Esc`) while the context menu is open.
+    pub fn on_key(&mut self, ch: char) -> (bool, Option<u32>) {
+        if !self.open || self.entries.is_empty() {
+            return (false, None);
+        }
+        let n = self.entries.len();
+        match ch {
+            crate::keys::ESC => {
+                self.close();
+                (true, None)
+            }
+            crate::keys::DOWN => {
+                let start = self.hovered_idx.map(|i| (i + 1) % n).unwrap_or(0);
+                for step in 0..n {
+                    let idx = (start + step) % n;
+                    if !self.entries[idx].disabled {
+                        self.hovered_idx = Some(idx);
+                        return (true, None);
+                    }
+                }
+                (true, None)
+            }
+            crate::keys::UP => {
+                let start = self
+                    .hovered_idx
+                    .map(|i| if i == 0 { n - 1 } else { i - 1 })
+                    .unwrap_or(n - 1);
+                for step in 0..n {
+                    let idx = (start + n - step) % n;
+                    if !self.entries[idx].disabled {
+                        self.hovered_idx = Some(idx);
+                        return (true, None);
+                    }
+                }
+                (true, None)
+            }
+            crate::keys::ENTER => {
+                if let Some(i) = self.hovered_idx {
+                    if i < n && !self.entries[i].disabled {
+                        let id = self.entries[i].id;
+                        self.close();
+                        return (true, Some(id));
+                    }
+                }
+                (true, None)
+            }
+            _ => (false, None),
+        }
     }
 
     fn total_height(&self) -> i32 {
@@ -407,6 +457,7 @@ impl ContextMenuState {
         }
         let panel = Rect::new(self.x, self.y, self.w, self.total_height());
         let (mx, my) = ev.coords();
+        let prev_hov = self.hovered_idx;
         let mut new_hov = None;
         for i in 0..self.entries.len() {
             if !self.entries[i].disabled && self.item_rect(i).contains(mx, my) {
@@ -429,7 +480,7 @@ impl ContextMenuState {
                 }
                 (true, None)
             }
-            PointerEvent::Move { .. } => (panel.contains(mx, my), None),
+            PointerEvent::Move { .. } => (panel.contains(mx, my) || prev_hov != self.hovered_idx, None),
             PointerEvent::Up { .. } => (panel.contains(mx, my), None),
         }
     }

@@ -41,5 +41,13 @@ Bu belge **Faz 16A–16D** kapsamında geliştirilen gerçek donanım ve sanalla
 
 ## 5. Faz 25A & 25B — Gerçek Çok Çekirdekli AP Zamanlama, USB BOT/SCSI Depolama ve Gerçek ACPI AML
 - **Gerçek Çok Çekirdekli AP Görev Zamanlama (Faz 25A):** Faz 16A AP başlatma temeli üzerinde çekirdek başına çalışma kuyrukları, Chase-Lev iş çalma, boşta AP IPI uyandırma ve `TASK_STACK_BUSY` güvenli yığın devri ile tüm çevrimiçi çekirdeklerde paralel Ring 3/0 yürütme sağlar.
-- **Sıcak Tak-Çıkar USB Depolama (BOT/SCSI) ve UAC/UVC Keşfi (Faz 25B):** `usb_xhci.rs` ve `usb_xhci.artdrv`, xHCI Bulk-Only Transport + SCSI (`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`), `/Volumes/<etiket>` otomatik sıcak bağlama (`DiskKind::Usb(0..7)`), Güvenli Çıkar (`eject` komutu ve Dosya Yöneticisi kenar çubuğu) ile USB Ses (UAC) / USB Video (UVC) sınıf keşfini destekler.
+- **Sıcak Tak-Çıkar USB Depolama (BOT/SCSI), Slot Geri Kazanımı ve UAC/UVC Keşfi (Faz 25B):** `usb_xhci.rs` ve `usb_xhci.artdrv`, xHCI Bulk-Only Transport + SCSI (`INQUIRY`, `READ CAPACITY(10)`, `READ(10)`, `WRITE(10)`, `SYNCHRONIZE CACHE(10)`), `/Volumes/<etiket>` otomatik sıcak bağlama (`DiskKind::Usb(0..7)`), Güvenli Çıkar (`eject` komutu ve Dosya Yöneticisi kenar çubuğu), USB Ses (UAC) / USB Video (UVC) sınıf keşfi ve aygıt çıkarıldığında xHCI **`Disable Slot` (TRB Tip 10)** komutu + `DCBAA[slot_id]` sıfırlama + port bazlı DMA tampon serbest bırakma (`ActiveSlotResources`) mekanizmalarını uygular.
 - **Gerçek ACPI AML Bayt Kodu Ayrıştırıcısı (`kernel/src/drivers/acpi_aml.rs`):** ACPI `DSDT`, `SSDT` ve `ECDT` tablolarını tarayarak canlı pil, AC adaptör ve termal bölge telemetrisi için `_BIF`, `_BST`, `_PSR`, `_TMP` ve `_CRT` yöntemlerini değerlendirir (`acpi`, `thermal`, `power` komutları).
+
+## 6. GPS / GNSS ve Konum Hizmetleri (`kernel/src/drivers/location.rs`)
+- **Çok Kaynaklı Sağlayıcı Mimarisi (`Auto`, `NMEA Seri`, `Simüle`):**
+  - `COM2` (`0x2F8`) ve `COM3` (`0x3E8`) seri portlarından standart **NMEA-0183** GNSS akışlarını (`$GPGGA`/`$GNGGA` ve `$GPRMC`/`$GNRMC`) kayan nokta kullanmadan saf tam sayılı mikro-derece (`10^-6` derece) ve desimetre irtifa formatında ayrıştırır.
+  - Sanallaştırma/QEMU testleri için `/Data/System/location.cfg` dosyasında saklanan şehir önayarlarını (`istanbul`, `ankara`, `izmir`, `london`, `tokyo`, `newyork`) ve özel koordinat girişini destekler.
+- **Uygulama Bazlı Gizlilik ve Sistem Çağrısı (`SYS_LOCATION_OP = 57`):**
+  - `location_op::{GET_FIX, STATUS, SET_CONFIG, SET_APP_PERM, LIST_APP_PERMS}`, `libartan::{location_get_fix, location_status}` ve `location` kabuk komutlarını sunar.
+  - Uygulama başına konum erişim izinlerini `/Data/System/location_perms.cfg` içinde saklar, son konum isteyen uygulamayı (`last_access_app`) kaydeder, izinsiz uygulamalar için `SYS_SYS_CONFIG` içindeki koordinatları maskeler ve Konum açıkken hızlı ayarlar kapsülünde konum simgesini gösterir.

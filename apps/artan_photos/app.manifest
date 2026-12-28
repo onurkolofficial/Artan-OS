@@ -10,3 +10,7 @@ entry=photos
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=storage.read,shell.exec
+help_summary=8-format photo gallery & lightbox (PNG, JPEG, GIF, WebP, BMP, ICO, TGA, PNM)
+help_usage=photos [image_path]
+help_details=GridView gallery, rotate/flip, zoom/pan, slideshow, Set Wallpaper, and F11 fullscreen.
+help_examples=photos|photos /System/ui/Images/artan-icon.png

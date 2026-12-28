@@ -10,3 +10,7 @@ entry=devices
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=hardware.read,hardware.control,shell.exec
+help_summary=Hardware & .artdrv Driver Manager (System, PCI, USB, Storage, Drivers)
+help_usage=devices
+help_details=Inspect live hardware inventory and Start, Stop, or Restart modular .artdrv drivers.
+help_examples=devices|open devices

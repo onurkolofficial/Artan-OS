@@ -1,0 +1,746 @@
+//! # File Manager Operations, Inline Rename, Clipboard & Context Menu Controller (`src/controllers/ops_controller.rs`)
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use libartan::{
+    clipboard_clear_if_cut, clipboard_get_files, clipboard_set_files, create_dir, fop_kind,
+    is_editable_text_or_script, list_dir_entries, move_tree, path_exists, read_file,
+    read_file_vec, remove, rename_path, shell_open_path, spawn_app, stat_path, submit_file_op,
+    sync, uptime_ms, write_file, VfsEntry,
+};
+use libartan_ui::{ArtanWindow, BreadcrumbItem, IconId, MenuEntry, Rect, TextInput, WidgetId};
+
+use crate::app::FileManagerWindow;
+use crate::data::fs_service::{is_same_or_descendant, parent_dir_of};
+use crate::id;
+use crate::models::file_model::*;
+
+impl FileManagerWindow {
+    pub(crate) fn move_paths_into(&mut self, paths: &[String], target_dir: &str, target_label: &str) -> usize {
+        let target_is_trash = target_dir.trim_end_matches('/') == self.trash_dir;
+        let mut valid: Vec<String> = Vec::new();
+        for src in paths {
+            if src.is_empty() || is_same_or_descendant(src, target_dir) {
+                continue;
+            }
+            if !target_is_trash {
+                let t_clean = target_dir.trim_end_matches('/');
+                let t_norm = if t_clean.is_empty() { "/" } else { t_clean };
+                if parent_dir_of(src).eq_ignore_ascii_case(t_norm) {
+                    continue;
+                }
+            }
+            if stat_path(src).is_some() {
+                valid.push(src.clone());
+            }
+        }
+        if valid.is_empty() {
+            return 0;
+        }
+        let kind = if target_is_trash {
+            fop_kind::TRASH
+        } else {
+            fop_kind::MOVE
+        };
+        let dst = if target_is_trash {
+            self.trash_dir.as_str()
+        } else {
+            target_dir
+        };
+        if submit_file_op(kind, &valid, dst).is_some() {
+            let n = valid.len();
+            self.had_active_fop = true;
+            self.set_selected_vis_idx(None);
+            self.status_note = if target_is_trash {
+                format!("Moving {} item(s) to Trash...", n)
+            } else {
+                format!("Moving {} item(s) -> {}...", n, target_label)
+            };
+            return n;
+        }
+        0
+    }
+
+    // ── Trash / Copy / Cut / Paste / Inline Rename ──────────────────────────
+
+    pub(crate) fn submit_delete_or_trash(&mut self, targets: Vec<String>) -> bool {
+        let valid: Vec<String> = targets
+            .into_iter()
+            .filter(|p| !p.is_empty() && stat_path(p).is_some())
+            .collect();
+        if valid.is_empty() {
+            return false;
+        }
+        let n = valid.len();
+        let ok = if self.in_trash() {
+            submit_file_op(fop_kind::DELETE, &valid, "").is_some()
+        } else {
+            let _ = create_dir(&self.trash_dir);
+            submit_file_op(fop_kind::TRASH, &valid, &self.trash_dir).is_some()
+        };
+        if ok {
+            self.had_active_fop = true;
+            self.set_selected_vis_idx(None);
+            self.status_note = if self.in_trash() {
+                format!("Deleting {} item(s)...", n)
+            } else {
+                format!("Moving {} item(s) to Trash...", n)
+            };
+        }
+        ok
+    }
+
+    pub(crate) fn restore_from_trash(&mut self, name: &str) -> bool {
+        let src = format!("{}/{}", self.trash_dir, name);
+        let info = format!("{}.trashinfo", src);
+        let orig_path = read_file_vec(&info)
+            .and_then(|b| core::str::from_utf8(&b).ok().map(String::from))
+            .and_then(|txt| {
+                txt.lines()
+                    .find_map(|l| l.strip_prefix("orig=").map(|v| String::from(v.trim())))
+            })
+            .unwrap_or_else(|| format!("{}/{}", self.home_dir, name));
+        if move_tree(&src, &orig_path) {
+            let _ = remove(&info);
+            let _ = sync();
+            self.status_note = format!("Restored -> {}", orig_path);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn empty_trash(&mut self) {
+        let items = list_dir_entries(&self.trash_dir);
+        let mut real_paths: Vec<String> = Vec::new();
+        let mut orphan_info: Vec<String> = Vec::new();
+        for it in &items {
+            if !it.name.ends_with(".trashinfo") {
+                real_paths.push(format!("{}/{}", self.trash_dir, it.name));
+            }
+        }
+        for it in &items {
+            if let Some(stem) = it.name.strip_suffix(".trashinfo") {
+                let paired = format!("{}/{}", self.trash_dir, stem);
+                if !real_paths.iter().any(|p| p == &paired) {
+                    orphan_info.push(format!("{}/{}", self.trash_dir, it.name));
+                }
+            }
+        }
+        real_paths.extend(orphan_info);
+        if real_paths.is_empty() {
+            return;
+        }
+        let cnt = real_paths.len();
+        if submit_file_op(fop_kind::DELETE, &real_paths, "").is_some() {
+            self.had_active_fop = true;
+            self.status_note = format!("Emptying Trash ({} items)...", cnt);
+        }
+    }
+
+    pub(crate) fn inline_rename_rect(&self, vis_idx: usize) -> Option<Rect> {
+        if vis_idx >= self.visible_indices.len() {
+            return None;
+        }
+        if self.view_grid {
+            let grid_vp = self.tree.rectOf(id::GRID_VIEWPORT);
+            let cell = self.grid.cell_rect(grid_vp, vis_idx);
+            if cell.bottom() < grid_vp.y || cell.y > grid_vp.bottom() {
+                return None;
+            }
+            Some(Rect::new(
+                cell.x + 4,
+                cell.bottom() - 28,
+                (cell.w - 8).max(68),
+                24,
+            ))
+        } else {
+            let main_r = self.tree.rectOf(id::MAIN_PANE);
+            let labels = self.table_col_labels();
+            let cols = self.table_col_specs(main_r.w, &labels);
+            let cell = self.table.cell_rect(main_r, vis_idx, 0, &cols)?;
+            let x = cell.x + 40;
+            let w = (cell.w - 48).clamp(112, 360);
+            Some(Rect::new(x, cell.y + (cell.h - 28) / 2, w, 28))
+        }
+    }
+
+    pub(crate) fn begin_inline_rename(&mut self, vis_idx: usize) -> bool {
+        if self.in_trash() {
+            return false;
+        }
+        let Some(ent) = self
+            .visible_indices
+            .get(vis_idx)
+            .and_then(|&i| self.rows.get(i))
+            .map(|r| r.entry.clone())
+        else {
+            return false;
+        };
+        self.select_vis_idx(vis_idx);
+        let mut input = TextInput::new("").with_max_len(200).with_value(&ent.name);
+        input.select_filename_stem(ent.is_dir);
+        self.search.focused = false;
+        self.inline_rename = Some(InlineRenameState {
+            vis_idx,
+            orig_name: ent.name,
+            input,
+        });
+        true
+    }
+
+    pub(crate) fn commit_inline_rename(&mut self) -> bool {
+        let Some(st) = self.inline_rename.take() else {
+            return false;
+        };
+        let clean = st.input.text.trim().trim_matches('/');
+        if clean.is_empty() || clean.contains('/') || clean == "." || clean == ".." {
+            self.status_note = String::from("Rename cancelled");
+            return true;
+        }
+        if clean == st.orig_name {
+            return true;
+        }
+        let old_full = self.join_path(&st.orig_name);
+        let new_full = self.join_path(clean);
+        let case_only = st.orig_name.eq_ignore_ascii_case(clean);
+        if !case_only && path_exists(&new_full) {
+            self.status_note = format!("'{}' already exists", clean);
+            return true;
+        }
+        if rename_path(&old_full, &new_full) {
+            let _ = sync();
+            self.refresh();
+            self.select_by_name(clean);
+            self.status_note = format!("Renamed -> {}", clean);
+        } else {
+            self.status_note = format!("Rename failed: {}", st.orig_name);
+        }
+        true
+    }
+
+    pub(crate) fn create_new_folder_inline(&mut self) -> bool {
+        if self.in_trash() {
+            return false;
+        }
+        let base = self.loc.tr("filemanager.new_folder_default", "New Folder");
+        let mut cand = base.clone();
+        if path_exists(&self.join_path(&cand)) {
+            for n in 2..=999u32 {
+                let try_name = format!("{} ({})", base, n);
+                if !path_exists(&self.join_path(&try_name)) {
+                    cand = try_name;
+                    break;
+                }
+            }
+        }
+        let full = self.join_path(&cand);
+        if create_dir(&full) {
+            let _ = sync();
+            self.search.clear();
+            self.refresh();
+            if let Some(vis) = self.visible_indices.iter().position(|&orig| {
+                self.rows
+                    .get(orig)
+                    .map(|r| r.entry.name.eq_ignore_ascii_case(&cand))
+                    .unwrap_or(false)
+            }) {
+                self.begin_inline_rename(vis);
+            }
+            self.status_note = format!("Created folder: {}", cand);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn create_new_text_file_inline(&mut self) -> bool {
+        if self.in_trash() {
+            return false;
+        }
+        let base = self
+            .loc
+            .tr("filemanager.new_text_default", "New Text Document.txt");
+        let mut cand = base.clone();
+        if path_exists(&self.join_path(&cand)) {
+            let (stem, ext) = match base.rfind('.') {
+                Some(dot) if dot > 0 => (&base[..dot], &base[dot..]),
+                _ => (base.as_str(), ""),
+            };
+            for n in 2..=999u32 {
+                let try_name = format!("{} ({}){}", stem, n, ext);
+                if !path_exists(&self.join_path(&try_name)) {
+                    cand = try_name;
+                    break;
+                }
+            }
+        }
+        let full = self.join_path(&cand);
+        if write_file(&full, b"").is_some() {
+            let _ = sync();
+            self.search.clear();
+            self.refresh();
+            if let Some(vis) = self.visible_indices.iter().position(|&orig| {
+                self.rows
+                    .get(orig)
+                    .map(|r| r.entry.name.eq_ignore_ascii_case(&cand))
+                    .unwrap_or(false)
+            }) {
+                self.begin_inline_rename(vis);
+            }
+            self.status_note = format!("Created file: {}", cand);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn open_terminal_at(&mut self, dir: &str) {
+        let target = if dir.trim().is_empty() { "/" } else { dir.trim() };
+        match spawn_app("/System/Apps/terminal.artapp", target) {
+            Some(_) => self.status_note = format!("Opened Terminal -> {}", target),
+            None => self.status_note = String::from("Failed to launch Terminal"),
+        }
+    }
+
+    pub(crate) fn enter_path_edit(&mut self) {
+        self.search.focused = false;
+        self.inline_rename = None;
+        let _ = self.tooltip.clear();
+        let cur = String::from(self.cwd());
+        self.breadcrumb.begin_edit(&cur);
+    }
+
+    pub(crate) fn commit_path_value(&mut self, raw: &str) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return;
+        }
+        let resolved = if raw == "~" {
+            self.home_dir.clone()
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            format!("{}/{}", self.home_dir.trim_end_matches('/'), rest)
+        } else if raw.starts_with('/') {
+            String::from(raw)
+        } else {
+            self.join_path(raw)
+        };
+        let normalized = if resolved.len() > 1 {
+            String::from(resolved.trim_end_matches('/'))
+        } else {
+            resolved
+        };
+        if let Some(st) = stat_path(&normalized) {
+            if st.is_dir {
+                self.navigate_to(normalized, true);
+                return;
+            }
+            let parent = String::from(parent_dir_of(&normalized));
+            let leaf = String::from(normalized.rsplit('/').next().unwrap_or(""));
+            self.navigate_to(parent, true);
+            if !leaf.is_empty() {
+                self.select_by_name(&leaf);
+            }
+            return;
+        }
+        let nf = self.loc.tr("filemanager.path_not_found", "Folder not found");
+        self.status_note = format!("{}: {}", nf, normalized);
+    }
+
+    pub(crate) fn sync_breadcrumb(&mut self) {
+        let clean = self.cwd().trim_end_matches('/');
+        let mut items = Vec::new();
+        if clean == self.trash_dir || clean.starts_with(&format!("{}/", self.trash_dir)) {
+            items.push(
+                BreadcrumbItem::new(
+                    self.loc.tr("filemanager.place.trash", "Trash"),
+                    self.trash_dir.clone(),
+                )
+                .with_icon(IconId::Trash),
+            );
+            let rel = clean
+                .strip_prefix(&self.trash_dir)
+                .unwrap_or("")
+                .trim_start_matches('/');
+            let mut acc = self.trash_dir.clone();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                acc = format!("{}/{}", acc, part);
+                items.push(BreadcrumbItem::new(part, acc.clone()));
+            }
+        } else if clean == self.home_dir || clean.starts_with(&format!("{}/", self.home_dir)) {
+            items.push(
+                BreadcrumbItem::new(
+                    self.loc.tr("filemanager.place.home", "Home"),
+                    self.home_dir.clone(),
+                )
+                .with_icon(IconId::Home),
+            );
+            let rel = clean
+                .strip_prefix(&self.home_dir)
+                .unwrap_or("")
+                .trim_start_matches('/');
+            let mut acc = self.home_dir.clone();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                acc = format!("{}/{}", acc, part);
+                items.push(BreadcrumbItem::new(part, acc.clone()));
+            }
+        } else {
+            items.push(
+                BreadcrumbItem::new(
+                    self.loc.tr("filemanager.drive.system", "System Drive"),
+                    "/",
+                )
+                .with_icon(IconId::Disk),
+            );
+            let mut acc = String::new();
+            for part in clean.split('/').filter(|p| !p.is_empty()) {
+                acc = format!("{}/{}", acc, part);
+                items.push(BreadcrumbItem::new(part, acc.clone()));
+            }
+        }
+        self.breadcrumb.set_items(items);
+    }
+
+    pub(crate) fn update_toolbar_tooltip(&mut self, mx: i32, my: i32) -> bool {
+        if self.modal.open || self.ctx_menu.open || self.breadcrumb.editing || self.internal_drag.is_some() {
+            return self.tooltip.clear();
+        }
+        let now = uptime_ms();
+        let (_, _, plus_r) = self.tab_strip_rects();
+        if plus_r.w > 0 && plus_r.contains(mx, my) {
+            let txt = self.loc.tr("filemanager.tip.new_tab", "New Tab");
+            return self
+                .tooltip
+                .set_hover(id::BTN_TAB_NEW, plus_r, &txt, Some("Ctrl+T"), now);
+        }
+        let (_, nav, _, _, right_btns, _) = self.toolbar_rects();
+        let targets: [(WidgetId, Rect, &str, &str, Option<&str>); 7] = [
+            (id::BTN_BACK, nav[0], "filemanager.tip.back", "Back", None),
+            (id::BTN_FWD, nav[1], "filemanager.tip.forward", "Forward", None),
+            (id::BTN_UP, nav[2], "filemanager.tip.up", "Parent Folder", Some("Backspace")),
+            (id::BTN_REFRESH, nav[3], "filemanager.tip.refresh", "Refresh", Some("F5")),
+            (id::BTN_TABLE_VIEW, right_btns[0], "filemanager.tip.table_view", "Details View", None),
+            (id::BTN_GRID_VIEW, right_btns[1], "filemanager.tip.grid_view", "Grid View", None),
+            (id::BTN_MORE_MENU, right_btns[2], "filemanager.tip.more_menu", "View & Options", None),
+        ];
+        for (id, r, key, def, sc) in targets {
+            if r.contains(mx, my) {
+                let txt = self.loc.tr(key, def);
+                return self.tooltip.set_hover(id, r, &txt, sc, now);
+            }
+        }
+        self.tooltip.clear()
+    }
+
+    pub(crate) fn build_more_dropdown_menu(&self) -> Vec<MenuEntry> {
+        let in_tr = self.in_trash();
+        let cur_col = self.table.sort_col.unwrap_or(0);
+        let l_new_dir = self.loc.tr("filemanager.ctx.new_folder", "Create New Folder");
+        let l_new_txt = self.loc.tr("filemanager.ctx.new_text_file", "New Text File");
+        let l_s_name = self.loc.tr("filemanager.menu.sort_name", "Sort by Name");
+        let l_s_type = self.loc.tr("filemanager.menu.sort_type", "Sort by Type");
+        let l_s_mod = self.loc.tr("filemanager.menu.sort_modified", "Sort by Modified Date");
+        let l_s_size = self.loc.tr("filemanager.menu.sort_size", "Sort by Size");
+        let l_hidden = self.loc.tr("filemanager.menu.show_hidden", "Show Hidden Files");
+        let l_term = self.loc.tr("filemanager.ctx.open_terminal", "Open This Folder in Terminal");
+
+        let mut v = vec![
+            MenuEntry::item(CTX_NEW_DIR, &l_new_dir)
+                .with_icon(IconId::FolderPlus)
+                .with_shortcut("Ctrl+N")
+                .with_disabled(in_tr),
+            MenuEntry::item(CTX_NEW_TEXT, &l_new_txt)
+                .with_icon(IconId::FilePlus)
+                .with_disabled(in_tr),
+            MenuEntry::item(CTX_SORT_NAME, &l_s_name)
+                .with_icon(IconId::SortAlpha)
+                .with_checked(cur_col == 0)
+                .with_divider(),
+            MenuEntry::item(CTX_SORT_TYPE, &l_s_type)
+                .with_icon(IconId::SortAlpha)
+                .with_checked(cur_col == 1),
+            MenuEntry::item(CTX_SORT_MOD, &l_s_mod)
+                .with_icon(IconId::Clock)
+                .with_checked(cur_col == 2),
+            MenuEntry::item(CTX_SORT_SIZE, &l_s_size)
+                .with_icon(IconId::Disk)
+                .with_checked(cur_col == 3),
+            MenuEntry::item(CTX_TOGGLE_HIDDEN, &l_hidden)
+                .with_icon(IconId::Eye)
+                .with_checked(self.show_hidden)
+                .with_divider(),
+            MenuEntry::item(CTX_OPEN_TERMINAL, &l_term).with_icon(IconId::Terminal),
+        ];
+        if in_tr {
+            let l_empty = self.loc.tr("filemanager.empty_trash", "Empty Trash");
+            v.push(MenuEntry::danger(CTX_EMPTY_TRASH, &l_empty));
+        }
+        v
+    }
+
+    pub(crate) fn copy_selected_files(&mut self, is_cut: bool) -> bool {
+        let entries = self.selected_entries();
+        if entries.is_empty() {
+            return false;
+        }
+        let paths: Vec<String> = entries.iter().map(|e| self.join_path(&e.name)).collect();
+        if clipboard_set_files(&paths, is_cut) {
+            self.sort_and_filter();
+            self.status_note = if paths.len() == 1 {
+                if is_cut {
+                    format!("Cut: {}", entries[0].name)
+                } else {
+                    format!("Copied: {}", entries[0].name)
+                }
+            } else if is_cut {
+                format!("Cut {} items", paths.len())
+            } else {
+                format!("Copied {} items", paths.len())
+            };
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn paste_into_cwd(&mut self, _win: &mut ArtanWindow) -> bool {
+        if self.in_trash() {
+            return false;
+        }
+        let Some((paths, is_cut)) = clipboard_get_files() else {
+            return false;
+        };
+        let cur = String::from(self.cwd());
+        let cur_norm = {
+            let t = cur.trim_end_matches('/');
+            if t.is_empty() { "/" } else { t }
+        };
+        let mut valid: Vec<String> = Vec::new();
+        for src in &paths {
+            if stat_path(src).is_none() {
+                continue;
+            }
+            if is_cut && parent_dir_of(src).eq_ignore_ascii_case(cur_norm) {
+                continue;
+            }
+            valid.push(src.clone());
+        }
+        if valid.is_empty() {
+            return false;
+        }
+        let kind = if is_cut { fop_kind::MOVE } else { fop_kind::COPY };
+        let cnt = valid.len();
+        if submit_file_op(kind, &valid, &cur).is_some() {
+            if is_cut {
+                clipboard_clear_if_cut();
+            }
+            self.had_active_fop = true;
+            self.status_note = if is_cut {
+                format!("Moving {} item(s)...", cnt)
+            } else {
+                format!("Copying {} item(s)...", cnt)
+            };
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn prompt_delete_selected(&mut self, win: &mut ArtanWindow) -> bool {
+        let entries = self.selected_entries();
+        if entries.is_empty() {
+            return false;
+        }
+        self.pending_deletes = entries.iter().map(|e| self.join_path(&e.name)).collect();
+        let (title, body, ok_lbl) = if self.in_trash() {
+            let msg = if entries.len() == 1 {
+                format!("Permanently delete '{}'?", entries[0].name)
+            } else {
+                format!("Permanently delete {} selected items?", entries.len())
+            };
+            ("Delete Permanently", msg, "Delete")
+        } else {
+            let msg = if entries.len() == 1 {
+                format!("Move '{}' to Trash?", entries[0].name)
+            } else {
+                format!("Move {} selected items to Trash?", entries.len())
+            };
+            ("Move to Trash", msg, "Move to Trash")
+        };
+        if !win.confirmDialog(TAG_DELETE, 1, title, &body, ok_lbl) {
+            self.modal.open_confirm(TAG_DELETE, title, &body, ok_lbl);
+        }
+        true
+    }
+
+    pub(crate) fn open_entry(&mut self, ent: &VfsEntry) {
+        let target = self.join_path(&ent.name);
+        if ent.is_dir {
+            self.navigate_to(target, true);
+            return;
+        }
+        let low = ent.name.to_ascii_lowercase();
+        if low.ends_with(".artapp") || low.ends_with(".elf") {
+            match spawn_app(&target, "") {
+                Some(pid) => self.status_note = format!("Launched {} (PID={})", ent.name, pid),
+                None => self.status_note = format!("Failed to launch {}", ent.name),
+            }
+        } else if low.ends_with(".artdrv") {
+            self.status_note = format!("Artan Driver: {}", ent.name);
+        } else if low.ends_with(".artcut") {
+            let mut buf = [0u8; 1024];
+            if let Some(n) = read_file(&target, &mut buf) {
+                if let Ok(txt) = core::str::from_utf8(&buf[..n]) {
+                    if let Some(cut) = libartan::artcut::ArtCutRef::parse(txt) {
+                        if cut.kind == libartan::artcut::ArtCutKind::Folder {
+                            self.navigate_to(String::from(cut.target), true);
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = shell_open_path(&target);
+            self.status_note = format!("Opened {}", ent.name);
+        } else {
+            // Route through the unified kernel file-association resolver so user defaults
+            // saved via "Open With" apply identically on Desktop & File Manager, and unknown
+            // or extensionless files automatically open the "Open With" dialog.
+            let _ = shell_open_path(&target);
+            self.status_note = format!("Opened {}", ent.name);
+        }
+    }
+
+    pub(crate) fn build_item_context_menu(&self, ent: &VfsEntry) -> Vec<MenuEntry> {
+        if self.in_trash() {
+            return vec![
+                MenuEntry::item(CTX_RESTORE, "Restore").with_icon(IconId::Refresh),
+                MenuEntry::danger(CTX_DELETE, "Delete Permanently").with_shortcut("Del"),
+            ];
+        }
+        let l_open = self.loc.tr("common.open", "Open");
+        let l_cut = self.loc.tr("common.cut", "Cut");
+        let l_copy = self.loc.tr("common.copy", "Copy");
+        let l_paste = self.loc.tr("common.paste", "Paste");
+        let l_rename = self.loc.tr("common.rename", "Rename");
+        let l_term = self.loc.tr("filemanager.ctx.open_terminal", "Open This Folder in Terminal");
+        let l_del = self.loc.tr("common.delete", "Move to Trash");
+        let has_clip = clipboard_get_files().is_some();
+
+        let is_script = !ent.is_dir && ent.name.to_ascii_lowercase().ends_with(".artsc");
+        let l_primary = if is_script {
+            self.loc.tr("filemanager.ctx.run_script", "Run Script")
+        } else {
+            l_open
+        };
+        let primary_icon = if is_script {
+            IconId::Terminal
+        } else {
+            IconId::ExternalOpen
+        };
+
+        let mut v = vec![MenuEntry::item(CTX_OPEN, &l_primary)
+            .with_icon(primary_icon)
+            .with_shortcut("Enter")];
+        if !ent.is_dir {
+            let low = ent.name.to_ascii_lowercase();
+            if low.ends_with(".artapp") || low.ends_with(".elf") {
+                v.push(
+                    MenuEntry::item(CTX_RUN_ADMIN, "Run as Administrator")
+                        .with_icon(IconId::ShieldAdmin),
+                );
+            } else {
+                let l_open_with = self.loc.tr("dialog.open_with.title", "Open With");
+                v.push(MenuEntry::item(CTX_OPEN_WITH, &l_open_with).with_icon(IconId::ExternalOpen));
+                if is_editable_text_or_script(&ent.name) {
+                    let l_edit = self.loc.tr("common.edit", "Edit");
+                    v.push(MenuEntry::item(CTX_NOTEPAD, &l_edit).with_icon(IconId::Edit));
+                }
+            }
+        }
+        v.push(
+            MenuEntry::item(CTX_CUT, &l_cut)
+                .with_icon(IconId::Cut)
+                .with_shortcut("Ctrl+X")
+                .with_divider(),
+        );
+        v.push(
+            MenuEntry::item(CTX_COPY, &l_copy)
+                .with_icon(IconId::Copy)
+                .with_shortcut("Ctrl+C"),
+        );
+        v.push(
+            MenuEntry::item(CTX_PASTE, &l_paste)
+                .with_icon(IconId::Paste)
+                .with_shortcut("Ctrl+V")
+                .with_disabled(!has_clip),
+        );
+        v.push(
+            MenuEntry::item(CTX_RENAME, &l_rename)
+                .with_icon(IconId::Edit)
+                .with_shortcut("F2")
+                .with_divider(),
+        );
+        v.push(
+            MenuEntry::item(CTX_OPEN_TERMINAL, &l_term)
+                .with_icon(IconId::Terminal)
+                .with_divider(),
+        );
+        v.push(MenuEntry::danger(CTX_DELETE, &l_del).with_shortcut("Del"));
+        let l_props = self.loc.tr("common.properties", "Properties");
+        v.push(
+            MenuEntry::item(CTX_PROPERTIES, &l_props)
+                .with_icon(IconId::Info)
+                .with_divider(),
+        );
+        v
+    }
+
+    pub(crate) fn build_empty_context_menu(&self) -> Vec<MenuEntry> {
+        let in_tr = self.in_trash();
+        let has_sel = !self.selected_vis_indices().is_empty();
+        let has_clip = clipboard_get_files().is_some();
+        let l_new_dir = self.loc.tr("filemanager.ctx.new_folder", "Create New Folder");
+        let l_new_txt = self.loc.tr("filemanager.ctx.new_text_file", "New Text File");
+        let l_cut = self.loc.tr("common.cut", "Cut");
+        let l_copy = self.loc.tr("common.copy", "Copy");
+        let l_paste = self.loc.tr("common.paste", "Paste");
+        let l_ref = self.loc.tr("common.refresh", "Refresh");
+        let l_term = self.loc.tr("filemanager.ctx.open_terminal", "Open This Folder in Terminal");
+        let l_props = self.loc.tr("common.properties", "Properties");
+
+        vec![
+            MenuEntry::item(CTX_NEW_DIR, &l_new_dir)
+                .with_icon(IconId::FolderPlus)
+                .with_shortcut("Ctrl+N")
+                .with_disabled(in_tr),
+            MenuEntry::item(CTX_NEW_TEXT, &l_new_txt)
+                .with_icon(IconId::FilePlus)
+                .with_disabled(in_tr),
+            MenuEntry::item(CTX_CUT, &l_cut)
+                .with_icon(IconId::Cut)
+                .with_shortcut("Ctrl+X")
+                .with_disabled(in_tr || !has_sel)
+                .with_divider(),
+            MenuEntry::item(CTX_COPY, &l_copy)
+                .with_icon(IconId::Copy)
+                .with_shortcut("Ctrl+C")
+                .with_disabled(in_tr || !has_sel),
+            MenuEntry::item(CTX_PASTE, &l_paste)
+                .with_icon(IconId::Paste)
+                .with_shortcut("Ctrl+V")
+                .with_disabled(in_tr || !has_clip),
+            MenuEntry::item(CTX_REFRESH, &l_ref)
+                .with_icon(IconId::Refresh)
+                .with_shortcut("F5")
+                .with_divider(),
+            MenuEntry::item(CTX_OPEN_TERMINAL, &l_term)
+                .with_icon(IconId::Terminal)
+                .with_divider(),
+            MenuEntry::item(CTX_PROPERTIES, &l_props)
+                .with_icon(IconId::Info)
+                .with_divider()
+                .with_disabled(in_tr),
+        ]
+    }
+
+    // ── Layout Geometry ─────────────────────────────────────────────────────
+
+}

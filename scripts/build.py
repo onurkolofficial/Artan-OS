@@ -61,12 +61,7 @@ STANDALONE_APPS: Sequence[Tuple[str, str, str]] = (
     ("apps/artan_archive", "archive", "System/Apps/archive.artapp"),
     ("apps/artan_desktop", "desktop", "System/Apps/desktop.artapp"),
     ("apps/artan_shell", "shell", "System/Apps/shell.artapp"),
-)
-
-CLI_PACKAGES: Sequence[Tuple[str, str, str]] = (
-    ("crashtest", "Artan/Apps/crashtest.artapp", ""),
-    ("sysinfo", "System/Apps/sysinfo.artapp", ""),
-    ("listdir", "System/Apps/listdir.artapp", ""),
+    ("apps/artan_crashtest", "crashtest", "Artan/Apps/crashtest.artapp"),
 )
 
 ARTAN_DIRS: Sequence[str] = (
@@ -78,12 +73,14 @@ ARTAN_DIRS: Sequence[str] = (
     "Artan/Users/artan/Downloads",
     "Artan/Users/artan/Music",
     "Artan/Users/artan/Pictures",
+    "Artan/Users/artan/Scripts",
     "Artan/Users/artan/Videos",
     "Artan/Users/guest/Desktop",
     "Artan/Users/guest/Documents",
     "Artan/Users/guest/Downloads",
     "Artan/Users/guest/Music",
     "Artan/Users/guest/Pictures",
+    "Artan/Users/guest/Scripts",
     "Artan/Users/guest/Videos",
     "Artan/Apps",
     "Artan/Drivers",
@@ -100,6 +97,7 @@ ARTAN_DIRS: Sequence[str] = (
     "System/Drivers",
     "System/Fonts",
     "System/Languages",
+    "System/Scripts",
     "System/Security",
     "System/Logs",
 )
@@ -353,10 +351,6 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
         if (app_dir / "Cargo.toml").is_file():
             _cargo_build(f"artan-{bin_name}", app_dir, "x86_64-unknown-none", user_target, args.release)
 
-    cli_dir = ROOT_DIR / "apps" / "artan_cli"
-    if (cli_dir / "Cargo.toml").is_file():
-        _cargo_build("artan-cli", cli_dir, "x86_64-unknown-none", user_target, args.release)
-
     for rel_dir, bin_name, _, _, _ in STANDALONE_DRIVERS:
         drv_dir = ROOT_DIR / rel_dir
         if (drv_dir / "Cargo.toml").is_file():
@@ -392,23 +386,6 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
             )
             loc_tag = " [+locales]" if locales_dir.is_dir() else ""
             _log(f"[Artan OS] Packed /{dest_rel} ({out_bytes} B){loc_tag}", "green")
-
-    # Pack Ring 3 CLI & diagnostic utilities.
-    for bin_name, dest_rel, icon_rel in CLI_PACKAGES:
-        elf_path = user_bin_dir / bin_name
-        if elf_path.is_file():
-            man_path = ROOT_DIR / "apps" / "artan_cli" / "manifests" / f"{bin_name}.manifest"
-            icon_path = (ROOT_DIR / icon_rel) if icon_rel else None
-            if icon_path and not icon_path.is_file():
-                icon_path = None
-            out_bytes = artapp_packer.pack(
-                man_path,
-                elf_path,
-                icon_path,
-                None,
-                esp_root / dest_rel,
-            )
-            _log(f"[Artan OS] Packed /{dest_rel} ({out_bytes} B)", "green")
 
     # Pack Ring 3 modular `.artdrv` System & 3rd-Party drivers (CRC32 + Ed25519 signed).
     for rel_dir, bin_name, dest_rel, fw_rel, is_sys in STANDALONE_DRIVERS:
@@ -451,6 +428,16 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
             shutil.copy2(f, esp_root / "System" / "ui" / "Icons" / f.name)
         _log(
             f"[Artan OS] Staged {len(icon_files)} Artan Vector Pack icons into /System/ui/Icons",
+            "cyan",
+        )
+
+    scripts_dir = ROOT_DIR / "assets" / "Scripts"
+    if scripts_dir.is_dir():
+        sc_files = [f for f in scripts_dir.iterdir() if f.is_file() and f.suffix.lower() == ".artsc"]
+        for f in sc_files:
+            shutil.copy2(f, esp_root / "System" / "Scripts" / f.name)
+        _log(
+            f"[Artan OS] Staged {len(sc_files)} system .artsc script(s) into /System/Scripts",
             "cyan",
         )
 

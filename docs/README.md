@@ -49,5 +49,7 @@ Documentation is organized into clean bilingual categories using identical Engli
 | `.artapp` SDK & Recovery | [`ARTAPP-SDK-AND-RECOVERY.md`](en/development/ARTAPP-SDK-AND-RECOVERY.md) | [`ARTAPP-SDK-AND-RECOVERY.md`](tr/development/ARTAPP-SDK-AND-RECOVERY.md) |
 | App Architecture | [`APP-ARCHITECTURE.md`](en/development/APP-ARCHITECTURE.md) | [`APP-ARCHITECTURE.md`](tr/development/APP-ARCHITECTURE.md) |
 | `.artapp` Format | [`ARTAPP-FORMAT.md`](en/development/ARTAPP-FORMAT.md) | [`ARTAPP-FORMAT.md`](tr/development/ARTAPP-FORMAT.md) |
+| Artan Scripting (`.artsc`) & `artand` | [`ARTSCRIPT-AND-ARTAND.md`](en/development/ARTSCRIPT-AND-ARTAND.md) | [`ARTSCRIPT-AND-ARTAND.md`](tr/development/ARTSCRIPT-AND-ARTAND.md) |
 | App SDK Guide | [`APP-SDK-GUIDE.md`](en/sdk/APP-SDK-GUIDE.md) | [`APP-SDK-GUIDE.md`](tr/sdk/APP-SDK-GUIDE.md) |
+| MVC App Architecture | [`MVC-ARCHITECTURE.md`](en/sdk/MVC-ARCHITECTURE.md) | [`MVC-ARCHITECTURE.md`](tr/sdk/MVC-ARCHITECTURE.md) |
 | Driver SDK Guide | [`DRIVER-SDK-GUIDE.md`](en/sdk/DRIVER-SDK-GUIDE.md) | [`DRIVER-SDK-GUIDE.md`](tr/sdk/DRIVER-SDK-GUIDE.md) |

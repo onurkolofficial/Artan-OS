@@ -159,6 +159,7 @@ struct AudioMixerChannel {
     app_name: String,
     volume: u8,
     muted: bool,
+    paused: bool,
     fifo: VecDeque<i16>,
     last_active_tick: u64,
 }
@@ -227,6 +228,7 @@ fn ensure_system_channel(br: &mut AudioDriverBridge) {
             app_name: String::from("System Sounds"),
             volume: 100,
             muted: false,
+            paused: false,
             fifo: VecDeque::new(),
             last_active_tick: 0,
         });
@@ -382,7 +384,7 @@ pub fn poll_pcm_work(pid: u64, out: &mut [u8]) -> usize {
     let max_samples = (out.len() / 2) & !1; // stereo L/R alignment
     let mut avail_samples = 0usize;
     for ch in &br.channels {
-        if ch.fifo.len() > avail_samples {
+        if !ch.paused && ch.fifo.len() > avail_samples {
             avail_samples = ch.fifo.len();
         }
     }
@@ -397,6 +399,9 @@ pub fn poll_pcm_work(pid: u64, out: &mut [u8]) -> usize {
     for i in 0..count {
         let mut acc: i32 = 0;
         for ch in &mut br.channels {
+            if ch.paused {
+                continue;
+            }
             if let Some(s) = ch.fifo.pop_front() {
                 if !ch.muted && ch.volume > 0 {
                     acc += (s as i32 * ch.volume as i32) / 100;
@@ -823,6 +828,7 @@ pub fn enqueue_stereo_48k_for_app(owner_pid: u64, app_name: &str, stereo_i16: &[
             app_name: label,
             volume: 100,
             muted: false,
+            paused: false,
             fifo: VecDeque::new(),
             last_active_tick: now,
         });
@@ -832,6 +838,7 @@ pub fn enqueue_stereo_48k_for_app(owner_pid: u64, app_name: &str, stereo_i16: &[
     };
 
     let ch = &mut br.channels[ch_idx];
+    ch.paused = false;
     ch.last_active_tick = now;
     let avail = MAX_CHANNEL_FIFO_SAMPLES.saturating_sub(ch.fifo.len()) & !1;
     let take = stereo_i16.len().min(avail) & !1;
@@ -840,6 +847,43 @@ pub fn enqueue_stereo_48k_for_app(owner_pid: u64, app_name: &str, stereo_i16: &[
     }
     ch.fifo.extend(stereo_i16[..take].iter().copied());
     true
+}
+
+/// Stops and clears any queued DMA playback for `owner_pid`.
+pub fn stop_app_playback(owner_pid: u64) {
+    let mut br = AUDIO_BRIDGE.lock();
+    for ch in &mut br.channels {
+        if ch.owner_pid == owner_pid {
+            ch.fifo.clear();
+            ch.paused = false;
+        }
+    }
+}
+
+/// Pauses or resumes hardware DMA playback for `owner_pid`'s mixer channel.
+pub fn set_app_paused(owner_pid: u64, paused: bool) -> bool {
+    let mut br = AUDIO_BRIDGE.lock();
+    for ch in &mut br.channels {
+        if ch.owner_pid == owner_pid {
+            ch.paused = paused;
+            ch.last_active_tick = timer::ticks();
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `(has_queued_audio, is_paused, remaining_ms)` for `owner_pid`'s mixer channel.
+pub fn app_playback_state(owner_pid: u64) -> (bool, bool, u32) {
+    let br = AUDIO_BRIDGE.lock();
+    for ch in &br.channels {
+        if ch.owner_pid == owner_pid {
+            let frames = (ch.fifo.len() / 2) as u64;
+            let rem_ms = ((frames * 1000) / (SAMPLE_RATE_HZ as u64)) as u32;
+            return (frames > 0, ch.paused, rem_ms);
+        }
+    }
+    (false, false, 0)
 }
 
 /// Enqueues 48 kHz 16-bit interleaved stereo PCM frames into System Sounds (Channel 0).

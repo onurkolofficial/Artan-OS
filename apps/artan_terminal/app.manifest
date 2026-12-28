@@ -10,3 +10,7 @@ entry=terminal
 min_os_version=1.0.0.2701
 icon=assets/icon.png
 permissions=shell.exec,console.read,storage.read,storage.write,network,process.spawn
+help_summary=Native Ring 3 interactive shell & .artsc scripting terminal
+help_usage=terminal [dir | --run <script.artsc> | --exec <cmd>]
+help_details=Tab completion, history, multi-line .artsc blocks, 2-column help, $PATHS lookup & .artsc drop-to-run.
+help_examples=terminal|terminal /System/Scripts|terminal --run /System/Scripts/hello.artsc

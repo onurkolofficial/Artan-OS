@@ -97,6 +97,12 @@ pub fn is_vault_path(rel: &str) -> bool {
     vault_owner_for_path(rel).is_some()
 }
 
+/// Returns `true` if `rel` resides inside an initialized encrypted Home Vault.
+#[inline]
+pub fn is_active_vault_path(rel: &str) -> bool {
+    vault_owner_for_path(rel).map(is_initialized).unwrap_or(false)
+}
+
 fn meta_path_for(username: &str) -> String {
     format!("/Artan/Users/{}/.vault.meta", username.trim())
 }
@@ -130,6 +136,9 @@ pub fn init_vault(username: &str, passphrase: &str) -> Result<(), &'static str> 
     }
     if passphrase.len() < 4 {
         return Err("Passphrase must be at least 4 characters");
+    }
+    if is_initialized(clean_user) {
+        return Err("Home Vault already initialized — unlock or remove existing vault first");
     }
     let dir = vault_dir_for(clean_user);
     if !fs::dir_exists(&dir) {

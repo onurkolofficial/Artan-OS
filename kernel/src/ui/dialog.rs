@@ -15,10 +15,10 @@ use alloc::vec::Vec;
 
 use artan_ui::animation::modulate_alpha;
 use artan_ui::{
-    draw_dialog_scrim, draw_dialog_shell, draw_icon, draw_outline_icon, Breadcrumb,
+    draw_checkbox, draw_dialog_scrim, draw_dialog_shell, draw_icon, draw_outline_icon, Breadcrumb,
     BreadcrumbAction, BreadcrumbItem, Button, ButtonVariant, Color, ColorPicker, Easing, IconId,
     Label, Layout, LayoutDirection, MouseInput, PointerEvent, Rect, ScalarTween, SegmentedControl,
-    TextInput, TextTone, UiContext, UiPainter, WidgetEvent, WidgetId, BUTTON_HEIGHT,
+    TextInput, TextTone, UiContext, UiPainter, UiState, WidgetEvent, WidgetId, BUTTON_HEIGHT,
 };
 
 use crate::drivers::timer;
@@ -26,6 +26,8 @@ use crate::fs::{self, FsKind, VfsDirEntry, VfsNodeKind};
 use crate::serial_println;
 use crate::ui::bridge::{to_ui_theme, KernelPainter};
 use crate::ui::compositor::Compositor;
+use crate::ui::file_assoc::{self, FileAssocHandler};
+use crate::ui::icons::{draw_app_icon, AppIcon};
 use crate::ui::theme::ArtanTheme;
 
 const ID_BTN_OK: WidgetId = 500;
@@ -39,10 +41,58 @@ const ID_COLOR_PICKER: WidgetId = 512;
 const ID_PROPS_TAB_BASE: WidgetId = 520;
 const ID_BTN_COPY_PATH: WidgetId = 524;
 const ID_PERM_PRESET_BASE: WidgetId = 526;
+const ID_OPEN_WITH_CMD: WidgetId = 532;
+const ID_OPEN_WITH_ALWAYS: WidgetId = 533;
 
 const FILE_ROW_H: i32 = 34;
 const PLACE_ROW_H: i32 = 30;
+const OPEN_WITH_ROW_H: i32 = 44;
 const DOUBLE_CLICK_TICKS: u64 = 45;
+
+#[derive(Clone, Copy)]
+struct OpenWithLayout {
+    header_close: Rect,
+    file_card: Rect,
+    apps_label: Rect,
+    list_box: Rect,
+    cmd_label: Rect,
+    cmd_input: Rect,
+    always_cb: Rect,
+    btn_cancel: Rect,
+    btn_open: Rect,
+}
+
+impl OpenWithLayout {
+    fn compute(w: i32, h: i32) -> Self {
+        let file_card = Rect::new(16, 48, (w - 32).max(240), 54);
+        let apps_label = Rect::new(18, 110, (w - 36).max(200), 18);
+        let list_h = (h - 332).max(96);
+        let list_box = Rect::new(16, 132, (w - 32).max(240), list_h);
+        let cmd_label = Rect::new(18, list_box.bottom() + 10, (w - 36).max(200), 18);
+        let cmd_input = Rect::new(16, cmd_label.bottom() + 4, (w - 32).max(240), 34);
+        let always_cb = Rect::new(16, cmd_input.bottom() + 10, (w - 32).max(240), 44);
+        Self {
+            header_close: Rect::new(w - 38, 6, 28, 24),
+            file_card,
+            apps_label,
+            list_box,
+            cmd_label,
+            cmd_input,
+            always_cb,
+            btn_cancel: Rect::new(w - 224, h - 48, 98, 36),
+            btn_open: Rect::new(w - 118, h - 48, 102, 36),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OpenWithAppRow {
+    name: String,
+    subtitle: String,
+    app_path: String,
+    icon: AppIcon,
+    is_default: bool,
+}
 
 #[derive(Clone, Copy)]
 struct FileDialogLayout {
@@ -164,9 +214,11 @@ fn icon_for_vfs_entry(ent: &VfsDirEntry) -> IconId {
         || low.ends_with(".artdrv")
     {
         IconId::Package
+    } else if low.ends_with(".artsc") {
+        IconId::FileScript
     } else if low.ends_with(".pdf") {
         IconId::FilePdf
-    } else if low.ends_with(".rs") || low.ends_with(".json") || low.ends_with(".cfg") || low.ends_with(".artsc") {
+    } else if low.ends_with(".rs") || low.ends_with(".json") || low.ends_with(".cfg") {
         IconId::FileCode
     } else if low.ends_with(".txt") || low.ends_with(".md") || low.ends_with(".log") {
         IconId::FileText
@@ -358,6 +410,10 @@ pub enum DialogRequest {
         tag: String,
         path: String,
     },
+    OpenWith {
+        tag: String,
+        path: String,
+    },
 }
 
 /// Result emitted back to [`crate::ui::desktop::ArtanDesktop`] when the user closes a dialog.
@@ -368,6 +424,12 @@ pub enum DialogResult {
     SelectedPath { tag: String, path: String },
     SelectedColor { tag: String, rgb24: u32 },
     AdminAuthenticated { tag: String },
+    OpenWithChosen {
+        tag: String,
+        path: String,
+        handler: FileAssocHandler,
+        always: bool,
+    },
     Cancelled { tag: String },
 }
 
@@ -456,6 +518,23 @@ enum ActiveDialog {
         saved_tick: Option<u64>,
         hover_bit: Option<u16>,
         error_msg: Option<String>,
+    },
+    OpenWith {
+        tag: String,
+        title: String,
+        path: String,
+        filename: String,
+        parent_dir: String,
+        file_icon: IconId,
+        extension: Option<String>,
+        apps: Vec<OpenWithAppRow>,
+        selected_app: Option<usize>,
+        scroll_y: i32,
+        hover_row: Option<usize>,
+        last_click_idx: Option<usize>,
+        last_click_tick: u64,
+        cmd_input: TextInput,
+        always_open: bool,
     },
 }
 
@@ -760,6 +839,110 @@ impl DialogManager {
                     error_msg: None,
                 });
             }
+            DialogRequest::OpenWith { tag, path } => {
+                let clean = if path.trim().is_empty() {
+                    String::from("/")
+                } else {
+                    String::from(path.trim())
+                };
+                let trimmed = clean.trim_end_matches('/');
+                let (parent_dir, filename) = if trimmed.is_empty() {
+                    (String::from("/"), String::from("/"))
+                } else if let Some(pos) = trimmed.rfind('/') {
+                    let par = if pos == 0 {
+                        String::from("/")
+                    } else {
+                        String::from(&trimmed[..pos])
+                    };
+                    (par, String::from(&trimmed[pos + 1..]))
+                } else {
+                    (String::from("/"), String::from(trimmed))
+                };
+                let extension = file_assoc::extract_extension(&clean);
+                let dummy_ent = VfsDirEntry {
+                    name: filename.clone(),
+                    kind: VfsNodeKind::File,
+                    size: 0,
+                };
+                let file_icon = icon_for_vfs_entry(&dummy_ent);
+                let current_handler = file_assoc::resolve_file_handler(&clean);
+
+                let mut apps: Vec<OpenWithAppRow> = crate::task::artapp::installed_apps()
+                    .into_iter()
+                    .filter(|a| {
+                        !a.manifest.category.eq_ignore_ascii_case("Shell")
+                            && !a.manifest.category.eq_ignore_ascii_case("Diagnostic")
+                    })
+                    .map(|a| {
+                        let is_default = matches!(
+                            &current_handler,
+                            Some(FileAssocHandler::App(p)) if p.eq_ignore_ascii_case(&a.path)
+                        );
+                        let sub = if !a.manifest.entry.is_empty() {
+                            format!("{} · {}", a.manifest.entry, a.manifest.category)
+                        } else {
+                            a.manifest.category.clone()
+                        };
+                        OpenWithAppRow {
+                            name: a.localized_name(),
+                            subtitle: sub,
+                            app_path: a.path.clone(),
+                            icon: a.app_icon(),
+                            is_default,
+                        }
+                    })
+                    .collect();
+
+                apps.sort_by(|a, b| {
+                    b.is_default
+                        .cmp(&a.is_default)
+                        .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                });
+
+                let ph = crate::i18n::tr(
+                    "dialog.open_with.cmd_placeholder",
+                    "e.g. cat {file} or command...",
+                );
+                let mut cmd_input = TextInput::new(&ph).with_max_len(220);
+                let selected_app = match &current_handler {
+                    Some(FileAssocHandler::Command(c)) => {
+                        cmd_input = cmd_input.with_value(c);
+                        None
+                    }
+                    _ => {
+                        if !apps.is_empty() {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    }
+                };
+
+                let title = crate::i18n::tr("dialog.open_with.title", "Open With");
+                serial_println!(
+                    "[DIALOG] OpenWith('{}', ext={:?}, apps={})",
+                    clean,
+                    extension,
+                    apps.len()
+                );
+                self.active = Some(ActiveDialog::OpenWith {
+                    tag,
+                    title,
+                    path: clean,
+                    filename,
+                    parent_dir,
+                    file_icon,
+                    extension,
+                    apps,
+                    selected_app,
+                    scroll_y: 0,
+                    hover_row: None,
+                    last_click_idx: None,
+                    last_click_tick: 0,
+                    cmd_input,
+                    always_open: false,
+                });
+            }
         }
     }
 
@@ -1008,6 +1191,10 @@ impl DialogManager {
             Some(ActiveDialog::Properties { .. }) => (
                 520.min((screen_w - 32).max(420)),
                 476.min((screen_h - 40).max(400)),
+            ),
+            Some(ActiveDialog::OpenWith { .. }) => (
+                500.min((screen_w - 32).max(420)),
+                532.min((screen_h - 40).max(430)),
             ),
             Some(ActiveDialog::AdminAuth {
                 prompt,
@@ -1362,6 +1549,108 @@ impl DialogManager {
                     }
                 }
             }
+            Some(ActiveDialog::OpenWith {
+                tag,
+                path,
+                extension,
+                apps,
+                selected_app,
+                scroll_y,
+                cmd_input,
+                always_open,
+                ..
+            }) => {
+                let lay = OpenWithLayout::compute(client.w, client.h);
+                if self.ui.is_focused(ID_OPEN_WITH_CMD) {
+                    let prev_empty = cmd_input.text.trim().is_empty();
+                    match cmd_input.handle_key_ctx(ID_OPEN_WITH_CMD, &mut self.ui, lay.cmd_input, ch)
+                    {
+                        WidgetEvent::Submitted => {
+                            let cmd = cmd_input.text.trim();
+                            if !cmd.is_empty() {
+                                close_with = Some(DialogResult::OpenWithChosen {
+                                    tag: tag.clone(),
+                                    path: path.clone(),
+                                    handler: FileAssocHandler::Command(String::from(cmd)),
+                                    always: *always_open && extension.is_some(),
+                                });
+                            } else if let Some(idx) = *selected_app {
+                                if let Some(row) = apps.get(idx) {
+                                    close_with = Some(DialogResult::OpenWithChosen {
+                                        tag: tag.clone(),
+                                        path: path.clone(),
+                                        handler: FileAssocHandler::App(row.app_path.clone()),
+                                        always: *always_open && extension.is_some(),
+                                    });
+                                }
+                            }
+                        }
+                        ev => {
+                            dirty = ev.is_dirty();
+                            let now_empty = cmd_input.text.trim().is_empty();
+                            if prev_empty && !now_empty {
+                                *selected_app = None;
+                                dirty = true;
+                            }
+                        }
+                    }
+                } else {
+                    match ch {
+                        '\u{2191}' => {
+                            if !apps.is_empty() {
+                                let next = match *selected_app {
+                                    Some(i) if i > 0 => i - 1,
+                                    _ => 0,
+                                };
+                                *selected_app = Some(next);
+                                let row_top = (next as i32) * OPEN_WITH_ROW_H;
+                                if row_top < *scroll_y {
+                                    *scroll_y = row_top;
+                                }
+                                dirty = true;
+                            }
+                        }
+                        '\u{2193}' => {
+                            if !apps.is_empty() {
+                                let last = apps.len() - 1;
+                                let next = match *selected_app {
+                                    Some(i) if i < last => i + 1,
+                                    Some(_) => last,
+                                    None => 0,
+                                };
+                                *selected_app = Some(next);
+                                let view_h = (lay.list_box.h - 12).max(OPEN_WITH_ROW_H);
+                                let row_bot = ((next + 1) as i32) * OPEN_WITH_ROW_H;
+                                if row_bot > *scroll_y + view_h {
+                                    *scroll_y = (row_bot - view_h).max(0);
+                                }
+                                dirty = true;
+                            }
+                        }
+                        '\n' => {
+                            let cmd = cmd_input.text.trim();
+                            if !cmd.is_empty() {
+                                close_with = Some(DialogResult::OpenWithChosen {
+                                    tag: tag.clone(),
+                                    path: path.clone(),
+                                    handler: FileAssocHandler::Command(String::from(cmd)),
+                                    always: *always_open && extension.is_some(),
+                                });
+                            } else if let Some(idx) = *selected_app {
+                                if let Some(row) = apps.get(idx) {
+                                    close_with = Some(DialogResult::OpenWithChosen {
+                                        tag: tag.clone(),
+                                        path: path.clone(),
+                                        handler: FileAssocHandler::App(row.app_path.clone()),
+                                        always: *always_open && extension.is_some(),
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             None => {}
         }
 
@@ -1380,7 +1669,8 @@ impl DialogManager {
             | Some(ActiveDialog::File { tag, .. })
             | Some(ActiveDialog::ColorPicker { tag, .. })
             | Some(ActiveDialog::AdminAuth { tag, .. })
-            | Some(ActiveDialog::Properties { tag, .. }) => tag.clone(),
+            | Some(ActiveDialog::Properties { tag, .. })
+            | Some(ActiveDialog::OpenWith { tag, .. }) => tag.clone(),
             None => String::new(),
         }
     }
@@ -2011,6 +2301,141 @@ impl DialogManager {
                     }
                 }
             }
+            Some(ActiveDialog::OpenWith {
+                    tag,
+                    path,
+                    extension,
+                    apps,
+                    selected_app,
+                    scroll_y,
+                    hover_row,
+                    last_click_idx,
+                    last_click_tick,
+                    cmd_input,
+                    always_open,
+                    ..
+                }) => {
+                    let lay = OpenWithLayout::compute(panel.w, panel.h);
+                    if Button::new(ID_BTN_CLOSE, lay.header_close, "", ButtonVariant::Subtle)
+                        .handle_mouse(&mut self.ui, ev)
+                        == WidgetEvent::Clicked
+                    {
+                        result = Some(DialogResult::Cancelled { tag: tag.clone() });
+                    }
+
+                    // Scrollable application list hit-testing & mouse wheel
+                    let inner_list = lay.list_box.inset(6, 6);
+                    let total_h = (apps.len() as i32) * OPEN_WITH_ROW_H;
+                    let max_scroll = (total_h - inner_list.h).max(0);
+                    if ev.scroll_y != 0 && lay.list_box.contains(ev.x, ev.y) {
+                        let next_s = (*scroll_y - ev.scroll_y * 36).clamp(0, max_scroll);
+                        if next_s != *scroll_y {
+                            *scroll_y = next_s;
+                            self.ui.mark_dirty();
+                        }
+                    }
+                    let mut next_hov = None;
+                    if inner_list.contains(ev.x, ev.y) {
+                        let rel_y = ev.y - inner_list.y + *scroll_y;
+                        if rel_y >= 0 {
+                            let idx = (rel_y / OPEN_WITH_ROW_H) as usize;
+                            if idx < apps.len() {
+                                next_hov = Some(idx);
+                                if ev.left_pressed {
+                                    let now = timer::ticks();
+                                    let is_dbl = *last_click_idx == Some(idx)
+                                        && now.saturating_sub(*last_click_tick)
+                                            <= DOUBLE_CLICK_TICKS;
+                                    *last_click_idx = Some(idx);
+                                    *last_click_tick = now;
+                                    *selected_app = Some(idx);
+                                    if !cmd_input.text.is_empty() {
+                                        cmd_input.text.clear();
+                                        cmd_input.cursor = 0;
+                                    }
+                                    self.ui.set_focus(None);
+                                    self.ui.mark_dirty();
+                                    if is_dbl {
+                                        if let Some(row) = apps.get(idx) {
+                                            result = Some(DialogResult::OpenWithChosen {
+                                                tag: tag.clone(),
+                                                path: path.clone(),
+                                                handler: FileAssocHandler::App(
+                                                    row.app_path.clone(),
+                                                ),
+                                                always: *always_open && extension.is_some(),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if *hover_row != next_hov {
+                        *hover_row = next_hov;
+                        self.ui.mark_dirty();
+                    }
+
+                    // Optional terminal command text input
+                    let _ = cmd_input.handle_mouse_ctx(
+                        ID_OPEN_WITH_CMD,
+                        &mut self.ui,
+                        lay.cmd_input,
+                        ev,
+                    );
+
+                    // "Always open this extension" checkbox (disabled when file has no extension)
+                    if extension.is_some() {
+                        if lay.always_cb.contains(ev.x, ev.y) {
+                            self.ui.note_hover(ID_OPEN_WITH_ALWAYS);
+                            if ev.left_pressed {
+                                self.ui.pressed = Some(ID_OPEN_WITH_ALWAYS);
+                                self.ui.set_focus(None);
+                                self.ui.mark_dirty();
+                            } else if ev.left_released
+                                && self.ui.is_pressed(ID_OPEN_WITH_ALWAYS)
+                            {
+                                *always_open = !*always_open;
+                                self.ui.pressed = None;
+                                self.ui.mark_dirty();
+                            }
+                        }
+                    }
+
+                    // Footer Cancel / Open buttons
+                    let can_open = !cmd_input.text.trim().is_empty()
+                        || selected_app.map(|i| i < apps.len()).unwrap_or(false);
+                    if Button::new(ID_BTN_CANCEL, lay.btn_cancel, "Cancel", ButtonVariant::Standard)
+                        .handle_mouse(&mut self.ui, ev)
+                        == WidgetEvent::Clicked
+                    {
+                        result = Some(DialogResult::Cancelled { tag: tag.clone() });
+                    }
+                    if Button::new(ID_BTN_OK, lay.btn_open, "Open", ButtonVariant::Primary)
+                        .disabled(!can_open)
+                        .handle_mouse(&mut self.ui, ev)
+                        == WidgetEvent::Clicked
+                    {
+                        let cmd = cmd_input.text.trim();
+                        if !cmd.is_empty() {
+                            result = Some(DialogResult::OpenWithChosen {
+                                tag: tag.clone(),
+                                path: path.clone(),
+                                handler: FileAssocHandler::Command(String::from(cmd)),
+                                always: *always_open && extension.is_some(),
+                            });
+                        } else if let Some(idx) = *selected_app {
+                            if let Some(row) = apps.get(idx) {
+                                result = Some(DialogResult::OpenWithChosen {
+                                    tag: tag.clone(),
+                                    path: path.clone(),
+                                    handler: FileAssocHandler::App(row.app_path.clone()),
+                                    always: *always_open && extension.is_some(),
+                                });
+                            }
+                        }
+                    }
+            }
             None => {}
         }
 
@@ -2064,6 +2489,9 @@ impl DialogManager {
                 (IconId::ShieldAdmin, ui_theme.warn_amber, title.as_str())
             }
             ActiveDialog::Properties { title, icon, .. } => (*icon, ui_theme.accent, title.as_str()),
+            ActiveDialog::OpenWith { title, .. } => {
+                (IconId::ExternalOpen, ui_theme.accent, title.as_str())
+            }
         };
 
         draw_dialog_shell(
@@ -2073,7 +2501,12 @@ impl DialogManager {
             icon_id,
             badge_col,
             title,
-            matches!(dlg, ActiveDialog::File { .. } | ActiveDialog::Properties { .. }),
+            matches!(
+                dlg,
+                ActiveDialog::File { .. }
+                    | ActiveDialog::Properties { .. }
+                    | ActiveDialog::OpenWith { .. }
+            ),
             op,
         );
 
@@ -3143,6 +3576,241 @@ impl DialogManager {
                 Button::new(ID_BTN_CANCEL, cancel_r, &cancel_txt, ButtonVariant::Standard)
                     .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
                 Button::new(ID_BTN_OK, ok_r, &ok_txt, ButtonVariant::Primary)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+            }
+            ActiveDialog::OpenWith {
+                filename,
+                parent_dir,
+                file_icon,
+                extension,
+                apps,
+                selected_app,
+                scroll_y,
+                hover_row,
+                cmd_input,
+                always_open,
+                ..
+            } => {
+                let lay = OpenWithLayout::compute(p.w, p.h);
+                let card_bg = if ui_theme.is_light {
+                    Color::rgb(255, 255, 255).with_alpha(modulate_alpha(196, op))
+                } else {
+                    ui_theme.surface_alt.with_alpha(modulate_alpha(150, op))
+                };
+                let card_rim = if ui_theme.is_light {
+                    ui_theme.border.with_alpha(modulate_alpha(120, op))
+                } else {
+                    Color::rgba(255, 255, 255, modulate_alpha(26, op))
+                };
+                let recessed_bg = if ui_theme.is_light {
+                    Color::rgb(255, 255, 255).with_alpha(modulate_alpha(210, op))
+                } else {
+                    ui_theme.bg.with_alpha(modulate_alpha(168, op))
+                };
+
+                // 1. Target File Info Banner Card
+                let fc = lay.file_card.offset(p.x, p.y);
+                painter.fill_rounded_rect(fc, 11, card_bg);
+                painter.stroke_rounded_rect(fc, 11, card_rim);
+                draw_icon(
+                    &mut painter,
+                    &ui_theme,
+                    *file_icon,
+                    fc.x + 12,
+                    fc.y + (fc.h - 32) / 2,
+                    32,
+                    op,
+                );
+                let tx = fc.x + 54;
+                let tw = (fc.w - 66).max(80);
+                painter.draw_text_px(tx, fc.y + 10, filename, ui_theme.text_primary, 14, tw);
+                painter.draw_text_px(tx, fc.y + 30, parent_dir, ui_theme.text_muted, 12, tw);
+
+                // 2. Applications List Label + Scrollable 44px List
+                let apps_lbl = crate::i18n::tr("dialog.open_with.apps_label", "Choose an application");
+                let al = lay.apps_label.offset(p.x, p.y);
+                painter.draw_text_px(al.x, al.y + 1, &apps_lbl, ui_theme.text_muted, 12, al.w);
+
+                let lb = lay.list_box.offset(p.x, p.y);
+                painter.fill_rounded_rect(lb, 12, recessed_bg);
+                painter.stroke_rounded_rect(lb, 12, card_rim);
+
+                let inner = lb.inset(6, 6);
+                let cmd_active = !cmd_input.text.trim().is_empty();
+                let def_badge = crate::i18n::tr("dialog.open_with.default_badge", "Default");
+                painter.set_clip(Some(inner));
+                if apps.is_empty() {
+                    let empty_s =
+                        crate::i18n::tr("dialog.open_with.no_apps", "No applications installed");
+                    painter.draw_text_centered(inner, &empty_s, ui_theme.text_muted, 1);
+                } else {
+                    for (idx, row) in apps.iter().enumerate() {
+                        let ry = inner.y + (idx as i32) * OPEN_WITH_ROW_H - *scroll_y;
+                        if ry + OPEN_WITH_ROW_H < inner.y || ry > inner.bottom() {
+                            continue;
+                        }
+                        let rr = Rect::new(
+                            inner.x,
+                            ry + 2,
+                            (inner.w - 10).max(40),
+                            OPEN_WITH_ROW_H - 4,
+                        );
+                        let is_sel = !cmd_active && *selected_app == Some(idx);
+                        let is_hov = *hover_row == Some(idx);
+                        if is_sel {
+                            painter.fill_rounded_rect(
+                                rr,
+                                9,
+                                ui_theme.accent.with_alpha(if ui_theme.is_light { 42 } else { 58 }),
+                            );
+                            painter.stroke_rounded_rect(rr, 9, ui_theme.accent.with_alpha(165));
+                        } else if is_hov {
+                            painter.fill_rounded_rect(
+                                rr,
+                                9,
+                                if ui_theme.is_light {
+                                    Color::rgba(0, 0, 0, 12)
+                                } else {
+                                    Color::rgba(255, 255, 255, 16)
+                                },
+                            );
+                        }
+
+                        draw_app_icon(
+                            painter.0,
+                            theme,
+                            row.icon,
+                            rr.x + 10,
+                            rr.y + (rr.h - 28) / 2,
+                            28,
+                            if cmd_active {
+                                modulate_alpha(150, op)
+                            } else {
+                                op
+                            },
+                        );
+
+                        let badge_reserve = if row.is_default {
+                            Compositor::measure_text_px(&def_badge) + 28
+                        } else {
+                            12
+                        };
+                        let text_x = rr.x + 48;
+                        let text_w = (rr.right() - text_x - badge_reserve).max(60);
+                        let title_col = if cmd_active {
+                            ui_theme.text_muted
+                        } else {
+                            ui_theme.text_primary
+                        };
+                        painter.draw_text_px(text_x, rr.y + 5, &row.name, title_col, 13, text_w);
+                        painter.draw_text_px(
+                            text_x,
+                            rr.y + 22,
+                            &row.subtitle,
+                            ui_theme.text_muted,
+                            11,
+                            text_w,
+                        );
+
+                        if row.is_default {
+                            let bw = Compositor::measure_text_px(&def_badge) + 14;
+                            let br = Rect::new(rr.right() - bw - 8, rr.y + (rr.h - 20) / 2, bw, 20);
+                            painter.fill_rounded_rect(
+                                br,
+                                6,
+                                ui_theme.accent.with_alpha(if ui_theme.is_light { 34 } else { 50 }),
+                            );
+                            painter.draw_text_px(
+                                br.x + 7,
+                                br.y + 3,
+                                &def_badge,
+                                ui_theme.accent,
+                                11,
+                                bw - 10,
+                            );
+                        }
+                    }
+                }
+                painter.set_clip(None);
+
+                // Thin scrollbar indicator when app list overflows
+                let total_h = (apps.len() as i32) * OPEN_WITH_ROW_H;
+                if total_h > inner.h {
+                    let track_h = inner.h;
+                    let thumb_h = ((track_h as i64 * track_h as i64) / total_h.max(1) as i64)
+                        .clamp(24, track_h as i64) as i32;
+                    let max_s = (total_h - inner.h).max(1);
+                    let ty = inner.y
+                        + ((*scroll_y as i64 * (track_h - thumb_h) as i64) / max_s as i64) as i32;
+                    painter.fill_rounded_rect(
+                        Rect::new(lb.right() - 8, ty, 4, thumb_h),
+                        2,
+                        ui_theme.text_muted.with_alpha(110),
+                    );
+                }
+
+                // 3. Optional Terminal Command Input
+                let cmd_lbl = crate::i18n::tr(
+                    "dialog.open_with.cmd_label",
+                    "Optional terminal command",
+                );
+                let cl = lay.cmd_label.offset(p.x, p.y);
+                painter.draw_text_px(cl.x, cl.y + 1, &cmd_lbl, ui_theme.text_muted, 12, cl.w);
+                cmd_input.render_ctx(
+                    ID_OPEN_WITH_CMD,
+                    &mut painter,
+                    &ui_theme,
+                    &self.ui,
+                    lay.cmd_input,
+                    p.x,
+                    p.y,
+                    true,
+                    tick,
+                );
+
+                // 4. "Always open this extension" Checkbox (disabled when file has no extension)
+                let (cb_label, cb_checked, cb_disabled) = match extension {
+                    Some(ext) => (
+                        crate::i18n::tr_fmt(
+                            "dialog.open_with.always_ext",
+                            "Always open {ext} files with this application",
+                            &[("ext", ext.as_str())],
+                        ),
+                        *always_open,
+                        false,
+                    ),
+                    None => (
+                        crate::i18n::tr(
+                            "dialog.open_with.no_ext",
+                            "Always open with this app (no extension)",
+                        ),
+                        false,
+                        true,
+                    ),
+                };
+                let mut ui_state = UiState::new();
+                ui_state.hovered = self.ui.hovered;
+                ui_state.active = self.ui.pressed;
+                draw_checkbox(
+                    &mut painter,
+                    &ui_theme,
+                    &ui_state,
+                    ID_OPEN_WITH_ALWAYS,
+                    lay.always_cb.offset(p.x, p.y),
+                    &cb_label,
+                    cb_checked,
+                    cb_disabled,
+                );
+
+                // 5. Footer Cancel / Open Buttons
+                let cancel_txt = crate::i18n::tr("common.cancel", "Cancel");
+                let open_txt = crate::i18n::tr("common.open", "Open");
+                let can_open = cmd_active
+                    || selected_app.map(|i| i < apps.len()).unwrap_or(false);
+                Button::new(ID_BTN_CANCEL, lay.btn_cancel, &cancel_txt, ButtonVariant::Standard)
+                    .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
+                Button::new(ID_BTN_OK, lay.btn_open, &open_txt, ButtonVariant::Primary)
+                    .disabled(!can_open)
                     .render_animated(&mut painter, &ui_theme, &self.ui, p.x, p.y, op, tick);
             }
         }

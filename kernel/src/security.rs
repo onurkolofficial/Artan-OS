@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use crate::fs;
 use crate::serial_println;
@@ -94,7 +94,15 @@ pub struct UserAccount {
     pub display_name: String,
     pub role: UserRole,
     pub home_dir: String,
-    pub pass_hash: u64,
+    pub pass_hash: String,
+}
+
+impl UserAccount {
+    /// Returns `true` if this account requires a non-empty password.
+    #[inline]
+    pub fn has_password(&self) -> bool {
+        !self.pass_hash.is_empty() && self.pass_hash != "0"
+    }
 }
 
 struct SecurityState {
@@ -153,6 +161,12 @@ impl AdminAuthMode {
 /// Lock-free mirror indicating whether the active session has Admin/elevated write clearance.
 static HAS_ADMIN_CLEARANCE: AtomicBool = AtomicBool::new(true);
 
+/// Maximum logical CPUs tracked for per-CPU temporary kernel write clearance.
+const MAX_CPUS: usize = 64;
+
+/// Per-CPU nesting depth for kernel-internal [`with_system_write`] calls (SMP-safe).
+static SYSTEM_WRITE_DEPTH: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+
 /// Lock-free mirror of the current [`SessionState`].
 static SESSION_STATE: AtomicU8 = AtomicU8::new(SessionState::Active as u8);
 
@@ -162,12 +176,20 @@ static REQUIRE_LOGIN_ON_BOOT: AtomicBool = AtomicBool::new(false);
 /// System-wide Administrator permission prompt mode (`Password` or `Confirm`).
 static ADMIN_AUTH_MODE: AtomicU8 = AtomicU8::new(AdminAuthMode::Password as u8);
 
-/// Executes a kernel-internal VFS write with temporary system clearance and restores prior clearance.
+struct SystemWriteGuard(usize);
+
+impl Drop for SystemWriteGuard {
+    fn drop(&mut self) {
+        SYSTEM_WRITE_DEPTH[self.0].fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Executes a kernel-internal VFS write with temporary per-CPU system clearance (SMP-safe).
 pub fn with_system_write<T>(f: impl FnOnce() -> T) -> T {
-    let prev = HAS_ADMIN_CLEARANCE.swap(true, Ordering::AcqRel);
-    let res = f();
-    HAS_ADMIN_CLEARANCE.store(prev, Ordering::Release);
-    res
+    let cpu = crate::drivers::apic::current_cpu_index().min(MAX_CPUS - 1);
+    SYSTEM_WRITE_DEPTH[cpu].fetch_add(1, Ordering::AcqRel);
+    let _guard = SystemWriteGuard(cpu);
+    f()
 }
 
 fn save_session_cfg(last_user: &str, require_login: bool, uac_mode: AdminAuthMode) {
@@ -211,8 +233,45 @@ fn load_session_cfg() -> (Option<String>, bool, AdminAuthMode) {
     (last_user, req_login, uac_mode)
 }
 
-/// Deterministic salted iterative 64-bit password hash (`#![no_std]`, zero external deps).
-pub fn hash_password(username: &str, password: &str) -> u64 {
+/// Iteration count for per-user salted `PBKDF2-HMAC-SHA256` password hashing.
+const USER_PBKDF2_ITERS: u32 = 4096;
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn hex_to_bytes<const N: usize>(s: &str) -> Option<[u8; N]> {
+    let b = s.as_bytes();
+    if b.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for i in 0..N {
+        let hi = match b[i * 2] {
+            b'0'..=b'9' => b[i * 2] - b'0',
+            b'a'..=b'f' => b[i * 2] - b'a' + 10,
+            b'A'..=b'F' => b[i * 2] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match b[i * 2 + 1] {
+            b'0'..=b'9' => b[i * 2 + 1] - b'0',
+            b'a'..=b'f' => b[i * 2 + 1] - b'a' + 10,
+            b'A'..=b'F' => b[i * 2 + 1] - b'A' + 10,
+            _ => return None,
+        };
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+/// Legacy FNV-1a password hash preserved solely for transparent read & auto-upgrade of old `users.cfg`.
+fn legacy_fnv_hash(username: &str, password: &str) -> u64 {
     if password.is_empty() {
         return 0;
     }
@@ -234,6 +293,48 @@ pub fn hash_password(username: &str, password: &str) -> u64 {
         h ^= h >> 33;
     }
     if h == 0 { 1 } else { h }
+}
+
+/// Per-user salted `PBKDF2-HMAC-SHA256` password hash (`pbkdf2$<32hex_salt>$<64hex_dk>`).
+pub fn hash_password(_username: &str, password: &str) -> String {
+    if password.is_empty() {
+        return String::new();
+    }
+    let mut salt = [0u8; 16];
+    crate::crypto::rng::fill_bytes(&mut salt);
+    let dk = crate::fs::vault::pbkdf2_hmac_sha256(password.as_bytes(), &salt, USER_PBKDF2_ITERS);
+    format!("pbkdf2${}${}", bytes_to_hex(&salt), bytes_to_hex(&dk))
+}
+
+/// Verifies `password` against `stored` in constant time.
+/// Returns `(matched, needs_legacy_upgrade)`.
+fn verify_password_hash(username: &str, stored: &str, password: &str) -> (bool, bool) {
+    if stored.is_empty() || stored == "0" {
+        return (true, false);
+    }
+    if let Some(rest) = stored.strip_prefix("pbkdf2$") {
+        let Some((salt_hex, dk_hex)) = rest.split_once('$') else {
+            return (false, false);
+        };
+        let (Some(salt), Some(expected)) = (hex_to_bytes::<16>(salt_hex), hex_to_bytes::<32>(dk_hex))
+        else {
+            return (false, false);
+        };
+        let dk = crate::fs::vault::pbkdf2_hmac_sha256(password.as_bytes(), &salt, USER_PBKDF2_ITERS);
+        return (crate::crypto::sha256::ct_eq(&dk, &expected), false);
+    }
+    if let Ok(legacy_expected) = u64::from_str_radix(stored, 16) {
+        if legacy_expected == 0 {
+            return (true, false);
+        }
+        let given = legacy_fnv_hash(username, password);
+        let ok = crate::crypto::sha256::ct_eq(
+            &legacy_expected.to_le_bytes(),
+            &given.to_le_bytes(),
+        );
+        return (ok, ok);
+    }
+    (false, false)
 }
 
 /// Creates `/Artan/Users/<username>` and standard English subdirectories (`Desktop`, `Documents`, `Downloads`, `Pictures`).
@@ -267,7 +368,7 @@ fn default_accounts() -> Vec<UserAccount> {
             display_name: String::from(sec.DEFAULT_GUEST_NAME),
             role: UserRole::Standard,
             home_dir: format!("{}/{}", users_root, sec.DEFAULT_GUEST_USER),
-            pass_hash: 0,
+            pass_hash: String::new(),
         },
     ]
 }
@@ -275,12 +376,17 @@ fn default_accounts() -> Vec<UserAccount> {
 fn save_accounts_locked(users: &[UserAccount]) {
     let mut out = String::new();
     for u in users {
+        let h = if u.has_password() {
+            u.pass_hash.as_str()
+        } else {
+            "0"
+        };
         out.push_str(&format!(
-            "{}:{}:{}:{:016x}\n",
+            "{}:{}:{}:{}\n",
             u.username,
             u.display_name,
             u.role.as_str(),
-            u.pass_hash
+            h
         ));
     }
     let _ = fs::write_file(USERS_CFG_PATH, out.as_bytes());
@@ -327,7 +433,19 @@ pub fn init() {
             for line in txt.lines() {
                 let parts: Vec<&str> = line.trim().split(':').collect();
                 if parts.len() == 4 && !parts[0].is_empty() {
-                    if let Ok(hash) = u64::from_str_radix(parts[3], 16) {
+                    let raw_hash = parts[3].trim();
+                    let valid_hash = raw_hash == "0"
+                        || raw_hash.is_empty()
+                        || raw_hash.starts_with("pbkdf2$")
+                        || u64::from_str_radix(raw_hash, 16).is_ok();
+                    if valid_hash {
+                        let hash = if raw_hash == "0"
+                            || u64::from_str_radix(raw_hash, 16).ok() == Some(0)
+                        {
+                            String::new()
+                        } else {
+                            String::from(raw_hash)
+                        };
                         let mut uname = String::from(parts[0]);
                         let mut dname = String::from(parts[1]);
                         // Auto-migrate legacy Turkish default account names to canonical English.
@@ -492,7 +610,9 @@ pub fn set_admin_auth_mode(mode: AdminAuthMode) -> Result<(), &'static str> {
 /// Lock-free check used by VFS to guard `/Data/System` and `/System/ui/Themes`.
 #[inline]
 pub fn can_write_system() -> bool {
-    HAS_ADMIN_CLEARANCE.load(Ordering::Relaxed)
+    let cpu = crate::drivers::apic::current_cpu_index().min(MAX_CPUS - 1);
+    HAS_ADMIN_CLEARANCE.load(Ordering::Acquire)
+        || SYSTEM_WRITE_DEPTH[cpu].load(Ordering::Acquire) > 0
 }
 
 /// Returns a snapshot of the currently logged-in [`UserAccount`].
@@ -524,16 +644,27 @@ pub fn login(username: &str, password: &str) -> Result<UserAccount, &'static str
     else {
         return Err("User not found");
     };
-    let expected = st.users[idx].pass_hash;
-    let given = hash_password(&st.users[idx].username, password);
-    if expected != 0 && expected != given {
+    let (matched, upgrade) =
+        verify_password_hash(&st.users[idx].username, &st.users[idx].pass_hash, password);
+    if !matched {
         return Err("Incorrect password");
     }
+    let upgraded_snapshot = if upgrade {
+        let uname = st.users[idx].username.clone();
+        st.users[idx].pass_hash = hash_password(&uname, password);
+        Some(st.users.clone())
+    } else {
+        None
+    };
     st.active_idx = idx;
     st.elevated = false;
     refresh_clearance(&st);
     let user = st.users[idx].clone();
     drop(st);
+
+    if let Some(snap) = upgraded_snapshot {
+        with_system_write(|| save_accounts_locked(&snap));
+    }
 
     if !fs::dir_exists(&user.home_dir) {
         let _ = fs::create_dir(&user.home_dir);
@@ -554,15 +685,35 @@ pub fn login(username: &str, password: &str) -> Result<UserAccount, &'static str
 /// Temporarily elevates a Standard user session to Administrator by verifying any Admin account password.
 pub fn elevate(admin_password: &str) -> Result<(), &'static str> {
     let mut st = SECURITY.lock();
-    let valid = st.users.iter().any(|u| {
-        u.role == UserRole::Admin
-            && (u.pass_hash == 0 || u.pass_hash == hash_password(&u.username, admin_password))
-    });
-    if !valid {
-        return Err("Administrator password verification failed");
+    let mut matched_idx = None;
+    let mut needs_upgrade = false;
+    for (idx, u) in st.users.iter().enumerate() {
+        if u.role == UserRole::Admin {
+            let (ok, upg) = verify_password_hash(&u.username, &u.pass_hash, admin_password);
+            if ok {
+                matched_idx = Some(idx);
+                needs_upgrade = upg;
+                break;
+            }
+        }
     }
+    let Some(idx) = matched_idx else {
+        return Err("Administrator password verification failed");
+    };
+    let upgraded_snap = if needs_upgrade {
+        let uname = st.users[idx].username.clone();
+        st.users[idx].pass_hash = hash_password(&uname, admin_password);
+        Some(st.users.clone())
+    } else {
+        None
+    };
     st.elevated = true;
     refresh_clearance(&st);
+    drop(st);
+
+    if let Some(snap) = upgraded_snap {
+        with_system_write(|| save_accounts_locked(&snap));
+    }
     serial_println!("[SECURITY] Session elevated to Administrator privileges.");
     Ok(())
 }
@@ -740,9 +891,7 @@ pub fn change_password(username: &str, new_password: &str) -> Result<(), &'stati
     drop(st);
 
     // Temporarily ensure system write succeeds if user changed their own password
-    let prev = HAS_ADMIN_CLEARANCE.swap(true, Ordering::Relaxed);
-    save_accounts_locked(&snapshot);
-    HAS_ADMIN_CLEARANCE.store(prev, Ordering::Relaxed);
+    with_system_write(|| save_accounts_locked(&snapshot));
     Ok(())
 }
 

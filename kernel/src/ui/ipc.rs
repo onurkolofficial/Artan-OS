@@ -1032,6 +1032,26 @@ pub fn sync_present(
     (updated, title_update, false)
 }
 
+/// Checks whether a window opts into client-side close confirmation (`win_flags::CONFIRM_CLOSE`).
+/// Returns `false` if the close was deferred to the Ring 3 client via `CLOSE_REQ` (keep window alive),
+/// or `true` if `WindowManager` should proceed with immediate destruction.
+pub fn request_client_close(handle: u64) -> bool {
+    let mut tbl = IPC_WINDOWS.lock();
+    let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == handle) else {
+        return true;
+    };
+    if (slot.flags & artan_shared::win_flags::CONFIRM_CLOSE) != 0 && !slot.closed_by_client {
+        if slot.events.len() < MAX_EVENTS_PER_WINDOW {
+            slot.events.push_back(WinEvent {
+                kind: win_event::CLOSE_REQ,
+                ..WinEvent::default()
+            });
+        }
+        return false;
+    }
+    true
+}
+
 /// Called when `WindowManager` destroys a `RemoteWindowApp` (user clicked `×` or process exited).
 /// Sends `CLOSE_REQ`, removes the IPC slot, and releases the kernel SHM reference.
 pub fn mark_wm_closed(handle: u64) {

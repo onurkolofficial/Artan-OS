@@ -31,11 +31,13 @@ mod drivers;
 mod font;
 mod framebuffer;
 mod fs;
+pub mod help;
 mod i18n;
 pub mod image;
 mod io;
 mod memory;
 mod recovery;
+pub mod script;
 mod security;
 mod serial;
 mod shell;
@@ -169,6 +171,8 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
 
     // 6. Preemptive Scheduler, Ring 0 worker (`PID 1`), and `.artapp` package discovery.
     task::init();
+    let _ = script::self_test();
+    task::artand::init_and_start();
     splash.set_stage(
         86,
         &i18n::tr("boot.stage.ready", "Preparing Artan UI Desktop..."),

@@ -1,0 +1,10 @@
+pub const TAG_OPEN: u32 = 1;
+pub const CTX_WP: u32 = 1;
+pub const CTX_ROTATE: u32 = 2;
+pub const CTX_FLIP: u32 = 3;
+pub const CTX_FIT: u32 = 4;
+pub const CTX_GRID: u32 = 5;
+pub const CTX_FS: u32 = 6;
+pub const CTX_OPEN: u32 = 7;
+pub const MAX_DECODE_W: u32 = 1280;
+pub const MAX_DECODE_H: u32 = 800;

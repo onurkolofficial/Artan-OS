@@ -250,72 +250,120 @@ pub fn run_fsck(repair: bool) -> Vec<(u8, String)> {
         }),
     ));
 
-    match fat::audit_and_repair(repair) {
-        Ok(rep) => {
-            let total_mib = ((rep.total_clusters as u64) * (rep.bytes_per_cluster as u64)) / (1024 * 1024);
-            let free_mib = ((rep.free_clusters as u64) * (rep.bytes_per_cluster as u64)) / (1024 * 1024);
-            out.push((
-                TONE_TEXT,
-                format!(
-                    "Volume: '{}' ({}) | Cluster: {} B | Free: {} / {} MiB",
-                    rep.volume_label, rep.fat_kind, rep.bytes_per_cluster, free_mib, total_mib
-                ),
-            ));
-            out.push((
-                TONE_TEXT,
-                format!(
-                    "Scanned: {} directories, {} files | Clusters: {} used, {} free, {} bad",
-                    rep.dirs_checked,
-                    rep.files_checked,
-                    rep.allocated_clusters,
-                    rep.free_clusters,
-                    rep.bad_clusters
-                ),
-            ));
-            out.push((
-                if rep.fat_mirror_mismatches == 0 || rep.fat_mirror_mismatches == rep.fat_mirrors_repaired {
-                    TONE_OK
-                } else {
-                    TONE_WARN
-                },
-                format!(
-                    "FAT1/FAT2 Mirrors : {} mismatch(es) ({} repaired)",
-                    rep.fat_mirror_mismatches, rep.fat_mirrors_repaired
-                ),
-            ));
-            out.push((
-                if rep.broken_chains == 0 && rep.cross_linked_clusters == 0 {
-                    TONE_OK
-                } else {
-                    TONE_ERR
-                },
-                format!(
-                    "Cluster Chains    : {} broken, {} cross-linked",
-                    rep.broken_chains, rep.cross_linked_clusters
-                ),
-            ));
-            out.push((
-                if rep.orphaned_clusters == 0 || rep.orphaned_clusters == rep.orphaned_reclaimed {
-                    TONE_OK
-                } else {
-                    TONE_WARN
-                },
-                format!(
-                    "Orphaned Clusters : {} detected ({} reclaimed)",
-                    rep.orphaned_clusters, rep.orphaned_reclaimed
-                ),
-            ));
-            out.push((
-                if rep.is_healthy() { TONE_OK } else { TONE_WARN },
-                if rep.is_healthy() {
-                    String::from("[OK] FAT volume structure passed integrity checks.")
-                } else {
-                    String::from("[WARN] Anomalies detected; run 'fsck repair' to repair disk.")
-                },
-            ));
+    if fs::is_root_afs() {
+        match fs::fsck_afs("/") {
+            Ok(rep) => {
+                out.push((
+                    TONE_TEXT,
+                    format!(
+                        "Root Volume: Artan File System (AFS) | Superblock: {} | Backup SB: {}",
+                        if rep.superblock_ok { "OK" } else { "CORRUPT" },
+                        if rep.backup_superblock_ok { "OK" } else { "WARN" }
+                    ),
+                ));
+                out.push((
+                    TONE_TEXT,
+                    format!(
+                        "WAL Journal : {} | Inodes checked: {} ({} corrupt)",
+                        if rep.journal_replayed { "Replayed" } else { "Clean" },
+                        rep.inodes_checked,
+                        rep.corrupt_inodes
+                    ),
+                ));
+                out.push((
+                    if rep.free_blocks_reported == rep.free_blocks_actual {
+                        TONE_OK
+                    } else {
+                        TONE_WARN
+                    },
+                    format!(
+                        "Blocks      : {} used verified | Free: {} reported / {} actual",
+                        rep.used_blocks_verified,
+                        rep.free_blocks_reported,
+                        rep.free_blocks_actual
+                    ),
+                ));
+                out.push((
+                    if rep.ok { TONE_OK } else { TONE_WARN },
+                    if rep.ok {
+                        String::from("[OK] Native AFS root volume passed integrity checks.")
+                    } else {
+                        String::from("[WARN] AFS anomalies detected; inspect superblock/bitmap.")
+                    },
+                ));
+            }
+            Err(err) => {
+                out.push((TONE_ERR, format!("[ERROR] Native AFS audit failed: {}", err)));
+            }
         }
-        Err(err) => {
-            out.push((TONE_ERR, format!("[ERROR] FAT volume audit failed: {}", err)));
+    } else {
+        match fat::audit_and_repair(repair) {
+            Ok(rep) => {
+                let total_mib = ((rep.total_clusters as u64) * (rep.bytes_per_cluster as u64)) / (1024 * 1024);
+                let free_mib = ((rep.free_clusters as u64) * (rep.bytes_per_cluster as u64)) / (1024 * 1024);
+                out.push((
+                    TONE_TEXT,
+                    format!(
+                        "Volume: '{}' ({}) | Cluster: {} B | Free: {} / {} MiB",
+                        rep.volume_label, rep.fat_kind, rep.bytes_per_cluster, free_mib, total_mib
+                    ),
+                ));
+                out.push((
+                    TONE_TEXT,
+                    format!(
+                        "Scanned: {} directories, {} files | Clusters: {} used, {} free, {} bad",
+                        rep.dirs_checked,
+                        rep.files_checked,
+                        rep.allocated_clusters,
+                        rep.free_clusters,
+                        rep.bad_clusters
+                    ),
+                ));
+                out.push((
+                    if rep.fat_mirror_mismatches == 0 || rep.fat_mirror_mismatches == rep.fat_mirrors_repaired {
+                        TONE_OK
+                    } else {
+                        TONE_WARN
+                    },
+                    format!(
+                        "FAT1/FAT2 Mirrors : {} mismatch(es) ({} repaired)",
+                        rep.fat_mirror_mismatches, rep.fat_mirrors_repaired
+                    ),
+                ));
+                out.push((
+                    if rep.broken_chains == 0 && rep.cross_linked_clusters == 0 {
+                        TONE_OK
+                    } else {
+                        TONE_ERR
+                    },
+                    format!(
+                        "Cluster Chains    : {} broken, {} cross-linked",
+                        rep.broken_chains, rep.cross_linked_clusters
+                    ),
+                ));
+                out.push((
+                    if rep.orphaned_clusters == 0 || rep.orphaned_clusters == rep.orphaned_reclaimed {
+                        TONE_OK
+                    } else {
+                        TONE_WARN
+                    },
+                    format!(
+                        "Orphaned Clusters : {} detected ({} reclaimed)",
+                        rep.orphaned_clusters, rep.orphaned_reclaimed
+                    ),
+                ));
+                out.push((
+                    if rep.is_healthy() { TONE_OK } else { TONE_WARN },
+                    if rep.is_healthy() {
+                        String::from("[OK] FAT volume structure passed integrity checks.")
+                    } else {
+                        String::from("[WARN] Anomalies detected; run 'fsck repair' to repair disk.")
+                    },
+                ));
+            }
+            Err(err) => {
+                out.push((TONE_ERR, format!("[ERROR] FAT volume audit failed: {}", err)));
+            }
         }
     }
 

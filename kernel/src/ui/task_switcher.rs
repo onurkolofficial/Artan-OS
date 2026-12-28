@@ -349,11 +349,12 @@ impl TaskSwitcher {
 
         // 3. Switcher Header Row
         if op >= 96 {
+            let def_win = crate::i18n::tr("task_switcher.window", "Window");
             let active_title = self
                 .entries
                 .get(self.selected_idx)
                 .map(|e| e.title.as_str())
-                .unwrap_or("Window");
+                .unwrap_or(def_win.as_str());
             let hdr = format!("Alt+Tab  //  {}", active_title);
             comp.draw_text_clipped(
                 panel.x + PANEL_PAD_X,
@@ -363,13 +364,16 @@ impl TaskSwitcher {
                 (panel.w - 250).max(120),
             );
 
-            let hint = "Release Alt: Switch | Esc: Cancel";
-            let hw = Compositor::measure_text_px(hint);
+            let hint = crate::i18n::tr(
+                "task_switcher.hint",
+                "Release Alt: Switch | Esc: Cancel",
+            );
+            let hw = Compositor::measure_text_px(&hint);
             if panel.w >= 460 {
                 comp.draw_text_clipped(
                     panel.right() - hw - PANEL_PAD_X,
                     panel.y + 10,
-                    hint,
+                    &hint,
                     theme.text_muted,
                     hw + 4,
                 );
@@ -434,12 +438,12 @@ impl TaskSwitcher {
                 let ty = tbox.y + ((tbox.h - img.height as i32) / 2).max(1);
                 comp.blit_image(img, tx, ty, op);
             } else if op >= 96 {
-                let msg = "No preview";
-                let mw = (msg.len() as i32) * UI_CHAR_W;
+                let msg = crate::i18n::tr("task_switcher.no_preview", "No preview");
+                let mw = Compositor::measure_text_px(&msg);
                 comp.draw_text_clipped(
                     tbox.x + ((tbox.w - mw) / 2).max(6),
                     tbox.y + (tbox.h - 16) / 2,
-                    msg,
+                    &msg,
                     theme.text_muted,
                     tbox.w - 12,
                 );
@@ -457,13 +461,13 @@ impl TaskSwitcher {
             // Card footer: State + lifecycle badge
             if op >= 96 {
                 let st = if entry.is_focused {
-                    "Focused"
+                    crate::i18n::tr("task_switcher.focused", "Focused")
                 } else if entry.is_minimized {
-                    "Minimized"
+                    crate::i18n::tr("task_switcher.minimized", "Minimized")
                 } else {
-                    "Open"
+                    crate::i18n::tr("task_switcher.open", "Open")
                 };
-                comp.draw_text_clipped(c.x + 10, tbox.bottom() + 4, st, theme.text_muted, 96);
+                comp.draw_text_clipped(c.x + 10, tbox.bottom() + 4, &st, theme.text_muted, 96);
                 let badge = entry.app_state.as_str();
                 let bw = (badge.len() as i32) * UI_CHAR_W;
                 comp.draw_text_clipped(c.right() - bw - 10, tbox.bottom() + 4, badge, dot_col, bw + 4);
@@ -472,12 +476,14 @@ impl TaskSwitcher {
 
         // 5. Switcher Footer Counter
         if op >= 96 {
-            let counter = format!(
-                "{} / {} Windows  |  Use Tab / Arrow Keys to Navigate",
-                self.selected_idx + 1,
-                self.entries.len()
+            let idx_s = format!("{}", self.selected_idx + 1);
+            let tot_s = format!("{}", self.entries.len());
+            let counter = crate::i18n::tr_fmt(
+                "task_switcher.counter",
+                "{idx} / {total} Windows  |  Use Tab / Arrow Keys to Navigate",
+                &[("idx", &idx_s), ("total", &tot_s)],
             );
-            let cw = (counter.len() as i32) * UI_CHAR_W;
+            let cw = Compositor::measure_text_px(&counter);
             comp.draw_text_clipped(
                 panel.x + ((panel.w - cw) / 2).max(PANEL_PAD_X),
                 panel.bottom() - 22,

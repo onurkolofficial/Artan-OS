@@ -1,11 +1,8 @@
-//! # Artan System Settings (`settings.artapp` — Artan UI CSD)
+//! # System Settings (`settings.artapp`) — Standard Artan MVC Application
 //!
-//! Modern Settings home + category app built on the shared `artan-ui` kit:
-//! - Home Page: hero control-center banner, centered search and grouped 2-column category cards
-//! - Category pages: sidebar navigation + search, live status, settings rows and segmented controls
-//! - Custom CSD top bar with back/forward/home navigation, page title, search and native window controls
-//! - Live Display modesetting, hardware DMA audio, per-surface glass FX, power profiles, language/keyboard/fonts,
-//!   session actions and kernel recovery, all backed by authoritative shell commands.
+//! Modern Settings home + category app built on Artan UI's MVC architecture
+//! (`id`, `data`, `models`, `controllers`, `layouts`, `views`) with
+//! `ViewTree::getById`, `AppRouter<SettingsRoute>`, and domain-scoped hardware refresh.
 
 #![no_std]
 #![no_main]
@@ -14,13 +11,11 @@
 extern crate alloc;
 
 mod app;
-mod home;
-mod model;
-mod pages;
-mod sidebar;
+mod controllers;
+mod data;
+mod id;
+mod layouts;
+mod models;
+mod views;
 
-libartan::entry_point!(run);
-
-fn run(args: &str) -> i32 {
-    app::run_settings(args)
-}
+libartan::entry_point!(app::run);

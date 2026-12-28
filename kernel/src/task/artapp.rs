@@ -39,6 +39,10 @@ pub struct ArtAppManifest {
     pub min_os_version: String,
     pub permissions: String,
     pub single_instance: bool,
+    pub help_summary: String,
+    pub help_usage: String,
+    pub help_details: String,
+    pub help_examples: Vec<String>,
 }
 
 impl ArtAppManifest {
@@ -56,6 +60,10 @@ impl ArtAppManifest {
             min_os_version: String::from(artan_shared::ARTAN_OS_VERSION),
             permissions: String::new(),
             single_instance: false,
+            help_summary: String::new(),
+            help_usage: String::new(),
+            help_details: String::new(),
+            help_examples: Vec::new(),
         };
 
         for line in raw.lines() {
@@ -79,6 +87,17 @@ impl ArtAppManifest {
                     "permissions" => m.permissions = String::from(val),
                     "single_instance" => {
                         m.single_instance = val.eq_ignore_ascii_case("true") || val == "1";
+                    }
+                    "help_summary" => m.help_summary = String::from(val),
+                    "help_usage" => m.help_usage = String::from(val),
+                    "help_details" => m.help_details = String::from(val),
+                    "help_examples" => {
+                        m.help_examples = val
+                            .split('|')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .collect();
                     }
                     _ => {}
                 }
@@ -508,8 +527,6 @@ pub fn is_system_critical_app(app_id: &str) -> bool {
         || id.eq_ignore_ascii_case("artan.installer")
         || id.eq_ignore_ascii_case("artan.desktop")
         || id.eq_ignore_ascii_case("artan.shell")
-        || id.eq_ignore_ascii_case("artan.cli.sysinfo")
-        || id.eq_ignore_ascii_case("artan.cli.listdir")
 }
 
 /// Uninstalls a non-critical `.artapp` package by `app_id` (or VFS path), terminates any running
