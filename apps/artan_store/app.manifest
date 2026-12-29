@@ -1,0 +1,17 @@
+id=artan.store
+name=Store
+name_key=store.title
+version=1.0.0.2701
+category=System
+author=Artan OS Team
+description=Browse, install, and publish Artan OS applications
+description_key=app.store.desc
+entry=store
+min_os_version=1.0.0.2701
+icon=assets/icon.png
+single_instance=true
+permissions=storage.read,storage.write,storage.apps,network,desktop.shortcuts,process.spawn,shell.exec
+help_summary=Artan OS Application Store & Developer Portal
+help_usage=store [--dev | --developer <handle> | --app <app_id>]
+help_details=Browse verified .artapp packages, explore Developer Pages, and publish apps from Developer Studio.
+help_examples=store|store --dev|store --developer onurdev

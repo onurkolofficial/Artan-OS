@@ -19,8 +19,9 @@ use artan_shared::BootInfo;
 
 use crate::serial_println;
 
-/// Scratch virtual page used during boot to verify dynamic VMM map/translate/unmap.
-const VMM_SELFTEST_VIRT: u64 = 0xFFFF_FFFF_B000_0000;
+/// Scratch virtual page used during boot to verify dynamic VMM map/translate/unmap
+/// (strictly separate from `KERNEL_GUARD_STACK_POOL_BASE = 0xFFFF_FFFF_B000_0000`).
+const VMM_SELFTEST_VIRT: u64 = 0xFFFF_FFFF_AF00_0000;
 
 /// Summary returned after Phase 3 memory subsystem initialization and self-tests.
 #[derive(Debug, Clone, Copy)]
@@ -96,28 +97,25 @@ fn run_vmm_selftest() -> bool {
     }
 
     let translated = vmm::translate(VMM_SELFTEST_VIRT + 0x128);
-    if translated != Some(phys + 0x128) {
-        return false;
+    let mut ok = translated == Some(phys + 0x128);
+
+    if ok {
+        // Write and read back a 64-bit pattern through the newly mapped virtual page.
+        let test_ptr = VMM_SELFTEST_VIRT as *mut u64;
+        let pattern: u64 = 0x4152_5441_4E5F_4F53; // "ARTAN_OS"
+        let read_back = unsafe {
+            test_ptr.write_volatile(pattern);
+            test_ptr.read_volatile()
+        };
+        ok = read_back == pattern;
     }
 
-    // Write and read back a 64-bit pattern through the newly mapped virtual page.
-    let test_ptr = VMM_SELFTEST_VIRT as *mut u64;
-    let pattern: u64 = 0x4152_5441_4E5F_4F53; // "ARTAN_OS"
-    let read_back = unsafe {
-        test_ptr.write_volatile(pattern);
-        test_ptr.read_volatile()
-    };
-
+    // Always unmap and free backing physical frame on every exit path (zero leaks/stale PTEs).
     let unmapped_phys = vmm::unmap_page(VMM_SELFTEST_VIRT);
-    if unmapped_phys != Some(phys) || vmm::translate(VMM_SELFTEST_VIRT).is_some() {
-        return false;
-    }
+    let unmap_ok = unmapped_phys == Some(phys) && vmm::translate(VMM_SELFTEST_VIRT).is_none();
+    let free_ok = pmm::free_frame(phys).is_ok();
 
-    if pmm::free_frame(phys).is_err() {
-        return false;
-    }
-
-    read_back == pattern
+    ok && unmap_ok && free_ok
 }
 
 /// Exercises dynamic `Box`, `Vec`, and `String` allocations and verifies full free-list coalescing.

@@ -24,6 +24,7 @@ extern crate alloc;
 
 mod arch;
 pub mod audio;
+pub mod backup;
 pub mod constants;
 mod crash;
 pub mod crypto;
@@ -36,15 +37,18 @@ mod i18n;
 pub mod image;
 mod io;
 mod memory;
+pub mod os_detector;
 mod recovery;
 pub mod script;
 mod security;
 mod serial;
 mod shell;
+pub mod store;
 mod sync;
 mod task;
 mod ttf;
 mod ui;
+pub mod update;
 pub mod video;
 
 use core::panic::PanicInfo;
@@ -78,9 +82,17 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         halt_forever();
     }
 
-    // Register GOP framebuffer immediately for Tier 1 zero-alloc Kernel Recovery Screen & power transitions.
+    // Register GOP framebuffer and UEFI boot environment flags immediately.
     crash::register_framebuffer(info.framebuffer);
     ui::boot_splash::register_framebuffer(info.framebuffer);
+    ui::live_welcome::record_boot_info(info.boot_flags, info.other_os_count);
+    serial_println!(
+        "[BOOT] BootInfo v{} flags=0x{:X} other_os={} live_ram={}KiB",
+        info.version,
+        info.boot_flags,
+        info.other_os_count,
+        info.live_disk_len / 1024
+    );
 
     // 1. CPU Descriptor Tables & System Call MSRs.
     let _bp_count = arch::init();
@@ -101,15 +113,17 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     drivers::init(info);
 
     // 3b. Unmask 100 Hz PIT IRQ0 and activate the lock-free 50 FPS background boot spinner so the
-    //     rotating ring NEVER freezes during crypto self-tests, VFS mount, `.artapp`, or `.artdrv` loading!
+    //     rotating ring NEVER freezes during VFS mount, `.artapp`, or `.artdrv` loading!
     arch::enable_interrupts();
     splash.enable_irq_spinner();
-
-    let _crypto_report = crypto::run_self_tests();
     splash.set_stage(36, "Mounting Artan OS filesystem...");
 
     // 4. Unified Artan OS Root VFS (`/Boot`, `/Artan`, `/Data`, `/System`).
     let fs_report = fs::init();
+    let run_boot_selftests = fs::boot_selftests_enabled();
+    if run_boot_selftests {
+        let _crypto_report = crypto::run_self_tests();
+    }
     splash.load_brand_assets();
     drivers::display::load_config();
 
@@ -139,6 +153,13 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
     ui::notifications::init();
     font::init();
     i18n::init();
+    if backup::execute_pending_op_at_boot(&mut splash) {
+        // Reload restored/factory configuration cleanly before starting Ring 3 scheduler & Desktop.
+        security::init();
+        font::init();
+        i18n::init();
+        drivers::display::load_config();
+    }
     splash.set_stage(
         56,
         &i18n::tr("boot.stage.sys", "Loading fonts & localization..."),
@@ -171,17 +192,19 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
 
     // 6. Preemptive Scheduler, Ring 0 worker (`PID 1`), and `.artapp` package discovery.
     task::init();
-    let _ = script::self_test();
+    if run_boot_selftests {
+        let _ = script::self_test();
+    }
     task::artand::init_and_start();
     splash.set_stage(
         86,
         &i18n::tr("boot.stage.ready", "Preparing Artan UI Desktop..."),
     );
 
-    // 7. Complete animated pure-black Boot Splash (~1.3s smooth tail after continuous 50 FPS loading,
+    // 7. Complete animated pure-black Boot Splash (crisp 350 ms finish after continuous 50 FPS loading,
     //    listening live for F8 Safe Mode / F9 Recovery), run offline System Update if queued, or jump to Recovery!
     if boot_mode != recovery::BootMode::Recovery && !splash.recovery_requested() {
-        splash.animate_boot_completion(130);
+        splash.animate_boot_completion(35);
     }
 
     if boot_mode == recovery::BootMode::Recovery || splash.recovery_requested() {
@@ -204,7 +227,7 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         } else {
             recovery::BootMode::Normal
         });
-        welcome.show_welcome_screen(150);
+        welcome.show_welcome_screen(45);
         drop(welcome);
     } else {
         if splash.safe_mode_requested() {
@@ -213,10 +236,19 @@ pub extern "sysv64" fn kernel_main(boot_info: *const BootInfo) -> ! {
         if let Some(upd) = ui::boot_splash::check_pending_update() {
             splash.run_update_sequence(&upd, true);
         }
-        if !security::require_login_on_boot() {
-            splash.show_welcome_screen(155);
+        if ui::live_welcome::should_show_live_welcome() {
+            drop(splash);
+            ui::live_welcome::run_live_welcome(active_fb, false);
+            if !security::require_login_on_boot() {
+                let mut welcome = ui::boot_splash::BootSplash::new_blank(active_fb);
+                welcome.show_welcome_screen(35);
+            }
+        } else {
+            if !security::require_login_on_boot() {
+                splash.show_welcome_screen(45);
+            }
+            drop(splash);
         }
-        drop(splash);
     }
 
     // 7b. Mount any USB Mass Storage drives enumerated during early boot before opening Desktop.
@@ -239,6 +271,6 @@ fn halt_forever() -> ! {
 /// Panic handler required for `#![no_std]` kernel binaries.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    serial_println!("[KERNEL] PANIC: {}", info);
+    serial_panic_println!("[KERNEL] PANIC: {}", info);
     crash::show_kernel_panic_screen(info);
 }

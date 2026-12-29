@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::fs;
 use crate::serial_println;
@@ -161,12 +161,6 @@ impl AdminAuthMode {
 /// Lock-free mirror indicating whether the active session has Admin/elevated write clearance.
 static HAS_ADMIN_CLEARANCE: AtomicBool = AtomicBool::new(true);
 
-/// Maximum logical CPUs tracked for per-CPU temporary kernel write clearance.
-const MAX_CPUS: usize = 64;
-
-/// Per-CPU nesting depth for kernel-internal [`with_system_write`] calls (SMP-safe).
-static SYSTEM_WRITE_DEPTH: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
-
 /// Lock-free mirror of the current [`SessionState`].
 static SESSION_STATE: AtomicU8 = AtomicU8::new(SessionState::Active as u8);
 
@@ -176,19 +170,19 @@ static REQUIRE_LOGIN_ON_BOOT: AtomicBool = AtomicBool::new(false);
 /// System-wide Administrator permission prompt mode (`Confirm` by default, or `Password`).
 static ADMIN_AUTH_MODE: AtomicU8 = AtomicU8::new(AdminAuthMode::Confirm as u8);
 
-struct SystemWriteGuard(usize);
+struct SystemWriteGuard;
 
 impl Drop for SystemWriteGuard {
     fn drop(&mut self) {
-        SYSTEM_WRITE_DEPTH[self.0].fetch_sub(1, Ordering::Release);
+        crate::task::exit_system_write();
     }
 }
 
-/// Executes a kernel-internal VFS write with temporary per-CPU system clearance (SMP-safe).
+/// Executes a kernel-internal VFS write with temporary per-task system clearance
+/// (stored on the executing task's TCB so preemption and SMP core migration cannot leak privilege).
 pub fn with_system_write<T>(f: impl FnOnce() -> T) -> T {
-    let cpu = crate::drivers::apic::current_cpu_index().min(MAX_CPUS - 1);
-    SYSTEM_WRITE_DEPTH[cpu].fetch_add(1, Ordering::AcqRel);
-    let _guard = SystemWriteGuard(cpu);
+    crate::task::enter_system_write();
+    let _guard = SystemWriteGuard;
     f()
 }
 
@@ -607,12 +601,10 @@ pub fn set_admin_auth_mode(mode: AdminAuthMode) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Lock-free check used by VFS to guard `/Data/System` and `/System/ui/Themes`.
+/// Lock-free fast-path check used by VFS to guard `/Data/System` and `/System/ui/Themes`.
 #[inline]
 pub fn can_write_system() -> bool {
-    let cpu = crate::drivers::apic::current_cpu_index().min(MAX_CPUS - 1);
-    HAS_ADMIN_CLEARANCE.load(Ordering::Acquire)
-        || SYSTEM_WRITE_DEPTH[cpu].load(Ordering::Acquire) > 0
+    HAS_ADMIN_CLEARANCE.load(Ordering::Acquire) || crate::task::current_task_has_system_write()
 }
 
 /// Returns a snapshot of the currently logged-in [`UserAccount`].
@@ -998,9 +990,9 @@ impl AppCapabilities {
             }
             if t.eq_ignore_ascii_case("all") {
                 return Self::ALL;
-            } else if t.eq_ignore_ascii_case("storage.read") {
+            } else if t.eq_ignore_ascii_case("storage.read") || t.eq_ignore_ascii_case("fs.read") {
                 bits |= Self::STORAGE_READ;
-            } else if t.eq_ignore_ascii_case("storage.write") {
+            } else if t.eq_ignore_ascii_case("storage.write") || t.eq_ignore_ascii_case("fs.write") {
                 bits |= Self::STORAGE_READ | Self::STORAGE_WRITE;
             } else if t.eq_ignore_ascii_case("storage.appdata") || t.eq_ignore_ascii_case("storage.temp") {
                 bits |= Self::STORAGE_APPDATA;
@@ -1073,15 +1065,26 @@ impl AppCapabilities {
     }
 }
 
-/// Checks whether a Ring 3 app with `app_id` and `caps` is allowed to write/modify `vfs_path`.
-pub fn check_app_write_access(app_id: &str, caps: AppCapabilities, vfs_path: &str) -> bool {
-    if caps.has(AppCapabilities::STORAGE_WRITE) {
+/// Checks whether a Ring 3 app with `app_id` and `caps` is allowed to read/list/stat `vfs_path`.
+pub fn check_app_read_access(app_id: &str, caps: AppCapabilities, vfs_path: &str) -> bool {
+    if caps.has(AppCapabilities::STORAGE_READ) {
         return true;
     }
-    let rel = vfs_path.trim().trim_matches('/');
-    // Always allow `/Data/Temp/*`
-    if rel.eq_ignore_ascii_case("Data/Temp")
-        || (rel.len() > 10 && rel[..10].eq_ignore_ascii_case("Data/Temp/"))
+    let norm = crate::fs::normalize_rel_path(vfs_path);
+    let rel = norm.as_str();
+    let in_dir = |base: &str| {
+        rel.eq_ignore_ascii_case(base)
+            || (rel.len() > base.len()
+                && rel[..base.len()].eq_ignore_ascii_case(base)
+                && rel.as_bytes()[base.len()] == b'/')
+    };
+    // Shared read-only system UI assets, fonts, locales, scripts, and ephemeral temp
+    if rel.eq_ignore_ascii_case("System")
+        || in_dir("System/ui")
+        || in_dir("System/Fonts")
+        || in_dir("System/Languages")
+        || in_dir("System/Scripts")
+        || in_dir("Data/Temp")
     {
         return true;
     }
@@ -1089,26 +1092,69 @@ pub fn check_app_write_access(app_id: &str, caps: AppCapabilities, vfs_path: &st
     if !app_id.is_empty() {
         let app_dir = format!("Data/Apps/{}", app_id);
         let log_dir = format!("Data/Logs/{}", app_id);
-        let in_dir = |base: &str| {
-            rel.eq_ignore_ascii_case(base)
-                || (rel.len() > base.len()
-                    && rel[..base.len()].eq_ignore_ascii_case(base)
-                    && rel.as_bytes()[base.len()] == b'/')
-        };
-        if in_dir(&app_dir) || in_dir(&log_dir) || rel.eq_ignore_ascii_case("Data/Apps") || rel.eq_ignore_ascii_case("Data/Logs") {
+        if in_dir(&app_dir)
+            || in_dir(&log_dir)
+            || rel.eq_ignore_ascii_case("Data/Apps")
+            || rel.eq_ignore_ascii_case("Data/Logs")
+        {
+            return true;
+        }
+    }
+    // Allow `/Artan/Apps/*` when `CAP_STORAGE_APPS` is granted
+    if caps.has(AppCapabilities::STORAGE_APPS) && in_dir("Artan/Apps") {
+        return true;
+    }
+    // Allow active user's Desktop directory (`/Artan/Users/<user>/Desktop`) when `CAP_DESKTOP` is granted
+    if caps.has(AppCapabilities::DESKTOP) {
+        let user = active_user();
+        let desk_dir = format!("Artan/Users/{}/Desktop", user.username);
+        if in_dir(&desk_dir) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks whether a Ring 3 app with `app_id` and `caps` is allowed to write/modify `vfs_path`.
+pub fn check_app_write_access(app_id: &str, caps: AppCapabilities, vfs_path: &str) -> bool {
+    if caps.has(AppCapabilities::STORAGE_WRITE) {
+        return true;
+    }
+    let norm = crate::fs::normalize_rel_path(vfs_path);
+    let rel = norm.as_str();
+    let in_dir = |base: &str| {
+        rel.eq_ignore_ascii_case(base)
+            || (rel.len() > base.len()
+                && rel[..base.len()].eq_ignore_ascii_case(base)
+                && rel.as_bytes()[base.len()] == b'/')
+    };
+    // Always allow `/Data/Temp/*`
+    if in_dir("Data/Temp") {
+        return true;
+    }
+    // Always allow app's own `/Data/Apps/{app_id}/*` and `/Data/Logs/{app_id}/*` sandbox!
+    if !app_id.is_empty() {
+        let app_dir = format!("Data/Apps/{}", app_id);
+        let log_dir = format!("Data/Logs/{}", app_id);
+        if in_dir(&app_dir)
+            || in_dir(&log_dir)
+            || rel.eq_ignore_ascii_case("Data/Apps")
+            || rel.eq_ignore_ascii_case("Data/Logs")
+        {
             return true;
         }
     }
     // Allow `/Artan/Apps/*` when `CAP_STORAGE_APPS` is granted (e.g. Artan Installer)
-    if caps.has(AppCapabilities::STORAGE_APPS)
-        && (rel.eq_ignore_ascii_case("Artan/Apps")
-            || (rel.len() > 11 && rel[..11].eq_ignore_ascii_case("Artan/Apps/")))
-    {
+    if caps.has(AppCapabilities::STORAGE_APPS) && in_dir("Artan/Apps") {
         return true;
     }
-    // Allow user Desktop shortcuts when `CAP_DESKTOP` is granted
-    if caps.has(AppCapabilities::DESKTOP) && rel.to_ascii_lowercase().contains("/desktop") {
-        return true;
+    // Allow active user's Desktop directory (`/Artan/Users/<user>/Desktop`) when `CAP_DESKTOP` is granted
+    if caps.has(AppCapabilities::DESKTOP) {
+        let user = active_user();
+        let desk_dir = format!("Artan/Users/{}/Desktop", user.username);
+        if in_dir(&desk_dir) {
+            return true;
+        }
     }
     false
 }

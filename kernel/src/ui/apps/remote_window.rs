@@ -109,9 +109,7 @@ impl DesktopApp for RemoteWindowApp {
         }
     }
 
-    fn onCreate(&mut self, ctx: &mut AppContext) {
-        crate::crash::register_window_owner(ctx.window_id, self.owner_pid, &self.title, "");
-    }
+    fn onCreate(&mut self, _ctx: &mut AppContext) {}
 
     fn onResize(&mut self, _ctx: &mut AppContext, width: i32, height: i32) {
         ipc::push_event(
@@ -147,12 +145,11 @@ impl DesktopApp for RemoteWindowApp {
         );
     }
 
-    fn onClose(&mut self, ctx: &mut AppContext) -> bool {
+    fn onClose(&mut self, _ctx: &mut AppContext) -> bool {
         if !ipc::request_client_close(self.handle) {
             return false;
         }
         self.closing = true;
-        crate::crash::unregister_window_owner(ctx.window_id);
         ipc::mark_wm_closed(self.handle);
         true
     }

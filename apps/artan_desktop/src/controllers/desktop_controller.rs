@@ -8,7 +8,8 @@ use libartan::{
     create_dir, fop_kind, is_archive_extension, is_audio_extension, is_image_extension,
     is_text_extension, is_video_extension, list_dir_entries, notify, notify_tone, path_exists,
     read_file_vec, rename_path, shell_get_active_user, shell_get_desktop_gen,
-    shell_list_installed_apps, shell_open_path, stat_path, submit_file_op, sync, translate_system,
+    shell_list_installed_apps, shell_open_path, spawn_app, stat_path, submit_file_op, sync,
+    translate_system,
     unique_dest_path, write_file,
 };
 use libartan_ui::{ArtanWindow, IconId, Rect, TextInput};
@@ -468,6 +469,9 @@ impl DesktopShell {
     }
 
     pub(crate) fn save_positions(&self) {
+        if self.safe_mode {
+            return;
+        }
         let mut out = String::new();
         for sc in &self.shortcuts {
             out.push_str(&format!("{},{},{}\n", sc.id, sc.col, sc.row));
@@ -506,6 +510,32 @@ impl DesktopShell {
     pub(crate) fn launch_selected(&self) {
         for sc in &self.shortcuts {
             if sc.selected {
+                let _ = shell_open_path(&sc.source_file);
+            }
+        }
+    }
+
+    pub(crate) fn launch_selected_admin(&self) {
+        for sc in &self.shortcuts {
+            if !sc.selected {
+                continue;
+            }
+            let mut target = sc.target_path.clone();
+            if sc.source_file.to_ascii_lowercase().ends_with(ARTCUT_EXT) {
+                if let Some(bytes) = read_file_vec(&sc.source_file) {
+                    if let Ok(txt) = core::str::from_utf8(&bytes) {
+                        if let Some(cut) = ArtCutRef::parse(txt) {
+                            if !cut.target.is_empty() {
+                                target = String::from(cut.target);
+                            }
+                        }
+                    }
+                }
+            }
+            let low = target.to_ascii_lowercase();
+            if low.ends_with(".artapp") || low.ends_with(".elf") {
+                let _ = spawn_app(&target, "--admin");
+            } else {
                 let _ = shell_open_path(&sc.source_file);
             }
         }

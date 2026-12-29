@@ -23,6 +23,7 @@ pub(crate) struct DesktopShell {
     pub(crate) wa_y: i32,
     pub(crate) width: i32,
     pub(crate) height: i32,
+    pub(crate) safe_mode: bool,
     pub(crate) username: String,
     pub(crate) desktop_dir: String,
     pub(crate) icon_size_mode: u8, // 0 = Small, 1 = Medium, 2 = Large
@@ -44,12 +45,13 @@ pub(crate) struct DesktopShell {
 
 
 impl DesktopShell {
-    fn new(wa: WorkAreaInfo) -> Self {
+    fn new(wa: WorkAreaInfo, safe_mode: bool) -> Self {
         Self {
             wa_x: wa.x,
             wa_y: wa.y,
             width: wa.width.max(160),
             height: wa.height.max(64),
+            safe_mode,
             username: String::from("artan"),
             desktop_dir: String::from("/Artan/Users/artan/Desktop"),
             icon_size_mode: 1,
@@ -109,6 +111,10 @@ impl AppHandler for DesktopShell {
         match cmd {
             shell_cmd::OPEN_SELECTED => {
                 self.launch_selected();
+                false
+            }
+            shell_cmd::OPEN_SELECTED_ADMIN => {
+                self.launch_selected_admin();
                 false
             }
             shell_cmd::OPEN_WITH_SELECTED => {
@@ -776,7 +782,10 @@ impl AppHandler for DesktopShell {
     }
 }
 
-pub fn run(_args: &str) -> i32 {
+pub fn run(args: &str) -> i32 {
+    let safe_mode = args
+        .split_whitespace()
+        .any(|a| a.eq_ignore_ascii_case("--syssafemode"));
     let wa = shell_get_work_area().unwrap_or(WorkAreaInfo {
         x: 0,
         y: 44,
@@ -795,7 +804,7 @@ pub fn run(_args: &str) -> i32 {
             min_width: 160,
             min_height: 64,
         },
-        DesktopShell::new(wa),
+        DesktopShell::new(wa, safe_mode),
     )
 }
 

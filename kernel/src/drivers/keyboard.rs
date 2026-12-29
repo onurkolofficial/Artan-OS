@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering}
 
 use crate::constants::{matches_any, DRIVER, PATH};
 use crate::io::{inb, outb};
+use crate::sync::IrqSpinLock;
 use crate::{fs, serial_println};
 
 /// 8042 PS/2 data port (read/write).
@@ -612,8 +613,13 @@ pub fn process_scancode_byte(scancode: u8) {
     }
 }
 
+/// Interrupt-safe lock protecting the MPSC keyboard ring buffer against races between
+/// PS/2 `IRQ1` interrupts and Ring 3 USB HID keyboard report injection (`SYS_USB_HID_INPUT`).
+static KEY_QUEUE_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
 /// Pushes one Unicode `char` into the ring buffer if space is available.
 fn push_char(ch: char) {
+    let _guard = KEY_QUEUE_LOCK.lock();
     let write = WRITE_IDX.load(Ordering::Relaxed);
     let next = (write + 1) & (KEY_BUFFER_SIZE - 1);
     if next != READ_IDX.load(Ordering::Acquire) {
@@ -626,6 +632,7 @@ fn push_char(ch: char) {
 
 /// Pops the next decoded Unicode character from the keyboard buffer, if any.
 pub fn pop_char() -> Option<char> {
+    let _guard = KEY_QUEUE_LOCK.lock();
     let read = READ_IDX.load(Ordering::Relaxed);
     if read == WRITE_IDX.load(Ordering::Acquire) {
         return None;

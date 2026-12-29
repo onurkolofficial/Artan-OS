@@ -78,6 +78,15 @@ impl SettingsWindow {
             .find(|p| p.ssid.eq_ignore_ascii_case(&self.selected_wifi_ssid))
     }
 
+    pub(crate) fn selected_backup_snapshot(&self) -> Option<&BackupSnapshotRecord> {
+        if self.selected_backup_id.is_empty() {
+            return None;
+        }
+        self.backup_snapshots
+            .iter()
+            .find(|s| s.id.eq_ignore_ascii_case(&self.selected_backup_id))
+    }
+
     pub(crate) fn open_user_detail(&mut self, username: &str) {
         let clean = username.trim();
         if clean.is_empty() {
@@ -102,6 +111,14 @@ impl SettingsWindow {
         }
         if trimmed.eq_ignore_ascii_case("--apps") {
             self.navigate(PAGE_APPS);
+            return true;
+        }
+        if trimmed.eq_ignore_ascii_case("--backup") {
+            self.navigate(PAGE_BACKUP);
+            return true;
+        }
+        if trimmed.eq_ignore_ascii_case("--update") {
+            self.navigate(PAGE_UPDATE);
             return true;
         }
         false
@@ -190,6 +207,16 @@ impl SettingsWindow {
                 .selected_user_record()
                 .map(|u| u.display_name.clone())
                 .unwrap_or_else(|| self.loc.tr("settings.users.detail", "User Account")),
+            SubScreen::BackupSnapshotDetail => self
+                .selected_backup_snapshot()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| {
+                    self.loc
+                        .tr("settings.backup.detail_title", "Restore Point Details")
+                }),
+            SubScreen::UpdateHistory => {
+                self.loc.tr("settings.update.history_title", "Update History")
+            }
             SubScreen::BluetoothHardware
             | SubScreen::LocationHardware
             | SubScreen::DisplayHardware
@@ -297,6 +324,12 @@ impl SettingsWindow {
         }
         if page == PAGE_USERS || page == PAGE_ADMIN {
             self.refresh_users();
+        }
+        if page == PAGE_BACKUP || sub == SubScreen::BackupSnapshotDetail {
+            self.refresh_backup_state();
+        }
+        if page == PAGE_UPDATE || sub == SubScreen::UpdateHistory {
+            self.refresh_update_state();
         }
         if page == PAGE_STORAGE && sub == SubScreen::None {
             let want_mp = self

@@ -25,6 +25,10 @@ impl FileManagerWindow {
             let vis = self.ui.finish(ev);
             match res {
                 ModalResult::Confirmed(TAG_NEW_DIR, name) => {
+                    let cur = String::from(self.cwd());
+                    if !self.ensure_write_permission(win, &cur) {
+                        return true;
+                    }
                     let clean = name.trim().trim_matches('/');
                     if !clean.is_empty() {
                         let p = self.join_path(clean);
@@ -32,10 +36,13 @@ impl FileManagerWindow {
                             let _ = sync();
                             self.refresh();
                             self.status_note = format!("Created folder: {}", clean);
+                        } else {
+                            self.notify_write_failed(win, &cur);
                         }
                     }
                     return true;
                 }
+                ModalResult::Confirmed(TAG_ADMIN_WARN, _) => return true,
                 ModalResult::Confirmed(TAG_DELETE, _) => {
                     let targets = core::mem::take(&mut self.pending_deletes);
                     let _ = self.submit_delete_or_trash(targets);
@@ -68,7 +75,7 @@ impl FileManagerWindow {
                             return true;
                         }
                     } else {
-                        let _ = self.commit_inline_rename();
+                        let _ = self.commit_inline_rename(win);
                     }
                 }
                 PointerEvent::Move { .. } | PointerEvent::Up { .. } => {
@@ -116,15 +123,15 @@ impl FileManagerWindow {
                     }
                     CTX_RENAME => {
                         if let Some(vis) = self.selected_vis_idx() {
-                            let _ = self.begin_inline_rename(vis);
+                            let _ = self.begin_inline_rename(win, vis);
                         }
                     }
                     CTX_REFRESH => self.refresh(),
                     CTX_NEW_DIR => {
-                        let _ = self.create_new_folder_inline();
+                        let _ = self.create_new_folder_inline(win);
                     }
                     CTX_NEW_TEXT => {
-                        let _ = self.create_new_text_file_inline();
+                        let _ = self.create_new_text_file_inline(win);
                     }
                     CTX_OPEN_TERMINAL => {
                         let target_dir = self
@@ -192,7 +199,7 @@ impl FileManagerWindow {
                     }
                     CTX_RESTORE => {
                         if let Some(ent) = self.selected_entry() {
-                            if self.restore_from_trash(&ent.name) {
+                            if self.restore_from_trash(win, &ent.name) {
                                 self.refresh();
                             }
                         }
@@ -280,10 +287,16 @@ impl FileManagerWindow {
                 }
                 TabStripAction::None => {}
             }
-            let excludes = self
+            let mut excludes = self
                 .tab_strip
                 .layout(zone, self.tabs.len(), allow_new)
                 .exclude_rects();
+            if self.launched_as_admin {
+                let badge_r = self.tree.rectOf(id::ADMIN_BADGE);
+                if badge_r.w > 0 {
+                    excludes.push(badge_r);
+                }
+            }
             if self.csd.interact_header(win, &mut self.ui, ev, &excludes) {
                 let _ = self.ui.finish(ev);
                 return true;

@@ -559,6 +559,21 @@ impl BootSplash {
         }
     }
 
+    /// Renders a single stage of a Ring 0 offline boot operation (Backup Restore, Factory Reset,
+    /// System File Repair, or Offline Update) on the pure-black Artan OS boot canvas.
+    pub fn render_offline_op(&mut self, title: &str, note: &str, status: &str, progress_pct: u8) {
+        self.disable_irq_spinner();
+        self.anim_step = self.anim_step.wrapping_add(3);
+        self.progress_pct = progress_pct.min(100);
+        self.status_text = String::from(status);
+        let note_opt = if note.trim().is_empty() {
+            None
+        } else {
+            Some(note)
+        };
+        self.render_boot_frame(Some(title), note_opt);
+    }
+
     /// Executes the **Artan OS System Update Installation** animated boot screen on pure black.
     pub fn run_update_sequence(&mut self, upd: &PendingUpdate, persist_log: bool) {
         self.disable_irq_spinner();
@@ -1312,9 +1327,18 @@ impl Drop for BootSplash {
     }
 }
 
-/// Live preview helper invoked from `bootscreen` shell subcommands (`preview`, `update`, `welcome`, `shutdown`, `reboot`).
+/// Live preview helper invoked from `bootscreen` shell subcommands
+/// (`preview`, `update`, `welcome`, `shutdown`, `reboot`, `live`, `os-selector`).
 pub fn run_live_preview(info: FramebufferInfo, mode: u8) {
     let active = REGISTERED_FB.lock().unwrap_or(info);
+    if mode == 6 {
+        crate::ui::live_welcome::run_live_welcome(active, true);
+        return;
+    }
+    if mode == 7 {
+        crate::ui::live_welcome::run_os_selector_preview(active);
+        return;
+    }
     let mut splash = if mode <= 2 {
         BootSplash::begin(active)
     } else {

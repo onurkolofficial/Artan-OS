@@ -505,6 +505,280 @@ impl SettingsWindow {
                 );
                 let _ = win.passwordDialog(TAG_HOTSPOT_PASS, 4, &title, &prompt);
             }
+            PageAction::BackupRefresh => {
+                self.refresh_backup_state();
+                self.status = self
+                    .loc
+                    .tr("settings.backup.refreshed", "Backup & recovery status refreshed");
+            }
+            PageAction::BackupSetScope(full) => {
+                self.backup_create_full = full;
+                self.status = if full {
+                    self.loc.tr(
+                        "settings.backup.scope_full_note",
+                        "Backup scope: Full system & personal files",
+                    )
+                } else {
+                    self.loc.tr(
+                        "settings.backup.scope_sys_note",
+                        "Backup scope: System settings & app data",
+                    )
+                };
+            }
+            PageAction::BackupCreatePrompt => {
+                let title = self
+                    .loc
+                    .tr("settings.backup.create_title", "Create Restore Point");
+                let prompt = self.loc.tr(
+                    "settings.backup.create_prompt",
+                    "Enter a name for this restore point (saved to hidden ARTAN_RECOVERY):",
+                );
+                let def_name = if self.backup_create_full {
+                    self.loc
+                        .tr("settings.backup.default_full_name", "Full System Backup")
+                } else {
+                    self.loc
+                        .tr("settings.backup.default_sys_name", "System Restore Point")
+                };
+                if !win.inputDialog(TAG_BACKUP_CREATE_NAME, 4, &title, &prompt, &def_name) {
+                    self.status = self.loc.tr(
+                        "settings.appearance.wp_dialog_err",
+                        "Unable to open system dialog",
+                    );
+                }
+            }
+            PageAction::BackupOpenSnapshot(id) => {
+                self.selected_backup_id = id;
+                self.sub_hide_sidebar = false;
+                self.open_sub_screen(SubScreen::BackupSnapshotDetail);
+            }
+            PageAction::BackupRestorePrompt(id) => {
+                self.selected_backup_id = id.clone();
+                let title = self
+                    .loc
+                    .tr("settings.backup.restore_dialog_title", "Restore System Backup");
+                let prompt = self.loc.tr_fmt(
+                    "settings.backup.restore_dialog_body",
+                    "Artan OS will restart into Ring 0 Recovery to restore '{id}'. Allow administrator permission to continue?",
+                    &[("id", &id)],
+                );
+                let app_lbl = self
+                    .loc
+                    .tr("settings.cat.backup.title", "System Backup & Restore");
+                let _ = win.adminAuthDialog(TAG_BACKUP_RESTORE_ADMIN, &title, &prompt, &app_lbl);
+            }
+            PageAction::BackupDeletePrompt(id) => {
+                self.selected_backup_id = id.clone();
+                let title = self
+                    .loc
+                    .tr("settings.backup.delete_dialog_title", "Delete Restore Point");
+                let body = self.loc.tr_fmt(
+                    "settings.backup.delete_dialog_body",
+                    "Permanently delete restore point '{id}' from hidden ARTAN_RECOVERY?",
+                    &[("id", &id)],
+                );
+                let ok_lbl = self.loc.tr("settings.users.delete_btn", "Delete");
+                let _ = win.confirmDialog(TAG_BACKUP_DELETE_CONFIRM, 1, &title, &body, &ok_lbl);
+            }
+            PageAction::BackupRepairPrompt => {
+                let title = self
+                    .loc
+                    .tr("settings.backup.repair_title", "Repair System Files");
+                let body = self.loc.tr(
+                    "settings.backup.repair_confirm",
+                    "Verify /System against the hidden ARTAN_RECOVERY factory image and repair any missing or corrupt files?",
+                );
+                let ok_lbl = self.loc.tr("settings.backup.repair_btn", "Repair");
+                let _ = win.confirmDialog(TAG_BACKUP_REPAIR_CONFIRM, 1, &title, &body, &ok_lbl);
+            }
+            PageAction::BackupResetSoftPrompt => {
+                let title = self
+                    .loc
+                    .tr("settings.backup.reset_soft_title", "Factory Reset (Keep Personal Files)");
+                let prompt = self.loc.tr(
+                    "settings.backup.reset_soft_confirm",
+                    "Artan OS will restart into Ring 0 to reset system settings and app data to factory defaults while keeping /Artan/Users. Continue?",
+                );
+                let app_lbl = self
+                    .loc
+                    .tr("settings.cat.backup.title", "System Backup & Restore");
+                let _ = win.adminAuthDialog(TAG_BACKUP_RESET_SOFT_ADMIN, &title, &prompt, &app_lbl);
+            }
+            PageAction::BackupResetFullPrompt => {
+                let title = self
+                    .loc
+                    .tr("settings.backup.reset_full_title", "Full Factory Reset (Erase All Data)");
+                let prompt = self.loc.tr(
+                    "settings.backup.reset_full_confirm",
+                    "WARNING: Artan OS will restart into Ring 0 and erase ALL personal files, accounts and settings back to factory defaults. Continue?",
+                );
+                let app_lbl = self
+                    .loc
+                    .tr("settings.cat.backup.title", "System Backup & Restore");
+                let _ = win.adminAuthDialog(TAG_BACKUP_RESET_FULL_ADMIN, &title, &prompt, &app_lbl);
+            }
+            PageAction::BackupCancelPending => {
+                let out = exec_shell("backup cancel");
+                self.refresh_backup_state();
+                let msg = out.trim();
+                self.status = if msg.is_empty() {
+                    self.loc
+                        .tr("settings.backup.pending_cancelled", "Pending operation cancelled")
+                } else {
+                    String::from(msg)
+                };
+            }
+            PageAction::UpdateRefresh => {
+                self.update_status.last_error.clear();
+                self.refresh_update_state();
+                self.status = self
+                    .loc
+                    .tr("settings.update.refreshed", "System update status refreshed");
+            }
+            PageAction::UpdateCheck => {
+                let out = exec_shell("update check --raw");
+                let first = out.lines().next().unwrap_or("").trim();
+                if first.to_ascii_lowercase().contains("update check failed:") {
+                    self.update_status.last_error = String::from(first);
+                    self.status = String::from(first);
+                } else {
+                    self.update_status.last_error.clear();
+                    self.refresh_update_state();
+                    let ntitle = self
+                        .loc
+                        .tr("settings.cat.update.title", "System Update");
+                    if self.update_status.update_available {
+                        self.status = self.loc.tr_fmt(
+                            "settings.update.status_available",
+                            "Update available: Artan OS v{version}",
+                            &[("version", &self.update_status.latest_version)],
+                        );
+                        let _ = notify(&ntitle, &self.status, 1);
+                    } else {
+                        self.status = self
+                            .loc
+                            .tr("settings.update.status_uptodate", "Artan OS is up to date");
+                    }
+                }
+            }
+            PageAction::UpdateDownload => {
+                let out = exec_shell("update download");
+                let first = out.lines().next().unwrap_or("").trim();
+                if first.to_ascii_lowercase().contains("update download failed:") {
+                    self.update_status.last_error = String::from(first);
+                    self.status = String::from(first);
+                } else {
+                    self.update_status.last_error.clear();
+                    self.refresh_update_state();
+                    self.status = if first.is_empty() {
+                        self.loc.tr(
+                            "settings.update.status_downloaded",
+                            "Update downloaded and verified",
+                        )
+                    } else {
+                        String::from(first)
+                    };
+                    let ntitle = self
+                        .loc
+                        .tr("settings.cat.update.title", "System Update");
+                    let _ = notify(&ntitle, &self.status, 1);
+                }
+            }
+            PageAction::UpdateInstallRebootPrompt => {
+                let ver = if !self.update_status.staged_version.is_empty() {
+                    self.update_status.staged_version.clone()
+                } else {
+                    self.update_status.latest_version.clone()
+                };
+                let title = self
+                    .loc
+                    .tr("settings.update.install_dialog_title", "Restart & Install Update");
+                let prompt = self.loc.tr_fmt(
+                    "settings.update.install_dialog_body",
+                    "Artan OS will restart into Ring 0 to verify and install Artan OS v{version} (creating a pre-update restore point if enabled). Continue?",
+                    &[("version", &ver)],
+                );
+                let app_lbl = self
+                    .loc
+                    .tr("settings.cat.update.title", "System Update");
+                let _ = win.adminAuthDialog(TAG_UPDATE_INSTALL_ADMIN, &title, &prompt, &app_lbl);
+            }
+            PageAction::UpdateCancelPrompt => {
+                let title = self
+                    .loc
+                    .tr("settings.update.cancel_dialog_title", "Cancel Staged Update");
+                let body = self.loc.tr(
+                    "settings.update.cancel_dialog_body",
+                    "Remove the downloaded update package and cancel scheduled installation on next restart?",
+                );
+                let ok_lbl = self
+                    .loc
+                    .tr("settings.update.cancel_btn", "Cancel Update");
+                let _ = win.confirmDialog(TAG_UPDATE_CANCEL_CONFIRM, 1, &title, &body, &ok_lbl);
+            }
+            PageAction::UpdateStageLocalPrompt => {
+                let title = self.loc.tr(
+                    "settings.update.local_dialog_title",
+                    "Select Signed Update Package (.artupd)",
+                );
+                let start_dir = self.active_user_home_dir();
+                if !win.openFileDialog(TAG_UPDATE_LOCAL_PKG, &title, &start_dir) {
+                    self.status = self.loc.tr(
+                        "settings.appearance.wp_dialog_err",
+                        "Unable to open system dialog",
+                    );
+                }
+            }
+            PageAction::UpdateSetChannel(ch) => {
+                let out = exec_shell(&format!("update config channel {}", ch));
+                self.update_status.last_error.clear();
+                self.refresh_update_state();
+                let msg = out.trim();
+                self.status = if msg.is_empty() {
+                    self.loc
+                        .tr("settings.update.channel_updated", "Update channel updated")
+                } else {
+                    String::from(msg)
+                };
+            }
+            PageAction::UpdateEditUrlPrompt => {
+                let title = self
+                    .loc
+                    .tr("settings.update.url_dialog_title", "Update Server URL");
+                let prompt = self.loc.tr(
+                    "settings.update.url_dialog_prompt",
+                    "Enter Cloud Run or HTTPS update server base URL (e.g. https://updates.artanos.org):",
+                );
+                let cur = self.update_status.server_url.clone();
+                if !win.inputDialog(TAG_UPDATE_URL_INPUT, 4, &title, &prompt, &cur) {
+                    self.status = self.loc.tr(
+                        "settings.appearance.wp_dialog_err",
+                        "Unable to open system dialog",
+                    );
+                }
+            }
+            PageAction::UpdateToggleAutoCheck(en) => {
+                let _ = exec_shell(if en {
+                    "update config auto-check on"
+                } else {
+                    "update config auto-check off"
+                });
+                self.refresh_update_state();
+                self.status = self
+                    .loc
+                    .tr("settings.update.prefs_saved", "Update preference saved");
+            }
+            PageAction::UpdateToggleAutoBackup(en) => {
+                let _ = exec_shell(if en {
+                    "update config auto-backup on"
+                } else {
+                    "update config auto-backup off"
+                });
+                self.refresh_update_state();
+                self.status = self
+                    .loc
+                    .tr("settings.update.prefs_saved", "Update preference saved");
+            }
         }
     }
 
@@ -692,6 +966,158 @@ impl SettingsWindow {
             } else {
                 self.apply(&format!("hotspot password {}", pass));
             }
+            return true;
+        } else if tag == TAG_BACKUP_CREATE_NAME && accepted {
+            let scope = if self.backup_create_full { "full" } else { "system" };
+            let clean: String = value
+                .trim()
+                .chars()
+                .filter(|c| !c.is_control() && *c != '|' && *c != '=')
+                .collect();
+            let cmd = if clean.is_empty() {
+                format!("backup create {}", scope)
+            } else {
+                format!("backup create {} {}", scope, clean)
+            };
+            let out = exec_shell(&cmd);
+            self.refresh_backup_state();
+            let msg = out.lines().next().unwrap_or("").trim();
+            self.status = if msg.is_empty() {
+                self.loc
+                    .tr("settings.backup.created_status", "Restore point created")
+            } else {
+                String::from(msg)
+            };
+            let ntitle = self
+                .loc
+                .tr("settings.cat.backup.title", "System Backup & Restore");
+            let _ = notify(&ntitle, &self.status, 1);
+            return true;
+        } else if tag == TAG_BACKUP_RESTORE_ADMIN && accepted && !self.selected_backup_id.is_empty()
+        {
+            let id = self.selected_backup_id.clone();
+            let out = exec_shell(&format!("backup restore {} --reboot", id));
+            self.refresh_backup_state();
+            let msg = out.trim();
+            if !msg.is_empty() {
+                self.status = String::from(msg);
+            }
+            return true;
+        } else if tag == TAG_BACKUP_DELETE_CONFIRM
+            && accepted
+            && !self.selected_backup_id.is_empty()
+        {
+            let id = self.selected_backup_id.clone();
+            let out = exec_shell(&format!("backup delete {}", id));
+            self.selected_backup_id.clear();
+            self.refresh_backup_state();
+            self.leave_sub_screen();
+            let msg = out.trim();
+            self.status = if msg.is_empty() {
+                self.loc
+                    .tr("settings.backup.deleted_status", "Restore point deleted")
+            } else {
+                String::from(msg)
+            };
+            return true;
+        } else if tag == TAG_BACKUP_REPAIR_CONFIRM && accepted {
+            let out = exec_shell("backup repair");
+            self.refresh_backup_state();
+            let last_line = out.lines().last().unwrap_or("").trim();
+            self.status = if last_line.is_empty() {
+                self.loc
+                    .tr("settings.backup.repair_done", "System file verification complete")
+            } else {
+                String::from(last_line)
+            };
+            let ntitle = self
+                .loc
+                .tr("settings.backup.repair_title", "Repair System Files");
+            let _ = notify(&ntitle, &self.status, 1);
+            return true;
+        } else if tag == TAG_BACKUP_RESET_SOFT_ADMIN && accepted {
+            let out = exec_shell("backup factory-reset soft --reboot");
+            self.refresh_backup_state();
+            if !out.trim().is_empty() {
+                self.status = String::from(out.trim());
+            }
+            return true;
+        } else if tag == TAG_BACKUP_RESET_FULL_ADMIN && accepted {
+            let out = exec_shell("backup factory-reset full --reboot");
+            self.refresh_backup_state();
+            if !out.trim().is_empty() {
+                self.status = String::from(out.trim());
+            }
+            return true;
+        } else if tag == TAG_UPDATE_URL_INPUT && accepted {
+            let url = value.trim();
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                self.status = self.loc.tr(
+                    "settings.update.url_invalid",
+                    "Server URL must start with https:// or http://",
+                );
+            } else {
+                let out = exec_shell(&format!("update config url {}", url));
+                self.update_status.last_error.clear();
+                self.refresh_update_state();
+                let msg = out.trim();
+                self.status = if msg.is_empty() {
+                    self.loc
+                        .tr("settings.update.url_saved", "Update server URL updated")
+                } else {
+                    String::from(msg)
+                };
+            }
+            return true;
+        } else if tag == TAG_UPDATE_INSTALL_ADMIN && accepted {
+            let out = exec_shell("update install --reboot");
+            self.refresh_update_state();
+            if !out.trim().is_empty() {
+                self.status = String::from(out.trim());
+            }
+            return true;
+        } else if tag == TAG_UPDATE_LOCAL_PKG && accepted {
+            let trimmed = value.trim();
+            if !trimmed.to_ascii_lowercase().ends_with(".artupd") {
+                self.status = self.loc.tr(
+                    "settings.update.local_invalid",
+                    "Selected file must be a signed .artupd update package",
+                );
+            } else {
+                let out = exec_shell(&format!("update stage {}", trimmed));
+                let first = out.lines().next().unwrap_or("").trim();
+                if first.to_ascii_lowercase().contains("update stage failed:") {
+                    self.update_status.last_error = String::from(first);
+                    self.status = String::from(first);
+                } else {
+                    self.update_status.last_error.clear();
+                    self.refresh_update_state();
+                    self.status = if first.is_empty() {
+                        self.loc.tr(
+                            "settings.update.local_staged",
+                            "Local update package verified and staged",
+                        )
+                    } else {
+                        String::from(first)
+                    };
+                    let ntitle = self
+                        .loc
+                        .tr("settings.cat.update.title", "System Update");
+                    let _ = notify(&ntitle, &self.status, 1);
+                }
+            }
+            return true;
+        } else if tag == TAG_UPDATE_CANCEL_CONFIRM && accepted {
+            let out = exec_shell("update cancel");
+            self.update_status.last_error.clear();
+            self.refresh_update_state();
+            let msg = out.trim();
+            self.status = if msg.is_empty() {
+                self.loc
+                    .tr("settings.update.cancelled", "Staged system update cancelled")
+            } else {
+                String::from(msg)
+            };
             return true;
         }
         false

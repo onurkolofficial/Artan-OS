@@ -597,7 +597,8 @@ impl TrueTypeFont {
             self.cache.remove(0);
         }
         self.cache.push(glyph);
-        self.cache.last().unwrap()
+        let last_idx = self.cache.len() - 1;
+        &self.cache[last_idx]
     }
 
     fn rasterize_glyph(&self, ch: char, px_height: i32) -> RasterGlyph {

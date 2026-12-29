@@ -669,6 +669,996 @@ impl SettingsWindow {
                     PageAction::AdminResetPermsConfirm,
                 );
             }
+            PAGE_UPDATE => {
+                if self.sub_screen == SubScreen::UpdateHistory {
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.update.history_sec", "Applied System Updates"),
+                        Some(self.loc.tr(
+                            "settings.update.history_sub",
+                            "Verified Artan OS OTA updates installed on this device",
+                        )),
+                    );
+
+                    if self.update_history.is_empty() {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 46),
+                            text: self.loc.tr(
+                                "settings.update.history_empty",
+                                "No system updates have been installed yet.",
+                            ),
+                        });
+                        y += 46 + BLOCK_GAP;
+                    } else {
+                        let mut rows = Vec::new();
+                        for h in &self.update_history {
+                            let label = format!(
+                                "v{} → v{}  ·  {}  ·  {}",
+                                h.from_version, h.to_version, h.channel, h.timestamp
+                            );
+                            let val = if h.summary.is_empty() {
+                                self.loc.tr_fmt(
+                                    "settings.backup.files_count",
+                                    "{count} file(s)",
+                                    &[("count", &format!("{}", h.file_count))],
+                                )
+                            } else {
+                                format!(
+                                    "{} ({})",
+                                    h.summary,
+                                    self.loc.tr_fmt(
+                                        "settings.backup.files_count",
+                                        "{count} file(s)",
+                                        &[("count", &format!("{}", h.file_count))],
+                                    )
+                                )
+                            };
+                            rows.push(DetailRow {
+                                label,
+                                value: val,
+                                value_accent: Some(Color::rgb(52, 211, 153)),
+                            });
+                        }
+                        let card_h = (rows.len() as i32) * 56 + 4;
+                        blocks.push(Block::DetailCard {
+                            rect: Rect::new(x, y, w, card_h),
+                            rows,
+                            buttons: Vec::new(),
+                        });
+                        y += card_h + BLOCK_GAP;
+                    }
+                } else {
+                    let st = &self.update_status;
+                    let cur_ver = if st.current_version.is_empty() {
+                        String::from("1.0.0.2701")
+                    } else {
+                        st.current_version.clone()
+                    };
+
+                    // ── Section 1: System Update Status ──
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.update.sec_status", "Artan OS Software Update"),
+                        Some(self.loc.tr(
+                            "settings.update.sec_status_sub",
+                            "Receive signed OTA updates verified with Ed25519 over TLS 1.3",
+                        )),
+                    );
+
+                    let (state_val, state_col) = if st.pending_boot_op {
+                        let v = if !st.staged_version.is_empty() {
+                            st.staged_version.as_str()
+                        } else {
+                            st.latest_version.as_str()
+                        };
+                        (
+                            self.loc.tr_fmt(
+                                "settings.update.state_pending_reboot",
+                                "Scheduled for next restart (v{version})",
+                                &[("version", v)],
+                            ),
+                            Some(Color::rgb(251, 191, 36)),
+                        )
+                    } else if st.staged_present {
+                        (
+                            self.loc.tr_fmt(
+                                "settings.update.state_staged",
+                                "Downloaded & verified (v{version}) — ready to install",
+                                &[("version", &st.staged_version)],
+                            ),
+                            Some(Color::rgb(52, 211, 153)),
+                        )
+                    } else if st.update_available {
+                        (
+                            self.loc.tr_fmt(
+                                "settings.update.state_available",
+                                "Update available: Artan OS v{version}",
+                                &[("version", &st.latest_version)],
+                            ),
+                            Some(Color::rgb(56, 189, 248)),
+                        )
+                    } else if !st.latest_version.is_empty() {
+                        (
+                            self.loc.tr_fmt(
+                                "settings.update.state_uptodate",
+                                "Up to date (latest v{version})",
+                                &[("version", &st.latest_version)],
+                            ),
+                            Some(Color::rgb(52, 211, 153)),
+                        )
+                    } else {
+                        (
+                            self.loc
+                                .tr("settings.update.state_unchecked", "Not checked yet"),
+                            None,
+                        )
+                    };
+
+                    let ch_lbl = if st.channel.eq_ignore_ascii_case("beta") {
+                        self.loc.tr("settings.update.channel_beta", "Beta")
+                    } else {
+                        self.loc.tr("settings.update.channel_stable", "Stable")
+                    };
+                    let srv_lbl = if st.server_url.is_empty() {
+                        String::from("https://updates.artanos.org")
+                    } else {
+                        st.server_url.clone()
+                    };
+
+                    let mut status_rows = vec![
+                        DetailRow {
+                            label: self.loc.tr("settings.update.lbl_current", "Installed Version"),
+                            value: format!("Artan OS v{}", cur_ver),
+                            value_accent: None,
+                        },
+                        DetailRow {
+                            label: self.loc.tr("settings.update.lbl_status", "Update Status"),
+                            value: state_val,
+                            value_accent: state_col,
+                        },
+                        DetailRow {
+                            label: self.loc.tr("settings.update.lbl_source", "Channel & Cloud Server"),
+                            value: format!("{} · {}", ch_lbl, srv_lbl),
+                            value_accent: None,
+                        },
+                    ];
+
+                    if st.dl_active {
+                        status_rows.push(DetailRow {
+                            label: self.loc.tr("settings.update.lbl_progress", "Download Progress"),
+                            value: format!(
+                                "{}% ({} / {})",
+                                st.dl_pct,
+                                format_bytes_human(st.dl_bytes),
+                                format_bytes_human(st.dl_total)
+                            ),
+                            value_accent: Some(Color::rgb(56, 189, 248)),
+                        });
+                    }
+
+                    if !st.last_error.is_empty() {
+                        status_rows.push(DetailRow {
+                            label: self.loc.tr("settings.update.lbl_error", "Last Message"),
+                            value: st.last_error.clone(),
+                            value_accent: Some(Color::rgb(248, 113, 113)),
+                        });
+                    }
+
+                    let chk_lbl = self
+                        .loc
+                        .tr("settings.update.check_btn", "Check for Updates");
+                    let chk_bw = (Canvas::measure_text(&chk_lbl, 1) + 28).clamp(136, 220);
+                    let ref_lbl = self.loc.tr("settings.action.refresh", "Refresh");
+                    let ref_bw = (Canvas::measure_text(&ref_lbl, 1) + 28).clamp(96, 160);
+                    let btn_y = y + (status_rows.len() as i32) * 56 + 12;
+                    let status_card_h = (btn_y + 34 - y) + 14;
+                    blocks.push(Block::DetailCard {
+                        rect: Rect::new(x, y, w, status_card_h),
+                        rows: status_rows,
+                        buttons: vec![
+                            CardInlineBtn {
+                                id: ID_UPDATE_CHECK,
+                                rect: Rect::new(x + 16, btn_y, chk_bw, 34),
+                                label: chk_lbl,
+                                variant: ButtonVariant::Primary,
+                                action: PageAction::UpdateCheck,
+                            },
+                            CardInlineBtn {
+                                id: ID_UPDATE_REFRESH,
+                                rect: Rect::new(x + 16 + chk_bw + 10, btn_y, ref_bw, 34),
+                                label: ref_lbl,
+                                variant: ButtonVariant::Standard,
+                                action: PageAction::UpdateRefresh,
+                            },
+                        ],
+                    });
+                    y += status_card_h + BLOCK_GAP + 4;
+
+                    // ── Section 2: Available or Staged Release Details ──
+                    if st.update_available || st.staged_present {
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            if st.staged_present {
+                                self.loc
+                                    .tr("settings.update.sec_staged", "Ready to Install")
+                            } else {
+                                self.loc
+                                    .tr("settings.update.sec_available", "Available Update")
+                            },
+                            Some(self.loc.tr(
+                                "settings.update.sec_release_sub",
+                                "Cryptographically signed package verified against the official Artan OS key",
+                            )),
+                        );
+
+                        let target_ver = if st.staged_present {
+                            st.staged_version.as_str()
+                        } else {
+                            st.latest_version.as_str()
+                        };
+                        let pkg_bytes = if st.staged_present {
+                            st.staged_bytes
+                        } else {
+                            st.package_size
+                        };
+                        let sig_txt = if st.staged_present && !st.staged_signature.is_empty() {
+                            st.staged_signature.clone()
+                        } else if !st.signature.is_empty() {
+                            st.signature.clone()
+                        } else {
+                            String::from("Trusted (Artan Official)")
+                        };
+
+                        let mut rel_rows = vec![DetailRow {
+                            label: self.loc.tr("settings.update.lbl_target", "Release Version"),
+                            value: if st.released_at.is_empty() {
+                                format!("Artan OS v{}", target_ver)
+                            } else {
+                                format!("Artan OS v{} ({})", target_ver, st.released_at)
+                            },
+                            value_accent: Some(Color::rgb(56, 189, 248)),
+                        }];
+                        if !st.summary.is_empty() {
+                            rel_rows.push(DetailRow {
+                                label: self.loc.tr("settings.update.lbl_summary", "Summary"),
+                                value: st.summary.clone(),
+                                value_accent: None,
+                            });
+                        }
+                        if !st.notes.is_empty() {
+                            rel_rows.push(DetailRow {
+                                label: self.loc.tr("settings.update.lbl_notes", "Release Notes"),
+                                value: st.notes.clone(),
+                                value_accent: None,
+                            });
+                        }
+                        let size_val = if st.staged_present && st.staged_files > 0 {
+                            format!(
+                                "{} · {}",
+                                format_bytes_human(pkg_bytes),
+                                self.loc.tr_fmt(
+                                    "settings.backup.files_count",
+                                    "{count} file(s)",
+                                    &[("count", &format!("{}", st.staged_files))],
+                                )
+                            )
+                        } else {
+                            format_bytes_human(pkg_bytes)
+                        };
+                        rel_rows.push(DetailRow {
+                            label: self.loc.tr("settings.update.lbl_size", "Package Size"),
+                            value: size_val,
+                            value_accent: None,
+                        });
+                        rel_rows.push(DetailRow {
+                            label: self.loc.tr("settings.update.lbl_sig", "Ed25519 Signature"),
+                            value: sig_txt,
+                            value_accent: Some(Color::rgb(52, 211, 153)),
+                        });
+                        if st.staged_kernel {
+                            rel_rows.push(DetailRow {
+                                label: self.loc.tr("settings.update.lbl_scope", "Update Scope"),
+                                value: self.loc.tr(
+                                    "settings.update.scope_kernel",
+                                    "Includes Kernel / UEFI Bootloader update",
+                                ),
+                                value_accent: Some(Color::rgb(251, 191, 36)),
+                            });
+                        }
+
+                        let rel_card_h = (rel_rows.len() as i32) * 56 + 4;
+                        blocks.push(Block::DetailCard {
+                            rect: Rect::new(x, y, w, rel_card_h),
+                            rows: rel_rows,
+                            buttons: Vec::new(),
+                        });
+                        y += rel_card_h + BLOCK_GAP;
+
+                        if st.staged_present {
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_UPDATE_INSTALL_REBOOT,
+                                self.loc.tr(
+                                    "settings.update.install_title",
+                                    "Restart & Install Update",
+                                ),
+                                self.loc.tr(
+                                    "settings.update.install_desc",
+                                    "Restart into Ring 0 to safely apply the verified update with automatic rollback",
+                                ),
+                                IconId::Reboot,
+                                self.loc.tr("settings.update.install_btn", "Restart & Install"),
+                                ButtonVariant::Primary,
+                                PageAction::UpdateInstallRebootPrompt,
+                            );
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_UPDATE_CANCEL,
+                                self.loc
+                                    .tr("settings.update.cancel_title", "Cancel Staged Update"),
+                                self.loc.tr(
+                                    "settings.update.cancel_desc",
+                                    "Remove downloaded .artupd package and clear pending boot installation",
+                                ),
+                                IconId::Trash,
+                                self.loc.tr("settings.update.cancel_btn", "Cancel Update"),
+                                ButtonVariant::Danger,
+                                PageAction::UpdateCancelPrompt,
+                            );
+                        } else if st.update_available {
+                            let dl_desc = if st.compatible {
+                                self.loc.tr(
+                                    "settings.update.download_desc",
+                                    "Stream signed .artupd package to disk and verify SHA-256 & Ed25519 signature",
+                                )
+                            } else {
+                                self.loc.tr(
+                                    "settings.update.incompatible_desc",
+                                    "This release requires a newer minimum Artan OS version",
+                                )
+                            };
+                            push_button(
+                                &mut blocks,
+                                x,
+                                w,
+                                &mut y,
+                                ID_UPDATE_DOWNLOAD,
+                                self.loc.tr(
+                                    "settings.update.download_title",
+                                    "Download & Verify Update",
+                                ),
+                                dl_desc,
+                                IconId::Download,
+                                self.loc.tr("settings.update.download_btn", "Download"),
+                                ButtonVariant::Primary,
+                                PageAction::UpdateDownload,
+                            );
+                        }
+                    }
+
+                    // ── Section 3: Cloud Server & Update Preferences ──
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.update.sec_prefs", "Update Source & Preferences"),
+                        Some(self.loc.tr(
+                            "settings.update.sec_prefs_sub",
+                            "Configure Google Cloud Run server endpoint, release channel and safety options",
+                        )),
+                    );
+
+                    let is_beta = st.channel.eq_ignore_ascii_case("beta");
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_UPDATE_CHANNEL,
+                        self.loc.tr("settings.update.channel_title", "Release Channel"),
+                        self.loc.tr(
+                            "settings.update.channel_desc",
+                            "Choose Stable for production releases or Beta for early testing builds",
+                        ),
+                        IconId::Sliders,
+                        vec![
+                            self.loc.tr("settings.update.channel_stable", "Stable"),
+                            self.loc.tr("settings.update.channel_beta", "Beta"),
+                        ],
+                        Some(if is_beta { 1 } else { 0 }),
+                        vec![
+                            PageAction::UpdateSetChannel(String::from("stable")),
+                            PageAction::UpdateSetChannel(String::from("beta")),
+                        ],
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_UPDATE_EDIT_URL,
+                        self.loc
+                            .tr("settings.update.server_title", "Update Server URL"),
+                        srv_lbl,
+                        IconId::Globe,
+                        self.loc.tr("settings.users.change_pw_btn", "Change"),
+                        ButtonVariant::Standard,
+                        PageAction::UpdateEditUrlPrompt,
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_UPDATE_AUTO_CHECK_TOG,
+                        self.loc
+                            .tr("settings.update.auto_check_title", "Automatic Update Checks"),
+                        self.loc.tr(
+                            "settings.update.auto_check_desc",
+                            "Periodically check the configured server for signed Artan OS releases",
+                        ),
+                        IconId::Refresh,
+                        st.auto_check,
+                        PageAction::UpdateToggleAutoCheck(!st.auto_check),
+                    );
+
+                    push_toggle(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_UPDATE_AUTO_BACKUP_TOG,
+                        self.loc.tr(
+                            "settings.update.auto_backup_title",
+                            "Automatic Pre-Update Restore Point",
+                        ),
+                        self.loc.tr(
+                            "settings.update.auto_backup_desc",
+                            "Save a system restore point to hidden ARTAN_RECOVERY before installing updates",
+                        ),
+                        IconId::ShieldAdmin,
+                        st.auto_backup,
+                        PageAction::UpdateToggleAutoBackup(!st.auto_backup),
+                    );
+
+                    // ── Section 4: Offline Package, History & Backup ──
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.update.sec_tools", "Offline Packages & History"),
+                        None,
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_UPDATE_LOCAL_STAGE,
+                        self.loc.tr(
+                            "settings.update.local_title",
+                            "Install from Local .artupd File",
+                        ),
+                        self.loc.tr(
+                            "settings.update.local_desc",
+                            "Select a signed .artupd update package from local storage or USB drive",
+                        ),
+                        IconId::Package,
+                        self.loc.tr("settings.update.local_btn", "Browse..."),
+                        ButtonVariant::Standard,
+                        PageAction::UpdateStageLocalPrompt,
+                    );
+
+                    let hist_badge = format!("{}", self.update_history.len());
+                    blocks.push(Block::SubNavRow {
+                        rect: Rect::new(x, y, w, ROW_H),
+                        id: ID_UPDATE_HISTORY_SUB,
+                        title: self
+                            .loc
+                            .tr("settings.update.history_title", "Update History"),
+                        desc: self.loc.tr(
+                            "settings.update.history_row_desc",
+                            "View previously installed Artan OS updates and timestamps",
+                        ),
+                        badge: hist_badge,
+                        icon: IconId::Clock,
+                        sub: SubScreen::UpdateHistory,
+                    });
+                    y += ROW_H + BLOCK_GAP;
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_UPDATE_OPEN_BACKUP,
+                        self.loc
+                            .tr("settings.cat.backup.title", "System Backup & Restore"),
+                        self.loc.tr(
+                            "settings.update.open_backup_desc",
+                            "Manage restore points on hidden ARTAN_RECOVERY or roll back system changes",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.apps.open_btn", "Open"),
+                        ButtonVariant::Standard,
+                        PageAction::NavigatePage(PAGE_BACKUP),
+                    );
+                }
+            }
+            PAGE_BACKUP => {
+                if self.sub_screen == SubScreen::BackupSnapshotDetail {
+                    if let Some(snap) = self.selected_backup_snapshot().cloned() {
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc
+                                .tr("settings.backup.detail_sec", "Restore Point Information"),
+                            None,
+                        );
+                        let scope_lbl = if snap.scope.eq_ignore_ascii_case("full") {
+                            self.loc
+                                .tr("settings.backup.scope_full", "Full (+ Personal Files)")
+                        } else {
+                            self.loc
+                                .tr("settings.backup.scope_sys", "System & Settings")
+                        };
+                        let rows = vec![
+                            DetailRow {
+                                label: self.loc.tr("settings.backup.lbl_name", "Restore Point Name"),
+                                value: snap.name.clone(),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.backup.lbl_id", "Snapshot ID"),
+                                value: snap.id.clone(),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.backup.lbl_scope", "Backup Scope"),
+                                value: scope_lbl,
+                                value_accent: Some(Color::rgb(56, 189, 248)),
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.backup.lbl_created", "Created"),
+                                value: snap.created.clone(),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.backup.lbl_version", "Artan OS Version"),
+                                value: format!("v{}", snap.os_version),
+                                value_accent: None,
+                            },
+                            DetailRow {
+                                label: self.loc.tr("settings.backup.lbl_size", "Files & Size"),
+                                value: format!(
+                                    "{} · {}",
+                                    self.loc.tr_fmt(
+                                        "settings.backup.files_count",
+                                        "{count} file(s)",
+                                        &[("count", &format!("{}", snap.file_count))],
+                                    ),
+                                    format_bytes_human(snap.total_bytes)
+                                ),
+                                value_accent: None,
+                            },
+                        ];
+                        let card_h = (rows.len() as i32) * 56 + 4;
+                        blocks.push(Block::DetailCard {
+                            rect: Rect::new(x, y, w, card_h),
+                            rows,
+                            buttons: Vec::new(),
+                        });
+                        y += card_h + BLOCK_GAP + 6;
+
+                        push_section(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            self.loc.tr("settings.backup.detail_actions", "Restore Point Actions"),
+                            Some(self.loc.tr(
+                                "settings.backup.detail_actions_desc",
+                                "Restoring restarts Artan OS into Ring 0 to apply the backup safely before the desktop opens",
+                            )),
+                        );
+
+                        push_button(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_BACKUP_DETAIL_RESTORE,
+                            self.loc
+                                .tr("settings.backup.restore_btn_title", "Restore System to This Point"),
+                            self.loc.tr(
+                                "settings.backup.restore_btn_desc",
+                                "Schedule offline Ring 0 restore and restart Artan OS immediately",
+                            ),
+                            IconId::Refresh,
+                            self.loc.tr("settings.backup.restore_btn", "Restore"),
+                            ButtonVariant::Primary,
+                            PageAction::BackupRestorePrompt(snap.id.clone()),
+                        );
+
+                        push_button(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_BACKUP_DETAIL_DELETE,
+                            self.loc
+                                .tr("settings.backup.delete_btn_title", "Delete Restore Point"),
+                            self.loc.tr(
+                                "settings.backup.delete_btn_desc",
+                                "Permanently delete this backup from hidden ARTAN_RECOVERY",
+                            ),
+                            IconId::Trash,
+                            self.loc.tr("settings.users.delete_btn", "Delete"),
+                            ButtonVariant::Danger,
+                            PageAction::BackupDeletePrompt(snap.id),
+                        );
+                    } else {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 42),
+                            text: self
+                                .loc
+                                .tr("settings.backup.not_found", "Selected restore point was not found."),
+                        });
+                    }
+                } else {
+                    let st = &self.backup_status;
+
+                    // ── Section 1: Hidden Recovery Partition Telemetry ──
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.backup.sec_partition", "Hidden Recovery Partition"),
+                        Some(self.loc.tr(
+                            "settings.backup.sec_partition_sub",
+                            "Dedicated AFS partition isolated inside Ring 0 (hidden from File Manager and user apps)",
+                        )),
+                    );
+
+                    let (part_val, part_col) = if st.mounted {
+                        let lbl = if st.label.is_empty() { "ARTAN_RECOVERY" } else { st.label.as_str() };
+                        (
+                            format!(
+                                "{} · {} ({})",
+                                self.loc.tr("settings.backup.state_ready", "Active & Hidden"),
+                                lbl,
+                                st.source
+                            ),
+                            Some(Color::rgb(74, 222, 128)),
+                        )
+                    } else {
+                        (
+                            self.loc.tr("settings.backup.state_missing", "Not Detected"),
+                            Some(Color::rgb(248, 113, 113)),
+                        )
+                    };
+
+                    let cap_val = if st.mounted {
+                        format!(
+                            "{} / {}  ({} {})",
+                            format_bytes_human(st.used_bytes),
+                            format_bytes_human(st.total_bytes),
+                            format_bytes_human(st.free_bytes),
+                            self.loc.tr("settings.backup.free_lbl", "free")
+                        )
+                    } else {
+                        String::from("-")
+                    };
+
+                    let (fac_val, fac_col) = if st.factory_present {
+                        (
+                            format!(
+                                "{} · v{} · {} ({})",
+                                self.loc.tr("settings.backup.factory_ok", "Verified"),
+                                st.factory_version,
+                                self.loc.tr_fmt(
+                                    "settings.backup.files_count",
+                                    "{count} file(s)",
+                                    &[("count", &format!("{}", st.factory_files))],
+                                ),
+                                format_bytes_human(st.factory_bytes)
+                            ),
+                            Some(Color::rgb(56, 189, 248)),
+                        )
+                    } else {
+                        (
+                            self.loc.tr("settings.backup.factory_missing", "Not Present"),
+                            Some(Color::rgb(251, 191, 36)),
+                        )
+                    };
+
+                    let status_rows = vec![
+                        DetailRow {
+                            label: self.loc.tr("settings.backup.lbl_partition", "Recovery Volume"),
+                            value: part_val,
+                            value_accent: part_col,
+                        },
+                        DetailRow {
+                            label: self.loc.tr("settings.backup.lbl_capacity", "Recovery Storage"),
+                            value: cap_val,
+                            value_accent: None,
+                        },
+                        DetailRow {
+                            label: self.loc.tr("settings.backup.lbl_factory", "Factory System Image"),
+                            value: fac_val,
+                            value_accent: fac_col,
+                        },
+                        DetailRow {
+                            label: self.loc.tr("settings.backup.lbl_snap_count", "Saved Restore Points"),
+                            value: format!("{}", self.backup_snapshots.len()),
+                            value_accent: None,
+                        },
+                    ];
+                    let ref_lbl = self.loc.tr("settings.action.refresh", "Refresh");
+                    let ref_bw = (Canvas::measure_text(&ref_lbl, 1) + 28).clamp(96, 180);
+                    let ref_by = y + (status_rows.len() as i32) * 56 + 12;
+                    let status_card_h = (ref_by + 34 - y) + 14;
+                    blocks.push(Block::DetailCard {
+                        rect: Rect::new(x, y, w, status_card_h),
+                        rows: status_rows,
+                        buttons: vec![CardInlineBtn {
+                            id: ID_BACKUP_REFRESH,
+                            rect: Rect::new(x + 16, ref_by, ref_bw, 34),
+                            label: ref_lbl,
+                            variant: ButtonVariant::Standard,
+                            action: PageAction::BackupRefresh,
+                        }],
+                    });
+                    y += status_card_h + BLOCK_GAP + 4;
+
+                    let has_pending = !st.pending_op.is_empty()
+                        && !st.pending_op.eq_ignore_ascii_case("none");
+                    if has_pending {
+                        let pend_desc = format!(
+                            "{}: {} ({})",
+                            st.pending_op,
+                            if st.pending_note.is_empty() {
+                                st.pending_target.as_str()
+                            } else {
+                                st.pending_note.as_str()
+                            },
+                            st.pending_at
+                        );
+                        push_button(
+                            &mut blocks,
+                            x,
+                            w,
+                            &mut y,
+                            ID_BACKUP_CANCEL_PENDING,
+                            self.loc
+                                .tr("settings.backup.pending_title", "Scheduled Boot Operation"),
+                            pend_desc,
+                            IconId::Clock,
+                            self.loc.tr("common.cancel", "Cancel"),
+                            ButtonVariant::Danger,
+                            PageAction::BackupCancelPending,
+                        );
+                    }
+
+                    // ── Section 2: System Restore Points ──
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.backup.sec_snapshots", "System Restore Points"),
+                        Some(self.loc.tr(
+                            "settings.backup.sec_snapshots_sub",
+                            "Create snapshots stored safely in hidden ARTAN_RECOVERY and roll back whenever needed",
+                        )),
+                    );
+
+                    push_segmented(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_SEG_BACKUP_SCOPE,
+                        self.loc.tr("settings.backup.scope_title", "Backup Scope"),
+                        self.loc.tr(
+                            "settings.backup.scope_desc",
+                            "Choose whether new restore points include personal files in /Artan/Users",
+                        ),
+                        IconId::Disk,
+                        vec![
+                            self.loc
+                                .tr("settings.backup.scope_sys", "System & Settings"),
+                            self.loc
+                                .tr("settings.backup.scope_full", "Full (+ Personal Files)"),
+                        ],
+                        Some(if self.backup_create_full { 1 } else { 0 }),
+                        vec![
+                            PageAction::BackupSetScope(false),
+                            PageAction::BackupSetScope(true),
+                        ],
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BACKUP_CREATE,
+                        self.loc
+                            .tr("settings.backup.create_title", "Create Restore Point"),
+                        self.loc.tr(
+                            "settings.backup.create_desc",
+                            "Take a new backup snapshot of your current Artan OS state right now",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.backup.create_btn", "Create"),
+                        ButtonVariant::Primary,
+                        PageAction::BackupCreatePrompt,
+                    );
+
+                    if self.backup_snapshots.is_empty() {
+                        blocks.push(Block::Note {
+                            rect: Rect::new(x, y, w, 44),
+                            text: self.loc.tr(
+                                "settings.backup.empty_list",
+                                "No restore points saved yet. Click 'Create' above to save your first backup.",
+                            ),
+                        });
+                        y += 44 + BLOCK_GAP;
+                    } else {
+                        let snap_items: Vec<ListEntry> = self
+                            .backup_snapshots
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| {
+                                let sc = if s.scope.eq_ignore_ascii_case("full") {
+                                    self.loc.tr("settings.backup.scope_full_short", "Full")
+                                } else {
+                                    self.loc.tr("settings.backup.scope_sys_short", "System")
+                                };
+                                ListEntry {
+                                    id: ID_BACKUP_SNAP_ROW_BASE + i as WidgetId,
+                                    title: s.name.clone(),
+                                    subtitle: format!(
+                                        "{} · {} · {}",
+                                        s.created,
+                                        sc,
+                                        self.loc.tr_fmt(
+                                            "settings.backup.files_count",
+                                            "{count} file(s)",
+                                            &[("count", &format!("{}", s.file_count))],
+                                        )
+                                    ),
+                                    badge: format_bytes_human(s.total_bytes),
+                                    icon: Some(IconId::Refresh),
+                                    selected: false,
+                                    action: PageAction::BackupOpenSnapshot(s.id.clone()),
+                                }
+                            })
+                            .collect();
+                        push_option_list(&mut blocks, x, w, &mut y, snap_items);
+                    }
+
+                    // ── Section 3: System Repair & Factory Reset ──
+                    push_section(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        self.loc
+                            .tr("settings.backup.sec_reset", "System Repair & Factory Reset"),
+                        Some(self.loc.tr(
+                            "settings.backup.sec_reset_sub",
+                            "Factory reset restarts into Ring 0 to apply changes cleanly before the desktop loads",
+                        )),
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BACKUP_REPAIR,
+                        self.loc
+                            .tr("settings.backup.repair_title", "Repair System Files"),
+                        self.loc.tr(
+                            "settings.backup.repair_desc",
+                            "Verify /System against the hidden factory image and restore corrupt files",
+                        ),
+                        IconId::CheckCircle,
+                        self.loc.tr("settings.backup.repair_btn", "Repair"),
+                        ButtonVariant::Standard,
+                        PageAction::BackupRepairPrompt,
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BACKUP_RESET_SOFT,
+                        self.loc.tr(
+                            "settings.backup.reset_soft_title",
+                            "Factory Reset (Keep Personal Files)",
+                        ),
+                        self.loc.tr(
+                            "settings.backup.reset_soft_desc",
+                            "Reset system configs and app data on restart while keeping /Artan/Users safe",
+                        ),
+                        IconId::Refresh,
+                        self.loc.tr("settings.backup.reset_btn", "Reset"),
+                        ButtonVariant::Operator,
+                        PageAction::BackupResetSoftPrompt,
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BACKUP_RESET_FULL,
+                        self.loc.tr(
+                            "settings.backup.reset_full_title",
+                            "Full Factory Reset (Erase All Data)",
+                        ),
+                        self.loc.tr(
+                            "settings.backup.reset_full_desc",
+                            "Erase all user files, local accounts and settings and return to clean factory state",
+                        ),
+                        IconId::Trash,
+                        self.loc.tr("settings.backup.reset_full_btn", "Erase All"),
+                        ButtonVariant::Danger,
+                        PageAction::BackupResetFullPrompt,
+                    );
+
+                    push_button(
+                        &mut blocks,
+                        x,
+                        w,
+                        &mut y,
+                        ID_BACKUP_ENTER_REC,
+                        self.loc
+                            .tr("settings.system.recovery", "Kernel Recovery Tools"),
+                        self.loc.tr(
+                            "settings.backup.enter_rec_desc",
+                            "Open the standalone Ring 0 Kernel Recovery Environment now",
+                        ),
+                        IconId::ShieldAdmin,
+                        self.loc.tr("settings.recovery.enter", "Enter Recovery"),
+                        ButtonVariant::Standard,
+                        PageAction::Command(String::from("recovery enter")),
+                    );
+                }
+            }
             PAGE_RECOVERY => {
                 if self.sub_screen == SubScreen::TlsCertificates {
                     self.push_tls_certs_subpage(&mut blocks, x, w, &mut y);

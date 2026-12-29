@@ -37,6 +37,7 @@ exclude = [
     "apps/artan_settings",
     "apps/artan_terminal",
     "apps/artan_installer",
+    "apps/artan_store",
     "apps/artan_capture",
     "apps/artan_notepad",
     "apps/artan_photos",

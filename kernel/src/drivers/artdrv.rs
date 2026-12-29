@@ -274,6 +274,10 @@ struct DriverGrant {
     vfs_path: String,
     class_id: u32,
     allowed_pci: Vec<PciDeviceRecord>,
+    /// Immutable kernel-probed `(bar_phys, bar_size)` per granted PCI device (`bar_idx 0..6`).
+    cached_bars: Vec<(u8, u8, u8, [(u64, u64); 6])>,
+    /// PCI devices on which this driver enabled Bus Master DMA (quiesced before freeing DMA frames).
+    busmaster_devs: Vec<(u8, u8, u8)>,
     allowed_bars: u8,
     allowed_pci_io_bars: u8,
     allowed_io_ports: Vec<(u16, u16)>,
@@ -605,12 +609,31 @@ pub fn load_driver(path_or_id: &str, allow_untrusted: bool) -> Result<u64, &'sta
         caps,
     )?;
 
+    let mut cached_bars: Vec<(u8, u8, u8, [(u64, u64); 6])> = Vec::with_capacity(allowed_pci.len());
+    for p in &allowed_pci {
+        let mut bars = [(0u64, 0u64); 6];
+        for b in 0u8..6 {
+            if (manifest.mmio_bars & (1 << b)) != 0 {
+                let phys = pci::read_bar_phys(p.bus, p.device, p.function, b);
+                let sz = if phys != 0 {
+                    pci::probe_bar_size(p.bus, p.device, p.function, b)
+                } else {
+                    0
+                };
+                bars[b as usize] = (phys, sz);
+            }
+        }
+        cached_bars.push((p.bus, p.device, p.function, bars));
+    }
+
     let grant = DriverGrant {
         pid,
         driver_id: manifest.id.clone(),
         vfs_path: vfs_path.clone(),
         class_id: manifest.class_id,
         allowed_pci: allowed_pci.clone(),
+        cached_bars,
+        busmaster_devs: Vec::new(),
         allowed_bars: manifest.mmio_bars,
         allowed_pci_io_bars: manifest.pci_io_bars,
         allowed_io_ports,
@@ -806,6 +829,25 @@ pub fn on_pid_exit(pid: u64, crashed: bool) {
         grant
     };
 
+    // Quiesce PCI Bus Master DMA on all owned devices BEFORE returning DMA physical frames to PMM!
+    let mut quiesced_dma = 0usize;
+    let mut to_quiesce: Vec<(u8, u8, u8)> = removed.busmaster_devs.clone();
+    if !removed.dma_allocs.is_empty() {
+        for p in &removed.allowed_pci {
+            let bdf = (p.bus, p.device, p.function);
+            if !to_quiesce.contains(&bdf) {
+                to_quiesce.push(bdf);
+            }
+        }
+    }
+    for (b, d, f) in to_quiesce {
+        pci::disable_bus_master(b, d, f);
+        quiesced_dma += 1;
+    }
+    if quiesced_dma > 0 {
+        crate::drivers::apic::delay_us(100);
+    }
+
     let mut freed_frames = 0usize;
     for dma in &removed.dma_allocs {
         for p in 0..dma.pages {
@@ -824,10 +866,11 @@ pub fn on_pid_exit(pid: u64, crashed: bool) {
     crate::drivers::net::on_driver_exit(pid);
     crate::drivers::usb_xhci::on_driver_exit(pid);
     serial_println!(
-        "[ARTDRV] Unloaded '{}' (PID={}, crashed={}) — revoked {} MMIO map(s) ({} pages, base0=0x{:X}), freed {} DMA frame(s).",
+        "[ARTDRV] Unloaded '{}' (PID={}, crashed={}) — quiesced {} PCI BusMaster(s), revoked {} MMIO map(s) ({} pages, base0=0x{:X}), freed {} DMA frame(s).",
         removed.driver_id,
         pid,
         crashed,
+        quiesced_dma,
         removed.mmio_maps.len(),
         mmio_pages,
         first_mmio,
@@ -960,16 +1003,34 @@ pub fn op_pci_cfg_write(
     val: u32,
 ) -> Result<(), &'static str> {
     verify_pci_grant(pid, bus, dev, func)?;
-    if off < 4 {
-        return Err("ARTDRV: Cannot overwrite read-only PCI Vendor/Device ID");
+    let aligned_off = off & 0xFC;
+    // Block all writes to the standard 64-byte PCI Type 0 header (0x00..0x3F): prevents reprogramming
+    // BAR0..BAR5 (0x10..0x24), Expansion ROM (0x30), Command/Status (0x04), or IRQ routing (0x3C).
+    if aligned_off < 0x40 {
+        serial_println!(
+            "[ARTDRV-SEC] Denied PID={} write to protected PCI header/BAR offset 0x{:02x} on {:02x}:{:02x}.{}",
+            pid,
+            aligned_off,
+            bus,
+            dev,
+            func
+        );
+        return Err("ARTDRV: Write to protected PCI header/BAR register denied");
     }
-    pci::pci_write_u32(bus, dev, func, off & 0xFC, val);
+    pci::pci_write_u32(bus, dev, func, aligned_off, val);
     Ok(())
 }
 
 pub fn op_pci_enable_busmaster(pid: u64, bus: u8, dev: u8, func: u8) -> Result<(), &'static str> {
     verify_pci_grant(pid, bus, dev, func)?;
     pci::enable_bus_master_and_mmio(bus, dev, func);
+    let mut mgr = DRV_MGR.lock();
+    if let Some(grant) = mgr.grants.iter_mut().find(|g| g.pid == pid) {
+        let bdf = (bus, dev, func);
+        if !grant.busmaster_devs.contains(&bdf) {
+            grant.busmaster_devs.push(bdf);
+        }
+    }
     Ok(())
 }
 
@@ -985,7 +1046,7 @@ pub fn op_map_bar(
     if bar_idx > 5 {
         return Err("ARTDRV: Invalid PCI BAR index");
     }
-    {
+    let (bar_phys, bar_size) = {
         let mgr = DRV_MGR.lock();
         let grant = mgr
             .grants
@@ -1001,14 +1062,23 @@ pub fn op_map_bar(
             );
             return Err("ARTDRV: BAR index not granted in driver manifest");
         }
-    }
+        grant
+            .cached_bars
+            .iter()
+            .find(|&&(b, d, f, _)| b == bus && d == dev && f == func)
+            .map(|&(_, _, _, bars)| bars[bar_idx as usize])
+            .unwrap_or((0, 0))
+    };
 
-    let bar_phys = pci::read_bar_phys(bus, dev, func, bar_idx);
-    if bar_phys == 0 {
+    if bar_phys == 0 || bar_size == 0 {
         return Err("ARTDRV: Requested PCI BAR is unassigned or I/O-space");
     }
-    let byte_len = req_len.clamp(4096, MAX_DRIVER_MMIO_BYTES);
-    let pages = byte_len.div_ceil(vmm::PAGE_SIZE as usize);
+    let max_pages = (bar_size.div_ceil(vmm::PAGE_SIZE) as usize)
+        .clamp(1, MAX_DRIVER_MMIO_BYTES / (vmm::PAGE_SIZE as usize));
+    let pages = req_len
+        .max(vmm::PAGE_SIZE as usize)
+        .div_ceil(vmm::PAGE_SIZE as usize)
+        .min(max_pages);
     let aligned_phys = bar_phys & !(vmm::PAGE_SIZE - 1);
 
     let user_vaddr = crate::task::current_task_map_phys_region(aligned_phys, pages, true)?;

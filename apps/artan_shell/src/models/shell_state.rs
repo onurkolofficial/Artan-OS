@@ -199,6 +199,7 @@ pub struct ShellState {
     pub location_on: bool,
     pub location_active: bool,
     pub safe_mode: bool,
+    pub cli_safe_mode: bool,
     pub recording: bool,
     pub rec_secs: u32,
     pub dnd: bool,
@@ -274,6 +275,7 @@ impl ShellState {
             location_on: false,
             location_active: false,
             safe_mode: false,
+            cli_safe_mode: false,
             recording: false,
             rec_secs: 0,
             dnd: false,
@@ -388,7 +390,7 @@ impl ShellState {
                     self.brightness = p[9].parse().unwrap_or(100);
                     self.night_light = p[10] == "1";
                     self.kbd_badge = String::from(p[11]);
-                    self.safe_mode = p[12] == "1";
+                    self.safe_mode = p[12] == "1" || self.cli_safe_mode;
                     self.recording = p[13] == "1";
                     self.rec_secs = p[14].parse().unwrap_or(0);
                     self.dnd = p[15] == "1";

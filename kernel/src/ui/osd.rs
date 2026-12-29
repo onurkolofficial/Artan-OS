@@ -54,12 +54,6 @@ impl OsdOverlay {
         self.active = true;
     }
 
-    /// Returns `true` while the OSD pill is currently visible on screen.
-    #[inline]
-    pub fn is_visible(&self, now_tick: u64) -> bool {
-        self.active || self.opacity.value(now_tick) > 4
-    }
-
     /// Returns `true` while entrance or exit fade animation is actively running.
     #[inline]
     pub fn is_animating(&self, now_tick: u64) -> bool {

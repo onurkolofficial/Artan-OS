@@ -340,15 +340,6 @@ pub fn installed_apps() -> Vec<InstalledArtApp> {
     INSTALLED_APPS.lock().clone()
 }
 
-/// Resolves the live-localized display name for a discovered `.artapp` package path (e.g. desktop shortcuts).
-pub fn localized_name_for_path(vfs_path: &str) -> Option<String> {
-    let pkg = {
-        let tbl = INSTALLED_APPS.lock();
-        tbl.iter().find(|a| a.path == vfs_path).cloned()
-    }?;
-    Some(pkg.localized_name())
-}
-
 /// Verifies, extracts, and launches a `*.artapp` package from `vfs_path` in Ring 3!
 ///
 /// If the package carries `ARTAPP_FLAG_INSTALLER`, automatically launches the graphical
@@ -525,6 +516,7 @@ pub fn is_system_critical_app(app_id: &str) -> bool {
         || id.eq_ignore_ascii_case("artan.monitor")
         || id.eq_ignore_ascii_case("artan.devices")
         || id.eq_ignore_ascii_case("artan.installer")
+        || id.eq_ignore_ascii_case("artan.store")
         || id.eq_ignore_ascii_case("artan.desktop")
         || id.eq_ignore_ascii_case("artan.shell")
 }

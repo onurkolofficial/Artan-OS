@@ -422,6 +422,8 @@ struct RemoteWindowSlot {
     buf_w: u32,
     buf_h: u32,
     present_seq: u64,
+    pending_dirty: Option<(u32, u32, u32, u32)>,
+    needs_full_sync: bool,
     title_dirty: bool,
     pending_spawn: bool,
     closed_by_client: bool,
@@ -764,6 +766,8 @@ pub fn create_window(
         buf_w: w,
         buf_h: h,
         present_seq: if shm_id != 0 { 1 } else { 0 },
+        pending_dirty: None,
+        needs_full_sync: true,
         title_dirty: false,
         pending_spawn: true,
         closed_by_client: false,
@@ -778,13 +782,61 @@ pub fn create_window(
     Ok(handle)
 }
 
-/// Presents updated SHM pixels from a Ring 3 application (`SYS_WIN_PRESENT`).
+/// Presents full updated SHM pixels from a Ring 3 application (`SYS_WIN_PRESENT`).
 pub fn present_window(
     owner_pid: u64,
     handle: u64,
     shm_id: u64,
     width: u32,
     height: u32,
+) -> Result<(), &'static str> {
+    present_window_inner(owner_pid, handle, shm_id, width, height, None)
+}
+
+/// Presents a dirty sub-rectangle `(dx, dy, dw, dh)` of SHM pixels (`SYS_WIN_PRESENT_RECT`).
+#[allow(clippy::too_many_arguments)]
+pub fn present_window_rect(
+    owner_pid: u64,
+    handle: u64,
+    shm_id: u64,
+    width: u32,
+    height: u32,
+    dx: u32,
+    dy: u32,
+    dw: u32,
+    dh: u32,
+) -> Result<(), &'static str> {
+    let dirty = if dw > 0 && dh > 0 {
+        Some((dx, dy, dw, dh))
+    } else {
+        None
+    };
+    present_window_inner(owner_pid, handle, shm_id, width, height, dirty)
+}
+
+fn union_dirty_rect(
+    cur: Option<(u32, u32, u32, u32)>,
+    add: (u32, u32, u32, u32),
+) -> (u32, u32, u32, u32) {
+    match cur {
+        None => add,
+        Some((ax, ay, aw, ah)) => {
+            let x0 = ax.min(add.0);
+            let y0 = ay.min(add.1);
+            let x1 = ax.saturating_add(aw).max(add.0.saturating_add(add.2));
+            let y1 = ay.saturating_add(ah).max(add.1.saturating_add(add.3));
+            (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+        }
+    }
+}
+
+fn present_window_inner(
+    owner_pid: u64,
+    handle: u64,
+    shm_id: u64,
+    width: u32,
+    height: u32,
+    dirty_opt: Option<(u32, u32, u32, u32)>,
 ) -> Result<(), &'static str> {
     let w = width.clamp(1, 1920);
     let h = height.clamp(1, 1080);
@@ -820,12 +872,21 @@ pub fn present_window(
             return Err("IPC: Window closed");
         };
 
+        let resized = slot.buf_w != w || slot.buf_h != h;
         if swapped {
             release_old = slot.shm_id;
             slot.shm_id = shm_id;
         }
         slot.buf_w = w;
         slot.buf_h = h;
+        if resized || dirty_opt.is_none() {
+            slot.needs_full_sync = true;
+            slot.pending_dirty = None;
+        } else if let Some(d) = dirty_opt {
+            if !slot.needs_full_sync {
+                slot.pending_dirty = Some(union_dirty_rect(slot.pending_dirty, d));
+            }
+        }
         slot.present_seq = slot.present_seq.wrapping_add(1);
     }
 
@@ -833,13 +894,11 @@ pub fn present_window(
     if release_old != 0 {
         shm::release_kernel(release_old);
     }
-    crate::crash::record_heartbeat(owner_pid);
     Ok(())
 }
 
 /// Polls the next queued [`WinEvent`] for a Ring 3 application (`SYS_WIN_POLL_EVENT`).
 pub fn poll_event(owner_pid: u64, handle: u64) -> Result<Option<WinEvent>, &'static str> {
-    crate::crash::record_heartbeat(owner_pid);
     let mut tbl = IPC_WINDOWS.lock();
     let slot = tbl
         .slots
@@ -980,7 +1039,7 @@ pub fn push_event(handle: u64, ev: WinEvent) {
     slot.events.push_back(ev);
 }
 
-/// Synchronizes presented SHM pixels, title updates, and close flags for a hosted `RemoteWindowApp`.
+/// Synchronizes presented SHM pixels (full or dirty-rect), title updates, and close flags for a hosted `RemoteWindowApp`.
 ///
 /// Returns `(pixels_updated, updated_title, should_close)`.
 pub fn sync_present(
@@ -990,7 +1049,7 @@ pub fn sync_present(
     dst_h: &mut u32,
     dst_pixels: &mut Vec<u32>,
 ) -> (bool, Option<String>, bool) {
-    let (shm_id, bw, bh, seq, title_update, closed) = {
+    let (shm_id, bw, bh, seq, needs_full, dirty_opt, title_update, closed) = {
         let mut tbl = IPC_WINDOWS.lock();
         let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == handle) else {
             return (false, None, true);
@@ -1001,11 +1060,16 @@ pub fn sync_present(
         } else {
             None
         };
+        let nf = slot.needs_full_sync;
+        let dr = slot.pending_dirty.take();
+        slot.needs_full_sync = false;
         (
             slot.shm_id,
             slot.buf_w,
             slot.buf_h,
             slot.present_seq,
+            nf,
+            dr,
             title,
             slot.closed_by_client,
         )
@@ -1018,10 +1082,121 @@ pub fn sync_present(
     let mut updated = false;
     if seq != *last_seq && shm_id != 0 && bw > 0 && bh > 0 {
         let need = (bw as usize).saturating_mul(bh as usize);
-        if dst_pixels.len() != need {
-            dst_pixels.resize(need, 0);
+        let size_match = dst_pixels.len() == need && *dst_w == bw && *dst_h == bh;
+        let copied = if size_match && !needs_full {
+            if let Some((dx, dy, dw, dh)) = dirty_opt {
+                shm::copy_u32_rect(shm_id, dst_pixels, bw, bh, dx, dy, dw, dh)
+            } else {
+                shm::copy_u32_pixels(shm_id, dst_pixels)
+            }
+        } else {
+            if dst_pixels.len() != need {
+                dst_pixels.resize(need, 0);
+            }
+            shm::copy_u32_pixels(shm_id, dst_pixels)
+        };
+        if copied {
+            *dst_w = bw;
+            *dst_h = bh;
+            *last_seq = seq;
+            updated = true;
         }
-        if shm::copy_u32_pixels(shm_id, dst_pixels) {
+    }
+
+    (updated, title_update, false)
+}
+
+/// Synchronizes presented SHM pixels for `artan.shell`, copying ONLY the declared `regions`
+/// sub-rectangles when they cover less than 75% of the full screen buffer (cutting panel
+/// clock/dock/tray SHM bandwidth by ~7×!).
+pub fn sync_present_regions(
+    handle: u64,
+    last_seq: &mut u64,
+    dst_w: &mut u32,
+    dst_h: &mut u32,
+    dst_pixels: &mut Vec<u32>,
+    regions: &[artan_shared::ShellRegion],
+) -> (bool, Option<String>, bool) {
+    let (shm_id, bw, bh, seq, dirty_opt, needs_full, title_update, closed) = {
+        let mut tbl = IPC_WINDOWS.lock();
+        let Some(slot) = tbl.slots.iter_mut().find(|s| s.handle == handle) else {
+            return (false, None, true);
+        };
+        let title = if slot.title_dirty {
+            slot.title_dirty = false;
+            Some(slot.title.clone())
+        } else {
+            None
+        };
+        let nf = slot.needs_full_sync;
+        let dr = slot.pending_dirty.take();
+        slot.needs_full_sync = false;
+        (
+            slot.shm_id,
+            slot.buf_w,
+            slot.buf_h,
+            slot.present_seq,
+            dr,
+            nf,
+            title,
+            slot.closed_by_client,
+        )
+    };
+
+    if closed {
+        return (false, title_update, true);
+    }
+
+    let mut updated = false;
+    if seq != *last_seq && shm_id != 0 && bw > 0 && bh > 0 {
+        let need = (bw as usize).saturating_mul(bh as usize);
+        let size_match = dst_pixels.len() == need && *dst_w == bw && *dst_h == bh;
+        let copied = if let Some((dx, dy, dw, dh)) = dirty_opt.filter(|_| size_match && !needs_full) {
+            shm::copy_u32_rect(shm_id, dst_pixels, bw, bh, dx, dy, dw, dh)
+        } else if size_match && !regions.is_empty() {
+            let mut area: usize = 0;
+            for r in regions {
+                if r.w > 0 && r.h > 0 {
+                    area = area.saturating_add((r.w as usize).saturating_mul(r.h as usize));
+                }
+            }
+            if area > 0 && area < (need.saturating_mul(3)) / 4 {
+                let mut ok = true;
+                for r in regions {
+                    if r.w <= 0 || r.h <= 0 {
+                        continue;
+                    }
+                    let rx = r.x.max(0) as u32;
+                    let ry = r.y.max(0) as u32;
+                    let rx1 = r.x.saturating_add(r.w).max(0) as u32;
+                    let ry1 = r.y.saturating_add(r.h).max(0) as u32;
+                    if rx1 > rx && ry1 > ry {
+                        if !shm::copy_u32_rect(
+                            shm_id,
+                            dst_pixels,
+                            bw,
+                            bh,
+                            rx,
+                            ry,
+                            rx1 - rx,
+                            ry1 - ry,
+                        ) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                ok
+            } else {
+                shm::copy_u32_pixels(shm_id, dst_pixels)
+            }
+        } else {
+            if dst_pixels.len() != need {
+                dst_pixels.resize(need, 0);
+            }
+            shm::copy_u32_pixels(shm_id, dst_pixels)
+        };
+        if copied {
             *dst_w = bw;
             *dst_h = bh;
             *last_seq = seq;

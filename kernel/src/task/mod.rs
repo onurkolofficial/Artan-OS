@@ -21,7 +21,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::arch::gdt::{
     set_tss_rsp0_for_cpu, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, MAX_CPUS,
@@ -29,7 +29,7 @@ use crate::arch::gdt::{
 };
 use crate::arch::idt::{InterruptFrame, APIC_IPI_WAKE_VECTOR};
 use crate::arch::syscall::{
-    current_pid_for_cpu, set_current_pid_for_cpu, set_kernel_rsp_for_cpu, set_unlock_flag_for_cpu,
+    fast_current_pid, set_current_pid_for_cpu, set_kernel_rsp_for_cpu, set_unlock_flag_for_cpu,
 };
 use crate::crypto::rng;
 use crate::drivers::{apic, timer};
@@ -62,6 +62,61 @@ const USER_SHM_LIMIT: u64 = 0x0000_0000_9000_0000;
 /// Permanent static per-slot stack-busy flags (`1` = stack active on a CPU, `0` = safe to resume/reap).
 /// Cleared inside `isr_restore_from_rax` immediately after `mov rsp, rax` switches to the next stack.
 static TASK_STACK_BUSY: [AtomicU8; MAX_TASKS] = [const { AtomicU8::new(0) }; MAX_TASKS];
+
+/// 16-byte-aligned 512-byte architectural x87 FPU / MMX / SSE (`XMM0..XMM15` + `MXCSR`) save area.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct FxSaveArea {
+    data: [u8; 512],
+}
+
+impl FxSaveArea {
+    /// Constructs a clean initial FPU/SSE context (`FCW = 0x037F`, `MXCSR = 0x1F80`, all XMM zeroed).
+    const fn clean() -> Self {
+        let mut data = [0u8; 512];
+        data[0] = 0x7F;
+        data[1] = 0x03;
+        data[24] = 0x80;
+        data[25] = 0x1F;
+        Self { data }
+    }
+
+    /// Saves the executing CPU's live x87/SSE registers into this task's 16-byte-aligned save area.
+    #[inline]
+    fn save(&mut self) {
+        if !crate::arch::is_fpu_sse_ready() {
+            return;
+        }
+        let ptr = self.data.as_mut_ptr();
+        if (ptr as usize & 0xF) == 0 {
+            unsafe {
+                core::arch::asm!(
+                    "fxsave64 [{}]",
+                    in(reg) ptr,
+                    options(nostack, preserves_flags)
+                );
+            }
+        }
+    }
+
+    /// Restores this task's saved x87/SSE registers into the executing CPU.
+    #[inline]
+    fn restore(&self) {
+        if !crate::arch::is_fpu_sse_ready() {
+            return;
+        }
+        let ptr = self.data.as_ptr();
+        if (ptr as usize & 0xF) == 0 {
+            unsafe {
+                core::arch::asm!(
+                    "fxrstor64 [{}]",
+                    in(reg) ptr,
+                    options(nostack, preserves_flags)
+                );
+            }
+        }
+    }
+}
 
 /// Lifecycle state of a scheduled kernel thread or Ring 3 user process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +205,10 @@ struct Task {
     _fallback_kstack: Option<Vec<u8>>,
     /// All physical frames exclusively owned by this process (user code/data/stack + user page tables).
     owned_frames: Vec<u64>,
+    /// Saved 512-byte x87 FPU / SSE (`XMM0..15`, `MXCSR`) context for preemptive task isolation.
+    fpu_state: FxSaveArea,
+    /// Per-task nesting depth for kernel-internal `security::with_system_write` calls.
+    system_write_depth: u32,
     cpu_ticks: u64,
     running_on_cpu: Option<usize>,
     last_cpu: usize,
@@ -385,15 +444,14 @@ impl Scheduler {
         let other_slot_opt = self.pop_or_steal_for_cpu(cpu);
 
         if let Some(next_slot) = other_slot_opt {
-            // Re-enqueue outgoing Ready task now that we are switching away from it.
+            // Save outgoing task's FPU/SSE registers before switching context and re-enqueue if Ready.
             if let Some(old_slot) = old_slot_opt {
-                if old_still_ready {
-                    let dst_cpu = if old_slot == 0 { 0 } else { cpu };
-                    if let Some(t) = self.tasks.get_mut(old_slot).and_then(|o| o.as_mut()) {
-                        if !t.queued {
-                            t.queued = true;
-                            self.per_cpu_rq[dst_cpu].push_back(old_slot);
-                        }
+                if let Some(t) = self.tasks.get_mut(old_slot).and_then(|o| o.as_mut()) {
+                    t.fpu_state.save();
+                    if old_still_ready && !t.queued {
+                        let dst_cpu = if old_slot == 0 { 0 } else { cpu };
+                        t.queued = true;
+                        self.per_cpu_rq[dst_cpu].push_back(old_slot);
                     }
                 }
             }
@@ -411,10 +469,14 @@ impl Scheduler {
             self.cpu_dispatches[cpu] = self.cpu_dispatches[cpu].saturating_add(1);
             TASK_STACK_BUSY[next_slot].store(1, Ordering::Release);
 
-            let next_task = self.tasks[next_slot].as_mut().unwrap();
+            let Some(next_task) = self.tasks[next_slot].as_mut() else {
+                set_unlock_flag_for_cpu(cpu, 0);
+                return (current_frame, None);
+            };
             next_task.state = TaskState::Running;
             next_task.running_on_cpu = Some(cpu);
             next_task.last_cpu = cpu;
+            next_task.fpu_state.restore();
 
             let pid = next_task.pid;
             let ktop = next_task.kernel_stack_top;
@@ -426,7 +488,7 @@ impl Scheduler {
                 set_tss_rsp0_for_cpu(cpu, ktop);
                 set_kernel_rsp_for_cpu(cpu, ktop);
             }
-            vmm::load_cr3(cr3);
+            vmm::load_cr3_for_cpu(cpu, cr3);
 
             // If BSP has queued non-pinned work and an AP is idle, signal wakeup!
             if cpu == 0 && self.smp_sched_enabled && !self.per_cpu_rq[0].is_empty() {
@@ -466,6 +528,11 @@ impl Scheduler {
                 .unwrap_or(false);
             if can_run_0 {
                 if old_slot_opt != Some(0) {
+                    if let Some(old_slot) = old_slot_opt {
+                        if let Some(old_t) = self.tasks.get_mut(old_slot).and_then(|o| o.as_mut()) {
+                            old_t.fpu_state.save();
+                        }
+                    }
                     self.context_switches = self.context_switches.saturating_add(1);
                     if let Some(old_slot) = old_slot_opt {
                         let ptr = (&TASK_STACK_BUSY[old_slot] as *const AtomicU8) as u64;
@@ -479,21 +546,30 @@ impl Scheduler {
                 self.current_slot[0] = Some(0);
                 self.cpu_dispatches[0] = self.cpu_dispatches[0].saturating_add(1);
                 TASK_STACK_BUSY[0].store(1, Ordering::Release);
-                let t0 = self.tasks[0].as_mut().unwrap();
+                let Some(t0) = self.tasks[0].as_mut() else {
+                    set_unlock_flag_for_cpu(0, 0);
+                    return (current_frame, None);
+                };
                 t0.queued = false;
                 t0.state = TaskState::Running;
                 t0.running_on_cpu = Some(0);
                 t0.last_cpu = 0;
+                if old_slot_opt != Some(0) {
+                    t0.fpu_state.restore();
+                }
                 let cr3 = t0.cr3;
                 let rsp = t0.saved_rsp;
                 set_current_pid_for_cpu(0, 0);
-                vmm::load_cr3(cr3);
+                vmm::load_cr3_for_cpu(0, cr3);
                 return (rsp as *mut InterruptFrame, None);
             }
         }
 
-        // AP has no ready tasks -> return cleanly to AP's `sti; hlt` idle frame!
+        // AP has no ready tasks -> save outgoing FPU state and return cleanly to AP's `sti; hlt` idle frame!
         if let Some(old_slot) = old_slot_opt {
+            if let Some(old_t) = self.tasks.get_mut(old_slot).and_then(|o| o.as_mut()) {
+                old_t.fpu_state.save();
+            }
             self.context_switches = self.context_switches.saturating_add(1);
             let ptr = (&TASK_STACK_BUSY[old_slot] as *const AtomicU8) as u64;
             set_unlock_flag_for_cpu(cpu, ptr);
@@ -502,7 +578,7 @@ impl Scheduler {
         }
         self.current_slot[cpu] = None;
         set_current_pid_for_cpu(cpu, 0);
-        vmm::load_cr3(vmm::kernel_pml4_phys());
+        vmm::load_cr3_for_cpu(cpu, vmm::kernel_pml4_phys());
         let idle_rsp = self.ap_idle_frame[cpu];
         if idle_rsp != 0 {
             (idle_rsp as *mut InterruptFrame, None)
@@ -516,6 +592,78 @@ static SCHEDULER: IrqSpinLock<Scheduler> = IrqSpinLock::new(Scheduler::new());
 static CONSOLE_OUTPUT_QUEUE: IrqSpinLock<String> = IrqSpinLock::new(String::new());
 static BG_HEARTBEATS: AtomicU64 = AtomicU64::new(0);
 static NET_IO_WAITING: AtomicBool = AtomicBool::new(false);
+static ACTIVE_SYSTEM_WRITERS: AtomicU32 = AtomicU32::new(0);
+static BOOT_SYSTEM_WRITE_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// Increments the executing task's per-TCB kernel-internal `with_system_write` nesting depth
+/// (survives preemption and SMP core migration without leaking privilege to sibling tasks).
+pub fn enter_system_write() {
+    ACTIVE_SYSTEM_WRITERS.fetch_add(1, Ordering::AcqRel);
+    let cpu = apic::current_cpu_index();
+    let mut sched = SCHEDULER.lock();
+    if !sched.initialized {
+        BOOT_SYSTEM_WRITE_DEPTH.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    if let Some(t) = sched.current_task_mut_for_cpu(cpu) {
+        t.system_write_depth = t.system_write_depth.saturating_add(1);
+    } else {
+        BOOT_SYSTEM_WRITE_DEPTH.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Decrements the executing task's per-TCB kernel-internal `with_system_write` nesting depth.
+pub fn exit_system_write() {
+    let cpu = apic::current_cpu_index();
+    {
+        let mut sched = SCHEDULER.lock();
+        if !sched.initialized {
+            let _ = BOOT_SYSTEM_WRITE_DEPTH.try_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |v| Some(v.saturating_sub(1)),
+            );
+        } else if let Some(t) = sched.current_task_mut_for_cpu(cpu) {
+            if t.system_write_depth > 0 {
+                t.system_write_depth -= 1;
+            } else {
+                let _ = BOOT_SYSTEM_WRITE_DEPTH.try_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |v| Some(v.saturating_sub(1)),
+                );
+            }
+        } else {
+            let _ = BOOT_SYSTEM_WRITE_DEPTH.try_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |v| Some(v.saturating_sub(1)),
+            );
+        }
+    }
+    let _ = ACTIVE_SYSTEM_WRITERS.try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+        Some(v.saturating_sub(1))
+    });
+}
+
+/// Returns `true` if the currently executing task (or early boot context) holds a `with_system_write` guard.
+/// Uses a lock-free fast path (`ACTIVE_SYSTEM_WRITERS == 0`) to avoid scheduler lock overhead in the common case.
+#[inline]
+pub fn current_task_has_system_write() -> bool {
+    if ACTIVE_SYSTEM_WRITERS.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let cpu = apic::current_cpu_index();
+    let sched = SCHEDULER.lock();
+    if !sched.initialized {
+        return BOOT_SYSTEM_WRITE_DEPTH.load(Ordering::Acquire) > 0;
+    }
+    sched
+        .current_task_for_cpu(cpu)
+        .map(|t| t.system_write_depth > 0)
+        .unwrap_or(false)
+        || BOOT_SYSTEM_WRITE_DEPTH.load(Ordering::Acquire) > 0
+}
 
 #[inline]
 fn wake_ap_if_needed(ap_opt: Option<usize>) {
@@ -569,6 +717,8 @@ pub fn init() {
             next_shm_virt: 0,
             _fallback_kstack: None,
             owned_frames: Vec::new(),
+            fpu_state: FxSaveArea::clean(),
+            system_write_depth: 0,
             cpu_ticks: 0,
             running_on_cpu: Some(0),
             last_cpu: 0,
@@ -665,6 +815,8 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
         core::ptr::write(frame_addr as *mut InterruptFrame, dummy_frame);
     }
 
+    let task_name = String::from(name);
+    let task_app_id = String::from("artan.kernel");
     let (pid, wake_ap) = {
         let mut sched = SCHEDULER.lock();
         let Some(slot) = sched.alloc_slot() else {
@@ -677,8 +829,8 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
         sched.tasks[slot] = Some(Task {
             slot,
             pid,
-            name: String::from(name),
-            app_id: String::from("artan.kernel"),
+            name: task_name,
+            app_id: task_app_id,
             exec_path: String::new(),
             cmdline_args: String::new(),
             ring: 0,
@@ -698,6 +850,8 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
             next_shm_virt: 0,
             _fallback_kstack: fallback_stack,
             owned_frames: Vec::new(),
+            fpu_state: FxSaveArea::clean(),
+            system_write_depth: 0,
             cpu_ticks: 0,
             running_on_cpu: None,
             last_cpu: 0,
@@ -853,6 +1007,10 @@ fn register_user_process_inner(
     let heap_limit = heap_base + USER_HEAP_SPAN;
     let shm_base = USER_SHM_BASE + shm_off;
 
+    let task_name = String::from(name);
+    let task_app_id = String::from(app_id);
+    let task_exec_path = String::from(exec_path);
+    let task_cmdline = String::from(cmdline_args);
     let (pid, wake_ap) = {
         let mut sched = SCHEDULER.lock();
         let Some(slot) = sched.alloc_slot() else {
@@ -865,10 +1023,10 @@ fn register_user_process_inner(
         sched.tasks[slot] = Some(Task {
             slot,
             pid,
-            name: String::from(name),
-            app_id: String::from(app_id),
-            exec_path: String::from(exec_path),
-            cmdline_args: String::from(cmdline_args),
+            name: task_name,
+            app_id: task_app_id,
+            exec_path: task_exec_path,
+            cmdline_args: task_cmdline,
             ring: 3,
             caps,
             state: if start_paused {
@@ -890,6 +1048,8 @@ fn register_user_process_inner(
             next_shm_virt: shm_base,
             _fallback_kstack: fallback_stack,
             owned_frames,
+            fpu_state: FxSaveArea::clean(),
+            system_write_depth: 0,
             cpu_ticks: 0,
             running_on_cpu: None,
             last_cpu: 0,
@@ -1139,6 +1299,7 @@ pub fn exit_current_task_from_frame(
 ) -> *mut InterruptFrame {
     let cpu = apic::current_cpu_index();
     let mut exited_pid = 0u64;
+    let mut exited_ring = 0u8;
     let (next_frame, wake_ap) = {
         let mut sched = SCHEDULER.lock();
         if sched.initialized {
@@ -1146,15 +1307,8 @@ pub fn exit_current_task_from_frame(
                 if slot != 0 {
                     if let Some(t) = sched.tasks[slot].as_mut() {
                         exited_pid = t.pid;
-                        let ring = t.ring;
+                        exited_ring = t.ring;
                         t.state = TaskState::Exited(exit_code);
-                        serial_println!(
-                            "[TASK] Task PID={} (Ring {}, CPU#{}) exited with status {}.",
-                            exited_pid,
-                            ring,
-                            cpu,
-                            exit_code
-                        );
                     }
                 }
             }
@@ -1163,7 +1317,13 @@ pub fn exit_current_task_from_frame(
     };
     wake_ap_if_needed(wake_ap);
     if exited_pid != 0 {
-        crate::crash::unregister_pid(exited_pid);
+        serial_println!(
+            "[TASK] Task PID={} (Ring {}, CPU#{}) exited with status {}.",
+            exited_pid,
+            exited_ring,
+            cpu,
+            exit_code
+        );
         crate::ui::ipc::on_pid_exit(exited_pid);
         crate::memory::shm::cleanup_for_pid(exited_pid);
         crate::drivers::net::tcp::cleanup_owner(exited_pid);
@@ -1192,38 +1352,76 @@ pub fn update_app_capability(app_id: &str, cap_flag: u32, allow: bool) -> usize 
 }
 
 /// Adjusts or queries the calling Ring 3 process's dynamic heap break (`SYS_BRK`).
+///
+/// Allocates frames and updates page tables strictly OUTSIDE `SCHEDULER.lock()` to prevent
+/// `SCHEDULER -> VMM_LOCK` / `SCHEDULER -> KERNEL_HEAP` lock-order inversions.
 pub fn current_task_brk(requested: u64) -> Result<u64, &'static str> {
     let cpu = apic::current_cpu_index();
-    let mut sched = SCHEDULER.lock();
-    let task = sched
-        .current_task_mut_for_cpu(cpu)
-        .ok_or("BRK: No current task")?;
-    if task.ring != 3 {
-        return Err("BRK: Kernel task cannot invoke SYS_BRK");
-    }
-
-    if requested == 0 || requested <= task.heap_brk {
-        return Ok(task.heap_brk);
-    }
-    if requested > task.heap_limit {
-        return Err("BRK: Exceeds per-process heap limit");
-    }
-
     let page_sz = vmm::PAGE_SIZE;
-    let old_mapped_end = (task.heap_brk + page_sz - 1) & !(page_sz - 1);
-    let new_mapped_end = (requested + page_sz - 1) & !(page_sz - 1);
-    let flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
 
+    let (cr3, old_brk, old_mapped_end, new_mapped_end) = {
+        let mut sched = SCHEDULER.lock();
+        let task = sched
+            .current_task_mut_for_cpu(cpu)
+            .ok_or("BRK: No current task")?;
+        if task.ring != 3 {
+            return Err("BRK: Kernel task cannot invoke SYS_BRK");
+        }
+        if requested == 0 || requested <= task.heap_brk {
+            return Ok(task.heap_brk);
+        }
+        if requested > task.heap_limit {
+            return Err("BRK: Exceeds per-process heap limit");
+        }
+        let prev = task.heap_brk;
+        let old_end = (prev + page_sz - 1) & !(page_sz - 1);
+        let new_end = (requested + page_sz - 1) & !(page_sz - 1);
+        task.heap_brk = requested;
+        (task.cr3, prev, old_end, new_end)
+    };
+
+    let flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
+    let mut new_frames: Vec<u64> = Vec::new();
     let mut vpage = old_mapped_end;
+    let mut map_err: Option<&'static str> = None;
+
     while vpage < new_mapped_end {
-        let phys = pmm::alloc_frame_zeroed().ok_or("BRK: Out of physical frames")?;
-        task.owned_frames.push(phys);
-        vmm::map_user_page_in(task.cr3, vpage, phys, flags, &mut task.owned_frames)?;
+        let Some(phys) = pmm::alloc_frame_zeroed() else {
+            map_err = Some("BRK: Out of physical frames");
+            break;
+        };
+        if let Err(e) = vmm::map_user_page_in(cr3, vpage, phys, flags, &mut new_frames) {
+            let _ = pmm::free_frame(phys);
+            map_err = Some(e);
+            break;
+        }
+        new_frames.push(phys);
         vpage += page_sz;
     }
 
-    task.heap_brk = requested;
-    Ok(task.heap_brk)
+    if let Some(err) = map_err {
+        let mut roll = old_mapped_end;
+        while roll < vpage {
+            let _ = vmm::unmap_user_page_in(cr3, roll);
+            roll += page_sz;
+        }
+        for phys in new_frames {
+            let _ = pmm::free_frame(phys);
+        }
+        let mut sched = SCHEDULER.lock();
+        if let Some(task) = sched.current_task_mut_for_cpu(cpu) {
+            task.heap_brk = old_brk;
+        }
+        return Err(err);
+    }
+
+    if !new_frames.is_empty() {
+        let mut sched = SCHEDULER.lock();
+        if let Some(task) = sched.current_task_mut_for_cpu(cpu) {
+            task.owned_frames.extend_from_slice(&new_frames);
+        }
+    }
+    Ok(requested)
 }
 
 /// Maps shared-memory region `shm_id` into the calling Ring 3 process's virtual address space (`SYS_SHM_MAP`).
@@ -1237,7 +1435,7 @@ pub fn current_task_map_shm(shm_id: u64) -> Result<u64, &'static str> {
 
     let page_sz = vmm::PAGE_SIZE;
     let span_bytes = (frames.len() as u64) * page_sz;
-    let base_vaddr = {
+    let (cr3, base_vaddr) = {
         let mut sched = SCHEDULER.lock();
         let task = sched
             .current_task_mut_for_cpu(cpu)
@@ -1250,24 +1448,47 @@ pub fn current_task_map_shm(shm_id: u64) -> Result<u64, &'static str> {
         if next > USER_SHM_LIMIT {
             return Err("SHM: User SHM virtual address space exhausted");
         }
-        let flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
-        for (idx, &phys) in frames.iter().enumerate() {
-            let vpage = base + (idx as u64) * page_sz;
-            vmm::map_user_page_in(task.cr3, vpage, phys, flags, &mut task.owned_frames)?;
-        }
         task.next_shm_virt = next;
-        base
+        (task.cr3, base)
     };
+
+    let flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
+    let mut new_pt_frames: Vec<u64> = Vec::new();
+    for (idx, &phys) in frames.iter().enumerate() {
+        let vpage = base_vaddr + (idx as u64) * page_sz;
+        if let Err(e) = vmm::map_user_page_in(cr3, vpage, phys, flags, &mut new_pt_frames) {
+            for undo in 0..idx {
+                let _ = vmm::unmap_user_page_in(cr3, base_vaddr + (undo as u64) * page_sz);
+            }
+            if !new_pt_frames.is_empty() {
+                let mut sched = SCHEDULER.lock();
+                if let Some(task) = sched.current_task_mut_for_cpu(cpu) {
+                    task.owned_frames.extend_from_slice(&new_pt_frames);
+                }
+            }
+            return Err(e);
+        }
+    }
+
+    if !new_pt_frames.is_empty() {
+        let mut sched = SCHEDULER.lock();
+        if let Some(task) = sched.current_task_mut_for_cpu(cpu) {
+            task.owned_frames.extend_from_slice(&new_pt_frames);
+        }
+    }
 
     crate::memory::shm::finish_map(pid, shm_id, base_vaddr);
     Ok(base_vaddr)
 }
 
 /// Unmaps and releases the calling Ring 3 process's handle on `shm_id` (`SYS_SHM_UNMAP`).
+///
+/// Strictly unmaps all Ring 3 PTEs BEFORE releasing backing physical frames back to the PMM,
+/// eliminating any use-after-free window where a user thread could touch freed frames.
 pub fn current_task_unmap_shm(shm_id: u64) -> Result<(), &'static str> {
     let cpu = apic::current_cpu_index();
     let pid = current_pid();
-    let (mapped_vaddr, pages) = crate::memory::shm::release_by_owner(pid, shm_id)?;
+    let (mapped_vaddr, pages) = crate::memory::shm::lookup_owner_mapping(pid, shm_id)?;
     if let Some(base) = mapped_vaddr {
         let cr3 = {
             let sched = SCHEDULER.lock();
@@ -1280,6 +1501,7 @@ pub fn current_task_unmap_shm(shm_id: u64) -> Result<(), &'static str> {
             }
         }
     }
+    let _ = crate::memory::shm::release_by_owner(pid, shm_id)?;
     Ok(())
 }
 
@@ -1297,28 +1519,50 @@ pub fn current_task_map_phys_region(
     let page_sz = vmm::PAGE_SIZE;
     let span_bytes = (pages as u64).saturating_mul(page_sz);
 
-    let mut sched = SCHEDULER.lock();
-    let task = sched
-        .current_task_mut_for_cpu(cpu)
-        .ok_or("DRV-MAP: No active task")?;
-    if task.ring != 3 {
-        return Err("DRV-MAP: Only Ring 3 drivers may map device regions");
-    }
-    let base = task.next_shm_virt;
-    let next = base.saturating_add(span_bytes).saturating_add(page_sz); // 1-page guard gap
-    if next > USER_SHM_LIMIT {
-        return Err("DRV-MAP: Virtual mapping region exhausted");
-    }
+    let (cr3, base) = {
+        let mut sched = SCHEDULER.lock();
+        let task = sched
+            .current_task_mut_for_cpu(cpu)
+            .ok_or("DRV-MAP: No active task")?;
+        if task.ring != 3 {
+            return Err("DRV-MAP: Only Ring 3 drivers may map device regions");
+        }
+        let base = task.next_shm_virt;
+        let next = base.saturating_add(span_bytes).saturating_add(page_sz); // 1-page guard gap
+        if next > USER_SHM_LIMIT {
+            return Err("DRV-MAP: Virtual mapping region exhausted");
+        }
+        task.next_shm_virt = next;
+        (task.cr3, base)
+    };
+
     let mut flags = vmm::PAGE_PRESENT | vmm::PAGE_WRITABLE | vmm::PAGE_USER | vmm::PAGE_NO_EXECUTE;
     if cache_disable {
         flags |= vmm::PAGE_NO_CACHE | vmm::PAGE_WRITE_THROUGH;
     }
+    let mut new_pt_frames: Vec<u64> = Vec::new();
     for idx in 0..pages {
         let vpage = base + (idx as u64) * page_sz;
         let phys = phys_base + (idx as u64) * page_sz;
-        vmm::map_user_page_in(task.cr3, vpage, phys, flags, &mut task.owned_frames)?;
+        if let Err(e) = vmm::map_user_page_in(cr3, vpage, phys, flags, &mut new_pt_frames) {
+            for undo in 0..idx {
+                let _ = vmm::unmap_user_page_in(cr3, base + (undo as u64) * page_sz);
+            }
+            if !new_pt_frames.is_empty() {
+                let mut sched = SCHEDULER.lock();
+                if let Some(task) = sched.current_task_mut_for_cpu(cpu) {
+                    task.owned_frames.extend_from_slice(&new_pt_frames);
+                }
+            }
+            return Err(e);
+        }
     }
-    task.next_shm_virt = next;
+    if !new_pt_frames.is_empty() {
+        let mut sched = SCHEDULER.lock();
+        if let Some(task) = sched.current_task_mut_for_cpu(cpu) {
+            task.owned_frames.extend_from_slice(&new_pt_frames);
+        }
+    }
     Ok(base)
 }
 
@@ -1381,7 +1625,6 @@ pub fn kill_pid_force(pid: u64) -> bool {
         }
     }
     if killed {
-        crate::crash::unregister_pid(pid);
         crate::ui::ipc::on_pid_exit(pid);
         crate::memory::shm::cleanup_for_pid(pid);
         crate::drivers::net::tcp::cleanup_owner(pid);
@@ -1648,7 +1891,7 @@ pub fn reap_zombies() {
 
 #[inline]
 pub fn current_pid() -> u64 {
-    current_pid_for_cpu(apic::current_cpu_index())
+    fast_current_pid()
 }
 
 pub fn enqueue_console_output(text: &str) {

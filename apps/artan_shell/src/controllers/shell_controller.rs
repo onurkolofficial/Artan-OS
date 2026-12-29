@@ -175,7 +175,7 @@ impl ShellApp {
         if self.launcher.is_fullscreen(&self.st) {
             self.launcher.push_region(&mut regs, self.sw, self.sh, &self.st);
         } else {
-            layout.push_regions(&mut regs, self.st.floating);
+            layout.push_regions(&mut regs, self.st.floating, self.st.safe_mode);
             self.launcher.push_region(&mut regs, self.sw, self.sh, &self.st);
             self.qs.push_region(&mut regs, self.sw, self.sh, layout.tray_rect, &self.st);
             self.cal.push_region(&mut regs, self.sw, self.sh, layout.clock_rect, &self.st);

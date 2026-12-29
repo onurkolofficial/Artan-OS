@@ -51,6 +51,7 @@ STANDALONE_APPS: Sequence[Tuple[str, str, str]] = (
     ("apps/artan_settings", "settings", "System/Apps/settings.artapp"),
     ("apps/artan_terminal", "terminal", "System/Apps/terminal.artapp"),
     ("apps/artan_installer", "installer", "System/Apps/installer.artapp"),
+    ("apps/artan_store", "store", "System/Apps/store.artapp"),
     ("apps/artan_capture", "capture", "System/Apps/capture.artapp"),
     ("apps/artan_notepad", "notepad", "System/Apps/notepad.artapp"),
     ("apps/artan_photos", "photos", "System/Apps/photos.artapp"),
@@ -522,6 +523,18 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
         finally:
             live_flag.unlink(missing_ok=True)
 
+    # Stage factory-clean Hidden Recovery Partition (`ARTAN_RECOVERY`, 64 MiB AFS) BEFORE merging local state.
+    recovery_root = ROOT_DIR / "build" / "esp_recovery"
+    _write_lf_text(esp_root / "Artan" / "Users" / "ReadMe.txt", default_user_readme)
+    if not args.uninstalled:
+        _write_lf_text(esp_root / "Data" / "System" / "installed.cfg", "installed=true\nversion=1.0.0.2701\n")
+    else:
+        (esp_root / "Data" / "System" / "installed.cfg").unlink(missing_ok=True)
+    factory_files, factory_bytes = afs_disk.stage_factory_recovery_dir(esp_root, recovery_root)
+    preserved_snaps = 0
+    if disk_img.is_file() and not args.reset_disk:
+        preserved_snaps = afs_disk.preserve_recovery_snapshots(disk_img, recovery_root)
+
     # Preserve persistent user/data subtrees for local SATA disk (supports AFS and auto-migrates FAT16).
     preserved_count = 0
     if disk_img.is_file() and not args.reset_disk:
@@ -532,7 +545,13 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     if not (esp_root / "Data" / "System" / "autostart.cfg").exists():
         _write_lf_text(esp_root / "Data" / "System" / "autostart.cfg", default_autostart_cfg)
 
-    # Stage minimal UEFI EFI System Partition (Part 1: FAT16) + Full AFS Root (Part 2: ARTAN_OS).
+    installed_cfg = esp_root / "Data" / "System" / "installed.cfg"
+    if args.uninstalled:
+        installed_cfg.unlink(missing_ok=True)
+    else:
+        _write_lf_text(installed_cfg, "installed=true\nversion=1.0.0.2701\n")
+
+    # Stage minimal UEFI EFI System Partition (Part 1: FAT16) + Full AFS Root (Part 2: ARTAN_OS) + Hidden AFS Recovery (Part 3: ARTAN_RECOVERY).
     efi_root = ROOT_DIR / "build" / "esp_efi"
     if efi_root.exists():
         shutil.rmtree(efi_root)
@@ -540,12 +559,16 @@ def _stage_and_build_images(args: argparse.Namespace, disk_img: Path, iso_img: P
     (efi_root / "Boot").mkdir(parents=True, exist_ok=True)
     shutil.copy2(esp_root / "EFI" / "BOOT" / "BOOTX64.EFI", efi_root / "EFI" / "BOOT" / "BOOTX64.EFI")
     shutil.copy2(esp_root / "Boot" / "kernel.elf", efi_root / "Boot" / "kernel.elf")
-    shutil.copy2(esp_root / "Boot" / "boot.cfg", efi_root / "Boot" / "boot.cfg")
+    boot_cfg_text = (esp_root / "Boot" / "boot.cfg").read_text(encoding="utf-8")
+    _write_lf_text(efi_root / "Boot" / "boot.cfg", boot_cfg_text)
 
-    afs_disk.build_hybrid_disk(efi_root, esp_root, disk_img)
+    if not args.uninstalled:
+        _write_lf_text(efi_root / "Boot" / "installed.flag", "ARTAN_INSTALLED=1\n")
+
+    afs_disk.build_hybrid_disk(efi_root, esp_root, disk_img, recovery_dir=recovery_root)
     _log(
-        f"[Artan OS] Built persistent 192 MiB Hybrid UEFI+AFS SATA image at build/artan-disk.img "
-        f"(preserved {preserved_count} user/log files)",
+        f"[Artan OS] Built persistent 256 MiB Hybrid UEFI+AFS+Recovery SATA image at build/artan-disk.img "
+        f"(preserved {preserved_count} user/log, {preserved_snaps} recovery snapshot, {factory_files} factory files / {factory_bytes // 1024} KiB)",
         "green",
     )
 
@@ -695,6 +718,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--reset-disk", action="store_true", help="Rebuild disk without preserving user/log files.")
     parser.add_argument("--boot-only", action="store_true", help="Skip build and boot existing image in QEMU.")
     parser.add_argument("--iso", action="store_true", help="Also build (or boot with --run/--boot-only) build/artan-os.iso.")
+    parser.add_argument("--uninstalled", action="store_true", help="Build SATA disk without installed markers to test the 2-card Live Welcome screen.")
     parser.add_argument("--software-tcg", action="store_true", help="Use multi-threaded QEMU software TCG instead of WHPX/KVM/HVF.")
     parser.add_argument("--memory", default="4G", help="QEMU guest RAM size (default: 4G).")
     parser.add_argument("--cpus", type=int, default=6, help="QEMU virtual CPU count (default: 6).")

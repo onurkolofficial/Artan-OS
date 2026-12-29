@@ -1,4 +1,4 @@
-//! # Two-Tier Crash Protection, Watchdog & Feedback Subsystem (`kernel/src/crash.rs`)
+//! # Two-Tier Crash Protection & Feedback Subsystem (`kernel/src/crash.rs`)
 //!
 //! Protects Artan OS across both privilege levels (Phase 14B):
 //! - **Tier 1 (Ring 0 Kernel Recovery Screen):** Zero-allocation, lock-free direct
@@ -9,8 +9,6 @@
 //!   via `SYS_REPORT_CRASH`, queues them lock-safely for the `PID 0` desktop loop,
 //!   persists structured crash logs to `/Data/Logs/crashes/`, and triggers the Artan
 //!   Crash Feedback Dialog with **Restart** and **Close** actions.
-//! - **ANR Watchdog Registry:** Tracks Ring 3 GUI window owners and heartbeats so
-//!   unresponsive processes can be detected cleanly.
 
 use alloc::format;
 use alloc::string::String;
@@ -58,7 +56,6 @@ static TOTAL_APP_CRASHES: AtomicU64 = AtomicU64::new(0);
 pub enum CrashKind {
     CpuException,
     RustPanic,
-    Unresponsive,
 }
 
 impl CrashKind {
@@ -66,7 +63,6 @@ impl CrashKind {
         match self {
             Self::CpuException => "Hardware Exception",
             Self::RustPanic => "Application Panic",
-            Self::Unresponsive => "Application Not Responding",
         }
     }
 }
@@ -86,20 +82,7 @@ pub struct CrashReport {
     pub log_path: Option<String>,
 }
 
-/// Watchdog entry tracking an active Ring 3 GUI window's heartbeat.
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-struct WatchdogEntry {
-    win_id: u32,
-    pid: u64,
-    app_name: String,
-    exec_path: String,
-    last_heartbeat_tick: u64,
-    warned: bool,
-}
-
 static PENDING_CRASHES: IrqSpinLock<Vec<CrashReport>> = IrqSpinLock::new(Vec::new());
-static WATCHDOG_ENTRIES: IrqSpinLock<Vec<WatchdogEntry>> = IrqSpinLock::new(Vec::new());
 
 /// Registers the UEFI GOP framebuffer during early `kernel_main` so Ring 0 traps can render a Recovery Screen.
 pub fn register_framebuffer(fb: FramebufferInfo) {
@@ -115,7 +98,7 @@ pub fn total_app_crashes() -> u64 {
 }
 
 // ============================================================================
-// Tier 2: Ring 3 Application Crash Recording, Persistence & Watchdog
+// Tier 2: Ring 3 Application Crash Recording & Persistence
 // ============================================================================
 
 /// Enqueues a Ring 3 CPU exception (`#PF`, `#GP`, `#DE`, `#UD`, ...) for desktop crash reporting.
@@ -176,7 +159,6 @@ pub fn record_user_exception(
     };
 
     enqueue_report(report);
-    unregister_pid(pid);
 }
 
 /// Enqueues a structured Ring 3 Rust `panic!` report received via `SYS_REPORT_CRASH`.
@@ -218,7 +200,6 @@ pub fn record_user_panic(
     };
 
     enqueue_report(report);
-    unregister_pid(pid);
 }
 
 fn enqueue_report(report: CrashReport) {
@@ -363,64 +344,6 @@ fn persist_crash_log(report: &CrashReport) -> Option<String> {
             None
         }
     }
-}
-
-/// Registers a Ring 3 GUI window owner with the ANR watchdog.
-#[allow(dead_code)]
-pub fn register_window_owner(win_id: u32, pid: u64, app_name: &str, exec_path: &str) {
-    let now = timer::ticks();
-    let mut list = WATCHDOG_ENTRIES.lock();
-    list.retain(|e| e.win_id != win_id);
-    list.push(WatchdogEntry {
-        win_id,
-        pid,
-        app_name: String::from(app_name),
-        exec_path: String::from(exec_path),
-        last_heartbeat_tick: now,
-        warned: false,
-    });
-}
-
-/// Removes a closed window from the ANR watchdog.
-#[allow(dead_code)]
-pub fn unregister_window_owner(win_id: u32) {
-    WATCHDOG_ENTRIES.lock().retain(|e| e.win_id != win_id);
-}
-
-/// Removes all watchdog entries belonging to a terminated `pid`.
-pub fn unregister_pid(pid: u64) {
-    WATCHDOG_ENTRIES.lock().retain(|e| e.pid != pid);
-}
-
-/// Records an active heartbeat for `pid` (called on `SYS_WIN_POLL_EVENT` / `SYS_WIN_PRESENT`).
-#[allow(dead_code)]
-pub fn record_heartbeat(pid: u64) {
-    let now = timer::ticks();
-    let mut list = WATCHDOG_ENTRIES.lock();
-    for entry in list.iter_mut() {
-        if entry.pid == pid {
-            entry.last_heartbeat_tick = now;
-            entry.warned = false;
-        }
-    }
-}
-
-/// Checks whether any registered Ring 3 GUI window exceeded `timeout_ticks` without heartbeating.
-#[allow(dead_code)]
-pub fn check_hung_window(now_tick: u64, timeout_ticks: u64) -> Option<(u32, u64, String, String)> {
-    let mut list = WATCHDOG_ENTRIES.lock();
-    for entry in list.iter_mut() {
-        if !entry.warned && now_tick.saturating_sub(entry.last_heartbeat_tick) >= timeout_ticks {
-            entry.warned = true;
-            return Some((
-                entry.win_id,
-                entry.pid,
-                entry.app_name.clone(),
-                entry.exec_path.clone(),
-            ));
-        }
-    }
-    None
 }
 
 // ============================================================================
@@ -629,8 +552,8 @@ fn draw_recovery_shell(title: &str, subtitle: &str, body_lines: &[&str]) {
     fb.fill_rect(0, 0, sw, sh, bg);
     fb.fill_rect(0, 0, sw, 6, crimson);
 
-    let card_w = sw.saturating_sub(120).min(960);
-    let card_h = sh.saturating_sub(120).min(520);
+    let card_w = sw.saturating_sub(80).min(1080);
+    let card_h = sh.saturating_sub(64).min(620);
     let cx = (sw.saturating_sub(card_w)) / 2;
     let cy = (sh.saturating_sub(card_h)) / 2;
 
@@ -654,8 +577,8 @@ fn draw_recovery_shell(title: &str, subtitle: &str, body_lines: &[&str]) {
             continue;
         }
         let col = if idx == 0 { accent } else { text_hi };
-        y = fb.draw_wrapped(cx + 32, y, text_max_w, 12, line, col);
-        if y + 60 >= cy + card_h {
+        y = fb.draw_wrapped(cx + 32, y, text_max_w, 16, line, col);
+        if y + 56 >= cy + card_h {
             break;
         }
     }
@@ -691,6 +614,78 @@ fn recovery_wait_loop() -> ! {
     }
 }
 
+#[inline]
+fn read_cr3() -> u64 {
+    let cr3: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+    }
+    cr3
+}
+
+#[inline]
+fn read_rbp() -> u64 {
+    let rbp: u64;
+    unsafe {
+        core::arch::asm!("mov {}, rbp", out(reg) rbp, options(nomem, nostack, preserves_flags));
+    }
+    rbp
+}
+
+/// Zero-allocation, lock-free validated Ring 0 `RBP` frame-pointer stack backtrace walker.
+/// Probes every frame address via `vmm::is_mapped_lockfree` before dereferencing so it never
+/// triggers a nested page fault on unmapped guard pages or corrupted frame pointers.
+fn collect_kernel_backtrace(start_rbp: u64, out: &mut [u64; 8]) -> usize {
+    let mut rbp = start_rbp;
+    let mut count = 0usize;
+
+    while count < out.len() {
+        if rbp < 0xFFFF_8000_0000_0000 || (rbp & 7) != 0 {
+            break;
+        }
+        let Some(ret_addr_ptr) = rbp.checked_add(8) else {
+            break;
+        };
+        if rbp.checked_add(16).is_none() {
+            break;
+        }
+        if !crate::memory::vmm::is_mapped_lockfree(rbp)
+            || !crate::memory::vmm::is_mapped_lockfree(ret_addr_ptr)
+        {
+            break;
+        }
+
+        let next_rbp = unsafe { *(rbp as *const u64) };
+        let ret_rip = unsafe { *(ret_addr_ptr as *const u64) };
+        if ret_rip >= 0xFFFF_8000_0000_0000 {
+            out[count] = ret_rip;
+            count += 1;
+        }
+        if next_rbp <= rbp || next_rbp.saturating_sub(rbp) > 256 * 1024 {
+            break;
+        }
+        rbp = next_rbp;
+    }
+
+    count
+}
+
+fn format_backtrace(frames: &[u64], count: usize, buf: &mut StackBuf<320>) {
+    let _ = write!(buf, "Backtrace (RBP):");
+    if count == 0 {
+        let _ = write!(buf, " <unavailable>");
+        return;
+    }
+    for (i, &rip) in frames[..count].iter().enumerate() {
+        if i % 4 == 0 {
+            let _ = write!(buf, "\n  ");
+        } else {
+            let _ = write!(buf, "  ");
+        }
+        let _ = write!(buf, "#{}=0x{:016X}", i, rip);
+    }
+}
+
 /// Renders the zero-alloc Ring 0 Kernel Recovery Screen for a Rust `#[panic_handler]` panic and awaits `[R]`/`[S]`.
 pub fn show_kernel_panic_screen(info: &PanicInfo) -> ! {
     unsafe {
@@ -703,6 +698,17 @@ pub fn show_kernel_panic_screen(info: &PanicInfo) -> ! {
                 core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
             }
         }
+    }
+
+    // Halt all sibling SMP cores immediately so no AP writes to VRAM or memory mid-panic.
+    crate::drivers::apic::halt_other_cpus();
+
+    let mut bt = [0u64; 8];
+    let bt_len = collect_kernel_backtrace(read_rbp(), &mut bt);
+    let mut bt_buf = StackBuf::<320>::new();
+    format_backtrace(&bt, bt_len, &mut bt_buf);
+    if bt_len > 0 {
+        crate::serial_panic_println!("[KERNEL] {}", bt_buf.as_str());
     }
 
     let mut loc_buf = StackBuf::<160>::new();
@@ -721,23 +727,27 @@ pub fn show_kernel_panic_screen(info: &PanicInfo) -> ! {
     let mut msg_buf = StackBuf::<512>::new();
     let _ = write!(msg_buf, "Message  : {}", info.message());
 
-    let mut meta_buf = StackBuf::<128>::new();
+    let mut meta_buf = StackBuf::<160>::new();
     let _ = write!(
         meta_buf,
-        "Active PID: {}   Uptime: {} ms",
+        "CPU #{}   Active PID: {}   CR3: 0x{:016X}   Uptime: {} ms",
+        crate::drivers::apic::current_cpu_index(),
         crate::task::current_pid(),
+        read_cr3(),
         timer::ticks() * 10
     );
 
     draw_recovery_shell(
         "ARTAN OS - KERNEL RECOVERY",
-        "A fatal Ring 0 kernel panic occurred. The system halted safely to prevent corruption.",
+        "A fatal Ring 0 kernel panic occurred. All sibling cores halted safely.",
         &[
             "ERROR TYPE: KERNEL_PANIC (Ring 0)",
             meta_buf.as_str(),
             loc_buf.as_str(),
             "",
             msg_buf.as_str(),
+            "",
+            bt_buf.as_str(),
         ],
     );
 
@@ -758,62 +768,89 @@ pub fn show_kernel_exception_screen(exc_name: &str, f: &InterruptFrame, cr2: u64
         }
     }
 
+    // Halt all sibling SMP cores immediately so no AP writes to VRAM or memory mid-exception.
+    crate::drivers::apic::halt_other_cpus();
+
+    let cr3 = read_cr3();
+    let mut bt = [0u64; 8];
+    let bt_len = collect_kernel_backtrace(f.rbp, &mut bt);
+    let mut bt_buf = StackBuf::<320>::new();
+    format_backtrace(&bt, bt_len, &mut bt_buf);
+    if bt_len > 0 {
+        crate::serial_panic_println!("[KERNEL] {}", bt_buf.as_str());
+    }
+
     let mut err_buf = StackBuf::<160>::new();
     let _ = write!(
         err_buf,
-        "EXCEPTION: {} (vector={}, err=0x{:X})",
-        exc_name, f.vector, f.error_code
+        "EXCEPTION: {} (vec={}, err=0x{:X}, CPU #{}, PID={})",
+        exc_name,
+        f.vector,
+        f.error_code,
+        crate::drivers::apic::current_cpu_index(),
+        crate::task::current_pid()
     );
 
     let mut reg1 = StackBuf::<160>::new();
     let _ = write!(
         reg1,
-        "RIP=0x{:016X}  CS=0x{:04X}  RFLAGS=0x{:016X}",
+        "RIP=0x{:016X}  CS =0x{:04X}  RFLAGS=0x{:016X}",
         f.rip, f.cs, f.rflags
     );
 
     let mut reg2 = StackBuf::<160>::new();
     let _ = write!(
         reg2,
-        "RSP=0x{:016X}  SS=0x{:04X}  RBP=0x{:016X}",
+        "RSP=0x{:016X}  SS =0x{:04X}  RBP   =0x{:016X}",
         f.rsp, f.ss, f.rbp
     );
 
     let mut reg3 = StackBuf::<160>::new();
     let _ = write!(
         reg3,
-        "RAX=0x{:016X}  RBX=0x{:016X}  RCX=0x{:016X}",
-        f.rax, f.rbx, f.rcx
+        "RAX=0x{:016X}  RBX=0x{:016X}  RCX=0x{:016X}  RDX=0x{:016X}",
+        f.rax, f.rbx, f.rcx, f.rdx
     );
 
     let mut reg4 = StackBuf::<160>::new();
-    if f.vector == 14 {
-        let _ = write!(
-            reg4,
-            "CR2=0x{:016X}  Active PID={}  Uptime={} ms",
-            cr2,
-            crate::task::current_pid(),
-            timer::ticks() * 10
-        );
-    } else {
-        let _ = write!(
-            reg4,
-            "Active PID={}  Uptime={} ms",
-            crate::task::current_pid(),
-            timer::ticks() * 10
-        );
-    }
+    let _ = write!(
+        reg4,
+        "RSI=0x{:016X}  RDI=0x{:016X}  R8 =0x{:016X}  R9 =0x{:016X}",
+        f.rsi, f.rdi, f.r8, f.r9
+    );
+
+    let mut reg5 = StackBuf::<160>::new();
+    let _ = write!(
+        reg5,
+        "R10=0x{:016X}  R11=0x{:016X}  R12=0x{:016X}  R13=0x{:016X}",
+        f.r10, f.r11, f.r12, f.r13
+    );
+
+    let mut reg6 = StackBuf::<160>::new();
+    let _ = write!(
+        reg6,
+        "R14=0x{:016X}  R15=0x{:016X}  CR2=0x{:016X}  CR3=0x{:016X}",
+        f.r14, f.r15, cr2, cr3
+    );
+
+    let mut meta_buf = StackBuf::<128>::new();
+    let _ = write!(meta_buf, "Uptime: {} ms", timer::ticks() * 10);
 
     draw_recovery_shell(
         "ARTAN OS - KERNEL RECOVERY",
-        "A fatal Ring 0 CPU exception occurred. The system halted safely to prevent corruption.",
+        "A fatal Ring 0 CPU exception occurred. All sibling cores halted safely.",
         &[
             err_buf.as_str(),
+            meta_buf.as_str(),
             "",
             reg1.as_str(),
             reg2.as_str(),
             reg3.as_str(),
             reg4.as_str(),
+            reg5.as_str(),
+            reg6.as_str(),
+            "",
+            bt_buf.as_str(),
         ],
     );
 

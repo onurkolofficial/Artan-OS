@@ -134,6 +134,21 @@ pub fn finish_map(caller_pid: u64, shm_id: u64, user_vaddr: u64) {
     }
 }
 
+/// Queries the owner's `(mapped_vaddr, page_count)` for `shm_id` WITHOUT freeing backing frames yet,
+/// allowing callers to unmap Ring 3 PTEs strictly before physical frames return to the PMM.
+pub fn lookup_owner_mapping(
+    caller_pid: u64,
+    shm_id: u64,
+) -> Result<(Option<u64>, usize), &'static str> {
+    let tbl = SHM_TABLE.lock();
+    let reg = tbl
+        .regions
+        .iter()
+        .find(|r| r.id == shm_id && r.owner_pid == caller_pid && r.owner_alive)
+        .ok_or("SHM: Region not found")?;
+    Ok((reg.mapped_vaddr, reg.frames.len()))
+}
+
 /// Releases the owner's handle on `shm_id` and returns `(mapped_vaddr, page_count)` for unmapping.
 pub fn release_by_owner(caller_pid: u64, shm_id: u64) -> Result<(Option<u64>, usize), &'static str> {
     let mut to_free = Vec::new();
@@ -244,6 +259,68 @@ pub fn copy_u32_pixels(shm_id: u64, dst: &mut [u32]) -> bool {
         }
         copied += chunk;
         page_idx += 1;
+    }
+    true
+}
+
+/// Copies only the clamped `[rx..rx+rw, ry..ry+rh)` sub-rectangle of `u32` ARGB pixels from
+/// `shm_id` into `dst` (stride `buf_w` pixels) directly via HHDM, avoiding full-surface copies.
+pub fn copy_u32_rect(
+    shm_id: u64,
+    dst: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+) -> bool {
+    let x0 = rx.min(buf_w);
+    let y0 = ry.min(buf_h);
+    let x1 = rx.saturating_add(rw).min(buf_w);
+    let y1 = ry.saturating_add(rh).min(buf_h);
+    if x1 <= x0 || y1 <= y0 {
+        return true;
+    }
+    let bw = buf_w as usize;
+    let bh = buf_h as usize;
+    let cw = (x1 - x0) as usize;
+    let ch = (y1 - y0) as usize;
+    if x0 == 0 && y0 == 0 && cw == bw && ch == bh {
+        return copy_u32_pixels(shm_id, dst);
+    }
+    let need = bw.saturating_mul(bh);
+    if dst.len() < need {
+        return false;
+    }
+
+    let tbl = SHM_TABLE.lock();
+    let Some(reg) = tbl.regions.iter().find(|r| r.id == shm_id) else {
+        return false;
+    };
+    let page_sz = PAGE_SIZE as usize;
+    let dst_base = dst.as_mut_ptr() as *mut u8;
+    let row_bytes = cw.saturating_mul(4);
+
+    for y in (y0 as usize)..(y1 as usize) {
+        let mut byte_off = y.saturating_mul(bw).saturating_add(x0 as usize).saturating_mul(4);
+        let mut rem = row_bytes;
+        while rem > 0 && byte_off < reg.size_bytes {
+            let page_idx = byte_off / page_sz;
+            if page_idx >= reg.frames.len() {
+                break;
+            }
+            let page_off = byte_off % page_sz;
+            let chunk = rem
+                .min(page_sz - page_off)
+                .min(reg.size_bytes - byte_off);
+            let src_ptr = (HHDM_OFFSET + reg.frames[page_idx] + (page_off as u64)) as *const u8;
+            unsafe {
+                core::ptr::copy_nonoverlapping(src_ptr, dst_base.add(byte_off), chunk);
+            }
+            byte_off += chunk;
+            rem -= chunk;
+        }
     }
     true
 }

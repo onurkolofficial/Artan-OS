@@ -427,7 +427,9 @@ fn decode_lzw(
             continue;
         }
 
-        let prev = prev_code.unwrap();
+        let Some(prev) = prev_code else {
+            continue;
+        };
         let mut cur_code = code;
         let mut sp = 0usize;
 

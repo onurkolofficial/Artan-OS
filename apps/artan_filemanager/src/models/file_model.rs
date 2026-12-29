@@ -35,6 +35,7 @@ pub const TAG_RUN_ADMIN: u32 = 3;
 pub const TAG_EMPTY_TRASH: u32 = 4;
 pub const TAG_PROPERTIES: u32 = 5;
 pub const TAG_OPEN_WITH: u32 = 6;
+pub const TAG_ADMIN_WARN: u32 = 7;
 
 pub const MAX_TABS: usize = 32;
 pub const TOOLBAR_H: i32 = 44;

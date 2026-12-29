@@ -351,8 +351,6 @@ pub struct WindowManager {
     z_order: Vec<WindowId>,
     /// Short-lived exit/minimize animations after a window closes or minimizes.
     ghosts: Vec<WindowGhost>,
-    /// Cached taskbar pill locations `(WindowId, Rect)` for minimize/unminimize trajectories.
-    pill_rects: Vec<(WindowId, Rect)>,
     /// Explicit active focused window (`None` when `FocusTarget::Desktop` holds focus!).
     active_focus: Option<WindowId>,
     /// Active Virtual Workspace index (`0..WORKSPACE_COUNT`, displayed as `1..=4`).
@@ -377,7 +375,6 @@ impl WindowManager {
             windows: Vec::new(),
             z_order: Vec::new(),
             ghosts: Vec::new(),
-            pill_rects: Vec::new(),
             active_focus: None,
             active_workspace: 0,
             next_id: 1,
@@ -767,19 +764,6 @@ impl WindowManager {
         dirty
     }
 
-    /// Updates cached taskbar pill rectangles so minimize/restore animations target exact pill bounds.
-    pub fn sync_pill_rects(&mut self, pills: &[(WindowId, Rect)]) {
-        self.pill_rects.clear();
-        self.pill_rects.extend_from_slice(pills);
-    }
-
-    fn pill_for(&self, id: WindowId) -> Option<Rect> {
-        self.pill_rects
-            .iter()
-            .find(|&&(wid, _)| wid == id)
-            .map(|&(_, r)| r)
-    }
-
     /// Reaps finished exit ghosts and returns `true` if any window, ghost, or title-button hover animation is active.
     pub fn has_active_animations(&mut self, now_tick: u64) -> bool {
         self.ghosts
@@ -1100,22 +1084,6 @@ impl WindowManager {
         None
     }
 
-    /// Returns `true` if any visible non-minimized window on the active workspace overlaps `rect`.
-    pub fn any_window_intersects(&self, rect: Rect) -> bool {
-        let now = timer::ticks();
-        for win in &self.windows {
-            if win.workspace != self.active_workspace || win.win_state.is_minimized() {
-                continue;
-            }
-            let r = win.rect_tween.value(now);
-            if r.x < rect.right() && r.right() > rect.x && r.y < rect.bottom() && r.bottom() > rect.y
-            {
-                return true;
-            }
-        }
-        false
-    }
-
     fn promote_z_order(&mut self, id: WindowId) {
         if let Some(pos) = self.z_order.iter().position(|&wid| wid == id) {
             self.z_order.remove(pos);
@@ -1140,7 +1108,6 @@ impl WindowManager {
         }
 
         let now = timer::ticks();
-        let pill_origin = self.pill_for(id);
         self.pause_currently_resumed(&mut actions);
         self.promote_z_order(id);
 
@@ -1150,7 +1117,7 @@ impl WindowManager {
         let win = &mut self.windows[idx];
         let mut ctx = AppContext::new(id);
 
-        // If restoring from Minimized, bloom smoothly out from its taskbar pill!
+        // If restoring from Minimized, bloom smoothly back into view!
         if let WindowState::Minimized { was_maximized } = win.win_state {
             if was_maximized {
                 win.win_state = WindowState::Maximized;
@@ -1159,7 +1126,7 @@ impl WindowManager {
                 win.win_state = WindowState::Normal;
                 win.rect = win.saved_rect;
             }
-            let from_rect = pill_origin.unwrap_or_else(|| scaled_centered_rect(win.rect, 75, 24));
+            let from_rect = scaled_centered_rect(win.rect, 75, 24);
             win.rect_tween = RectTween::animate(from_rect, win.rect, now, 18, Easing::CubicOut);
             win.opacity_tween = ScalarTween::animate(48, 255, now, 15, Easing::CubicOut);
 
@@ -1195,7 +1162,6 @@ impl WindowManager {
         }
 
         let now = timer::ticks();
-        let pill_target = self.pill_for(id);
         let was_focused = self.active_focus == Some(id);
         if was_focused {
             self.active_focus = None;
@@ -1207,7 +1173,7 @@ impl WindowManager {
         {
             let win = &mut self.windows[idx];
             let cur_vis = win.rect_tween.value(now);
-            let target_box = pill_target.unwrap_or_else(|| scaled_centered_rect(cur_vis, 40, 80));
+            let target_box = scaled_centered_rect(cur_vis, 40, 80);
             self.ghosts.push(WindowGhost {
                 title: win.title.clone(),
                 was_focused,

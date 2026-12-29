@@ -24,7 +24,10 @@ use artan_shared::HHDM_OFFSET;
 
 use crate::arch::{
     gdt::{self, MAX_CPUS},
-    idt::{self, APIC_AP_TIMER_VECTOR, APIC_IPI_WAKE_VECTOR, APIC_SPURIOUS_VECTOR},
+    idt::{
+        self, APIC_AP_TIMER_VECTOR, APIC_IPI_HALT_VECTOR, APIC_IPI_WAKE_VECTOR,
+        APIC_SPURIOUS_VECTOR,
+    },
 };
 use crate::drivers::{cpu, pic, timer};
 use crate::io::{inb, outb};
@@ -362,6 +365,7 @@ pub fn send_eoi() {
 }
 
 /// Returns the hardware Local APIC ID of the executing CPU core.
+#[allow(dead_code)]
 #[inline]
 pub fn current_lapic_id() -> u8 {
     if !APIC_ACTIVE.load(Ordering::Relaxed) {
@@ -370,17 +374,10 @@ pub fn current_lapic_id() -> u8 {
     unsafe { ((rd_lapic(LAPIC_ID) >> 24) & 0xFF) as u8 }
 }
 
-/// Maps the executing CPU's Local APIC ID to its logical `cpu_index` (`0..MAX_CPUS`).
+/// Returns the executing core's logical `cpu_index` (`0..MAX_CPUS`) in O(1) via per-CPU `CpuLocal` (`gs:[16]`).
 #[inline]
 pub fn current_cpu_index() -> usize {
-    let my_id = current_lapic_id() as u32;
-    let total = TOTAL_CPUS.load(Ordering::Relaxed).min(MAX_CPUS);
-    for i in 0..total {
-        if CPU_APIC_IDS[i].load(Ordering::Relaxed) == my_id {
-            return i;
-        }
-    }
-    0
+    crate::arch::syscall::fast_cpu_index()
 }
 
 /// Returns the hardware Local APIC ID of logical CPU `cpu_index` if online.
@@ -410,6 +407,20 @@ pub fn send_ipi(dest_apic_id: u8, vector: u8) {
         wait_icr_idle();
         wr_lapic(LAPIC_ICR_HI, (dest_apic_id as u32) << 24);
         wr_lapic(LAPIC_ICR_LO, (vector as u32) | (1 << 14)); // Fixed, Assert
+        wait_icr_idle();
+    }
+}
+
+/// Lock-free, panic-safe broadcast IPI halting all other online CPU cores (`cli; hlt` loop)
+/// via LAPIC ICR destination shorthand "All Excluding Self" (`0x000C_4000 | APIC_IPI_HALT_VECTOR`).
+pub fn halt_other_cpus() {
+    if !APIC_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        wait_icr_idle();
+        wr_lapic(LAPIC_ICR_HI, 0);
+        wr_lapic(LAPIC_ICR_LO, 0x000C_4000 | (APIC_IPI_HALT_VECTOR as u32));
         wait_icr_idle();
     }
 }
@@ -514,11 +525,13 @@ extern "sysv64" fn ap_rust_entry(cpu_index_u64: u64) -> ! {
     let cpu_idx = (cpu_index_u64 as usize).min(MAX_CPUS - 1);
 
     // 1. Load dedicated per-CPU 64-bit GDT, TSS & `#DF` IST1 stack, per-CPU CpuLocal,
-    //    CPU security hardening (`SMEP`/`SMAP`/`FSGSBASE`), shared 256-entry IDT, and SYSCALL MSRs.
+    //    CPU security hardening (`SMEP`/`SMAP`/`FSGSBASE`), FPU/SSE (`OSFXSR`), shared 256-entry IDT, and SYSCALL MSRs.
     gdt::init_ap(cpu_idx);
     crate::arch::syscall::init_ap(cpu_idx);
     crate::arch::enable_cpu_security_features(false);
+    crate::arch::enable_fpu_sse(false);
     idt::load_on_ap();
+    vmm::set_cpu_active_cr3(cpu_idx, vmm::kernel_pml4_phys());
 
     // 2. Enable this AP's Local APIC (`SVR = 0x1FF`, `TPR = 0`) and start its periodic AP timer (`Vector 253`).
     unsafe {
@@ -608,11 +621,19 @@ fn bring_up_aps(cpu_info: &cpu::CpuInfo, bsp_apic_id: u8) {
     let mut next_cpu_idx = 1usize;
 
     for apic_id in ap_targets {
-        // Allocate dedicated 16 KiB kernel stack for this AP core (leaked permanently).
-        let stack_vec = vec![0u8; 16 * 1024];
-        let stack_ptr = stack_vec.as_ptr() as u64;
-        core::mem::forget(stack_vec);
-        let stack_top = (stack_ptr + (16 * 1024) as u64) & !0xFu64;
+        // Allocate dedicated 16 KiB guarded kernel stack (4 KiB unmapped guard page + 4 stack pages).
+        let (stack_top, guarded) = match vmm::alloc_guarded_kernel_stack(4) {
+            Ok((_guard, top, frames)) => {
+                core::mem::forget(frames); // AP idle stack lives for system lifetime
+                (top & !0xFu64, true)
+            }
+            Err(_) => {
+                let stack_vec = vec![0u8; 16 * 1024];
+                let stack_ptr = stack_vec.as_ptr() as u64;
+                core::mem::forget(stack_vec);
+                ((stack_ptr + (16 * 1024) as u64) & !0xFu64, false)
+            }
+        };
 
         unsafe {
             let mb = (HHDM_OFFSET + AP_TRAMPOLINE_PHYS + (AP_MAILBOX_OFF as u64)) as *mut u8;
@@ -658,9 +679,10 @@ fn bring_up_aps(cpu_info: &cpu::CpuInfo, bsp_apic_id: u8) {
 
             if booted {
                 serial_println!(
-                    "[SMP] Core #{} (APIC ID={}) online (per-CPU GDT/TSS/LAPIC Timer active).",
+                    "[SMP] Core #{} (APIC ID={}) online (per-CPU GDT/TSS/LAPIC Timer, guarded={}).",
                     next_cpu_idx,
-                    apic_id
+                    apic_id,
+                    guarded
                 );
                 next_cpu_idx += 1;
             } else {

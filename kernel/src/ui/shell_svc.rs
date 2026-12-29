@@ -729,7 +729,12 @@ fn start_proc(is_panel: bool) -> Result<u64, &'static str> {
         (id, path)
     };
 
-    let (pid, _) = match crate::task::artapp::spawn_artapp_from_vfs(path, "") {
+    let args = if crate::recovery::is_safe_mode() {
+        "--syssafemode"
+    } else {
+        ""
+    };
+    let (pid, _) = match crate::task::artapp::spawn_artapp_from_vfs(path, args) {
         Ok(v) => v,
         Err(e) => {
             let mut s = SHELL_SVC.lock();
@@ -747,7 +752,17 @@ fn start_proc(is_panel: bool) -> Result<u64, &'static str> {
             p.status_line = format!("Starting {} (PID {})", p.layer_label, pid);
         }
     }
-    serial_println!("[SHELL-SVC] Started '{}' ('{}', PID={}).", id, path, pid);
+    if args.is_empty() {
+        serial_println!("[SHELL-SVC] Started '{}' ('{}', PID={}).", id, path, pid);
+    } else {
+        serial_println!(
+            "[SHELL-SVC] Started '{}' ('{}' {}, PID={}).",
+            id,
+            path,
+            args,
+            pid
+        );
+    }
     crate::ui::request_redraw();
     Ok(pid)
 }
@@ -1174,18 +1189,28 @@ fn sync_one_proc(is_panel: bool) -> bool {
         return false;
     };
 
-    let (mut last_seq, mut bw, mut bh, mut px) = {
+    let (mut last_seq, mut bw, mut bh, mut px, panel_regs) = {
         let mut s = SHELL_SVC.lock();
+        let regs = if is_panel {
+            s.panel_regions.clone()
+        } else {
+            Vec::new()
+        };
         let p = if is_panel { &mut s.panel } else { &mut s.desktop };
         (
             p.last_present_seq,
             p.buf_w,
             p.buf_h,
             core::mem::take(&mut p.pixels),
+            regs,
         )
     };
 
-    let (updated, _title, closed) = ipc::sync_present(h, &mut last_seq, &mut bw, &mut bh, &mut px);
+    let (updated, _title, closed) = if is_panel {
+        ipc::sync_present_regions(h, &mut last_seq, &mut bw, &mut bh, &mut px, &panel_regs)
+    } else {
+        ipc::sync_present(h, &mut last_seq, &mut bw, &mut bh, &mut px)
+    };
 
     let mut s = SHELL_SVC.lock();
     let p = if is_panel { &mut s.panel } else { &mut s.desktop };
@@ -1270,24 +1295,6 @@ pub fn desktop_handle() -> Option<u64> {
     } else {
         None
     }
-}
-
-/// Returns `true` when Ring 3 `artan.shell` owns Layers 3 & 4 (suppressing the legacy Ring 0 panel).
-///
-/// The legacy Ring 0 fallback panel ONLY activates in Safe Mode or if `artan.shell` permanently
-/// failed (`Crashed`). When `artan.shell` is Running, Starting, Restarting, OR intentionally
-/// Stopped by the user via Services Manager (`manual_stop`), Ring 0 MUST NOT draw the old panel.
-pub fn is_panel_managed_by_ring3() -> bool {
-    if crate::recovery::is_safe_mode() {
-        return false;
-    }
-    let s = SHELL_SVC.lock();
-    matches!(
-        s.panel.state,
-        ShellServiceState::Running
-            | ShellServiceState::Starting
-            | ShellServiceState::Restarting
-    ) || s.panel.manual_stop
 }
 
 /// Returns `true` once `artan.shell` has bound its Layer 3/4 surface AND presented at least one frame!

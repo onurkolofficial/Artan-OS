@@ -27,6 +27,15 @@ use crate::ui::theme::{ArtanTheme, Rect, ThemeMode};
 /// Monotonically increasing unique identifier assigned to each desktop window.
 pub type WindowId = u32;
 
+/// Identifies which surface currently owns active user input focus across the desktop session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTarget {
+    /// The desktop background workspace holds focus; all open application windows are unfocused (`Paused`).
+    Desktop,
+    /// A specific non-minimized application window holds focus (`Resumed`).
+    Window(WindowId),
+}
+
 /// Built-in Artan UI desktop application types that can be spawned dynamically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinAppKind {
@@ -39,18 +48,6 @@ pub enum BuiltinAppKind {
 }
 
 impl BuiltinAppKind {
-    /// Returns the default [`AppIcon`] representing this built-in application.
-    pub const fn icon(&self) -> AppIcon {
-        match self {
-            Self::Terminal => AppIcon::Pack(IconId::Terminal),
-            Self::FileManager => AppIcon::Pack(IconId::FileManager),
-            Self::SystemMonitor => AppIcon::Pack(IconId::SystemMonitor),
-            Self::Appearance => AppIcon::Pack(IconId::Settings),
-            Self::UiKitDemo => AppIcon::Pack(IconId::UiKit),
-            Self::DeviceManager => AppIcon::Pack(IconId::DeviceManager),
-        }
-    }
-
     /// Parses a canonical English shell or launcher identifier into a [`BuiltinAppKind`].
     pub fn from_name(name: &str) -> Option<Self> {
         if matches_any(name, APPS.ALIAS.TERMINAL) {

@@ -22,6 +22,12 @@ const IDT_USER_TRAP_GATE: u8 = 0xEE;
 /// Software interrupt vector used by Ring 0 kernel threads to yield their time slice (`int 0x81`).
 pub const KERNEL_YIELD_VECTOR: usize = 0x81;
 
+/// Local APIC SMP Panic/Exception Halt IPI vector (`0xFB = 251`).
+pub const APIC_IPI_HALT_VECTOR: usize = 251;
+
+/// Local APIC SMP TLB Shootdown IPI vector (`0xFC = 252`).
+pub const APIC_IPI_TLB_VECTOR: usize = 252;
+
 /// Local APIC periodic timer vector used by Application Processors (`0xFD = 253`).
 pub const APIC_AP_TIMER_VECTOR: usize = 253;
 
@@ -204,6 +210,21 @@ global_asm!(
         push 129
         jmp isr_common
 
+    // Local APIC SMP Panic/Exception Halt IPI vector (0xFB = 251, lock-free forever halt)
+    .global isr_stub_ipi_halt
+    isr_stub_ipi_halt:
+        cli
+    1:
+        hlt
+        jmp 1b
+
+    // Local APIC SMP TLB Shootdown IPI vector (0xFC = 252)
+    .global isr_stub_ipi_tlb
+    isr_stub_ipi_tlb:
+        push 0
+        push 252
+        jmp isr_common
+
     // Local APIC per-AP timer vector (0xFD = 253)
     .global isr_stub_ap_timer
     isr_stub_ap_timer:
@@ -308,6 +329,8 @@ global_asm!(
 extern "C" {
     static ISR_STUB_TABLE: [u64; 48];
     fn isr_stub_yield();
+    fn isr_stub_ipi_halt();
+    fn isr_stub_ipi_tlb();
     fn isr_stub_ap_timer();
     fn isr_stub_ipi_wake();
     fn isr_stub_spurious();
@@ -331,9 +354,19 @@ pub fn init() {
             IDT.entries[vec].set_handler(fallback_addr, 0, IDT_INTERRUPT_GATE);
         }
 
-        // Register dedicated cooperative yield (`0x81`) and Phase 16A APIC/SMP vectors (`253`, `254`).
+        // Register dedicated cooperative yield (`0x81`) and APIC/SMP vectors (`251`, `252`, `253`, `254`).
         IDT.entries[KERNEL_YIELD_VECTOR].set_handler(
             isr_stub_yield as *const () as u64,
+            0,
+            IDT_INTERRUPT_GATE,
+        );
+        IDT.entries[APIC_IPI_HALT_VECTOR].set_handler(
+            isr_stub_ipi_halt as *const () as u64,
+            0,
+            IDT_INTERRUPT_GATE,
+        );
+        IDT.entries[APIC_IPI_TLB_VECTOR].set_handler(
+            isr_stub_ipi_tlb as *const () as u64,
             0,
             IDT_INTERRUPT_GATE,
         );
@@ -444,29 +477,60 @@ pub extern "sysv64" fn interrupt_dispatch(frame: *mut InterruptFrame) -> *mut In
                 return crate::task::kill_faulting_user_task(frame, exception_name(f.vector), cr2);
             }
 
-            serial_println!("\n================ KERNEL CPU EXCEPTION ================");
-            serial_println!(
-                "Exception  : {} (vector={}, err=0x{:x})",
+            let cr3: u64;
+            unsafe {
+                core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+            }
+            crate::serial_panic_println!("\n================ KERNEL CPU EXCEPTION ================");
+            crate::serial_panic_println!(
+                "Exception  : {} (vector={}, err=0x{:x}, cpu=#{}, pid={})",
                 exception_name(f.vector),
                 f.vector,
-                f.error_code
+                f.error_code,
+                crate::drivers::apic::current_cpu_index(),
+                crate::task::current_pid()
             );
-            serial_println!(
-                "RIP=0x{:016X}  CS=0x{:04X}  RFLAGS=0x{:016X}",
+            crate::serial_panic_println!(
+                "RIP=0x{:016X}  CS =0x{:04X}  RFLAGS=0x{:016X}",
                 f.rip,
                 f.cs,
                 f.rflags
             );
-            serial_println!(
-                "RSP=0x{:016X}  SS=0x{:04X}  RBP=0x{:016X}",
+            crate::serial_panic_println!(
+                "RSP=0x{:016X}  SS =0x{:04X}  RBP   =0x{:016X}",
                 f.rsp,
                 f.ss,
                 f.rbp
             );
-            if f.vector == 14 {
-                serial_println!("CR2 (Faulting Address) = 0x{:016X}", cr2);
-            }
-            serial_println!("======================================================");
+            crate::serial_panic_println!(
+                "RAX=0x{:016X}  RBX=0x{:016X}  RCX=0x{:016X}  RDX=0x{:016X}",
+                f.rax,
+                f.rbx,
+                f.rcx,
+                f.rdx
+            );
+            crate::serial_panic_println!(
+                "RSI=0x{:016X}  RDI=0x{:016X}  R8 =0x{:016X}  R9 =0x{:016X}",
+                f.rsi,
+                f.rdi,
+                f.r8,
+                f.r9
+            );
+            crate::serial_panic_println!(
+                "R10=0x{:016X}  R11=0x{:016X}  R12=0x{:016X}  R13=0x{:016X}",
+                f.r10,
+                f.r11,
+                f.r12,
+                f.r13
+            );
+            crate::serial_panic_println!(
+                "R14=0x{:016X}  R15=0x{:016X}  CR2=0x{:016X}  CR3=0x{:016X}",
+                f.r14,
+                f.r15,
+                cr2,
+                cr3
+            );
+            crate::serial_panic_println!("======================================================");
 
             crate::crash::show_kernel_exception_screen(exception_name(f.vector), f, cr2);
         }
@@ -482,6 +546,12 @@ pub extern "sysv64" fn interrupt_dispatch(frame: *mut InterruptFrame) -> *mut In
         }
         // Cooperative Ring 0 task operations (`int 0x81`: yield, sleep, exit).
         129 => crate::task::on_kernel_int81(frame),
+        // SMP TLB Shootdown IPI (`0xFC = 252`).
+        252 => {
+            crate::memory::vmm::handle_tlb_shootdown_ipi();
+            crate::drivers::apic::send_eoi();
+            frame
+        }
         // Phase 16A / 25A: Per-AP Local APIC timer tick (`0xFD = 253`) with parallel AP scheduling.
         253 => {
             crate::drivers::apic::on_ap_timer_tick();

@@ -40,6 +40,8 @@ impl SettingsWindow {
                 SubScreen::WifiSavedNetworks | SubScreen::WifiNetworkDetail => IconId::Wifi,
                 SubScreen::AppDetail => IconId::GridView,
                 SubScreen::PermissionsHub | SubScreen::AppPermissions => IconId::ShieldAdmin,
+                SubScreen::BackupSnapshotDetail => IconId::Refresh,
+                SubScreen::UpdateHistory => IconId::Clock,
                 _ => IconId::Cpu,
             };
             let crumb = format!("{}  /  {}", category_title(&self.loc, self.page), sub_title);

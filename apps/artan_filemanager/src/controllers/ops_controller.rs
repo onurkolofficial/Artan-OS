@@ -14,12 +14,89 @@ use libartan::{
 use libartan_ui::{ArtanWindow, BreadcrumbItem, IconId, MenuEntry, Rect, TextInput, WidgetId};
 
 use crate::app::FileManagerWindow;
-use crate::data::fs_service::{is_same_or_descendant, parent_dir_of};
+use crate::data::fs_service::{
+    is_hidden_system_volume, is_same_or_descendant, normalize_vfs_path, parent_dir_of,
+};
 use crate::id;
 use crate::models::file_model::*;
 
 impl FileManagerWindow {
-    pub(crate) fn move_paths_into(&mut self, paths: &[String], target_dir: &str, target_label: &str) -> usize {
+    /// Returns `true` when mutating `path` requires File Manager to run in
+    /// Administrator mode (`/` system root, `/System`, `/Boot`, `/Data` outside
+    /// `/Data/Temp`, `/Artan` outside own home directory, `/Volumes` root, and
+    /// hidden EFI system partitions).
+    pub(crate) fn requires_admin_for_path(&self, path: &str) -> bool {
+        let norm = normalize_vfs_path(path);
+        let home = normalize_vfs_path(&self.home_dir);
+        if is_same_or_descendant(&home, &norm) {
+            return false;
+        }
+        if is_same_or_descendant("/Data/Temp", &norm) {
+            return false;
+        }
+        if norm.len() > 9 && norm[..9].eq_ignore_ascii_case("/Volumes/") {
+            let rest = &norm[9..];
+            let vol = rest.split('/').next().unwrap_or("");
+            if !vol.is_empty() && !is_hidden_system_volume(vol) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Ensures the current File Manager session has permission to modify
+    /// `target_path`. When blocked, displays a native Security warning dialog
+    /// and updates the footer status note.
+    pub(crate) fn ensure_write_permission(&mut self, win: &ArtanWindow, target_path: &str) -> bool {
+        if !self.requires_admin_for_path(target_path) || self.launched_as_admin {
+            return true;
+        }
+        let disp = normalize_vfs_path(target_path);
+        let title = self
+            .loc
+            .tr("filemanager.admin_required_title", "Administrator Privileges Required");
+        let body = self.loc.tr_fmt(
+            "filemanager.admin_required_body",
+            "Administrator privileges are required to modify '{path}'. Launch File Manager with 'Run as Administrator'.",
+            &[("path", &disp)],
+        );
+        let status = self
+            .loc
+            .tr("filemanager.admin_required_status", "Administrator privileges required");
+        let ok_lbl = self.loc.tr("common.ok", "OK");
+        self.status_note = status;
+        if !win.messageDialog(TAG_ADMIN_WARN, 4, &title, &body) {
+            self.modal.open_confirm(TAG_ADMIN_WARN, &title, &body, &ok_lbl);
+        }
+        false
+    }
+
+    /// Displays a localized warning dialog when the kernel rejects a write
+    /// operation (e.g. immutable `/Boot` or `/System/Apps`, or read-only NTFS).
+    pub(crate) fn notify_write_failed(&mut self, win: &ArtanWindow, target_path: &str) {
+        let disp = normalize_vfs_path(target_path);
+        let title = self
+            .loc
+            .tr("filemanager.write_failed_title", "Action Not Permitted");
+        let body = self.loc.tr_fmt(
+            "filemanager.write_failed_body",
+            "Cannot modify '{path}'. This location is read-only or write-protected by the system.",
+            &[("path", &disp)],
+        );
+        let ok_lbl = self.loc.tr("common.ok", "OK");
+        self.status_note = title.clone();
+        if !win.messageDialog(TAG_ADMIN_WARN, 1, &title, &body) {
+            self.modal.open_confirm(TAG_ADMIN_WARN, &title, &body, &ok_lbl);
+        }
+    }
+
+    pub(crate) fn move_paths_into(
+        &mut self,
+        win: &ArtanWindow,
+        paths: &[String],
+        target_dir: &str,
+        target_label: &str,
+    ) -> usize {
         let target_is_trash = target_dir.trim_end_matches('/') == self.trash_dir;
         let mut valid: Vec<String> = Vec::new();
         for src in paths {
@@ -39,6 +116,14 @@ impl FileManagerWindow {
         }
         if valid.is_empty() {
             return 0;
+        }
+        if !target_is_trash && !self.ensure_write_permission(win, target_dir) {
+            return 0;
+        }
+        for src in &valid {
+            if !self.ensure_write_permission(win, src) {
+                return 0;
+            }
         }
         let kind = if target_is_trash {
             fop_kind::TRASH
@@ -93,7 +178,7 @@ impl FileManagerWindow {
         ok
     }
 
-    pub(crate) fn restore_from_trash(&mut self, name: &str) -> bool {
+    pub(crate) fn restore_from_trash(&mut self, win: &ArtanWindow, name: &str) -> bool {
         let src = format!("{}/{}", self.trash_dir, name);
         let info = format!("{}.trashinfo", src);
         let orig_path = read_file_vec(&info)
@@ -103,12 +188,16 @@ impl FileManagerWindow {
                     .find_map(|l| l.strip_prefix("orig=").map(|v| String::from(v.trim())))
             })
             .unwrap_or_else(|| format!("{}/{}", self.home_dir, name));
+        if !self.ensure_write_permission(win, &orig_path) {
+            return false;
+        }
         if move_tree(&src, &orig_path) {
             let _ = remove(&info);
             let _ = sync();
             self.status_note = format!("Restored -> {}", orig_path);
             return true;
         }
+        self.notify_write_failed(win, &orig_path);
         false
     }
 
@@ -167,7 +256,7 @@ impl FileManagerWindow {
         }
     }
 
-    pub(crate) fn begin_inline_rename(&mut self, vis_idx: usize) -> bool {
+    pub(crate) fn begin_inline_rename(&mut self, win: &ArtanWindow, vis_idx: usize) -> bool {
         if self.in_trash() {
             return false;
         }
@@ -179,6 +268,10 @@ impl FileManagerWindow {
         else {
             return false;
         };
+        let target = self.join_path(&ent.name);
+        if !self.ensure_write_permission(win, &target) {
+            return true;
+        }
         self.select_vis_idx(vis_idx);
         let mut input = TextInput::new("").with_max_len(200).with_value(&ent.name);
         input.select_filename_stem(ent.is_dir);
@@ -191,7 +284,7 @@ impl FileManagerWindow {
         true
     }
 
-    pub(crate) fn commit_inline_rename(&mut self) -> bool {
+    pub(crate) fn commit_inline_rename(&mut self, win: &ArtanWindow) -> bool {
         let Some(st) = self.inline_rename.take() else {
             return false;
         };
@@ -205,6 +298,11 @@ impl FileManagerWindow {
         }
         let old_full = self.join_path(&st.orig_name);
         let new_full = self.join_path(clean);
+        if !self.ensure_write_permission(win, &old_full)
+            || !self.ensure_write_permission(win, &new_full)
+        {
+            return true;
+        }
         let case_only = st.orig_name.eq_ignore_ascii_case(clean);
         if !case_only && path_exists(&new_full) {
             self.status_note = format!("'{}' already exists", clean);
@@ -216,14 +314,18 @@ impl FileManagerWindow {
             self.select_by_name(clean);
             self.status_note = format!("Renamed -> {}", clean);
         } else {
-            self.status_note = format!("Rename failed: {}", st.orig_name);
+            self.notify_write_failed(win, &old_full);
         }
         true
     }
 
-    pub(crate) fn create_new_folder_inline(&mut self) -> bool {
+    pub(crate) fn create_new_folder_inline(&mut self, win: &ArtanWindow) -> bool {
         if self.in_trash() {
             return false;
+        }
+        let cur = String::from(self.cwd());
+        if !self.ensure_write_permission(win, &cur) {
+            return true;
         }
         let base = self.loc.tr("filemanager.new_folder_default", "New Folder");
         let mut cand = base.clone();
@@ -247,17 +349,22 @@ impl FileManagerWindow {
                     .map(|r| r.entry.name.eq_ignore_ascii_case(&cand))
                     .unwrap_or(false)
             }) {
-                self.begin_inline_rename(vis);
+                self.begin_inline_rename(win, vis);
             }
             self.status_note = format!("Created folder: {}", cand);
             return true;
         }
-        false
+        self.notify_write_failed(win, &cur);
+        true
     }
 
-    pub(crate) fn create_new_text_file_inline(&mut self) -> bool {
+    pub(crate) fn create_new_text_file_inline(&mut self, win: &ArtanWindow) -> bool {
         if self.in_trash() {
             return false;
+        }
+        let cur = String::from(self.cwd());
+        if !self.ensure_write_permission(win, &cur) {
+            return true;
         }
         let base = self
             .loc
@@ -287,17 +394,23 @@ impl FileManagerWindow {
                     .map(|r| r.entry.name.eq_ignore_ascii_case(&cand))
                     .unwrap_or(false)
             }) {
-                self.begin_inline_rename(vis);
+                self.begin_inline_rename(win, vis);
             }
             self.status_note = format!("Created file: {}", cand);
             return true;
         }
-        false
+        self.notify_write_failed(win, &cur);
+        true
     }
 
     pub(crate) fn open_terminal_at(&mut self, dir: &str) {
         let target = if dir.trim().is_empty() { "/" } else { dir.trim() };
-        match spawn_app("/System/Apps/terminal.artapp", target) {
+        let arg = if self.launched_as_admin {
+            format!("--admin {}", target)
+        } else {
+            String::from(target)
+        };
+        match spawn_app("/System/Apps/terminal.artapp", &arg) {
             Some(_) => self.status_note = format!("Opened Terminal -> {}", target),
             None => self.status_note = String::from("Failed to launch Terminal"),
         }
@@ -406,6 +519,18 @@ impl FileManagerWindow {
             return self.tooltip.clear();
         }
         let now = uptime_ms();
+        if self.launched_as_admin {
+            let badge_r = self.tree.rectOf(id::ADMIN_BADGE);
+            if badge_r.w > 0 && badge_r.contains(mx, my) {
+                let txt = self.loc.tr(
+                    "filemanager.tip.admin_badge",
+                    "Running with Administrator privileges",
+                );
+                return self
+                    .tooltip
+                    .set_hover(id::ADMIN_BADGE, badge_r, &txt, None, now);
+            }
+        }
         let zone = self.tree.rectOf(id::TAB_STRIP);
         if let Some(plus_r) = self
             .tab_strip
@@ -512,7 +637,7 @@ impl FileManagerWindow {
         false
     }
 
-    pub(crate) fn paste_into_cwd(&mut self, _win: &mut ArtanWindow) -> bool {
+    pub(crate) fn paste_into_cwd(&mut self, win: &mut ArtanWindow) -> bool {
         if self.in_trash() {
             return false;
         }
@@ -520,6 +645,9 @@ impl FileManagerWindow {
             return false;
         };
         let cur = String::from(self.cwd());
+        if !self.ensure_write_permission(win, &cur) {
+            return true;
+        }
         let cur_norm = {
             let t = cur.trim_end_matches('/');
             if t.is_empty() { "/" } else { t }
@@ -536,6 +664,13 @@ impl FileManagerWindow {
         }
         if valid.is_empty() {
             return false;
+        }
+        if is_cut {
+            for src in &valid {
+                if !self.ensure_write_permission(win, src) {
+                    return true;
+                }
+            }
         }
         let kind = if is_cut { fop_kind::MOVE } else { fop_kind::COPY };
         let cnt = valid.len();
@@ -559,7 +694,13 @@ impl FileManagerWindow {
         if entries.is_empty() {
             return false;
         }
-        self.pending_deletes = entries.iter().map(|e| self.join_path(&e.name)).collect();
+        let targets: Vec<String> = entries.iter().map(|e| self.join_path(&e.name)).collect();
+        for t in &targets {
+            if !self.ensure_write_permission(win, t) {
+                return true;
+            }
+        }
+        self.pending_deletes = targets;
         let permanent = self.in_trash();
         let cnt_s = format!("{}", entries.len());
         let (title, body, ok_lbl) = if permanent {
@@ -688,8 +829,11 @@ impl FileManagerWindow {
         if !ent.is_dir {
             let low = ent.name.to_ascii_lowercase();
             if low.ends_with(".artapp") || low.ends_with(".elf") {
+                let l_run_admin = self
+                    .loc
+                    .tr("desktop.ctx.run_admin", "Run as Administrator");
                 v.push(
-                    MenuEntry::item(CTX_RUN_ADMIN, "Run as Administrator")
+                    MenuEntry::item(CTX_RUN_ADMIN, &l_run_admin)
                         .with_icon(IconId::ShieldAdmin),
                 );
             } else {

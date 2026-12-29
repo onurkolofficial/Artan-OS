@@ -96,17 +96,6 @@ impl DockPreview {
         }
     }
 
-    /// Returns the first hovered dockbar pill window ID (used by legacy Ring 0 panel highlight).
-    pub fn hovered_pill_id(&self) -> Option<WindowId> {
-        if let Some((ref wids, _, _)) = self.pending_pill {
-            return wids.first().copied();
-        }
-        if self.is_visible {
-            return self.active_wids.first().copied();
-        }
-        None
-    }
-
     /// Returns `true` when open/close opacity, horizontal slide, or hover tweens are actively animating.
     pub fn is_animating(&self, now_tick: u64) -> bool {
         self.reveal.is_active(now_tick)

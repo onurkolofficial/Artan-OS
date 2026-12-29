@@ -52,6 +52,7 @@ pub enum IconId {
     Question,
     Calculator,
     Installer,
+    StoreApp,
     ArchiveApp,
     CameraApp,
     CaptureApp,
@@ -196,6 +197,7 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Notes => ("tile_notes", None),
         IconId::Calculator => ("tile_calculator", None),
         IconId::Installer => ("tile_installer", None),
+        IconId::StoreApp => ("tile_store", None),
         IconId::ArchiveApp => ("tile_archive", None),
         IconId::CameraApp => ("tile_camera", None),
         IconId::CaptureApp => ("tile_capture", None),
@@ -354,7 +356,7 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::Question => Some("help"),
         IconId::Calculator => Some("calculator"),
         IconId::Installer | IconId::Download => Some("download"),
-        IconId::ArchiveApp => Some("package"),
+        IconId::ArchiveApp | IconId::StoreApp => Some("package"),
         IconId::CameraApp | IconId::CaptureApp => Some("camera"),
         IconId::ClockApp => Some("clock"),
         IconId::MediaApp => Some("volume_high"),
@@ -813,6 +815,12 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, amber, alpha);
             icon_rect(painter, x, y, size, 4, 4, 8, 2, 1, white, alpha);
             icon_rect(painter, x, y, size, 4, 7, 8, 5, 1, white, scale_alpha(alpha, 4, 5));
+        }
+        IconId::StoreApp => {
+            icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, accent, alpha);
+            icon_rect(painter, x, y, size, 5, 3, 6, 3, 2, white, alpha);
+            icon_rect(painter, x, y, size, 3, 5, 10, 8, 2, white, alpha);
+            icon_rect(painter, x, y, size, 6, 8, 4, 3, 1, accent, alpha);
         }
         IconId::CameraApp => {
             icon_rect(painter, x, y, size, 1, 1, 14, 14, 3, accent, alpha);

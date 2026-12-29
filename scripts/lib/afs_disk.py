@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import shutil
 import struct
 import sys
+import tempfile
 import time
 import uuid
 import zlib
@@ -29,15 +31,21 @@ except ImportError:
     import fat_disk  # type: ignore
 
 SECTOR_SIZE = 512
-TOTAL_IMAGE_SECTORS = 393216  # 192 MiB
+TOTAL_IMAGE_SECTORS = 524288  # 256 MiB
 
-# Partition 1: 40 MiB FAT16 UEFI EFI System Partition (1 MiB aligned)
+# Partition 1: 60 MiB FAT16 UEFI EFI System Partition (1 MiB aligned, fits debug kernel.elf cleanly)
 EFI_START_LBA = 2048
-EFI_SECTORS = 81920  # 40 MiB (canonical FAT16: ~20,407 clusters; fits debug kernel.elf cleanly)
+EFI_SECTORS = 122880  # 60 MiB (~30,647 clusters; canonical FAT16 within 128-sector FAT)
 
-# Partition 2: 151 MiB Native AFS Root Partition (4 KiB aligned)
-AFS_START_LBA = EFI_START_LBA + EFI_SECTORS  # 83968 (41 MiB, 4 KiB aligned)
-AFS_SECTORS = TOTAL_IMAGE_SECTORS - AFS_START_LBA  # 309248 sectors (151 MiB = 38,656 4 KiB blocks)
+# Partition 2: 131 MiB Native AFS Root Partition (4 KiB aligned)
+AFS_START_LBA = EFI_START_LBA + EFI_SECTORS  # 124928 (61 MiB, 4 KiB aligned)
+AFS_SECTORS = 268288  # 131 MiB = 33,536 4 KiB blocks
+
+# Partition 3: 64 MiB Hidden Native AFS Recovery Partition (MBR type 0x27, 4 KiB aligned)
+RECOVERY_START_LBA = AFS_START_LBA + AFS_SECTORS  # 393216 (192 MiB, 4 KiB aligned)
+RECOVERY_SECTORS = TOTAL_IMAGE_SECTORS - RECOVERY_START_LBA  # 131072 sectors (64 MiB = 16,384 4 KiB blocks)
+RECOVERY_PART_TYPE = 0x27
+RECOVERY_LABEL = "ARTAN_RECOVERY"
 
 AFS_BLOCK_SIZE = 4096
 AFS_MAGIC = b"ARTANFS1"
@@ -232,8 +240,9 @@ def build_raw_afs_partition(
     source_dir: PathLike,
     sector_count: int = AFS_SECTORS,
     label: str = "ARTAN_OS",
+    skip_efi: bool = True,
 ) -> bytearray:
-    """Formats a raw AFS partition and populates it from ``source_dir`` (skipping ``EFI/``)."""
+    """Formats a raw AFS partition and populates it from ``source_dir``."""
     src = Path(source_dir)
     part_bytes = sector_count * SECTOR_SIZE
     total_blocks = part_bytes // AFS_BLOCK_SIZE
@@ -296,10 +305,11 @@ def build_raw_afs_partition(
         for child in children:
             name = child.name
             # UEFI ESP files (`EFI/` and `Boot/kernel.elf`) live on Partition 1 (0xEF FAT16)
-            if not rel_posix and name.upper() == "EFI":
-                continue
-            if rel_posix.lower() == "boot" and name.lower() == "kernel.elf":
-                continue
+            if skip_efi:
+                if not rel_posix and name.upper() == "EFI":
+                    continue
+                if rel_posix.lower() == "boot" and name.lower() == "kernel.elf":
+                    continue
             child_rel = f"{rel_posix}/{name}" if rel_posix else name
             st = child.stat()
             mtime = int(st.st_mtime) if st.st_mtime > 0 else now_utc
@@ -415,17 +425,92 @@ def build_raw_afs_partition(
     return part
 
 
-def build_hybrid_disk(efi_dir: PathLike, root_dir: PathLike, output_image_path: PathLike) -> None:
-    """Builds the 128 MiB Hybrid MBR disk image (Part 1 = FAT16 ESP, Part 2 = Native AFS Root)."""
+def stage_factory_recovery_dir(
+    clean_root_dir: PathLike,
+    recovery_stage_dir: PathLike,
+    version: str = "1.0.0.2701",
+) -> Tuple[int, int]:
+    """Stages the clean factory image (`factory/`), `snapshots/`, and `updates/` for `ARTAN_RECOVERY`."""
+    src_root = Path(clean_root_dir)
+    dst_root = Path(recovery_stage_dir)
+    if dst_root.exists():
+        shutil.rmtree(dst_root)
+    factory_dir = dst_root / "factory"
+    (factory_dir / "Data" / "System").mkdir(parents=True, exist_ok=True)
+    (factory_dir / "Data" / "Apps").mkdir(parents=True, exist_ok=True)
+    (factory_dir / "Data" / "Artan").mkdir(parents=True, exist_ok=True)
+    (factory_dir / "Boot").mkdir(parents=True, exist_ok=True)
+    (dst_root / "snapshots").mkdir(parents=True, exist_ok=True)
+    (dst_root / "updates").mkdir(parents=True, exist_ok=True)
+
+    file_count = 0
+    total_bytes = 0
+
+    def _copy_tree(src_sub: Path, dst_sub: Path, skip_logs: bool = False) -> None:
+        nonlocal file_count, total_bytes
+        if not src_sub.is_dir():
+            return
+        dst_sub.mkdir(parents=True, exist_ok=True)
+        for item in sorted(src_sub.iterdir(), key=lambda p: p.name.lower()):
+            if skip_logs and item.name.lower() in ("logs", "temp"):
+                continue
+            tgt = dst_sub / item.name
+            if item.is_dir():
+                _copy_tree(item, tgt, skip_logs=False)
+            elif item.is_file():
+                tgt.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, tgt)
+                file_count += 1
+                total_bytes += item.stat().st_size
+
+    _copy_tree(src_root / "System", factory_dir / "System", skip_logs=True)
+    _copy_tree(src_root / "Artan", factory_dir / "Artan", skip_logs=False)
+    _copy_tree(src_root / "Data", factory_dir / "Data", skip_logs=True)
+
+    boot_cfg = src_root / "Boot" / "boot.cfg"
+    if boot_cfg.is_file():
+        shutil.copy2(boot_cfg, factory_dir / "Boot" / "boot.cfg")
+        file_count += 1
+        total_bytes += boot_cfg.stat().st_size
+
+    manifest = (
+        f"# Artan OS Factory Recovery Manifest\n"
+        f"version={version}\n"
+        f"created_utc={int(time.time())}\n"
+        f"files={file_count}\n"
+        f"bytes={total_bytes}\n"
+    )
+    (factory_dir / "manifest.cfg").write_bytes(manifest.encode("utf-8"))
+    return file_count, total_bytes
+
+
+def build_hybrid_disk(
+    efi_dir: PathLike,
+    root_dir: PathLike,
+    output_image_path: PathLike,
+    recovery_dir: Optional[PathLike] = None,
+) -> None:
+    """Builds the 256 MiB 3-partition Hybrid MBR disk image (Part 1 = FAT16 ESP, Part 2 = AFS Root, Part 3 = Hidden AFS Recovery)."""
     out_path = Path(output_image_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     efi_part = fat_disk.build_raw_fat16_partition(efi_dir, EFI_SECTORS, "ARTAN_EFI")
-    afs_part = build_raw_afs_partition(root_dir, AFS_SECTORS, "ARTAN_OS")
+    afs_part = build_raw_afs_partition(root_dir, AFS_SECTORS, "ARTAN_OS", skip_efi=True)
+    if recovery_dir is not None:
+        rec_part = build_raw_afs_partition(
+            recovery_dir, RECOVERY_SECTORS, RECOVERY_LABEL, skip_efi=False
+        )
+    else:
+        with tempfile.TemporaryDirectory(prefix="artan_rec_") as tmp_rec:
+            stage_factory_recovery_dir(root_dir, tmp_rec)
+            rec_part = build_raw_afs_partition(
+                tmp_rec, RECOVERY_SECTORS, RECOVERY_LABEL, skip_efi=False
+            )
 
     disk = bytearray(TOTAL_IMAGE_SECTORS * SECTOR_SIZE)
     _write_mbr_partition_entry(disk, 0, 0x80, 0xEF, EFI_START_LBA, EFI_SECTORS)
     _write_mbr_partition_entry(disk, 1, 0x00, 0x83, AFS_START_LBA, AFS_SECTORS)
+    _write_mbr_partition_entry(disk, 2, 0x00, RECOVERY_PART_TYPE, RECOVERY_START_LBA, RECOVERY_SECTORS)
     disk[510] = 0x55
     disk[511] = 0xAA
 
@@ -434,6 +519,9 @@ def build_hybrid_disk(efi_dir: PathLike, root_dir: PathLike, output_image_path: 
 
     afs_off = AFS_START_LBA * SECTOR_SIZE
     disk[afs_off : afs_off + len(afs_part)] = afs_part
+
+    rec_off = RECOVERY_START_LBA * SECTOR_SIZE
+    disk[rec_off : rec_off + len(rec_part)] = rec_part
 
     out_path.write_bytes(disk)
 
@@ -595,6 +683,14 @@ class _AfsReader:
         return count
 
 
+def _afs_label_at(img: bytes, byte_off: int) -> str:
+    raw = img[byte_off + 120 : byte_off + 152]
+    nul = raw.find(0)
+    if nul >= 0:
+        raw = raw[:nul]
+    return raw.decode("utf-8", errors="ignore").strip()
+
+
 def _find_afs_partition(img: bytes) -> Optional[Tuple[int, int]]:
     if len(img) < SECTOR_SIZE:
         return None
@@ -603,15 +699,54 @@ def _find_afs_partition(img: bytes) -> Optional[Tuple[int, int]]:
             off = 0x1BE + slot * 16
             ptype = img[off + 4]
             start_lba, sec_cnt = struct.unpack_from("<II", img, off + 8)
-            if ptype == 0 or start_lba == 0 or sec_cnt == 0:
+            if ptype == 0 or ptype == RECOVERY_PART_TYPE or start_lba == 0 or sec_cnt == 0:
                 continue
             byte_off = start_lba * SECTOR_SIZE
             byte_len = sec_cnt * SECTOR_SIZE
             if byte_off + AFS_BLOCK_SIZE <= len(img) and img[byte_off : byte_off + 8] == AFS_MAGIC:
+                if _afs_label_at(img, byte_off).upper() == RECOVERY_LABEL:
+                    continue
                 return byte_off, min(byte_len, len(img) - byte_off)
     if img[:8] == AFS_MAGIC:
         return 0, len(img)
     return None
+
+
+def _find_recovery_partition(img: bytes) -> Optional[Tuple[int, int]]:
+    if len(img) < SECTOR_SIZE or img[510] != 0x55 or img[511] != 0xAA:
+        return None
+    for slot in range(4):
+        off = 0x1BE + slot * 16
+        ptype = img[off + 4]
+        start_lba, sec_cnt = struct.unpack_from("<II", img, off + 8)
+        if ptype == 0 or start_lba == 0 or sec_cnt == 0:
+            continue
+        byte_off = start_lba * SECTOR_SIZE
+        byte_len = sec_cnt * SECTOR_SIZE
+        if byte_off + AFS_BLOCK_SIZE <= len(img) and img[byte_off : byte_off + 8] == AFS_MAGIC:
+            if ptype == RECOVERY_PART_TYPE or _afs_label_at(img, byte_off).upper() == RECOVERY_LABEL:
+                return byte_off, min(byte_len, len(img) - byte_off)
+    return None
+
+
+def preserve_recovery_snapshots(image_path: PathLike, dest_recovery_dir: PathLike) -> int:
+    """Preserves saved `/snapshots` restore points from an existing `ARTAN_RECOVERY` partition."""
+    img_path = Path(image_path)
+    if not img_path.is_file():
+        return 0
+    raw_bytes = img_path.read_bytes()
+    rec_span = _find_recovery_partition(raw_bytes)
+    if rec_span is None:
+        return 0
+    byte_off, byte_len = rec_span
+    try:
+        reader = _AfsReader(bytearray(raw_bytes[byte_off : byte_off + byte_len]))
+    except Exception:
+        return 0
+    dir_ino = reader.resolve_dir("snapshots")
+    if dir_ino is None:
+        return 0
+    return reader.extract_tree(dir_ino, Path(dest_recovery_dir) / "snapshots")
 
 
 def preserve_subtrees(

@@ -16,6 +16,7 @@
 #![no_std]
 #![no_main]
 
+mod boot_menu;
 mod elf;
 mod paging;
 mod serial;
@@ -25,8 +26,8 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 
 use artan_shared::{
-    BootInfo, FramebufferInfo, MemoryRegion, MemoryRegionKind, PixelFormat, BOOT_INFO_MAGIC,
-    BOOT_INFO_VERSION, HHDM_OFFSET,
+    boot_flags, BootInfo, FramebufferInfo, MemoryRegion, MemoryRegionKind, PixelFormat,
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, HHDM_OFFSET,
 };
 
 use crate::uefi::{
@@ -54,6 +55,19 @@ const LIVE_FLAG_PATH_UTF16: &[u16] = &[
     b'\\' as u16, b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'\\' as u16, b'l' as u16,
     b'i' as u16, b'v' as u16, b'e' as u16, b'.' as u16, b'f' as u16, b'l' as u16, b'a' as u16,
     b'g' as u16, 0,
+];
+
+/// UTF-16 marker file written when Artan OS is installed onto internal storage (`\Boot\installed.flag`).
+const INSTALLED_FLAG_PATH_UTF16: &[u16] = &[
+    b'\\' as u16, b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'\\' as u16, b'i' as u16,
+    b'n' as u16, b's' as u16, b't' as u16, b'a' as u16, b'l' as u16, b'l' as u16, b'e' as u16,
+    b'd' as u16, b'.' as u16, b'f' as u16, b'l' as u16, b'a' as u16, b'g' as u16, 0,
+];
+
+/// UTF-16 path to optional bootloader configuration (`\Boot\boot.cfg`).
+const BOOT_CFG_PATH_UTF16: &[u16] = &[
+    b'\\' as u16, b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'\\' as u16, b'b' as u16,
+    b'o' as u16, b'o' as u16, b't' as u16, b'.' as u16, b'c' as u16, b'f' as u16, b'g' as u16, 0,
 ];
 
 /// Maximum Live ISO FAT image size cached into RAM (`96 MiB`).
@@ -109,19 +123,82 @@ pub extern "efiapi" fn efi_main(
         fb_info.size_bytes
     );
 
-    // 2. Load `\Boot\kernel.elf` from the boot volume (and detect Live ISO mode).
-    let (kernel_bytes, has_live_flag) = match unsafe { load_kernel_file(image_handle, bs) } {
+    // 2. Load `\Boot\kernel.elf`, detect Live ISO / Installed / USB flags, and parse `\Boot\boot.cfg`.
+    let boot_vol = match unsafe { load_kernel_and_probe_boot_vol(image_handle, bs) } {
         Ok(res) => res,
         Err(msg) => {
             boot_log!("[BOOT] FATAL loading kernel file: {}", msg);
             halt_loop();
         }
     };
+    let kernel_bytes = boot_vol.kernel_bytes;
+    let has_live_flag = boot_vol.has_live_flag;
+    let has_installed_flag = boot_vol.has_installed_flag;
+    let is_usb_boot = unsafe { boot_menu::is_usb_or_removable_boot(boot_vol.device_handle, bs) };
+    let f10_pressed = unsafe { boot_menu::poll_early_f10(st) };
     boot_log!(
-        "[BOOT] Read kernel.elf ({} bytes, live_flag={})",
+        "[BOOT] Read kernel.elf ({} bytes, live_flag={}, installed={}, usb={})",
         kernel_bytes.len(),
-        has_live_flag
+        has_live_flag,
+        has_installed_flag,
+        is_usb_boot
     );
+
+    let mut bflags: u32 = 0;
+    if has_live_flag {
+        bflags |= boot_flags::LIVE_ISO;
+    }
+    if is_usb_boot {
+        bflags |= boot_flags::USB_MEDIA;
+    }
+    if has_installed_flag {
+        bflags |= boot_flags::INSTALLED_MARKER;
+    }
+
+    // 2a. Multi-OS Discovery & UEFI Operating System Selector:
+    //     Shown strictly AFTER Artan OS is installed (never on Live ISO or USB install media)
+    //     when at least one other OS is present on any ESP (or `boot_menu=always` / `F10`).
+    let mut other_os_count: u32 = 0;
+    let is_installed_boot = has_installed_flag && !has_live_flag && !is_usb_boot;
+    if is_installed_boot {
+        let mut os_list = unsafe { boot_menu::discover_other_oses(bs, boot_vol.device_handle) };
+        unsafe { boot_menu::load_os_entries_cfg(bs, boot_vol.device_handle, &mut os_list) };
+        other_os_count = os_list.other_os_count();
+        boot_log!(
+            "[BOOT] Discovered {} external OS(es) across UEFI partitions (menu_mode={:?}).",
+            other_os_count,
+            boot_vol.cfg.menu_mode
+        );
+        let should_show_selector = match boot_vol.cfg.menu_mode {
+            boot_menu::BootMenuMode::Auto => other_os_count > 0 || f10_pressed,
+            boot_menu::BootMenuMode::Always => true,
+            boot_menu::BootMenuMode::Never => f10_pressed,
+        };
+        if should_show_selector && fb_phys != 0 {
+            bflags |= boot_flags::BOOT_MENU_SHOWN;
+            let outcome = unsafe {
+                boot_menu::run_os_selector(
+                    image_handle,
+                    st,
+                    bs,
+                    fb_phys,
+                    fb_info,
+                    &mut os_list,
+                    boot_vol.cfg,
+                )
+            };
+            other_os_count = os_list.other_os_count();
+            match outcome {
+                boot_menu::SelectorOutcome::BootArtanNormal => {}
+                boot_menu::SelectorOutcome::BootArtanSafe => {
+                    bflags |= boot_flags::FORCE_SAFE_MODE;
+                }
+                boot_menu::SelectorOutcome::BootArtanRecovery => {
+                    bflags |= boot_flags::FORCE_RECOVERY;
+                }
+            }
+        }
+    }
 
     // 2b. When booting from a Live ISO / read-only optical drive, preload the entire
     //     El Torito FAT volume into `EFI_LOADER_DATA` RAM so the kernel has a fast
@@ -129,6 +206,7 @@ pub extern "efiapi" fn efi_main(
     let (live_disk_phys, live_disk_len) =
         unsafe { try_load_live_disk(image_handle, bs, has_live_flag) };
     if live_disk_phys != 0 && live_disk_len > 0 {
+        bflags |= boot_flags::LIVE_ISO;
         boot_log!(
             "[BOOT] Preloaded Live ISO FAT disk: {} KiB at phys=0x{:x}",
             live_disk_len / 1024,
@@ -224,6 +302,8 @@ pub extern "efiapi" fn efi_main(
                 0
             },
             live_disk_len,
+            boot_flags: bflags,
+            other_os_count,
         };
     }
 
@@ -338,12 +418,20 @@ unsafe fn init_framebuffer(bs: &EfiBootServices) -> (u64, FramebufferInfo) {
     (active_mode.frame_buffer_base, fb_info)
 }
 
+struct BootVolumeProbe {
+    kernel_bytes: &'static [u8],
+    device_handle: EfiHandle,
+    has_live_flag: bool,
+    has_installed_flag: bool,
+    cfg: boot_menu::BootConfig,
+}
+
 /// Opens and reads `\Boot\kernel.elf` from the boot ESP into UEFI-allocated memory,
-/// and reports whether the Live ISO marker `\Boot\live.flag` is present on this volume.
-unsafe fn load_kernel_file(
+/// and probes `\Boot\live.flag`, `\Boot\installed.flag`, and `\Boot\boot.cfg`.
+unsafe fn load_kernel_and_probe_boot_vol(
     image_handle: EfiHandle,
     bs: &EfiBootServices,
-) -> Result<(&'static [u8], bool), &'static str> {
+) -> Result<BootVolumeProbe, &'static str> {
     let mut loaded_image_ptr: *mut c_void = core::ptr::null_mut();
     let status = (bs.handle_protocol)(
         image_handle,
@@ -430,7 +518,7 @@ unsafe fn load_kernel_file(
 
     let _ = ((*kernel_file).close)(kernel_file);
 
-    // Probe optional Live ISO marker (`\Boot\live.flag`) while the boot volume root is open.
+    // Probe optional Live ISO marker (`\Boot\live.flag`).
     let mut flag_file: *mut EfiFileProtocol = core::ptr::null_mut();
     let flag_status = ((*root_dir).open)(
         root_dir,
@@ -444,9 +532,49 @@ unsafe fn load_kernel_file(
         let _ = ((*flag_file).close)(flag_file);
     }
 
+    // Probe optional Installed OS marker (`\Boot\installed.flag`).
+    let mut inst_file: *mut EfiFileProtocol = core::ptr::null_mut();
+    let inst_status = ((*root_dir).open)(
+        root_dir,
+        &mut inst_file,
+        INSTALLED_FLAG_PATH_UTF16.as_ptr(),
+        EFI_FILE_MODE_READ,
+        0,
+    );
+    let has_installed_flag = !is_error(inst_status) && !inst_file.is_null();
+    if has_installed_flag {
+        let _ = ((*inst_file).close)(inst_file);
+    }
+
+    // Read optional `\Boot\boot.cfg` (up to 1 KiB).
+    let mut cfg = boot_menu::BootConfig::defaults();
+    let mut cfg_file: *mut EfiFileProtocol = core::ptr::null_mut();
+    let cfg_status = ((*root_dir).open)(
+        root_dir,
+        &mut cfg_file,
+        BOOT_CFG_PATH_UTF16.as_ptr(),
+        EFI_FILE_MODE_READ,
+        0,
+    );
+    if !is_error(cfg_status) && !cfg_file.is_null() {
+        let mut cfg_buf = [0u8; 1024];
+        let mut cfg_sz = cfg_buf.len();
+        let rst = ((*cfg_file).read)(cfg_file, &mut cfg_sz, cfg_buf.as_mut_ptr() as *mut c_void);
+        if !is_error(rst) && cfg_sz > 0 {
+            cfg = boot_menu::parse_boot_cfg(&cfg_buf[..cfg_sz]);
+        }
+        let _ = ((*cfg_file).close)(cfg_file);
+    }
+
     let _ = ((*root_dir).close)(root_dir);
 
-    Ok((core::slice::from_raw_parts(buf_ptr, file_size), has_live_flag))
+    Ok(BootVolumeProbe {
+        kernel_bytes: core::slice::from_raw_parts(buf_ptr, file_size),
+        device_handle: loaded_image.device_handle,
+        has_live_flag,
+        has_installed_flag,
+        cfg,
+    })
 }
 
 /// Allocates `pages` 4 KiB pages of `EfiLoaderData` via UEFI Boot Services without zeroing.

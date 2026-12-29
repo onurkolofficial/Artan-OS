@@ -13,6 +13,8 @@ pub mod artapp;
 pub mod artcut;
 pub mod artdrv;
 pub mod artloc;
+pub mod artupd;
+pub mod font8x16;
 
 /// Canonical Artan OS release version string standardized across kernel, SDK, and `.artapp` packages.
 pub const ARTAN_OS_VERSION: &str = "1.0.0.2701";
@@ -26,7 +28,23 @@ pub const BOOT_INFO_MAGIC: u32 = 0x4E54_5241;
 
 /// Current version of the `BootInfo` ABI structure.
 /// Increment whenever fields or layouts change incompatibly.
-pub const BOOT_INFO_VERSION: u32 = 3;
+pub const BOOT_INFO_VERSION: u32 = 4;
+
+/// Bitflags reported in [`BootInfo::boot_flags`] by the UEFI bootloader (`artan-boot`).
+pub mod boot_flags {
+    /// Booted from a Live ISO (`\Boot\live.flag` present or read-only optical media).
+    pub const LIVE_ISO: u32 = 1 << 0;
+    /// Booted from USB or removable media (`EFI_DEVICE_PATH` USB node or `RemovableMedia != 0`).
+    pub const USB_MEDIA: u32 = 1 << 1;
+    /// Boot volume contains `\Boot\installed.flag` (Artan OS installed onto internal storage).
+    pub const INSTALLED_MARKER: u32 = 1 << 2;
+    /// The UEFI Operating System Selector menu was displayed during this boot.
+    pub const BOOT_MENU_SHOWN: u32 = 1 << 3;
+    /// User selected Safe Mode from the UEFI Operating System Selector.
+    pub const FORCE_SAFE_MODE: u32 = 1 << 4;
+    /// User selected Kernel Recovery from the UEFI Operating System Selector.
+    pub const FORCE_RECOVERY: u32 = 1 << 5;
+}
 
 /// Higher-half direct map (HHDM) base virtual address where physical RAM is mapped.
 /// Physical address `p` is accessible in the kernel at virtual address `HHDM_OFFSET + p`.
@@ -135,6 +153,10 @@ pub struct BootInfo {
     pub live_disk_addr: u64,
     /// Byte length of the bootloader-loaded Live ISO FAT disk image (multiple of 512), or `0`.
     pub live_disk_len: usize,
+    /// Bootloader environment bitflags ([`boot_flags`]: Live ISO, USB, Installed, OS Selector).
+    pub boot_flags: u32,
+    /// Count of other operating systems discovered on UEFI EFI System Partitions (`0` = Artan OS only).
+    pub other_os_count: u32,
 }
 
 impl BootInfo {
@@ -292,6 +314,8 @@ pub mod syscall {
     pub const SYS_CAMERA_OP: u64 = 56;
     /// GPS / GNSS & Location Services query (`rdi=op`, `rsi=*mut LocationFix`).
     pub const SYS_LOCATION_OP: u64 = 57;
+    /// Present a dirty sub-rectangle of an SHM window framebuffer (`rdi=handle, rsi=shm_id, rdx=w, r10=h, r8=x<<32|y, r9=rw<<32|rh`).
+    pub const SYS_WIN_PRESENT_RECT: u64 = 58;
     /// Terminate calling Ring 3 process with exit code `rdi`.
     pub const SYS_EXIT: u64 = 60;
     /// Sentinel error return value (`u64::MAX`).
@@ -1079,6 +1103,8 @@ pub mod shell_cmd {
     pub const EDIT_SELECTED: i32 = 17;
     /// Open native Open With system dialog for the selected desktop file.
     pub const OPEN_WITH_SELECTED: i32 = 18;
+    /// Launch the selected desktop shortcut/app with `--admin` after UAC elevation.
+    pub const OPEN_SELECTED_ADMIN: i32 = 19;
     /// Delivered to an app window when the user clicks its registered System Tray icon.
     pub const TRAY_ACTIVATED: i32 = 20;
     /// Delivered to the source window after a cross-app file drag-and-drop finishes on another window.

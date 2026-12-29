@@ -11,13 +11,22 @@ use crate::models::file_model::{FOOTER_H, SIDEBAR_W, TOOLBAR_H};
 pub struct FmLayout;
 
 impl FmLayout {
-    pub fn build(tree: &mut ViewTree, width: i32, height: i32, in_trash: bool) {
+    pub fn build(tree: &mut ViewTree, width: i32, height: i32, in_trash: bool, admin_badge_w: i32) {
         tree.beginLayout();
 
         tree.register(id::TOP_BAR, Rect::new(0, 0, width.max(0), CSD_HEADER_H));
 
-        // 1. Scrollable multi-tab CSD strip zone (managed by Artan UI `TabStrip`)
-        let start_x = 44;
+        // 1. Optional Administrator badge + scrollable multi-tab CSD strip zone
+        let start_x = if admin_badge_w > 0 {
+            let badge_r = Rect::new(40, (CSD_HEADER_H - 24) / 2, admin_badge_w, 24);
+            tree.setVisible(id::ADMIN_BADGE, true);
+            tree.register(id::ADMIN_BADGE, badge_r);
+            badge_r.right() + 8
+        } else {
+            tree.setVisible(id::ADMIN_BADGE, false);
+            tree.register(id::ADMIN_BADGE, Rect::new(0, 0, 0, 0));
+            44
+        };
         let right_lim = (width - 124).max(start_x + 64);
         tree.register(
             id::TAB_STRIP,

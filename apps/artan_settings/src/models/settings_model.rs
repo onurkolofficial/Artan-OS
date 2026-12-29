@@ -66,6 +66,16 @@ pub const TAG_WIFI_ADD_SSID: u32 = 110;
 pub const TAG_WIFI_FORGET: u32 = 111;
 pub const TAG_HOTSPOT_SSID: u32 = 112;
 pub const TAG_HOTSPOT_PASS: u32 = 113;
+pub const TAG_BACKUP_CREATE_NAME: u32 = 114;
+pub const TAG_BACKUP_RESTORE_ADMIN: u32 = 115;
+pub const TAG_BACKUP_DELETE_CONFIRM: u32 = 116;
+pub const TAG_BACKUP_RESET_SOFT_ADMIN: u32 = 117;
+pub const TAG_BACKUP_RESET_FULL_ADMIN: u32 = 118;
+pub const TAG_BACKUP_REPAIR_CONFIRM: u32 = 119;
+pub const TAG_UPDATE_URL_INPUT: u32 = 120;
+pub const TAG_UPDATE_INSTALL_ADMIN: u32 = 121;
+pub const TAG_UPDATE_LOCAL_PKG: u32 = 122;
+pub const TAG_UPDATE_CANCEL_CONFIRM: u32 = 123;
 
 // ── Applications Manager ───────────────────────────────────────────────────
 pub const ID_APPS_REFRESH: WidgetId = 480;
@@ -120,6 +130,75 @@ pub struct WifiProfileRecord {
     pub band: String,
     pub signal_pct: u8,
     pub autoconnect: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BackupStatusRecord {
+    pub mounted: bool,
+    pub label: String,
+    pub source: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub used_bytes: u64,
+    pub factory_present: bool,
+    pub factory_version: String,
+    pub factory_files: u32,
+    pub factory_bytes: u64,
+    pub snapshot_count: usize,
+    pub pending_op: String,
+    pub pending_target: String,
+    pub pending_note: String,
+    pub pending_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupSnapshotRecord {
+    pub id: String,
+    pub name: String,
+    pub scope: String,
+    pub created: String,
+    pub os_version: String,
+    pub file_count: u32,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateStatusRecord {
+    pub current_version: String,
+    pub server_url: String,
+    pub channel: String,
+    pub auto_check: bool,
+    pub auto_backup: bool,
+    pub pending_boot_op: bool,
+    pub dl_active: bool,
+    pub dl_bytes: u64,
+    pub dl_total: u64,
+    pub dl_pct: u8,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub compatible: bool,
+    pub summary: String,
+    pub notes: String,
+    pub released_at: String,
+    pub package_size: u64,
+    pub signature: String,
+    pub staged_present: bool,
+    pub staged_version: String,
+    pub staged_files: u32,
+    pub staged_bytes: u64,
+    pub staged_signature: String,
+    pub staged_kernel: bool,
+    pub last_error: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateHistoryRecord {
+    pub timestamp: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub channel: String,
+    pub file_count: u32,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +301,33 @@ pub const ID_SEG_HOTSPOT_SEC: WidgetId = 856;
 pub const ID_SEG_HOTSPOT_SRC: WidgetId = 860;
 pub const ID_SEG_HOTSPOT_MAX: WidgetId = 863;
 
+// ── System Backup & Restore ────────────────────────────────────────────────
+pub const ID_BACKUP_REFRESH: WidgetId = 870;
+pub const ID_BACKUP_CREATE: WidgetId = 871;
+pub const ID_SEG_BACKUP_SCOPE: WidgetId = 872;
+pub const ID_BACKUP_CANCEL_PENDING: WidgetId = 876;
+pub const ID_BACKUP_REPAIR: WidgetId = 877;
+pub const ID_BACKUP_RESET_SOFT: WidgetId = 878;
+pub const ID_BACKUP_RESET_FULL: WidgetId = 879;
+pub const ID_BACKUP_ENTER_REC: WidgetId = 880;
+pub const ID_BACKUP_DETAIL_RESTORE: WidgetId = 881;
+pub const ID_BACKUP_DETAIL_DELETE: WidgetId = 882;
+pub const ID_BACKUP_SNAP_ROW_BASE: WidgetId = 940;
+
+// ── System Update (OTA) ────────────────────────────────────────────────────
+pub const ID_UPDATE_CHECK: WidgetId = 1000;
+pub const ID_UPDATE_REFRESH: WidgetId = 1001;
+pub const ID_UPDATE_DOWNLOAD: WidgetId = 1002;
+pub const ID_UPDATE_INSTALL_REBOOT: WidgetId = 1003;
+pub const ID_UPDATE_CANCEL: WidgetId = 1004;
+pub const ID_UPDATE_LOCAL_STAGE: WidgetId = 1005;
+pub const ID_SEG_UPDATE_CHANNEL: WidgetId = 1006;
+pub const ID_UPDATE_EDIT_URL: WidgetId = 1010;
+pub const ID_UPDATE_AUTO_CHECK_TOG: WidgetId = 1011;
+pub const ID_UPDATE_AUTO_BACKUP_TOG: WidgetId = 1012;
+pub const ID_UPDATE_HISTORY_SUB: WidgetId = 1013;
+pub const ID_UPDATE_OPEN_BACKUP: WidgetId = 1014;
+
 pub const ID_ETH_METERED_TOG: WidgetId = 335;
 pub const ID_ETH_AUTODHCP_TOG: WidgetId = 336;
 pub const ID_ETH_IPV6_TOG: WidgetId = 337;
@@ -294,6 +400,8 @@ pub enum SubScreen {
     PermissionsHub,
     AppPermissions,
     UserDetail,
+    BackupSnapshotDetail,
+    UpdateHistory,
 }
 
 pub const PAGE_WIFI: usize = 0;
@@ -318,9 +426,11 @@ pub const PAGE_USERS: usize = 18;
 pub const PAGE_ADMIN: usize = 19;
 pub const PAGE_LANGUAGE: usize = 20;
 pub const PAGE_KEYBOARD: usize = 21;
-pub const PAGE_RECOVERY: usize = 22;
-pub const PAGE_ABOUT: usize = 23;
-pub const PAGE_COUNT: usize = 24;
+pub const PAGE_UPDATE: usize = 22;
+pub const PAGE_BACKUP: usize = 23;
+pub const PAGE_RECOVERY: usize = 24;
+pub const PAGE_ABOUT: usize = 25;
+pub const PAGE_COUNT: usize = 26;
 pub const PAGE_HOME: usize = PAGE_COUNT;
 
 #[derive(Debug, Clone, Copy)]
@@ -527,6 +637,22 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
     },
     CategoryDef {
         group: 5,
+        title_key: "settings.cat.update.title",
+        title_def: "System Update",
+        desc_key: "settings.cat.update.desc",
+        desc_def: "OTA updates, Cloud Run server, release channel and history",
+        icon: IconId::Download,
+    },
+    CategoryDef {
+        group: 5,
+        title_key: "settings.cat.backup.title",
+        title_def: "System Backup & Restore",
+        desc_key: "settings.cat.backup.desc",
+        desc_def: "Restore points, hidden recovery partition and factory reset",
+        icon: IconId::Refresh,
+    },
+    CategoryDef {
+        group: 5,
         title_key: "settings.cat.recovery.title",
         title_def: "Recovery & Security",
         desc_key: "settings.cat.recovery.desc",
@@ -564,6 +690,8 @@ pub fn icon_for_app_id(app_id: &str) -> IconId {
         IconId::Calculator
     } else if low.contains("installer") {
         IconId::Installer
+    } else if low.contains("store") {
+        IconId::StoreApp
     } else if low.contains("camera") {
         IconId::CameraApp
     } else if low.contains("capture") {
@@ -630,6 +758,8 @@ pub fn is_live_page(page: usize) -> bool {
             | PAGE_MOUSE
             | PAGE_POWER
             | PAGE_STORAGE
+            | PAGE_UPDATE
+            | PAGE_BACKUP
             | PAGE_RECOVERY
             | PAGE_ABOUT
     )

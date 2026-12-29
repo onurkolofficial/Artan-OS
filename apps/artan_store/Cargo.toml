@@ -1,0 +1,27 @@
+[package]
+name = "artan-store"
+version = "1.0.0"
+edition = "2021"
+authors = ["Onur"]
+license = "MIT"
+description = "Native Artan OS Application Store & Developer Studio (/System/Apps/store.artapp)."
+
+[[bin]]
+name = "store"
+path = "src/main.rs"
+
+[dependencies]
+artan-shared = { path = "../../shared" }
+libartan = { path = "../../sdk/libartan" }
+libartan-ui = { path = "../../sdk/libartan-ui" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+strip = true
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+strip = true

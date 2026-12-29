@@ -25,7 +25,7 @@ Run from the repository root using your preferred shell or Python 3:
 ### PowerShell (Windows)
 
 ```powershell
-# 1. Standard Release LTO build (33 targets: boot + kernel + 21 .artapp + 12 .artdrv + 192 MiB Hybrid UEFI+AFS build\artan-disk.img)
+# 1. Standard Release LTO build (33 targets: boot + kernel + 21 .artapp + 12 .artdrv + 256 MiB 3-Part Hybrid UEFI+AFS+Recovery build\artan-disk.img)
 .\scripts\build.ps1 -Release
 
 # 2. Build and launch immediately in QEMU (OVMF UEFI + WHPX)
@@ -75,7 +75,8 @@ scripts\build.bat -BootOnly -Display sdl
 | PowerShell | Python / `sh` / `bat` | Default | Description |
 | --- | --- | --- | --- |
 | `-Release` | `--release` | `false` (`debug`) | Builds all targets with Release LTO optimizations (recommended; significantly smaller kernel & `.artapp` binaries) |
-| `-Iso` | `--iso` | `false` | Generates a bootable **UEFI Live ISO** (`build/artan-os.iso`) alongside `build/artan-disk.img`; when combined with `-Run`/`--run` or `-BootOnly`/`--boot-only`, boots QEMU from `-cdrom build/artan-os.iso` |
+| `-Iso` | `--iso` | `false` | Generates a bootable **UEFI Live ISO** (`build/artan-os.iso`, embedding `\Boot\live.flag` with no installed markers so the 2-card Live Welcome screen appears) alongside `build/artan-disk.img`; when combined with `-Run`/`--run` or `-BootOnly`/`--boot-only`, boots QEMU from `-cdrom build/artan-os.iso` |
+| — | `--uninstalled` | `false` | Omits `\Boot\installed.flag` and `/Data/System/installed.cfg` on `build/artan-disk.img` so you can test the 2-card **"Install / Try Artan OS"** screen on a SATA disk in QEMU |
 | `-Run` | `--run` | `false` | Launches QEMU immediately after building |
 | `-BootOnly` | `--boot-only` | `false` | Skips compilation/staging and boots the existing image in QEMU |
 | `-ResetDisk` | `--reset-disk` | `false` | Builds a clean disk image without preserving prior user/data files from `build/artan-disk.img` |
@@ -103,9 +104,9 @@ scripts\build.bat -BootOnly -Display sdl
    - `assets\Languages\*.artloc` -> `/System/Languages/`
 6. **Clean Factory ISO & Persistent Local SATA Preservation:**
    - **`build/artan-os.iso` (when `--iso` / `-Iso` is passed):** Built from the clean factory `build/esp` tree **before** preserving local disk files, guaranteeing zero test logs, modified settings, or local user artifacts inside the ISO.
-   - **`build/artan-disk.img` (192 MiB Hybrid UEFI + Native AFS):** Unless `-ResetDisk` / `--reset-disk` is specified, existing `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System`, and `/System/Logs` subtrees are carried over into the local development disk image only.
+   - **`build/artan-disk.img` (256 MiB 3-Partition Hybrid UEFI + Native AFS + Hidden Recovery):** Unless `-ResetDisk` / `--reset-disk` is specified, existing `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System`, and `/System/Logs` subtrees on `ARTAN_OS` as well as `/snapshots` restore points on `ARTAN_RECOVERY` are carried over into the local development disk image.
 7. **Disk & ISO Image Packaging:**
-   - **`build/artan-disk.img` (192 MiB):** **Hybrid UEFI ESP + Native Journaled AFS (Artan File System)** SATA disk image built by `scripts/lib/afs_disk.py`.
+   - **`build/artan-disk.img` (256 MiB):** **3-Partition Hybrid MBR** SATA image built by `scripts/lib/afs_disk.py`: Partition 1 (`0xEF`, `60 MiB` FAT16 `ARTAN_EFI` ESP), Partition 2 (`0x83`, `131 MiB` Native Journaled AFS `ARTAN_OS`), and Partition 3 (`0x27`, `64 MiB` Hidden Native AFS `ARTAN_RECOVERY` carrying the clean `/factory` image, `/snapshots`, and `/updates`), staging `\Boot\installed.flag` and `/Data/System/installed.cfg` (unless `--uninstalled` is passed).
    - **`build/artan-os.iso`:** Standards-compliant ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optical image built by `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs`, embedding `/Boot/live.flag`.
    - **QEMU Audio & Hardware Configuration:** QEMU runners automatically attach `-device ich9-intel-hda -device hda-duplex` to expose full-duplex Intel HDA output (speakers/headphones) and Input Stream 0 microphone capture.
 
@@ -172,7 +173,7 @@ Pop-Location
 ### 7.2. How Live ISO RAM-Disk Boot Works
 
 - VirtualBox UEFI boots `\EFI\BOOT\BOOTX64.EFI` from the El Torito embedded FAT16 partition.
-- `artan-boot` detects `\Boot\live.flag` (or read-only optical media), preloads the 30 MiB FAT16 image into `EFI_LOADER_DATA` RAM via `EFI_BLOCK_IO_PROTOCOL`, and passes its HHDM address and size to the kernel in `BootInfo` (v3).
+- `artan-boot` detects `\Boot\live.flag` (or read-only optical media / USB device path), preloads the `ARTAN_LIVE` FAT16 image into `EFI_LOADER_DATA` RAM via `EFI_BLOCK_IO_PROTOCOL`, and passes its HHDM address, size, and `boot_flags` to the kernel in **`BootInfo` (v4)** — automatically presenting the mouse-enabled 2-card **"Install / Try Artan OS"** screen before entering the live desktop.
 - If no formatted Artan SATA hard disk is found (no HDD attached, or only a blank unformatted VDI is attached), the kernel automatically switches to the writable in-memory `ARTAN_LIVE` FAT16 RAM-Disk (`~20 MiB` free), enabling full read/write apps, logs, settings, fonts, icons, and wallpapers during the live session.
 
 ### 7.3. Optional: VirtualBox COM1 Serial Logging
@@ -189,3 +190,19 @@ To capture early bootloader and kernel logs in VirtualBox, enable **Serial Ports
 - **USB Tablet pointer does not move in VirtualBox:** Enable **USB 3.0 (xHCI)** under **USB** settings (or switch **Pointing Device** to **PS/2 Mouse** when using legacy OHCI 1.1).
 - **QEMU WHPX unavailable on host:** Run with software acceleration: `.\scripts\build.ps1 -Run -SoftwareTcg`.
 - **Adding custom TrueType fonts:** Drop `.ttf` files into `assets\Fonts\local\` (git-ignored) and rebuild with `.\scripts\build.ps1 -Release`.
+
+---
+
+## 9. Building Signed `.artupd` OTA Releases & Cloud Run Deployment
+
+- **Pack a signed release (`scripts/build-update.py` + `scripts/lib/artupd_packer.py`):**
+  ```bash
+  python scripts/build-update.py --version 1.0.0.2702 --channel stable --from-build \
+    --summary "Artan OS Cumulative Update" --out-dir services/artan_cloud/releases
+  ```
+  Generates `artan-os-<ver>.artupd` (CRC-32 + per-file SHA-256 + Ed25519), signed `manifest.cfg`, and `release.json` with zero external dependencies (add `--include-kernel` to also bundle `Boot/kernel.elf` and `EFI/BOOT/BOOTX64.EFI`).
+- **Deploy to Google Cloud Run (`services/artan_cloud/`):**
+  ```bash
+  gcloud run deploy artan-cloud --source services/artan_cloud --region europe-west1 --allow-unauthenticated
+  ```
+  Optionally set `CDN_BASE_URL` on Cloud Run to offload large `.artupd` downloads to Cloudflare R2, Google Cloud Storage, or GitHub Releases via `302` redirect while Cloud Run serves signed manifests (`scale-to-zero`). Point Artan OS via **System Settings → System Update** or `update config url https://<service>.run.app`.

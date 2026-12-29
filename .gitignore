@@ -9,3 +9,4 @@ Thumbs.db
 /assets/Fonts/local/
 __pycache__/
 *.pyc
+/services/artan_cloud/data/

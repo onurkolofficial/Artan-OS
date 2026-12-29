@@ -35,9 +35,10 @@ Artan OS, sürücü harfleri (`C:`, `D:`) yerine tek bir POSIX-uyumlu kök ağa�
 
 | Bağlama Noktası | Arka Uç | Erişim | Amaç |
 | :--- | :--- | :--- | :--- |
-| `/` | Yerel Günlüklü **`AFS`** (`ARTAN_OS`) *(Live ISO'da FAT yedeği)* | **R/W** | Sistem (`/System`), kullanıcılar (`/Artan/Users`), uygulama verileri (`/Data/Apps`) ve loglar (`/Data/Logs`) |
+| `/` | Yerel Günlüklü **`AFS`** (`ARTAN_OS`, 131 MiB) *(Live ISO'da FAT yedeği)* | **R/W** | Sistem (`/System`), kullanıcılar (`/Artan/Users`), uygulama verileri (`/Data/Apps`) ve loglar (`/Data/Logs`) |
+| *(Ring 0 İç)* | Gizli Yerel Günlüklü **`AFS`** (`ARTAN_RECOVERY`, 64 MiB, MBR `0x27`) | **Yalnızca Çekirdek (`RECOVERY_AFS`)** | Temiz fabrika sistem imajı (`/factory`), geri yükleme noktaları (`/snapshots`), çevrimdışı işlem kuyruğu (`pending_op.cfg`) ve gelecek `/updates` — `/Volumes`, Dosya Yöneticisi ve Ring 3 uygulamalardan tamamen gizlidir |
 | `/Data/Temp` | **`RamFS`** (`ramfs.rs`) | **R/W (Geçici)** | Her yeniden başlatmada temizlenen bellek içi geçici çalışma alanı |
-| `/Volumes/<etiket>` | `AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4` | FS'e göre **R/W** veya **R/O** | Kök dışındaki tüm ikincil bölümler, ikinci sabit diskler, loopback imajları ve USB sürücüler |
+| `/Volumes/<etiket>` | `AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4` | FS'e göre **R/W** veya **R/O** | Kök ve kurtarma dışındaki tüm ikincil bölümler, ikinci sabit diskler, loopback imajları ve USB sürücüler |
 
 ### `/Volumes/<etiket>` İsimlendirme Önceliği
 
@@ -68,14 +69,12 @@ Artan OS, sürücü harfleri (`C:`, `D:`) yerine tek bir POSIX-uyumlu kök ağa�
 
 ---
 
-## 4. Gizli Önyükleme / Firmware Bölümleri (`ARTAN_EFI` Politikası)
+## 4. Gizli Önyükleme, Firmware ve Kurtarma Bölümleri (`ARTAN_EFI` ve `ARTAN_RECOVERY`)
 
-Hibrit UEFI + AFS sistem diskinde 1. bölüm UEFI önyükleyicisini (`\EFI\BOOT\BOOTX64.EFI`) barındıran FAT16 EFI Sistem Bölümüdür (`ARTAN_EFI`) ve çekirdek VFS tarafından `/Volumes/ARTAN_EFI` konumuna bağlanır:
-
-- **Çekirdek & Yönetim Araçları:** Önyükleyici bakımı, çekirdek güncellemesi ve kapasite denetimi için `/Volumes/ARTAN_EFI` VFS'te erişilebilir kalır; Terminal (`mount`, `ls /Volumes/ARTAN_EFI`) ve **Sistem Ayarları → Depolama** üzerinden incelenebilir.
-- **Dosya Yöneticisi (`filemanager.artapp`):** Kullanıcıların yanlışlıkla önyükleme dosyalarını silmesini önlemek için firmware/önyükleme bölümleri (`ARTAN_EFI`, `EFI`, `ESP`, `EFI_SYSTEM`) **varsayılan olarak gizlenir**:
-  - Sol kenar çubuğundaki **`SÜRÜCÜLER`** listesinde gösterilmez.
-  - `/Volumes` klasöründe yalnızca **Gizli Dosyaları Göster** seçeneği açıldığında görünür.
+**256 MiB 3 bölümlü Hibrit UEFI + AFS + Kurtarma** sistem diskinde (`scripts/lib/afs_disk.py`):
+- **Bölüm 1 (`ARTAN_EFI`, 60 MiB FAT16, `0xEF`):** Önyükleyici bakımı (`os-detector sync`, `mount`) için `/Volumes/ARTAN_EFI` konumuna bağlanır; **Dosya Yöneticisi** ise yanlışlıkla silinmeyi önlemek için firmware bölümlerini (`ARTAN_EFI`, `EFI`, `ESP`, `EFI_SYSTEM`) **Gizli Dosyaları Göster** açılmadıkça `SÜRÜCÜLER` ve `/Volumes` listesinden gizler.
+- **Bölüm 2 (`ARTAN_OS`, 131 MiB AFS, `0x83`):** Aktif kök dosya sistemi (`/`).
+- **Bölüm 3 (`ARTAN_RECOVERY`, 64 MiB AFS, `0x27`):** Yalnızca çekirdek içinde (`kernel/src/fs/mod.rs` `RECOVERY_AFS`) bağlanır; **`/Volumes`, `list_mounts()`, Dosya Yöneticisi ve Ring 3 sistem çağrılarında asla görünmez**. Yalnızca `kernel/src/backup.rs`, Ring 0 Kurtarma Ortamı ve yönetici onaylı `backup` komutları (Ayarlar → Sistem Yedekleme ve Geri Yükleme dâhil) erişebilir.
 - Dosya Yöneticisi kenar çubuğu üç ayrı kategoriye ayrılmıştır: **`KONUMLAR`** (kullanıcı klasörleri ve Çöp Kutusu), **`SÜRÜCÜLER`** (`Sistem Sürücüsü` `/` + kullanıcıya açık `/Volumes/*` diskleri) ve **`SİSTEM`** (`Sistem Uygulamaları` `/System/Apps`).
 
 ---
@@ -114,4 +113,4 @@ Detaylı disk yerleşimi, WAL günlük kurtarma ve güvenlik modeli için [`AFS-
 - **Çekirdek Arka Plan İşçisi (`kernel/src/fs/fileops.rs`):** `SYS_FS_OP::JOB_SUBMIT` üzerinden gönderilen kopyalama, taşıma, çöp kutusuna gönderme ve kalıcı silme işlemleri kesilebilir çekirdek işçisinde `64 KiB` dilimler hâlinde yürütülür; çoklu eşzamanlı iş kuyruğunu, `JOB_CTL` ile `Duraklat` / `Sürdür` / `İptal` / `Kapat` denetimini (`STORAGE_WRITE` veya güvenilir kabuk/dosya yöneticisi izniyle), başlangıç/bitiş masaüstü bildirimlerini ve panel halka göstergesi / yüzen iş kartları için `FOP|...` canlı telemetrisini destekler.
 - **Açık VFS Hata Yayılımı:** `CreateDir`, `RemoveFile` ve `RemoveEmptyDir` adımları sessizce yutulmak yerine gerçek VFS hatalarını iş durumuna yansıtır.
 - **Şifreli Kasa Sınır Güvenliği (`kernel/src/fs/mod.rs`, `vault.rs`):** `read_file_range`, `write_file_chunk` ve `rename` işlemleri aktif `/Artan/Users/<kullanıcı>/Vault/*` yollarını otomatik algılar; parçalı aktarımlarda ve kasa içi/dışı taşımalarda yola bağlı AEAD AAD ile şeffaf çözümleme ve yeniden şifreleme uygular.
-- **AFS Destekli Kurtarma `fsck` (`kernel/src/recovery.rs`):** Kurtarma Modu `run_fsck`, yerel AFS kök bağlamasını (`fs::is_root_afs()`) algılayarak `fs::fsck_afs("/")` üzerinden AFS süperblok, yedek süperblok, WAL günlüğü, inode ve blok eşlemini denetler; yalnızca FAT tabanlı disklerde FAT denetimine düşer.
+- **AFS Destekli Kurtarma `fsck` (`kernel/src/recovery/mod.rs`):** Kurtarma Modu `run_fsck`, yerel AFS kökünü (`fs::is_root_afs()`) algılayarak hem `ARTAN_OS` (`fs::fsck_afs("/")`) hem de gizli `ARTAN_RECOVERY` (`fs::recovery_fsck()`) süperblok, yedek süperblok, WAL günlüğü, inode ve blok eşlemini denetler; yalnızca FAT tabanlı disklerde FAT denetimine düşer.

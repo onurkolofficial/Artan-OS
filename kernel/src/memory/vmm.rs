@@ -10,8 +10,10 @@
 //! - Virtual-to-physical address translation (`translate`) across 4 KiB and 2 MiB pages.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use crate::arch::gdt::MAX_CPUS;
+use crate::arch::idt::APIC_IPI_TLB_VECTOR;
 use crate::memory::pmm;
 use crate::sync::IrqSpinLock;
 
@@ -55,7 +57,21 @@ static KERNEL_PML4_PHYS: AtomicU64 = AtomicU64::new(0);
 static NX_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Serializes page-table mutations across kernel callers.
+/// Strict lock order: `KERNEL_HEAP -> VMM_LOCK -> PMM_LOCK` (never allocates heap while held).
 static VMM_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
+/// Per-CPU mirror of each logical core's currently loaded `CR3` (`PML4` physical address),
+/// allowing SMP TLB shootdowns to target only remote cores executing the affected address space.
+static CPU_ACTIVE_CR3: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Lock-free-contendable SMP TLB shootdown state (serviced inline while spinning so `IF=0` callers never deadlock).
+static TLB_SHOOTDOWN_BUSY: AtomicBool = AtomicBool::new(false);
+static TLB_GEN: AtomicU64 = AtomicU64::new(0);
+static TLB_TARGET_CR3: AtomicU64 = AtomicU64::new(0);
+static TLB_TARGET_VADDR: AtomicU64 = AtomicU64::new(0);
+static TLB_ACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TLB_SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
+static CPU_TLB_GEN: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// Returns whether hardware `NX` (`IA32_EFER.NXE`) is active for PTE mappings.
 #[inline]
@@ -111,14 +127,126 @@ pub fn kernel_pml4_phys() -> u64 {
     KERNEL_PML4_PHYS.load(Ordering::Relaxed)
 }
 
-/// Switches the CPU's active address space (`CR3`) to `pml4_phys` if different.
+/// Records the active `CR3` (`PML4` physical address) for logical CPU `cpu`.
 #[inline]
-pub fn load_cr3(pml4_phys: u64) {
-    if pml4_phys != 0 && active_pml4_phys() != pml4_phys {
-        unsafe {
-            core::arch::asm!("mov cr3, {}", in(reg) pml4_phys, options(nostack, preserves_flags));
+pub fn set_cpu_active_cr3(cpu: usize, pml4_phys: u64) {
+    if cpu < MAX_CPUS {
+        CPU_ACTIVE_CR3[cpu].store(pml4_phys & PTE_ADDR_MASK, Ordering::Release);
+    }
+}
+
+/// Switches logical CPU `cpu`'s active address space (`CR3`) to `pml4_phys` if different.
+#[inline]
+pub fn load_cr3_for_cpu(cpu: usize, pml4_phys: u64) {
+    let target = pml4_phys & PTE_ADDR_MASK;
+    if target != 0 {
+        set_cpu_active_cr3(cpu, target);
+        if active_pml4_phys() != target {
+            unsafe {
+                core::arch::asm!("mov cr3, {}", in(reg) target, options(nostack, preserves_flags));
+            }
         }
     }
+}
+
+/// Switches the CPU's active address space (`CR3`) to `pml4_phys` if different.
+#[allow(dead_code)]
+#[inline]
+pub fn load_cr3(pml4_phys: u64) {
+    let cpu = if crate::drivers::apic::is_active() {
+        crate::drivers::apic::current_cpu_index()
+    } else {
+        0
+    };
+    load_cr3_for_cpu(cpu, pml4_phys);
+}
+
+/// Services a pending SMP TLB shootdown request on the local CPU (`Vector 252` or inline contention).
+pub fn handle_tlb_shootdown_ipi() {
+    let cpu = crate::drivers::apic::current_cpu_index();
+    if cpu >= MAX_CPUS {
+        return;
+    }
+    let gen = TLB_GEN.load(Ordering::Acquire);
+    if gen == 0 || CPU_TLB_GEN[cpu].load(Ordering::Relaxed) == gen {
+        return;
+    }
+    CPU_TLB_GEN[cpu].store(gen, Ordering::Release);
+    let target_cr3 = TLB_TARGET_CR3.load(Ordering::Acquire);
+    let target_vaddr = TLB_TARGET_VADDR.load(Ordering::Acquire);
+    if target_cr3 == 0 || active_pml4_phys() == target_cr3 {
+        if target_vaddr == 0 {
+            flush_tlb_all();
+        } else {
+            flush_tlb_page(target_vaddr);
+        }
+    }
+    TLB_ACK_COUNT.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Broadcasts an SMP TLB invalidation IPI (`Vector 252`) to remote cores after dropping `VMM_LOCK`.
+///
+/// - `target_cr3 == 0`: higher-half kernel mapping change (targets all other online cores).
+/// - `target_cr3 != 0`: Ring 3 user mapping change (targets only remote cores currently running `target_cr3`).
+/// - `virt_addr == 0`: full `CR3` TLB reload; non-zero: single-page `invlpg`.
+fn broadcast_tlb_shootdown(target_cr3: u64, virt_addr: u64) {
+    if !crate::drivers::apic::is_active() || crate::drivers::apic::online_cpu_count() <= 1 {
+        return;
+    }
+
+    // Acquire shootdown channel without deadlocking if two cores shoot down simultaneously with IF=0.
+    while TLB_SHOOTDOWN_BUSY
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        handle_tlb_shootdown_ipi();
+        core::hint::spin_loop();
+    }
+
+    let my_cpu = crate::drivers::apic::current_cpu_index();
+    let online = crate::drivers::apic::online_cpu_count().min(MAX_CPUS);
+    let mut targets = [0u8; MAX_CPUS];
+    let mut target_n = 0usize;
+
+    for c in 0..online {
+        if c == my_cpu {
+            continue;
+        }
+        let Some(aid) = crate::drivers::apic::apic_id_for_cpu(c) else {
+            continue;
+        };
+        if target_cr3 != 0 && CPU_ACTIVE_CR3[c].load(Ordering::Acquire) != target_cr3 {
+            continue;
+        }
+        targets[target_n] = aid;
+        target_n += 1;
+    }
+
+    if target_n > 0 {
+        TLB_TARGET_CR3.store(target_cr3, Ordering::Release);
+        TLB_TARGET_VADDR.store(virt_addr, Ordering::Release);
+        TLB_ACK_COUNT.store(0, Ordering::Release);
+        let gen = TLB_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1).max(1);
+        if my_cpu < MAX_CPUS {
+            CPU_TLB_GEN[my_cpu].store(gen, Ordering::Release);
+        }
+        fence(Ordering::SeqCst);
+
+        for &aid in &targets[..target_n] {
+            crate::drivers::apic::send_ipi(aid, APIC_IPI_TLB_VECTOR as u8);
+        }
+
+        // Bounded spin wait for peer ACKs so a peer momentarily in an IF=0 syscall never hangs boot/UI.
+        for _ in 0..50_000 {
+            if TLB_ACK_COUNT.load(Ordering::Acquire) >= target_n {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        TLB_SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    TLB_SHOOTDOWN_BUSY.store(false, Ordering::Release);
 }
 
 /// Flushes all non-global TLB entries on the local CPU by reloading `CR3`.
@@ -162,6 +290,7 @@ pub fn init(hhdm_offset: u64) -> usize {
 
     let pml4_phys = active_pml4_phys();
     KERNEL_PML4_PHYS.store(pml4_phys, Ordering::Release);
+    set_cpu_active_cr3(0, pml4_phys);
     let mut cleared_entries = 0usize;
 
     unsafe {
@@ -181,18 +310,21 @@ pub fn init(hhdm_offset: u64) -> usize {
 /// Clears any temporary lower-half identity entries (`PML4[0..256]`) on the kernel PML4
 /// (used to clean up the temporary `0x8000` AP trampoline mapping after SMP bring-up).
 pub fn clear_low_identity() {
-    let _guard = VMM_LOCK.lock();
-    let pml4_phys = kernel_pml4_phys();
-    if pml4_phys == 0 {
-        return;
-    }
-    unsafe {
-        let pml4 = &mut *phys_to_table(pml4_phys);
-        for idx in 0..256 {
-            pml4.entries[idx] = 0;
+    {
+        let _guard = VMM_LOCK.lock();
+        let pml4_phys = kernel_pml4_phys();
+        if pml4_phys == 0 {
+            return;
         }
+        unsafe {
+            let pml4 = &mut *phys_to_table(pml4_phys);
+            for idx in 0..256 {
+                pml4.entries[idx] = 0;
+            }
+        }
+        flush_tlb_all();
     }
-    flush_tlb_all();
+    broadcast_tlb_shootdown(0, 0);
 }
 
 /// Returns the child `PageTable` referenced by `entry`, allocating a new zeroed frame if missing.
@@ -248,42 +380,47 @@ pub fn unmap_page(virt_addr: u64) -> Option<u64> {
         return None;
     }
 
-    let _guard = VMM_LOCK.lock();
-    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
-    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
-    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
-    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+    let phys_frame = {
+        let _guard = VMM_LOCK.lock();
+        let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
 
-    let phys_frame = unsafe {
-        let pml4 = &*phys_to_table(active_pml4_phys());
-        let e4 = pml4.entries[pml4_idx];
-        if (e4 & PAGE_PRESENT) == 0 {
-            return None;
-        }
+        let frame = unsafe {
+            let pml4 = &*phys_to_table(active_pml4_phys());
+            let e4 = pml4.entries[pml4_idx];
+            if (e4 & PAGE_PRESENT) == 0 {
+                return None;
+            }
 
-        let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
-        let e3 = pdpt.entries[pdpt_idx];
-        if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
-            return None;
-        }
+            let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
+            let e3 = pdpt.entries[pdpt_idx];
+            if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
+                return None;
+            }
 
-        let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
-        let e2 = pd.entries[pd_idx];
-        if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
-            return None;
-        }
+            let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
+            let e2 = pd.entries[pd_idx];
+            if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
+                return None;
+            }
 
-        let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
-        let e1 = pt.entries[pt_idx];
-        if (e1 & PAGE_PRESENT) == 0 {
-            return None;
-        }
+            let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
+            let e1 = pt.entries[pt_idx];
+            if (e1 & PAGE_PRESENT) == 0 {
+                return None;
+            }
 
-        pt.entries[pt_idx] = 0;
-        e1 & PTE_ADDR_MASK
+            pt.entries[pt_idx] = 0;
+            e1 & PTE_ADDR_MASK
+        };
+
+        flush_tlb_page(virt_addr);
+        frame
     };
 
-    flush_tlb_page(virt_addr);
+    broadcast_tlb_shootdown(0, virt_addr);
     Some(phys_frame)
 }
 
@@ -326,6 +463,54 @@ pub fn translate(virt_addr: u64) -> Option<u64> {
             return None;
         }
         Some((e1 & PTE_ADDR_MASK) + (virt_addr & 0xFFF))
+    }
+}
+
+/// Lock-free read-only page-table probe used by Ring 0 panic/exception backtrace walkers
+/// so unwinding never acquires `VMM_LOCK` and never faults on unmapped guard pages.
+pub fn is_mapped_lockfree(virt_addr: u64) -> bool {
+    let hhdm = HHDM_BASE.load(Ordering::Relaxed);
+    if hhdm == 0 {
+        return false;
+    }
+    let top = virt_addr >> 47;
+    if top != 0 && top != 0x1_FFFF {
+        return false;
+    }
+    let cr3 = active_pml4_phys();
+    if cr3 == 0 {
+        return false;
+    }
+
+    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+
+    unsafe {
+        let pml4 = &*((hhdm + cr3) as *const PageTable);
+        let e4 = pml4.entries[pml4_idx];
+        if (e4 & PAGE_PRESENT) == 0 {
+            return false;
+        }
+        let pdpt = &*((hhdm + (e4 & PTE_ADDR_MASK)) as *const PageTable);
+        let e3 = pdpt.entries[pdpt_idx];
+        if (e3 & PAGE_PRESENT) == 0 {
+            return false;
+        }
+        if (e3 & PAGE_HUGE) != 0 {
+            return true;
+        }
+        let pd = &*((hhdm + (e3 & PTE_ADDR_MASK)) as *const PageTable);
+        let e2 = pd.entries[pd_idx];
+        if (e2 & PAGE_PRESENT) == 0 {
+            return false;
+        }
+        if (e2 & PAGE_HUGE) != 0 {
+            return true;
+        }
+        let pt = &*((hhdm + (e2 & PTE_ADDR_MASK)) as *const PageTable);
+        (pt.entries[pt_idx] & PAGE_PRESENT) != 0
     }
 }
 
@@ -420,28 +605,33 @@ pub fn ensure_mmio_mapped(phys_addr: u64, size: usize) -> Result<u64, &'static s
 
 /// Allocates a new isolated `PML4` for a Ring 3 process, cloning higher-half kernel entries (`256..512`).
 ///
-/// Appends the newly allocated `PML4` physical frame onto `owned_frames` so it is
-/// automatically reclaimed when the process exits.
+/// Appends the newly allocated `PML4` physical frame onto `owned_frames` strictly AFTER dropping
+/// `VMM_LOCK` so `VMM_LOCK -> KERNEL_HEAP` AB-BA lock inversions are impossible.
 pub fn create_user_address_space(owned_frames: &mut Vec<u64>) -> Result<u64, &'static str> {
-    let _guard = VMM_LOCK.lock();
-    let user_pml4_phys =
-        pmm::alloc_frame_zeroed().ok_or("VMM: Out of physical frames for user PML4")?;
+    let user_pml4_phys = {
+        let _guard = VMM_LOCK.lock();
+        let pml4_phys =
+            pmm::alloc_frame_zeroed().ok_or("VMM: Out of physical frames for user PML4")?;
+
+        let kern_pml4_phys = KERNEL_PML4_PHYS.load(Ordering::Relaxed);
+        unsafe {
+            let kern_pml4 = &*phys_to_table(kern_pml4_phys);
+            let user_pml4 = &mut *phys_to_table(pml4_phys);
+            user_pml4.entries[256..512].copy_from_slice(&kern_pml4.entries[256..512]);
+        }
+        pml4_phys
+    };
+
     owned_frames.push(user_pml4_phys);
-
-    let kern_pml4_phys = KERNEL_PML4_PHYS.load(Ordering::Relaxed);
-    unsafe {
-        let kern_pml4 = &*phys_to_table(kern_pml4_phys);
-        let user_pml4 = &mut *phys_to_table(user_pml4_phys);
-        user_pml4.entries[256..512].copy_from_slice(&kern_pml4.entries[256..512]);
-    }
-
     Ok(user_pml4_phys)
 }
 
-/// Helper allocating a child user-space page table and recording its frame in `owned_frames`.
+/// Helper allocating a child user-space page table and recording its frame in stack-local `new_pt_frames`
+/// (zero heap allocations while `VMM_LOCK` is held).
 unsafe fn next_user_table_or_alloc(
     entry: &mut u64,
-    owned_frames: &mut Vec<u64>,
+    new_pt_frames: &mut [u64; 3],
+    new_pt_count: &mut usize,
 ) -> Result<*mut PageTable, &'static str> {
     if (*entry & PAGE_PRESENT) != 0 {
         if (*entry & PAGE_HUGE) != 0 {
@@ -452,7 +642,10 @@ unsafe fn next_user_table_or_alloc(
 
     let new_frame =
         pmm::alloc_frame_zeroed().ok_or("VMM: Out of physical frames for user page table")?;
-    owned_frames.push(new_frame);
+    if *new_pt_count < new_pt_frames.len() {
+        new_pt_frames[*new_pt_count] = new_frame;
+        *new_pt_count += 1;
+    }
     *entry = new_frame | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
     Ok(phys_to_table(new_frame))
 }
@@ -577,41 +770,46 @@ fn map_kernel_page(virt_addr: u64, phys_addr: u64, flags: u64) -> Result<(), &'s
 
 /// Unmaps a 4 KiB page directly from the master higher-half kernel PML4.
 fn unmap_kernel_page(virt_addr: u64) -> Option<u64> {
-    let _guard = VMM_LOCK.lock();
-    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
-    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
-    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
-    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+    let phys = {
+        let _guard = VMM_LOCK.lock();
+        let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
 
-    let phys = unsafe {
-        let pml4 = &*phys_to_table(kernel_pml4_phys());
-        let e4 = pml4.entries[pml4_idx];
-        if (e4 & PAGE_PRESENT) == 0 {
-            return None;
-        }
-        let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
-        let e3 = pdpt.entries[pdpt_idx];
-        if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
-            return None;
-        }
-        let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
-        let e2 = pd.entries[pd_idx];
-        if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
-            return None;
-        }
-        let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
-        let e1 = pt.entries[pt_idx];
-        if (e1 & PAGE_PRESENT) == 0 {
-            return None;
-        }
-        pt.entries[pt_idx] = 0;
-        e1 & PTE_ADDR_MASK
+        let frame = unsafe {
+            let pml4 = &*phys_to_table(kernel_pml4_phys());
+            let e4 = pml4.entries[pml4_idx];
+            if (e4 & PAGE_PRESENT) == 0 {
+                return None;
+            }
+            let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
+            let e3 = pdpt.entries[pdpt_idx];
+            if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
+                return None;
+            }
+            let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
+            let e2 = pd.entries[pd_idx];
+            if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
+                return None;
+            }
+            let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
+            let e1 = pt.entries[pt_idx];
+            if (e1 & PAGE_PRESENT) == 0 {
+                return None;
+            }
+            pt.entries[pt_idx] = 0;
+            e1 & PTE_ADDR_MASK
+        };
+        flush_tlb_page(virt_addr);
+        frame
     };
-    flush_tlb_page(virt_addr);
+    broadcast_tlb_shootdown(0, virt_addr);
     Some(phys)
 }
 
 /// Maps a lower-half 4 KiB `virt_addr` to `phys_addr` inside `user_pml4_phys`, enforcing strict `W^X`.
+/// Records newly allocated page-table frames into `owned_frames` strictly AFTER dropping `VMM_LOCK`.
 pub fn map_user_page_in(
     user_pml4_phys: u64,
     virt_addr: u64,
@@ -635,30 +833,49 @@ pub fn map_user_page_in(
         return Err("VMM W^X violation: writable Ring 3 page must carry NX");
     }
 
-    let _guard = VMM_LOCK.lock();
-    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
-    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
-    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
-    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+    let mut new_pt = [0u64; 3];
+    let mut new_pt_n = 0usize;
+    let map_res: Result<(), &'static str> = {
+        let _guard = VMM_LOCK.lock();
+        let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
 
-    unsafe {
-        let pml4 = &mut *phys_to_table(user_pml4_phys);
-        let pdpt = &mut *next_user_table_or_alloc(&mut pml4.entries[pml4_idx], owned_frames)?;
-        let pd = &mut *next_user_table_or_alloc(&mut pdpt.entries[pdpt_idx], owned_frames)?;
-        let pt = &mut *next_user_table_or_alloc(&mut pd.entries[pd_idx], owned_frames)?;
-
-        if (pt.entries[pt_idx] & PAGE_PRESENT) != 0 {
-            return Err("VMM: Duplicate user page mapping in ELF segment");
+        unsafe {
+            let pml4 = &mut *phys_to_table(user_pml4_phys);
+            match next_user_table_or_alloc(&mut pml4.entries[pml4_idx], &mut new_pt, &mut new_pt_n)
+                .and_then(|pdpt_ptr| {
+                    let pdpt = &mut *pdpt_ptr;
+                    next_user_table_or_alloc(&mut pdpt.entries[pdpt_idx], &mut new_pt, &mut new_pt_n)
+                })
+                .and_then(|pd_ptr| {
+                    let pd = &mut *pd_ptr;
+                    next_user_table_or_alloc(&mut pd.entries[pd_idx], &mut new_pt, &mut new_pt_n)
+                }) {
+                Ok(pt_ptr) => {
+                    let pt = &mut *pt_ptr;
+                    if (pt.entries[pt_idx] & PAGE_PRESENT) != 0 {
+                        Err("VMM: Duplicate user page mapping in ELF segment")
+                    } else {
+                        let effective_flags = sanitize_pte_flags(flags);
+                        pt.entries[pt_idx] =
+                            (phys_addr & PTE_ADDR_MASK) | effective_flags | PAGE_PRESENT | PAGE_USER;
+                        if active_pml4_phys() == user_pml4_phys {
+                            flush_tlb_page(virt_addr);
+                        }
+                        Ok(())
+                    }
+                }
+                Err(e) => Err(e),
+            }
         }
-        let effective_flags = sanitize_pte_flags(flags);
-        pt.entries[pt_idx] =
-            (phys_addr & PTE_ADDR_MASK) | effective_flags | PAGE_PRESENT | PAGE_USER;
-    }
+    };
 
-    if active_pml4_phys() == user_pml4_phys {
-        flush_tlb_page(virt_addr);
+    if new_pt_n > 0 {
+        owned_frames.extend_from_slice(&new_pt[..new_pt_n]);
     }
-    Ok(())
+    map_res
 }
 
 /// Unmaps a lower-half 4 KiB `virt_addr` inside `user_pml4_phys` and returns its former physical frame.
@@ -668,39 +885,44 @@ pub fn unmap_user_page_in(user_pml4_phys: u64, virt_addr: u64) -> Option<u64> {
         return None;
     }
 
-    let _guard = VMM_LOCK.lock();
-    let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
-    let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
-    let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
-    let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
+    let phys_frame = {
+        let _guard = VMM_LOCK.lock();
+        let pml4_idx = ((virt_addr >> 39) & 0x1FF) as usize;
+        let pdpt_idx = ((virt_addr >> 30) & 0x1FF) as usize;
+        let pd_idx = ((virt_addr >> 21) & 0x1FF) as usize;
+        let pt_idx = ((virt_addr >> 12) & 0x1FF) as usize;
 
-    let phys_frame = unsafe {
-        let pml4 = &*phys_to_table(user_pml4_phys);
-        let e4 = pml4.entries[pml4_idx];
-        if (e4 & PAGE_PRESENT) == 0 {
-            return None;
+        let frame = unsafe {
+            let pml4 = &*phys_to_table(user_pml4_phys);
+            let e4 = pml4.entries[pml4_idx];
+            if (e4 & PAGE_PRESENT) == 0 {
+                return None;
+            }
+            let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
+            let e3 = pdpt.entries[pdpt_idx];
+            if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
+                return None;
+            }
+            let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
+            let e2 = pd.entries[pd_idx];
+            if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
+                return None;
+            }
+            let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
+            let e1 = pt.entries[pt_idx];
+            if (e1 & PAGE_PRESENT) == 0 {
+                return None;
+            }
+            pt.entries[pt_idx] = 0;
+            e1 & PTE_ADDR_MASK
+        };
+
+        if active_pml4_phys() == user_pml4_phys {
+            flush_tlb_page(virt_addr);
         }
-        let pdpt = &*phys_to_table(e4 & PTE_ADDR_MASK);
-        let e3 = pdpt.entries[pdpt_idx];
-        if (e3 & PAGE_PRESENT) == 0 || (e3 & PAGE_HUGE) != 0 {
-            return None;
-        }
-        let pd = &*phys_to_table(e3 & PTE_ADDR_MASK);
-        let e2 = pd.entries[pd_idx];
-        if (e2 & PAGE_PRESENT) == 0 || (e2 & PAGE_HUGE) != 0 {
-            return None;
-        }
-        let pt = &mut *phys_to_table(e2 & PTE_ADDR_MASK);
-        let e1 = pt.entries[pt_idx];
-        if (e1 & PAGE_PRESENT) == 0 {
-            return None;
-        }
-        pt.entries[pt_idx] = 0;
-        e1 & PTE_ADDR_MASK
+        frame
     };
 
-    if active_pml4_phys() == user_pml4_phys {
-        flush_tlb_page(virt_addr);
-    }
+    broadcast_tlb_shootdown(user_pml4_phys, virt_addr);
     Some(phys_frame)
 }

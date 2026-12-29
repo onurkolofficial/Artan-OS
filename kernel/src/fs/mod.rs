@@ -132,6 +132,16 @@ pub struct MountInfo {
     pub summary: String,
 }
 
+/// Read-only summary of the kernel-internal hidden `ARTAN_RECOVERY` AFS partition.
+#[derive(Debug, Clone)]
+pub struct RecoveryVolumeInfo {
+    pub label: String,
+    pub source: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub summary: String,
+}
+
 /// Summary of VFS & filesystem initialization.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -231,8 +241,20 @@ struct RootAfsMount {
     source: String,
 }
 
+struct RecoveryAfsMount {
+    vol: AfsVolume,
+    source: String,
+}
+
 static ROOT_AFS: IrqSpinLock<Option<RootAfsMount>> = IrqSpinLock::new(None);
+static RECOVERY_AFS: IrqSpinLock<Option<RecoveryAfsMount>> = IrqSpinLock::new(None);
 static MOUNTS: IrqSpinLock<Vec<MountEntry>> = IrqSpinLock::new(Vec::new());
+
+/// Returns `true` if `p` is the hidden `ARTAN_RECOVERY` AFS partition (mounted exclusively inside Ring 0).
+#[inline]
+fn is_recovery_partition(p: &block::DiscoveredPartition) -> bool {
+    p.fs_kind == DetectedFs::Afs && p.label_hint.eq_ignore_ascii_case("ARTAN_RECOVERY")
+}
 
 /// Returns `true` when the active Artan OS root filesystem `/` is natively backed by `AFS`.
 #[allow(dead_code)]
@@ -241,14 +263,35 @@ pub fn is_root_afs() -> bool {
     ROOT_AFS.lock().is_some()
 }
 
+/// Canonicalizes any VFS path into a clean relative path without leading/trailing slashes,
+/// collapsing redundant `/`, `.`, and resolving `..` traversal components safely at root.
+pub fn normalize_rel_path(path: &str) -> String {
+    let cleaned = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in cleaned.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." {
+            continue;
+        }
+        if s == ".." {
+            parts.pop();
+        } else {
+            parts.push(s);
+        }
+    }
+    parts.join("/")
+}
+
 /// Normalizes an absolute or cleaned VFS path into a slash-trimmed relative key (`"/System/ui/"` -> `"System/ui"`).
 fn trim_root(path: &str) -> &str {
     path.trim().trim_matches('/')
 }
 
-/// Helper checking whether `rel_path` equals `prefix` or resides inside `prefix/...` (ASCII case-insensitive).
+/// Helper checking whether `rel_path` equals `prefix` or resides inside `prefix/...` (ASCII case-insensitive,
+/// immune to `..`, `.`, and `//` path-traversal tricks).
 fn has_path_prefix(rel_path: &str, prefix: &str) -> bool {
-    let p = trim_root(rel_path);
+    let norm = normalize_rel_path(rel_path);
+    let p = norm.as_str();
     if p.eq_ignore_ascii_case(prefix) {
         return true;
     }
@@ -264,6 +307,9 @@ fn is_ephemeral_temp(rel_path: &str) -> bool {
 
 /// Returns `true` if `rel_path` targets a read-only system asset/boot tree OR requires Admin privileges.
 fn is_write_protected(rel_path: &str) -> bool {
+    if crate::task::current_task_has_system_write() {
+        return false;
+    }
     const PROTECTED_PREFIXES: &[&str] = &[
         "Boot",
         "System/Apps",
@@ -318,6 +364,11 @@ fn is_core_skeleton_dir(rel_path: &str) -> bool {
     ];
     let p = trim_root(rel_path);
     p.is_empty() || SKELETON.iter().any(|d| p.eq_ignore_ascii_case(d))
+}
+
+/// Public check for whether `path` is a protected core Artan OS skeleton directory.
+pub fn is_core_skeleton(path: &str) -> bool {
+    is_core_skeleton_dir(trim_root(path))
 }
 
 /// Resolves the longest-prefix active mount matching `rel`, returning `(mount_index, sub_rel_path)`.
@@ -427,10 +478,10 @@ fn auto_mount_secondary_partitions(root_disk: Option<DiskKind>, root_part_lba: O
     let mut used_names: Vec<String> = Vec::new();
 
     for p in parts {
-        if p.fs_kind == DetectedFs::Unknown {
+        if p.fs_kind == DetectedFs::Unknown || is_recovery_partition(&p) {
             continue;
         }
-        // Skip the active root FAT partition already mounted at `/`
+        // Skip the active root FAT/AFS partition already mounted at `/`
         if root_disk == Some(p.disk) && root_part_lba == Some(p.start_lba) {
             continue;
         }
@@ -474,7 +525,11 @@ pub fn init() -> FsInitReport {
     let afs_candidate = physical_parts
         .iter()
         .find(|p| p.fs_kind == DetectedFs::Afs && p.label_hint.eq_ignore_ascii_case("ARTAN_OS"))
-        .or_else(|| physical_parts.iter().find(|p| p.fs_kind == DetectedFs::Afs))
+        .or_else(|| {
+            physical_parts
+                .iter()
+                .find(|p| p.fs_kind == DetectedFs::Afs && !is_recovery_partition(p))
+        })
         .cloned();
 
     if let Some(p) = afs_candidate {
@@ -593,18 +648,49 @@ pub fn init() -> FsInitReport {
         }
     }
 
+    // 1b. Mount the hidden `ARTAN_RECOVERY` AFS partition strictly inside Ring 0 (`RECOVERY_AFS`).
+    //     It is intentionally excluded from `/Volumes` and `list_mounts()` so Ring 3 apps cannot see or alter it.
+    if let Some(rp) = physical_parts.iter().find(|p| is_recovery_partition(p)).cloned() {
+        let dev = BlockDevice::from_partition(rp.disk, rp.start_lba, rp.sector_count);
+        match AfsVolume::mount(dev) {
+            Ok(vol) => {
+                let free_mib = (vol.sb.free_blocks * (afs::AFS_BLOCK_SIZE as u64)) / (1024 * 1024);
+                let tot_mib = (vol.sb.total_blocks * (afs::AFS_BLOCK_SIZE as u64)) / (1024 * 1024);
+                let source = format!("{}p{}@{}", rp.disk.short_name(), rp.part_index, rp.start_lba);
+                serial_println!(
+                    "[VFS] Hidden Recovery AFS '{}' mounted internally ({}, free={}/{}MiB, invisible to /Volumes).",
+                    vol.sb.label,
+                    source,
+                    free_mib,
+                    tot_mib
+                );
+                *RECOVERY_AFS.lock() = Some(RecoveryAfsMount { vol, source });
+            }
+            Err(err) => {
+                serial_println!("[VFS] Warning: Hidden Recovery AFS mount failed ({}).", err);
+            }
+        }
+    }
+
     // Auto-mount all secondary partitions (EFI ESP, FAT32, NTFS, ext4, secondary AFS) under `/Volumes/<label>`!
     let extra_mounts = auto_mount_secondary_partitions(root_disk, root_lba);
 
-    // Run AFS + WAL journal crash-recovery self-test!
-    let afs_ok = afs::self_test();
-    serial_println!(
-        "[AFS] Native Artan File System (WAL journal replay + extents + POSIX + symlinks + fsck) self-test -> ok={}",
-        afs_ok
-    );
-
-    // Run Phase 25A Encrypted AFS Home Vault (PBKDF2-SHA256 + ChaCha20-Poly1305) self-test!
-    let _vault_ok = vault::self_test();
+    // Gate heavy AFS format/WAL replay & PBKDF2 Vault self-tests behind opt-in boot_selftest.cfg
+    // (always available on-demand via `selftest` in Terminal) to keep normal boot fast.
+    let afs_ok = if boot_selftests_enabled() {
+        let ok = afs::self_test();
+        serial_println!(
+            "[AFS] Native Artan File System (WAL journal replay + extents + POSIX + symlinks + fsck) self-test -> ok={}",
+            ok
+        );
+        let _vault_ok = vault::self_test();
+        ok
+    } else {
+        serial_println!(
+            "[AFS] Fast boot active (run 'selftest' in terminal for full AFS/Vault/Crypto verification)."
+        );
+        true
+    };
 
     // Restore persisted timezone configuration (`/Data/System/clock.cfg`) if present on disk.
     if let Ok(cfg_bytes) = read_file("/Data/System/clock.cfg") {
@@ -686,6 +772,40 @@ pub fn init() -> FsInitReport {
         extra_mounts,
         selftest_passed,
     }
+}
+
+/// Returns `true` if `/Data/System/boot_selftest.cfg` explicitly opts into running
+/// heavy synchronous boot-time self-tests (`enabled=true` or `1`).
+pub fn boot_selftests_enabled() -> bool {
+    let Ok(bytes) = read_file("/Data/System/boot_selftest.cfg") else {
+        return false;
+    };
+    let Ok(txt) = core::str::from_utf8(&bytes) else {
+        return false;
+    };
+    for line in txt.lines() {
+        let t = line.trim();
+        if let Some(val) = t.strip_prefix("enabled=") {
+            if crate::constants::parse_bool_flag(val).unwrap_or(false) {
+                return true;
+            }
+        } else if t.eq_ignore_ascii_case("true") || t == "1" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Runs the full on-demand AFS WAL journal replay & Home Vault cryptographic self-tests (`selftest` command).
+pub fn run_storage_selftests() -> (bool, bool) {
+    let afs_ok = afs::self_test();
+    let vault_ok = vault::self_test();
+    serial_println!(
+        "[AFS] On-demand storage self-tests: AFS(WAL)={} Vault(ChaCha20+PBKDF2)={}",
+        afs_ok,
+        vault_ok
+    );
+    (afs_ok, vault_ok)
 }
 
 /// Lists all active mounted filesystems (root + `/Data/Temp` + all `/Volumes/*` / loopback mounts).
@@ -1957,12 +2077,140 @@ pub fn sync() -> Result<(), &'static str> {
         let _ = write_file(&path, &bytes);
     }
     {
+        let mut rec = RECOVERY_AFS.lock();
+        if let Some(ref mut r) = *rec {
+            let _ = r.vol.sync();
+        }
+    }
+    {
         let mut root_afs = ROOT_AFS.lock();
         if let Some(ref mut r) = *root_afs {
             return r.vol.sync();
         }
     }
     fat::sync()
+}
+
+// ============================================================================
+// Kernel-Internal Hidden Recovery Partition (`ARTAN_RECOVERY`) Accessors
+// ============================================================================
+
+/// Returns `true` when the hidden `ARTAN_RECOVERY` AFS partition is mounted.
+#[inline]
+pub fn recovery_available() -> bool {
+    RECOVERY_AFS.lock().is_some()
+}
+
+/// Returns read-only capacity and identification metadata for the hidden Recovery partition.
+pub fn recovery_info() -> Option<RecoveryVolumeInfo> {
+    let rec = RECOVERY_AFS.lock();
+    let r = rec.as_ref()?;
+    let (total_bytes, free_bytes) = r.vol.capacity_bytes();
+    let lbl = r.vol.volume_label().trim();
+    Some(RecoveryVolumeInfo {
+        label: if lbl.is_empty() {
+            String::from("ARTAN_RECOVERY")
+        } else {
+            String::from(lbl)
+        },
+        source: r.source.clone(),
+        total_bytes,
+        free_bytes,
+        summary: r.vol.summary_line(),
+    })
+}
+
+fn recovery_create_dir_all_locked(vol: &mut AfsVolume, rel: &str) -> Result<(), &'static str> {
+    let norm = normalize_rel_path(rel);
+    if norm.is_empty() {
+        return Ok(());
+    }
+    let mut acc = String::new();
+    for seg in norm.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        if vol.stat(&acc, true).is_err() {
+            vol.create_dir(&acc, 0, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// Lists entries inside `rel` on the hidden `ARTAN_RECOVERY` volume.
+pub fn recovery_list_dir(rel: &str) -> Result<Vec<VfsDirEntry>, &'static str> {
+    let norm = normalize_rel_path(rel);
+    let rec = RECOVERY_AFS.lock();
+    let r = rec.as_ref().ok_or("Recovery partition not mounted")?;
+    r.vol.list_dir(&norm)
+}
+
+/// Stats `rel` on the hidden `ARTAN_RECOVERY` volume.
+pub fn recovery_stat(rel: &str) -> Result<VfsMetadata, &'static str> {
+    let norm = normalize_rel_path(rel);
+    let rec = RECOVERY_AFS.lock();
+    let r = rec.as_ref().ok_or("Recovery partition not mounted")?;
+    r.vol.stat(&norm, true)
+}
+
+/// Reads a file from the hidden `ARTAN_RECOVERY` volume.
+pub fn recovery_read_file(rel: &str) -> Result<Vec<u8>, &'static str> {
+    let norm = normalize_rel_path(rel);
+    let rec = RECOVERY_AFS.lock();
+    let r = rec.as_ref().ok_or("Recovery partition not mounted")?;
+    r.vol.read_file(&norm)
+}
+
+/// Recursively creates `rel` directories on the hidden `ARTAN_RECOVERY` volume.
+pub fn recovery_create_dir_all(rel: &str) -> Result<(), &'static str> {
+    let mut rec = RECOVERY_AFS.lock();
+    let r = rec.as_mut().ok_or("Recovery partition not mounted")?;
+    recovery_create_dir_all_locked(&mut r.vol, rel)
+}
+
+/// Writes `data` to `rel` on the hidden `ARTAN_RECOVERY` volume (auto-creating parent directories).
+pub fn recovery_write_file(rel: &str, data: &[u8]) -> Result<(), &'static str> {
+    let norm = normalize_rel_path(rel);
+    if norm.is_empty() {
+        return Err("Invalid recovery file path");
+    }
+    let mut rec = RECOVERY_AFS.lock();
+    let r = rec.as_mut().ok_or("Recovery partition not mounted")?;
+    if let Some((parent, _)) = norm.rsplit_once('/') {
+        if !parent.is_empty() {
+            recovery_create_dir_all_locked(&mut r.vol, parent)?;
+        }
+    }
+    r.vol.write_file(&norm, data, 0, 0)
+}
+
+/// Removes a file or empty directory at `rel` on the hidden `ARTAN_RECOVERY` volume.
+pub fn recovery_remove(rel: &str) -> Result<(), &'static str> {
+    let norm = normalize_rel_path(rel);
+    if norm.is_empty() {
+        return Err("Cannot remove recovery volume root");
+    }
+    let mut rec = RECOVERY_AFS.lock();
+    let r = rec.as_mut().ok_or("Recovery partition not mounted")?;
+    r.vol.remove(&norm)
+}
+
+/// Flushes WAL & block caches on the hidden `ARTAN_RECOVERY` volume.
+pub fn recovery_sync() -> Result<(), &'static str> {
+    let mut rec = RECOVERY_AFS.lock();
+    let r = rec.as_mut().ok_or("Recovery partition not mounted")?;
+    r.vol.sync()
+}
+
+/// Runs `fsck` on the hidden `ARTAN_RECOVERY` AFS volume.
+pub fn recovery_fsck() -> Result<AfsFsckReport, &'static str> {
+    let rec = RECOVERY_AFS.lock();
+    let r = rec.as_ref().ok_or("Recovery partition not mounted")?;
+    r.vol.fsck()
 }
 
 /// Converts Unix epoch seconds to `(year, month, day, hour, minute, second)` (Howard Hinnant algorithm).

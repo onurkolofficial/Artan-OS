@@ -23,10 +23,10 @@
   - `ed25519.rs`: RFC 8032 `Ed25519` signing and verification
   - `rsa.rs` *(Phase 24A)*: 1024–4096-bit CIOS Montgomery modular exponentiation, **RSASSA-PSS (`MGF1` SHA-256/384/512)**, and **RSASSA-PKCS1-v1_5** verification
   - `p256.rs` *(Phase 24A)*: 4-limb Montgomery `Fp`/`Fn` + Renes–Costello–Batina complete projective addition for **NIST P-256 (`secp256r1`) ECDSA** verification
-  - `x509.rs` *(Phase 24A)*: Strict ASN.1 DER X.509v3 parser, pure-Rust Base64/PEM Root CA loader (**`/System/Security/roots.ca`** — 24 public WebPKI Root CAs + optional `/Data/System/custom_roots.ca`), `BasicConstraints` (`isCA`/`pathLen`), RFC 6125 **SAN** hostname/wildcard and IP matching, and CMOS/NTP UTC validity enforcement
+  - `x509.rs` *(Phase 24A)*: Strict ASN.1 DER X.509v3 parser, pure-Rust Base64/PEM Root CA loader (**`/System/Security/roots.ca`** — 26 public WebPKI Root CAs including **Google Trust Services `GTS Root R1` / `R2`** for `*.run.app` Cloud Run TLS 1.3 + optional `/Data/System/custom_roots.ca`), `BasicConstraints` (`isCA`/`pathLen`), RFC 6125 **SAN** hostname/wildcard and IP matching, and CMOS/NTP UTC validity enforcement
   - `rng.rs`: Hardware-seeded ChaCha20 CSPRNG
-- **TLS 1.3 & HTTP/HTTPS (`tls.rs`, `http.rs`):** X25519 + `TLS_CHACHA20_POLY1305_SHA256` / `TLS_AES_128_GCM_SHA256`, SNI, full X.509 certificate chain validation, RFC 8446 §4.4.3 cryptographic **`CertificateVerify`** verification (`rsa_pss_rsae_sha256/384/512`, `ecdsa_secp256r1_sha256`, `ed25519`), chunked decoding, and redirect following.
-- **SNTP (`ntp.rs`) & Ed25519 Package Signing (`pkg_sign.rs`):** `UDP/123` NTPv4 wall-clock sync and `.artapp`/`.artdrv` Ed25519 signature verification.
+- **TLS 1.3 & HTTP/HTTPS (`tls.rs`, `http.rs`):** X25519 + `TLS_CHACHA20_POLY1305_SHA256` / `TLS_AES_128_GCM_SHA256`, SNI, full X.509 certificate chain validation, RFC 8446 §4.4.3 cryptographic **`CertificateVerify`** verification (`rsa_pss_rsae_sha256/384/512`, `ecdsa_secp256r1_sha256`, `ed25519`), chunked decoding, redirect following, and **`http::download_to_file()`** streaming directly into AFS via 16 KiB `fs::write_file_chunk` writes with incremental SHA-256 and atomic progress telemetry (`DownloadProgress`).
+- **SNTP (`ntp.rs`) & Ed25519 Package Signing (`pkg_sign.rs`):** `UDP/123` NTPv4 wall-clock sync, `.artapp`/`.artdrv` Ed25519 verification, signed OTA manifest (`ARTAN-UPDATE-ED25519-V1`) verification, and `.artupd` binary container (`ARTUPD-ED25519-V1`) CRC-32 + per-file SHA-256 + Ed25519 verification.
 
 ## 3. Network Manager UI & Shell Commands
 

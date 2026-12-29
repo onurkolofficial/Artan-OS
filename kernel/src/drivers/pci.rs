@@ -7,6 +7,10 @@
 use alloc::vec::Vec;
 
 use crate::io::{inl, outl};
+use crate::sync::IrqSpinLock;
+
+/// Serializes 0xCF8/0xCFC PCI Configuration Mechanism #1 accesses and atomic BAR size probes across SMP cores.
+static PCI_CFG_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 
 /// PCI Configuration Address I/O port.
 const PCI_CONFIG_ADDR: u16 = 0x0CF8;
@@ -98,9 +102,8 @@ impl PciDeviceRecord {
     }
 }
 
-/// Reads a 32-bit aligned PCI configuration register (`offset` must be a multiple of 4).
 #[inline]
-pub fn pci_read_u32(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+fn pci_read_u32_unlocked(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
     let addr: u32 = (1u32 << 31)
         | ((bus as u32) << 16)
         | (((device & 0x1F) as u32) << 11)
@@ -112,9 +115,8 @@ pub fn pci_read_u32(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
     }
 }
 
-/// Writes a 32-bit aligned PCI configuration register (`offset` must be a multiple of 4).
 #[inline]
-pub fn pci_write_u32(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
+fn pci_write_u32_unlocked(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
     let addr: u32 = (1u32 << 31)
         | ((bus as u32) << 16)
         | (((device & 0x1F) as u32) << 11)
@@ -126,13 +128,28 @@ pub fn pci_write_u32(bus: u8, device: u8, function: u8, offset: u8, value: u32) 
     }
 }
 
+/// Reads a 32-bit aligned PCI configuration register (`offset` must be a multiple of 4).
+#[inline]
+pub fn pci_read_u32(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+    let _guard = PCI_CFG_LOCK.lock();
+    pci_read_u32_unlocked(bus, device, function, offset)
+}
+
+/// Writes a 32-bit aligned PCI configuration register (`offset` must be a multiple of 4).
+#[inline]
+pub fn pci_write_u32(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
+    let _guard = PCI_CFG_LOCK.lock();
+    pci_write_u32_unlocked(bus, device, function, offset, value);
+}
+
 /// Reads a 32-bit or 64-bit Memory BAR physical base address (`bar_idx` in `0..=5`).
 pub fn read_bar_phys(bus: u8, device: u8, function: u8, bar_idx: u8) -> u64 {
     if bar_idx > 5 {
         return 0;
     }
+    let _guard = PCI_CFG_LOCK.lock();
     let off = 0x10 + bar_idx * 4;
-    let low = pci_read_u32(bus, device, function, off);
+    let low = pci_read_u32_unlocked(bus, device, function, off);
     if low == 0 || (low & 1) != 0 {
         // Unassigned or I/O-space BAR
         return 0;
@@ -140,10 +157,73 @@ pub fn read_bar_phys(bus: u8, device: u8, function: u8, bar_idx: u8) -> u64 {
     let bar_type = (low >> 1) & 0x3;
     let base_low = (low & !0xFu32) as u64;
     if bar_type == 0x2 && bar_idx < 5 {
-        let high = pci_read_u32(bus, device, function, off + 4) as u64;
+        let high = pci_read_u32_unlocked(bus, device, function, off + 4) as u64;
         base_low | (high << 32)
     } else {
         base_low
+    }
+}
+
+/// Atomically probes the hardware aperture size in bytes of a 32-bit or 64-bit Memory BAR (`bar_idx` in `0..=5`).
+///
+/// Temporarily disables I/O & Memory decode while probing the BAR write-1s mask under `PCI_CFG_LOCK`,
+/// restores the original BAR and Command register, and returns `0` if unassigned, I/O-space, or invalid.
+pub fn probe_bar_size(bus: u8, device: u8, function: u8, bar_idx: u8) -> u64 {
+    if bar_idx > 5 {
+        return 0;
+    }
+    let _guard = PCI_CFG_LOCK.lock();
+    let off = 0x10 + bar_idx * 4;
+    let orig_lo = pci_read_u32_unlocked(bus, device, function, off);
+    if orig_lo == 0 || (orig_lo & 1) != 0 {
+        return 0;
+    }
+    let is_64 = ((orig_lo >> 1) & 0x3) == 0x2 && bar_idx < 5;
+    let orig_hi = if is_64 {
+        pci_read_u32_unlocked(bus, device, function, off + 4)
+    } else {
+        0
+    };
+
+    // Preserve only lower 16 Command bits (upper 16 bits are RW1C Status bits).
+    let orig_cmd = pci_read_u32_unlocked(bus, device, function, 0x04) & 0xFFFF;
+    pci_write_u32_unlocked(bus, device, function, 0x04, orig_cmd & !0x3);
+
+    pci_write_u32_unlocked(bus, device, function, off, 0xFFFF_FFFF);
+    let mask_lo = pci_read_u32_unlocked(bus, device, function, off);
+    pci_write_u32_unlocked(bus, device, function, off, orig_lo);
+
+    let mask_hi = if is_64 {
+        pci_write_u32_unlocked(bus, device, function, off + 4, 0xFFFF_FFFF);
+        let mh = pci_read_u32_unlocked(bus, device, function, off + 4);
+        pci_write_u32_unlocked(bus, device, function, off + 4, orig_hi);
+        mh
+    } else {
+        0
+    };
+
+    pci_write_u32_unlocked(bus, device, function, 0x04, orig_cmd);
+
+    let size = if is_64 {
+        let mask = ((mask_hi as u64) << 32) | ((mask_lo & !0xFu32) as u64);
+        if mask == 0 {
+            0
+        } else {
+            (!mask).wrapping_add(1)
+        }
+    } else {
+        let mask = mask_lo & !0xFu32;
+        if mask == 0 {
+            0
+        } else {
+            ((!mask).wrapping_add(1)) as u64
+        }
+    };
+
+    if size != 0 && size.is_power_of_two() {
+        size
+    } else {
+        0
     }
 }
 
@@ -163,9 +243,19 @@ pub fn read_io_bar(bus: u8, device: u8, function: u8, bar_idx: u8) -> Option<u16
 
 /// Enables PCI I/O Space (`bit 0`), Memory Space (`bit 1`), and Bus Master DMA (`bit 2`).
 pub fn enable_bus_master_and_mmio(bus: u8, device: u8, function: u8) {
-    let cmd_status = pci_read_u32(bus, device, function, 0x04);
-    let updated = cmd_status | (1 << 0) | (1 << 1) | (1 << 2);
-    pci_write_u32(bus, device, function, 0x04, updated);
+    let _guard = PCI_CFG_LOCK.lock();
+    let cmd = pci_read_u32_unlocked(bus, device, function, 0x04) & 0xFFFF;
+    let updated = cmd | (1 << 0) | (1 << 1) | (1 << 2);
+    pci_write_u32_unlocked(bus, device, function, 0x04, updated);
+}
+
+/// Disables PCI Bus Master DMA (`Command bit 2 = 0`) so an unloaded or crashed driver's device
+/// cannot continue DMA writes into reclaimed physical RAM frames.
+pub fn disable_bus_master(bus: u8, device: u8, function: u8) {
+    let _guard = PCI_CFG_LOCK.lock();
+    let cmd = pci_read_u32_unlocked(bus, device, function, 0x04) & 0xFFFF;
+    let updated = cmd & !(1 << 2);
+    pci_write_u32_unlocked(bus, device, function, 0x04, updated);
 }
 
 /// Enumerates all PCI devices across buses `0..32`.

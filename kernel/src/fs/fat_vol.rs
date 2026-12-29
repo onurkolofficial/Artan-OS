@@ -424,7 +424,9 @@ impl FatMountedVolume {
         }
         if chain.len() < need_clusters {
             let extra = self.alloc_chain(need_clusters - chain.len())?;
-            let last = *chain.last().unwrap();
+            let Some(&last) = chain.last() else {
+                return Err("FAT: Empty cluster chain");
+            };
             self.write_fat_entry(last, extra[0])?;
             chain.extend(extra);
         }

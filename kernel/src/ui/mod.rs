@@ -11,7 +11,6 @@ pub mod animation;
 pub mod apps;
 pub mod boot_splash;
 pub mod bridge;
-pub mod calendar_popup;
 pub mod compositor;
 pub mod constants;
 pub mod context_menu;
@@ -23,15 +22,14 @@ pub mod file_assoc;
 pub mod icons;
 pub mod ipc;
 pub mod lifecycle;
+pub mod live_welcome;
 pub mod lock_screen;
 pub mod notifications;
 pub mod osd;
 pub mod panel;
-pub mod quick_settings;
 pub mod shell_svc;
 pub mod snap_flyout;
 pub mod start_menu;
-pub mod surface;
 pub mod task_switcher;
 pub mod theme;
 pub mod window;
@@ -51,12 +49,11 @@ use crate::task;
 use crate::video;
 use crate::ui::compositor::Compositor;
 use crate::ui::desktop::{ArtanDesktop, TickDirty};
-use crate::ui::lifecycle::BuiltinAppKind;
+use crate::ui::lifecycle::{BuiltinAppKind, FocusTarget};
 use crate::ui::panel::{DockAlignment, DockDisplayMode, DockWidthMode, PanelMode};
 use crate::ui::start_menu::{
     LauncherDisplayMode, LauncherIconSize, LauncherSortMode, LauncherViewMode,
 };
-use crate::ui::surface::FocusTarget;
 use crate::ui::theme::ThemeMode;
 use crate::ui::window::WindowDiagnostic;
 
@@ -1207,7 +1204,6 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
         }
 
         let mut scene_dirty = false;
-        let mut clock_bar_dirty = false;
         let mut cursor_moved = false;
         let now_ticks = timer::ticks();
 
@@ -1316,7 +1312,6 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             last_periodic_tick = now_ticks;
             match desktop.handle_tick_kind(now_ticks) {
                 TickDirty::Full => scene_dirty = true,
-                TickDirty::ClockBarOnly => clock_bar_dirty = true,
                 TickDirty::None => {}
             }
         }
@@ -1452,19 +1447,6 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
             desktop.render_scene(&mut comp, now_ticks);
             comp.commit_scene_and_draw_cursor(cur.x, cur.y, cur_shape);
-            comp.present_dirty();
-            prev_cx = cur.x;
-            prev_cy = cur.y;
-            prev_shape = cur_shape;
-            last_scene_tick = now_ticks;
-            last_cursor_anim_tick = now_ticks;
-        } else if clock_bar_dirty {
-            let cur = mouse::state();
-            let cur_shape = desktop.cursor_shape_at(cur.x, cur.y);
-            let bar_rect = desktop.render_clock_bar_only(&mut comp, now_ticks);
-            comp.commit_rect_and_draw_cursor(
-                bar_rect, prev_cx, prev_cy, prev_shape, cur.x, cur.y, cur_shape,
-            );
             comp.present_dirty();
             prev_cx = cur.x;
             prev_cy = cur.y;

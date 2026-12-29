@@ -147,6 +147,9 @@ pub fn current_theme_mode() -> ThemeMode {
     }
 }
 
+/// Default normal-mode system wallpaper path (`/System/ui/Wallpapers/wallpaper_05.jpg`).
+pub const DEFAULT_WALLPAPER_PATH: &str = "/System/ui/Wallpapers/wallpaper_05.jpg";
+
 /// Persistent desktop appearance snapshot stored in `/Data/System/desktop.cfg`.
 #[derive(Clone)]
 pub struct DesktopConfig {
@@ -232,7 +235,11 @@ impl DesktopConfig {
             panel_show_kbd: false,
             panel_show_battery_pct: true,
             effects: EffectsConfig::default(),
-            wallpaper_path: None,
+            wallpaper_path: if fs::exists(DEFAULT_WALLPAPER_PATH) {
+                Some(String::from(DEFAULT_WALLPAPER_PATH))
+            } else {
+                None
+            },
         };
 
         let user_cfg_path = format!("/Artan/Users/{}/desktop.cfg", username);
@@ -362,12 +369,18 @@ impl DesktopConfig {
     /// Saves preferences for the currently active user (`/Artan/Users/<user>/desktop.cfg`),
     /// and mirrors them to `/Data/System/desktop.cfg` & `/System/ui/Themes/artan-ui.cfg` when Admin.
     pub fn save(&self) -> bool {
+        if crate::recovery::is_safe_mode() {
+            return false;
+        }
         let user = crate::security::active_user();
         self.save_for_user(&user.username)
     }
 
     /// Saves `panel_mode`, `theme_mode`, and `wallpaper` for `username` (and system defaults if Admin).
     pub fn save_for_user(&self, username: &str) -> bool {
+        if crate::recovery::is_safe_mode() {
+            return false;
+        }
         let wp_val = self.wallpaper_path.as_deref().unwrap_or(THEME.WALLPAPER.PROCEDURAL);
         let accent_val = match self.accent_rgb {
             Some(rgb) => format!("#{:06X}", rgb & 0x00FF_FFFF),

@@ -520,8 +520,8 @@ impl SettingsWindow {
             PAGE_LANGUAGE | PAGE_KEYBOARD | PAGE_FONTS => {
                 self.build_locale_input_page(page, &mut blocks, x, w, &mut y);
             }
-            PAGE_NOTIFICATIONS | PAGE_PERMISSIONS | PAGE_USERS | PAGE_ADMIN | PAGE_RECOVERY
-            | PAGE_ABOUT | PAGE_APPS => {
+            PAGE_NOTIFICATIONS | PAGE_PERMISSIONS | PAGE_USERS | PAGE_ADMIN | PAGE_UPDATE
+            | PAGE_BACKUP | PAGE_RECOVERY | PAGE_ABOUT | PAGE_APPS => {
                 self.build_system_page(page, &mut blocks, x, w, &mut y);
             }
             _ => {}

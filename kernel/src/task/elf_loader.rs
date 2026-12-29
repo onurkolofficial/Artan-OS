@@ -298,11 +298,14 @@ fn spawn_elf_from_bytes_sandboxed_inner(
             let in_page_off = (curr_virt & (PAGE_SIZE - 1)) as usize;
             let chunk = (src_slice.len() - copied).min((PAGE_SIZE as usize) - in_page_off);
 
-            let phys_frame = page_lookup
+            let Some(phys_frame) = page_lookup
                 .iter()
                 .find(|&&(vp, _)| vp == curr_page)
                 .map(|&(_, pf)| pf)
-                .unwrap();
+            else {
+                rollback_frames(&owned_frames);
+                return Err("ELF64: Missing mapped segment page in lookup");
+            };
 
             unsafe {
                 let dst_ptr = (HHDM_OFFSET + phys_frame + (in_page_off as u64)) as *mut u8;

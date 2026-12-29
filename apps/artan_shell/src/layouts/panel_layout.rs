@@ -54,6 +54,7 @@ pub struct PanelLayout {
     pub top_bar: Option<Rect>,
     pub bottom_bar: Option<Rect>,
     pub brand_rect: Rect,
+    pub safe_badge_rect: Option<Rect>,
     pub ws_rects: [Rect; 4],
     pub ws_capsule: Rect,
     pub active_pill: Rect,
@@ -75,10 +76,17 @@ pub struct PanelDrag {
 
 impl PanelLayout {
     pub fn compute(sw: i32, sh: i32, st: &ShellState) -> Self {
-        let fx = if st.floating { FLOAT_MX } else { 0 };
-        let fy = if st.floating { FLOAT_MY } else { 0 };
+        let safe = st.safe_mode;
+        let eff_floating = st.floating && !safe;
+        let eff_mode = if safe {
+            PanelMode::BottomOnly
+        } else {
+            st.panel_mode
+        };
+        let fx = if eff_floating { FLOAT_MX } else { 0 };
+        let fy = if eff_floating { FLOAT_MY } else { 0 };
 
-        let (top_bar, bottom_bar) = match st.panel_mode {
+        let (top_bar, bottom_bar) = match eff_mode {
             PanelMode::TopOnly => (Some(Rect::new(fx, fy, sw - fx * 2, TOP_ONLY_BAR_H)), None),
             PanelMode::BottomOnly => (
                 None,
@@ -90,10 +98,18 @@ impl PanelLayout {
             ),
         };
 
-        // Build unified, grouped dock slots: multiple windows of the same `app_id` share ONE icon!
+        // Build unified, grouped dock slots: in `--syssafemode` pin only essential diagnostic tools.
+        let safe_pins: [String; 5] = [
+            String::from("terminal"),
+            String::from("filemanager"),
+            String::from("settings"),
+            String::from("monitor"),
+            String::from("devices"),
+        ];
+        let dock_keys: &[String] = if safe { &safe_pins } else { &st.dock_order };
         let mut slots: Vec<DockSlot> = Vec::new();
         let mut matched_wids: Vec<u32> = Vec::new();
-        for key in &st.dock_order {
+        for key in dock_keys {
             let (app_id, launch_path, lkey, icon) = pinned_app_meta(key);
             let mut wids: Vec<u32> = Vec::new();
             let mut rep: Option<&crate::models::shell_state::ShellWindow> = None;
@@ -192,7 +208,7 @@ impl PanelLayout {
             .sum();
 
         // Adjust bottom bar bounds for ContentWidth mode when Dual mode is active
-        let final_bottom = match (st.panel_mode, bottom_bar) {
+        let final_bottom = match (eff_mode, bottom_bar) {
             (PanelMode::TopAndBottom, Some(b)) if st.dock_width == DockWidthMode::ContentWidth => {
                 let cw = (total_slots_w + 28).clamp(120, sw - fx * 2);
                 let bx = match st.dock_align {
@@ -209,16 +225,24 @@ impl PanelLayout {
         let status_bar = top_bar.unwrap_or_else(|| final_bottom.unwrap_or(Rect::new(0, 0, sw, 44)));
         let cy = status_bar.y + status_bar.h / 2;
 
-        // Left side: Artan Brand + Workspaces (1 2 3 4) + Focused Title + REC pill
+        // Left side: Artan Brand + (Safe Mode pill OR Workspaces 1..4 + Focused Title)
         let brand_rect = Rect::new(status_bar.x + 8, cy - 16, 78, 32);
-        let ws_capsule = Rect::new(brand_rect.right() + 8, cy - 14, 110, 28);
-        let mut ws_rects = [Rect::default(); 4];
-        for i in 0..4 {
-            ws_rects[i] = Rect::new(ws_capsule.x + 4 + (i as i32) * 26, ws_capsule.y + 2, 24, 24);
-        }
+        let (safe_badge_rect, ws_capsule, ws_rects, left_anchor_right) = if safe {
+            let badge_txt = tr("recovery.safe_badge", "SAFE MODE");
+            let bw = (Canvas::measure_text_px(&badge_txt, 12) + 20).clamp(84, 152);
+            let sbr = Rect::new(brand_rect.right() + 8, cy - 13, bw, 26);
+            (Some(sbr), Rect::default(), [Rect::default(); 4], sbr.right())
+        } else {
+            let wsc = Rect::new(brand_rect.right() + 8, cy - 14, 110, 28);
+            let mut wsr = [Rect::default(); 4];
+            for i in 0..4 {
+                wsr[i] = Rect::new(wsc.x + 4 + (i as i32) * 26, wsc.y + 2, 24, 24);
+            }
+            (None, wsc, wsr, wsc.right())
+        };
 
         let title_w = (Canvas::measure_text(&st.focused_title, 1) + 24).clamp(72, 160);
-        let active_pill = if st.panel_mode == PanelMode::TopAndBottom {
+        let active_pill = if eff_mode == PanelMode::TopAndBottom {
             Rect::new(ws_capsule.right() + 10, cy - 14, title_w, 28)
         } else {
             Rect::default()
@@ -228,9 +252,9 @@ impl PanelLayout {
         let clock_sample = panel_clock_sample(st);
         let clock_w = (Canvas::measure_text(&clock_sample, 1) + 28).max(128);
         let tray_txt = format_tray_text(st);
-        let show_mic_ind = st.mic_active || st.mic_muted || st.mic_present;
-        let show_cam_ind = st.cam_active;
-        let show_loc_ind = st.location_on;
+        let show_mic_ind = !safe && (st.mic_active || st.mic_muted || st.mic_present);
+        let show_cam_ind = !safe && st.cam_active;
+        let show_loc_ind = !safe && st.location_on;
         let extra_ind_w = (if show_mic_ind { 23 } else { 0 })
             + (if show_cam_ind { 23 } else { 0 })
             + (if show_loc_ind { 23 } else { 0 });
@@ -244,7 +268,7 @@ impl PanelLayout {
 
         // Dual mode (`TopAndBottom`): centered Clock, right-aligned [REC?] [AppTray...] [Tray] [Bell]
         // Single-panel mode (`TopOnly` / `BottomOnly`): far-right Clock -> [REC?] [AppTray...] [Tray] [Bell] [Clock]
-        let (clock_rect, bell_rect, tray_rect) = if st.panel_mode == PanelMode::TopAndBottom {
+        let (clock_rect, bell_rect, tray_rect) = if eff_mode == PanelMode::TopAndBottom {
             let clk = Rect::new(status_bar.x + (status_bar.w - clock_w) / 2, cy - 15, clock_w, 30);
             let bell = Rect::new(status_bar.right() - 40, cy - 15, 32, 30);
             let tray = Rect::new(bell.x - tray_w - 8, cy - 16, tray_w, 32);
@@ -256,14 +280,16 @@ impl PanelLayout {
             (clk, bell, tray)
         };
 
-        let mut app_tray_rects = Vec::with_capacity(st.tray_icons.len());
+        let mut app_tray_rects = Vec::with_capacity(if safe { 0 } else { st.tray_icons.len() });
         let mut atx = tray_rect.x - 6;
-        for _ in &st.tray_icons {
-            atx -= 30;
-            app_tray_rects.push(Rect::new(atx, cy - 14, 28, 28));
-            atx -= 2;
+        if !safe {
+            for _ in &st.tray_icons {
+                atx -= 30;
+                app_tray_rects.push(Rect::new(atx, cy - 14, 28, 28));
+                atx -= 2;
+            }
         }
-        let rec_rect = if st.recording {
+        let rec_rect = if !safe && st.recording {
             Some(Rect::new(atx - 96, cy - 14, 90, 28))
         } else {
             None
@@ -283,15 +309,15 @@ impl PanelLayout {
         };
 
         // Position dock slots
-        if let Some(dock_bar) = if st.panel_mode == PanelMode::TopOnly {
+        if let Some(dock_bar) = if eff_mode == PanelMode::TopOnly {
             top_bar
         } else {
             final_bottom
         } {
-            let (area_x, area_w) = if st.panel_mode == PanelMode::TopAndBottom {
+            let (area_x, area_w) = if eff_mode == PanelMode::TopAndBottom {
                 (dock_bar.x + 14, (dock_bar.w - 28).max(40))
             } else {
-                let left = ws_capsule.right() + 12;
+                let left = left_anchor_right + 12;
                 let right_cluster = fop_rect
                     .map(|r| r.x)
                     .or_else(|| rec_rect.map(|r| r.x))
@@ -317,6 +343,7 @@ impl PanelLayout {
             top_bar,
             bottom_bar: final_bottom,
             brand_rect,
+            safe_badge_rect,
             ws_rects,
             ws_capsule,
             active_pill,
@@ -330,11 +357,16 @@ impl PanelLayout {
         }
     }
 
-    pub fn push_regions(&self, out: &mut Vec<ShellRegion>, floating: bool) {
-        let rad = if floating { 14 } else { 0 };
-        let flags = shell_region_flags::GLASS
-            | shell_region_flags::INPUT
-            | if floating { shell_region_flags::SHADOW } else { 0 };
+    pub fn push_regions(&self, out: &mut Vec<ShellRegion>, floating: bool, safe_mode: bool) {
+        let eff_float = floating && !safe_mode;
+        let rad = if eff_float { 14 } else { 0 };
+        let flags = if safe_mode {
+            shell_region_flags::INPUT
+        } else {
+            shell_region_flags::GLASS
+                | shell_region_flags::INPUT
+                | if eff_float { shell_region_flags::SHADOW } else { 0 }
+        };
         if let Some(t) = self.top_bar {
             out.push(ShellRegion {
                 x: t.x,
@@ -422,6 +454,14 @@ impl PanelLayout {
             Color::rgba(255, 255, 255, 16)
         };
 
+        // 0. Solid distraction-free panel surface in Safe Mode (`--syssafemode`, zero blur)
+        if st.safe_mode {
+            if let Some(b) = self.bottom_bar {
+                canvas.fill_rect(b, Color::rgb(18, 24, 38).with_alpha(248));
+                canvas.fill_rect(Rect::new(b.x, b.y, b.w, 1), Color::rgba(255, 255, 255, 28));
+            }
+        }
+
         // 1. Artan Brand Button
         let brand_act = open_menu == 1;
         if brand_act {
@@ -438,35 +478,50 @@ impl PanelLayout {
             44,
         );
 
-        // 2. Virtual Workspaces ( (1) 2 3 4 )
-        canvas.fill_rounded_rect(self.ws_capsule, 14, pill_bg);
-        for i in 0..4usize {
-            let r = self.ws_rects[i];
-            let is_cur = st.active_ws as usize == i;
-            let is_hov = *hovered == PanelHit::Workspace(i as u8);
-            if is_cur {
-                canvas.fill_rounded_rect(r, 12, theme.accent);
-            } else if is_hov {
-                canvas.fill_rounded_rect(r, 12, hov_bg);
-            }
-            let lbl = match i {
-                0 => "1",
-                1 => "2",
-                2 => "3",
-                _ => "4",
-            };
-            canvas.draw_text_centered(
-                r,
-                lbl,
-                if is_cur {
-                    Color::rgb(8, 16, 28)
-                } else {
-                    theme.text_muted
-                },
-                1,
+        // 2. Safe Mode Pill OR Virtual Workspaces ( (1) 2 3 4 )
+        if let Some(sbr) = self.safe_badge_rect {
+            let badge_txt = tr("recovery.safe_badge", "SAFE MODE");
+            canvas.fill_rounded_rect(sbr, 12, Color::rgb(72, 42, 8).with_alpha(236));
+            canvas.stroke_rounded_rect(sbr, 12, Color::rgb(245, 158, 11).with_alpha(180));
+            let tw = Canvas::measure_text_px(&badge_txt, 12);
+            canvas.draw_text_px(
+                sbr.x + (sbr.w - tw) / 2,
+                sbr.y + 7,
+                &badge_txt,
+                Color::rgb(253, 224, 71),
+                12,
+                sbr.w - 10,
             );
-            if !is_cur && st.ws_counts[i] > 0 {
-                canvas.fill_circle(r.x + r.w / 2, r.bottom() - 3, 2, theme.accent);
+        } else if self.ws_capsule.w > 0 {
+            canvas.fill_rounded_rect(self.ws_capsule, 14, pill_bg);
+            for i in 0..4usize {
+                let r = self.ws_rects[i];
+                let is_cur = st.active_ws as usize == i;
+                let is_hov = *hovered == PanelHit::Workspace(i as u8);
+                if is_cur {
+                    canvas.fill_rounded_rect(r, 12, theme.accent);
+                } else if is_hov {
+                    canvas.fill_rounded_rect(r, 12, hov_bg);
+                }
+                let lbl = match i {
+                    0 => "1",
+                    1 => "2",
+                    2 => "3",
+                    _ => "4",
+                };
+                canvas.draw_text_centered(
+                    r,
+                    lbl,
+                    if is_cur {
+                        Color::rgb(8, 16, 28)
+                    } else {
+                        theme.text_muted
+                    },
+                    1,
+                );
+                if !is_cur && st.ws_counts[i] > 0 {
+                    canvas.fill_circle(r.x + r.w / 2, r.bottom() - 3, 2, theme.accent);
+                }
             }
         }
 

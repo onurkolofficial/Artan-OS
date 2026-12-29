@@ -52,6 +52,117 @@ impl SettingsWindow {
     }
 
 
+    pub(crate) fn refresh_backup_state(&mut self) {
+        let mut st = BackupStatusRecord::default();
+        let raw_st = exec_shell("backup status --raw");
+        for line in raw_st.lines() {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                match key {
+                    "mounted" => st.mounted = val.eq_ignore_ascii_case("true"),
+                    "label" => st.label = String::from(val),
+                    "source" => st.source = String::from(val),
+                    "total_bytes" => st.total_bytes = val.parse::<u64>().unwrap_or(0),
+                    "free_bytes" => st.free_bytes = val.parse::<u64>().unwrap_or(0),
+                    "used_bytes" => st.used_bytes = val.parse::<u64>().unwrap_or(0),
+                    "factory_present" => st.factory_present = val.eq_ignore_ascii_case("true"),
+                    "factory_version" => st.factory_version = String::from(val),
+                    "factory_files" => st.factory_files = val.parse::<u32>().unwrap_or(0),
+                    "factory_bytes" => st.factory_bytes = val.parse::<u64>().unwrap_or(0),
+                    "snapshot_count" => st.snapshot_count = val.parse::<usize>().unwrap_or(0),
+                    "pending_op" => st.pending_op = String::from(val),
+                    "pending_target" => st.pending_target = String::from(val),
+                    "pending_note" => st.pending_note = String::from(val),
+                    "pending_at" => st.pending_at = String::from(val),
+                    _ => {}
+                }
+            }
+        }
+        self.backup_status = st;
+
+        let mut snaps = Vec::new();
+        let raw_list = exec_shell("backup list --raw");
+        for line in raw_list.lines() {
+            let cols: Vec<&str> = line.trim().split('|').collect();
+            if cols.len() >= 7 && !cols[0].is_empty() {
+                snaps.push(BackupSnapshotRecord {
+                    id: String::from(cols[0]),
+                    name: String::from(cols[1]),
+                    scope: String::from(cols[2]),
+                    created: String::from(cols[3]),
+                    os_version: String::from(cols[4]),
+                    file_count: cols[5].parse::<u32>().unwrap_or(0),
+                    total_bytes: cols[6].parse::<u64>().unwrap_or(0),
+                });
+            }
+        }
+        self.backup_snapshots = snaps;
+    }
+
+    pub(crate) fn refresh_update_state(&mut self) {
+        let prev_err = self.update_status.last_error.clone();
+        let mut st = UpdateStatusRecord::default();
+        st.last_error = prev_err;
+        st.channel = String::from("stable");
+        st.auto_check = true;
+        st.auto_backup = true;
+        st.compatible = true;
+
+        let raw_st = exec_shell("update status --raw");
+        for line in raw_st.lines() {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                match key {
+                    "current_version" => st.current_version = String::from(val),
+                    "server_url" => st.server_url = String::from(val),
+                    "channel" => st.channel = String::from(val),
+                    "auto_check" => st.auto_check = val.eq_ignore_ascii_case("true"),
+                    "auto_backup" => st.auto_backup = val.eq_ignore_ascii_case("true"),
+                    "pending_op" => st.pending_boot_op = val.eq_ignore_ascii_case("system_update"),
+                    "dl_active" => st.dl_active = val.eq_ignore_ascii_case("true"),
+                    "dl_bytes" => st.dl_bytes = val.parse::<u64>().unwrap_or(0),
+                    "dl_total" => st.dl_total = val.parse::<u64>().unwrap_or(0),
+                    "dl_pct" => st.dl_pct = val.parse::<u8>().unwrap_or(0),
+                    "latest_version" => st.latest_version = String::from(val),
+                    "update_available" => st.update_available = val.eq_ignore_ascii_case("true"),
+                    "compatible" => st.compatible = val.eq_ignore_ascii_case("true"),
+                    "summary" => st.summary = String::from(val),
+                    "notes" => st.notes = String::from(val),
+                    "released_at" => st.released_at = String::from(val),
+                    "package_size" => st.package_size = val.parse::<u64>().unwrap_or(0),
+                    "signature" => st.signature = String::from(val),
+                    "staged_present" => st.staged_present = val.eq_ignore_ascii_case("true"),
+                    "staged_version" => st.staged_version = String::from(val),
+                    "staged_files" => st.staged_files = val.parse::<u32>().unwrap_or(0),
+                    "staged_bytes" => st.staged_bytes = val.parse::<u64>().unwrap_or(0),
+                    "staged_signature" => st.staged_signature = String::from(val),
+                    "staged_kernel" => st.staged_kernel = val.eq_ignore_ascii_case("true"),
+                    _ => {}
+                }
+            }
+        }
+        self.update_status = st;
+
+        let mut hist = Vec::new();
+        let raw_hist = exec_shell("update history --raw");
+        for line in raw_hist.lines() {
+            let cols: Vec<&str> = line.trim().split('|').collect();
+            if cols.len() >= 6 && !cols[0].is_empty() {
+                hist.push(UpdateHistoryRecord {
+                    timestamp: String::from(cols[0]),
+                    from_version: String::from(cols[1]),
+                    to_version: String::from(cols[2]),
+                    channel: String::from(cols[3]),
+                    file_count: cols[4].parse::<u32>().unwrap_or(0),
+                    summary: String::from(cols[5]),
+                });
+            }
+        }
+        self.update_history = hist;
+    }
+
     pub(crate) fn refresh_notif_policy(&mut self) {
         let raw = exec_shell("notify policy_raw");
         let mut blocked = Vec::new();

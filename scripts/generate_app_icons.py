@@ -295,6 +295,18 @@ def glyph_video(d: ImageDraw.ImageDraw):
         thick_line(d, a, b, 18, WHITE)
 
 
+def glyph_store(d: ImageDraw.ImageDraw):
+    # Modern shopping bag with arched handle & centered diamond badge
+    d.arc([186, 102, 326, 224], start=180, end=360, fill=WHITE, width=26)
+    d.rounded_rectangle([126, 174, 386, 392], radius=38, fill=WHITE)
+    # Recessed translucent diamond accent in bag center
+    cx, cy = 256, 286
+    d.polygon(
+        [(cx, cy - 48), (cx + 46, cy), (cx, cy + 48), (cx - 46, cy)],
+        fill=(14, 165, 233, 220),
+    )
+
+
 SPECS = [
     ("tile_terminal", "apps/artan_terminal/assets/icon.png", "#1E293B", "#0F172A", glyph_terminal),
     ("tile_filemanager", "apps/artan_filemanager/assets/icon.png", "#FBBF24", "#D97706", glyph_filemanager),
@@ -305,6 +317,7 @@ SPECS = [
     ("tile_notes", "apps/artan_notepad/assets/icon.png", "#F59E0B", "#B45309", glyph_notes),
     ("tile_calculator", "apps/artan_calculator/assets/icon.png", "#34D399", "#059669", glyph_calculator),
     ("tile_installer", "apps/artan_installer/assets/icon.png", "#3B82F6", "#1D4ED8", glyph_installer),
+    ("tile_store", "apps/artan_store/assets/icon.png", "#0EA5E9", "#1D4ED8", glyph_store),
     ("tile_archive", "apps/artan_archive/assets/icon.png", "#FB923C", "#C2410C", glyph_archive),
     ("tile_camera", "apps/artan_camera/assets/icon.png", "#60A5FA", "#1D4ED8", glyph_camera),
     ("tile_capture", "apps/artan_capture/assets/icon.png", "#F43F5E", "#BE123C", glyph_capture),

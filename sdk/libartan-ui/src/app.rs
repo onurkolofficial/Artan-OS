@@ -17,7 +17,8 @@ use libartan::{
     dnd_begin, dnd_take_drop, get_theme, input_poll, logger::AppLogger, shm_create, shm_map,
     shm_unmap, sleep_ms, tray_register, tray_unregister, uptime_ms, win_begin_drag, win_close,
     win_create_with_flags, win_event, win_flags, win_minimize, win_open_window_menu,
-    win_poll_event, win_present, win_request_close_wm, win_set_cursor, win_set_pointer_lock,
+    win_poll_event, win_present, win_present_rect, win_request_close_wm, win_set_cursor,
+    win_set_pointer_lock,
     win_set_title, win_toggle_always_on_top, win_toggle_fullscreen, win_toggle_maximize,
     window_take_open_args, RawInputState,
 };
@@ -445,6 +446,30 @@ impl ArtanWindow {
         if self.shm_ids[1] != 0 {
             self.back_idx.set(idx ^ 1);
         }
+    }
+
+    /// Presents only the dirty sub-rectangle `(x, y, w, h)` without flipping double buffers
+    /// so incremental partial repaints stay coherent while minimizing SHM bandwidth.
+    pub fn present_rect(&self, x: i32, y: i32, w: i32, h: i32) {
+        let x0 = x.clamp(0, self.width as i32) as u32;
+        let y0 = y.clamp(0, self.height as i32) as u32;
+        let x1 = x.saturating_add(w).clamp(0, self.width as i32) as u32;
+        let y1 = y.saturating_add(h).clamp(0, self.height as i32) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let cw = x1 - x0;
+        let ch = y1 - y0;
+        if x0 == 0 && y0 == 0 && cw == self.width && ch == self.height {
+            self.present();
+            return;
+        }
+        let idx = if self.shm_ids[1] != 0 {
+            self.back_idx.get() & 1
+        } else {
+            0
+        };
+        let _ = win_present_rect(self.handle, self.shm_ids[idx], self.width, self.height, x0, y0, cw, ch);
     }
 
     pub fn close(self) {

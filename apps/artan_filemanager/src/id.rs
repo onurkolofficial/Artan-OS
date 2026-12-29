@@ -4,6 +4,7 @@ use libartan_ui::{artan_ids, ui_id_indexed, WidgetId};
 
 artan_ids! {
     TOP_BAR        = "fm.top_bar",
+    ADMIN_BADGE    = "fm.admin_badge",
     TAB_STRIP      = "fm.tab_strip",
     TOOLBAR        = "fm.toolbar",
     BTN_BACK       = "fm.btn.back",

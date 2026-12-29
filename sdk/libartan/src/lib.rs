@@ -37,7 +37,8 @@ pub use artan_shared::syscall::{
     SYS_REMOVE, SYS_REPORT_CRASH, SYS_SHELL_OP, SYS_SHM_CREATE, SYS_SHM_MAP, SYS_SHM_UNMAP,
     SYS_SLEEP_MS, SYS_SPAWN_APP, SYS_SYNC, SYS_SYS_CONFIG, SYS_TRANSLATE, SYS_UPTIME_MS,
     SYS_VIDEO_OP, SYS_WIN_CLOSE, SYS_WIN_CREATE, SYS_WIN_CTL, SYS_WIN_POLL_EVENT, SYS_WIN_PRESENT,
-    SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE, SYS_WRITE_FILE, SYS_YIELD,
+    SYS_WIN_PRESENT_RECT, SYS_WIN_SET_TITLE, SYS_DRV_OP, SYS_IMAGE_OP, SYS_NET_OP, SYS_WRITE,
+    SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
     artcut, artdrv, audio_op, camera_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind,
@@ -132,6 +133,28 @@ pub fn syscall4(num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             in("rsi") a1,
             in("rdx") a2,
             in("r10") a3,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack, preserves_flags)
+        );
+    }
+    ret
+}
+
+/// Invokes a 6-argument Artan OS system call (`rdi = a0, rsi = a1, rdx = a2, r10 = a3, r8 = a4, r9 = a5`).
+#[inline]
+pub fn syscall6(num: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {
+    let ret: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") num => ret,
+            in("rdi") a0,
+            in("rsi") a1,
+            in("rdx") a2,
+            in("r10") a3,
+            in("r8") a4,
+            in("r9") a5,
             lateout("rcx") _,
             lateout("r11") _,
             options(nostack, preserves_flags)
@@ -279,6 +302,31 @@ pub fn win_present(win_handle: u64, shm_id: u64, width: u32, height: u32) -> boo
         shm_id,
         width as u64,
         height as u64,
+    ) == 0
+}
+
+/// Presents only a dirty sub-rectangle `(x, y, w, h)` of SHM pixels via `SYS_WIN_PRESENT_RECT`.
+#[allow(clippy::too_many_arguments)]
+pub fn win_present_rect(
+    win_handle: u64,
+    shm_id: u64,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> bool {
+    let xy = ((x as u64) << 32) | (y as u64);
+    let wh = ((w as u64) << 32) | (h as u64);
+    syscall6(
+        SYS_WIN_PRESENT_RECT,
+        win_handle,
+        shm_id,
+        width as u64,
+        height as u64,
+        xy,
+        wh,
     ) == 0
 }
 

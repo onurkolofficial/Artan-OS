@@ -26,6 +26,16 @@ pub const EFI_BUFFER_TOO_SMALL: EfiStatus = EFI_ERROR_BIT | 5;
 /// Open mode flag for reading an existing file (`EFI_FILE_MODE_READ`).
 pub const EFI_FILE_MODE_READ: u64 = 0x0000_0000_0000_0001;
 
+/// File attribute bit indicating a directory (`EFI_FILE_DIRECTORY`).
+pub const EFI_FILE_DIRECTORY: u64 = 0x0000_0000_0000_0010;
+
+/// Search type for `LocateHandleBuffer`: locate handles supporting a specific protocol (`ByProtocol`).
+pub const EFI_BY_PROTOCOL: u32 = 2;
+
+/// Reset types for `EFI_RUNTIME_SERVICES.ResetSystem`.
+pub const EFI_RESET_COLD: u32 = 0;
+pub const EFI_RESET_SHUTDOWN: u32 = 2;
+
 /// Allocation strategy requesting any available physical pages (`AllocateAnyPages`).
 pub const ALLOCATE_ANY_PAGES: u32 = 0;
 
@@ -80,6 +90,30 @@ pub const EFI_BLOCK_IO_PROTOCOL_GUID: EfiGuid = EfiGuid {
     data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 };
 
+/// GUID for `EFI_DEVICE_PATH_PROTOCOL` (USB boot detection and UEFI chainload target paths).
+pub const EFI_DEVICE_PATH_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x0957_6e91,
+    data2: 0x6d3f,
+    data3: 0x11d2,
+    data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
+/// GUID for `EFI_SIMPLE_POINTER_PROTOCOL` (relative mouse input in UEFI Boot Manager).
+pub const EFI_SIMPLE_POINTER_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x3187_8c87,
+    data2: 0x0b75,
+    data3: 0x11d5,
+    data4: [0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d],
+};
+
+/// GUID for `EFI_ABSOLUTE_POINTER_PROTOCOL` (absolute tablet/touch pointer input in UEFI).
+pub const EFI_ABSOLUTE_POINTER_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x8d59_d32b,
+    data2: 0xc655,
+    data3: 0x4ae9,
+    data4: [0x9b, 0x15, 0xf2, 0x59, 0x04, 0x99, 0x2a, 0x43],
+};
+
 /// GUID for `EFI_FILE_INFO` queried via `EfiFileProtocol::get_info`.
 pub const EFI_FILE_INFO_GUID: EfiGuid = EfiGuid {
     data1: 0x0957_6e92,
@@ -128,12 +162,12 @@ pub struct EfiSystemTable {
     pub firmware_vendor: *const u16,
     pub firmware_revision: u32,
     pub console_in_handle: EfiHandle,
-    pub con_in: *mut c_void,
+    pub con_in: *mut EfiSimpleTextInputProtocol,
     pub console_out_handle: EfiHandle,
     pub con_out: *mut EfiSimpleTextOutputProtocol,
     pub standard_error_handle: EfiHandle,
     pub std_err: *mut EfiSimpleTextOutputProtocol,
-    pub runtime_services: *mut c_void,
+    pub runtime_services: *mut EfiRuntimeServices,
     pub boot_services: *mut EfiBootServices,
     pub number_of_table_entries: usize,
     pub configuration_table: *const EfiConfigurationTable,
@@ -232,14 +266,25 @@ pub struct EfiBootServices {
     pub locate_device_path: *const c_void,
     pub install_configuration_table: *const c_void,
     // Image Services
-    pub load_image: *const c_void,
-    pub start_image: *const c_void,
+    pub load_image: extern "efiapi" fn(
+        boot_policy: bool,
+        parent_image_handle: EfiHandle,
+        device_path: *const c_void,
+        source_buffer: *const c_void,
+        source_size: usize,
+        image_handle: *mut EfiHandle,
+    ) -> EfiStatus,
+    pub start_image: extern "efiapi" fn(
+        image_handle: EfiHandle,
+        exit_data_size: *mut usize,
+        exit_data: *mut *mut u16,
+    ) -> EfiStatus,
     pub exit: *const c_void,
-    pub unload_image: *const c_void,
+    pub unload_image: extern "efiapi" fn(image_handle: EfiHandle) -> EfiStatus,
     pub exit_boot_services: extern "efiapi" fn(image_handle: EfiHandle, map_key: usize) -> EfiStatus,
     // Miscellaneous Services
     pub get_next_monotonic_count: *const c_void,
-    pub stall: *const c_void,
+    pub stall: extern "efiapi" fn(microseconds: usize) -> EfiStatus,
     pub set_watchdog_timer: extern "efiapi" fn(
         timeout: usize,
         watchdog_code: u64,
@@ -255,7 +300,13 @@ pub struct EfiBootServices {
     pub open_protocol_information: *const c_void,
     // Library Services
     pub protocols_per_handle: *const c_void,
-    pub locate_handle_buffer: *const c_void,
+    pub locate_handle_buffer: extern "efiapi" fn(
+        search_type: u32,
+        protocol: *const EfiGuid,
+        search_key: *mut c_void,
+        no_handles: *mut usize,
+        buffer: *mut *mut EfiHandle,
+    ) -> EfiStatus,
     pub locate_protocol: extern "efiapi" fn(
         protocol: *const EfiGuid,
         registration: *mut c_void,
@@ -388,6 +439,114 @@ pub struct EfiBlockIoMedia {
     pub io_align: u32,
     pub _pad1: u32,
     pub last_block: u64,
+}
+
+/// Keystroke returned by `EFI_SIMPLE_TEXT_INPUT_PROTOCOL.ReadKeyStroke`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EfiInputKey {
+    pub scan_code: u16,
+    pub unicode_char: u16,
+}
+
+/// UEFI Simple Text Input Protocol (`EFI_SIMPLE_TEXT_INPUT_PROTOCOL`).
+#[repr(C)]
+pub struct EfiSimpleTextInputProtocol {
+    pub reset: extern "efiapi" fn(*mut Self, bool) -> EfiStatus,
+    pub read_key_stroke: extern "efiapi" fn(*mut Self, *mut EfiInputKey) -> EfiStatus,
+    pub wait_for_key: *mut c_void,
+}
+
+/// UEFI Runtime Services Table (`EFI_RUNTIME_SERVICES`, up to `ResetSystem`).
+#[repr(C)]
+pub struct EfiRuntimeServices {
+    pub hdr: EfiTableHeader,
+    pub get_time: *const c_void,
+    pub set_time: *const c_void,
+    pub get_wakeup_time: *const c_void,
+    pub set_wakeup_time: *const c_void,
+    pub set_virtual_address_map: *const c_void,
+    pub convert_pointer: *const c_void,
+    pub get_variable: *const c_void,
+    pub get_next_variable_name: *const c_void,
+    pub set_variable: *const c_void,
+    pub get_next_high_monotonic_count: *const c_void,
+    pub reset_system: extern "efiapi" fn(
+        reset_type: u32,
+        reset_status: EfiStatus,
+        data_size: usize,
+        reset_data: *const c_void,
+    ) -> !,
+}
+
+/// Mode metadata for `EFI_SIMPLE_POINTER_PROTOCOL`.
+#[repr(C)]
+pub struct EfiSimplePointerMode {
+    pub resolution_x: u64,
+    pub resolution_y: u64,
+    pub resolution_z: u64,
+    pub left_button: u8,
+    pub right_button: u8,
+}
+
+/// State snapshot returned by `EFI_SIMPLE_POINTER_PROTOCOL.GetState`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EfiSimplePointerState {
+    pub relative_movement_x: i32,
+    pub relative_movement_y: i32,
+    pub relative_movement_z: i32,
+    pub left_button: u8,
+    pub right_button: u8,
+}
+
+/// UEFI Simple Pointer Protocol (`EFI_SIMPLE_POINTER_PROTOCOL`).
+#[repr(C)]
+pub struct EfiSimplePointerProtocol {
+    pub reset: extern "efiapi" fn(*mut Self, bool) -> EfiStatus,
+    pub get_state: extern "efiapi" fn(*mut Self, *mut EfiSimplePointerState) -> EfiStatus,
+    pub wait_for_input: *mut c_void,
+    pub mode: *const EfiSimplePointerMode,
+}
+
+/// Mode metadata for `EFI_ABSOLUTE_POINTER_PROTOCOL`.
+#[repr(C)]
+pub struct EfiAbsolutePointerMode {
+    pub absolute_min_x: u64,
+    pub absolute_min_y: u64,
+    pub absolute_min_z: u64,
+    pub absolute_max_x: u64,
+    pub absolute_max_y: u64,
+    pub absolute_max_z: u64,
+    pub attributes: u32,
+}
+
+/// State snapshot returned by `EFI_ABSOLUTE_POINTER_PROTOCOL.GetState`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EfiAbsolutePointerState {
+    pub current_x: u64,
+    pub current_y: u64,
+    pub current_z: u64,
+    pub active_buttons: u32,
+}
+
+/// UEFI Absolute Pointer Protocol (`EFI_ABSOLUTE_POINTER_PROTOCOL`).
+#[repr(C)]
+pub struct EfiAbsolutePointerProtocol {
+    pub reset: extern "efiapi" fn(*mut Self, bool) -> EfiStatus,
+    pub get_state: extern "efiapi" fn(*mut Self, *mut EfiAbsolutePointerState) -> EfiStatus,
+    pub wait_for_input: *mut c_void,
+    pub mode: *const EfiAbsolutePointerMode,
+}
+
+/// Common 4-byte header of every `EFI_DEVICE_PATH_PROTOCOL` node.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct EfiDevicePathHeader {
+    pub ty: u8,
+    pub sub_type: u8,
+    pub length: [u8; 2],
 }
 
 /// UEFI Block I/O Protocol (`EFI_BLOCK_IO_PROTOCOL`) for reading sectors from the boot volume.

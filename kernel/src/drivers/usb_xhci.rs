@@ -659,9 +659,8 @@ fn run_msc_io_single(
     while timer::ticks() <= deadline {
         {
             let mut slot = MSC_IO_JOB.lock();
-            if let Some(job) = slot.as_ref() {
-                if job.job_id == job_id && job.done {
-                    let finished = slot.take().unwrap();
+            if slot.as_ref().map(|j| j.job_id == job_id && j.done) == Some(true) {
+                if let Some(finished) = slot.take() {
                     crate::task::set_net_io_waiting(false);
                     return if finished.ok {
                         Ok(finished.read_data)
@@ -669,7 +668,7 @@ fn run_msc_io_single(
                         Err("USB MSC SCSI transfer failed")
                     };
                 }
-            } else {
+            } else if slot.is_none() {
                 crate::task::set_net_io_waiting(false);
                 return Err("USB MSC I/O job cancelled");
             }

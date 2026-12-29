@@ -15,6 +15,42 @@ use crate::serial_println;
 static HAS_SMEP: AtomicBool = AtomicBool::new(false);
 static HAS_SMAP: AtomicBool = AtomicBool::new(false);
 static HAS_FSGSBASE: AtomicBool = AtomicBool::new(false);
+static FPU_SSE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` if x87 FPU and SSE/FXSR instructions (`fxsave64`/`fxrstor64`) are enabled.
+#[inline]
+pub fn is_fpu_sse_ready() -> bool {
+    FPU_SSE_READY.load(Ordering::Relaxed)
+}
+
+/// Enables hardware x87 FPU and SSE (`CR0.MP|NE`, clearing `CR0.EM|TS`; `CR4.OSFXSR|OSXMMEXCPT`)
+/// and initializes clean architectural FPU/MXCSR defaults (`0x1F80`) on the current CPU core.
+pub fn enable_fpu_sse(is_bsp: bool) {
+    unsafe {
+        let mut cr0: u64;
+        core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 &= !((1 << 2) | (1 << 3)); // Clear EM (emulation) and TS (task-switched)
+        cr0 |= (1 << 1) | (1 << 5); // Set MP (monitor coprocessor) and NE (native x87 error)
+        core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+        let mut cr4: u64;
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= (1 << 9) | (1 << 10); // Set OSFXSR and OSXMMEXCPT
+        core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+
+        let mxcsr: u32 = 0x1F80;
+        core::arch::asm!(
+            "fninit",
+            "ldmxcsr [{}]",
+            in(reg) &mxcsr,
+            options(nostack, preserves_flags)
+        );
+    }
+    if is_bsp {
+        FPU_SSE_READY.store(true, Ordering::Release);
+        serial_println!("[ARCH] FPU/SSE enabled (CR0.MP/NE, CR4.OSFXSR/OSXMMEXCPT, MXCSR=0x1F80).");
+    }
+}
 
 /// Returns `true` if `CR4.SMEP` (Supervisor Mode Execution Prevention) is active.
 #[inline]
@@ -168,6 +204,7 @@ pub fn init() -> u64 {
     // Initialize BSP CpuLocal (`IA32_KERNEL_GS_BASE`) BEFORE IDT self-test (`isr_restore_from_rax`).
     syscall::init_cpu_local(0);
     enable_cpu_security_features(true);
+    enable_fpu_sse(true);
 
     idt::init();
     serial_println!("[ARCH] 256-entry IDT loaded.");

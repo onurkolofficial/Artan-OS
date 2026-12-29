@@ -1,10 +1,12 @@
 //! # `.artapp` & System Update Ed25519 Digital Signing & Trust Verification
 //! (`kernel/src/crypto/pkg_sign.rs`)
 //!
-//! Computes the canonical SHA-256 digest of an `.artapp` package's non-signature
-//! sections, verifies RFC 8032 Ed25519 signatures against Artan OS's built-in
-//! official release public key and `/Data/System/trusted_keys.cfg`, and supports
-//! on-device signing for developer testing.
+//! Computes the canonical SHA-256 digest of an `.artapp` / `.artdrv` package's
+//! non-signature sections, verifies RFC 8032 Ed25519 signatures against Artan OS's
+//! built-in official release public key (`ARTAN_OFFICIAL_PUBKEY`, verification-only —
+//! no private signing keys are embedded in the kernel binary) and
+//! `/Data/System/trusted_keys.cfg`, and supports on-device signing using an explicit
+//! developer-supplied Ed25519 seed.
 
 use alloc::format;
 use alloc::string::String;
@@ -31,16 +33,13 @@ const DOMAIN_TAG: &[u8] = b"ARTAPP-ED25519-V1\0";
 /// Domain separation tag hashed before canonical `.artdrv` driver sections.
 const DRV_DOMAIN_TAG: &[u8] = b"ARTDRV-ED25519-V1\0";
 
-/// Official Artan OS Ed25519 release signing public key.
+/// Domain separation tag hashed before canonical `.artupd` system update packages.
+const UPD_DOMAIN_TAG: &[u8] = b"ARTUPD-ED25519-V1\0";
+
+/// Official Artan OS Ed25519 release signing public key (verification-only; private key never lives in kernel).
 pub const ARTAN_OFFICIAL_PUBKEY: [u8; 32] = [
     0x5b, 0x6c, 0xbc, 0xfc, 0x10, 0x2d, 0x42, 0x17, 0x09, 0xf8, 0x37, 0x4f, 0x84, 0x68, 0xd2, 0xda,
     0x42, 0xa3, 0x97, 0xf4, 0xd4, 0x7f, 0x61, 0xbf, 0x5e, 0xc0, 0xd0, 0x80, 0x3b, 0x57, 0x1f, 0xfb,
-];
-
-/// Deterministic open-source Artan OS developer signing seed (`SHA-256("Artan OS 1.0 Official Ed25519 Signing Key")`).
-pub const ARTAN_DEV_SEED: [u8; 32] = [
-    0xac, 0x16, 0xe0, 0x44, 0x60, 0xf2, 0xca, 0xa3, 0xc5, 0xec, 0x02, 0x73, 0x87, 0x3b, 0xff, 0x43,
-    0x49, 0x33, 0xc7, 0x88, 0xcb, 0xb5, 0x83, 0x81, 0x63, 0xaa, 0xb4, 0x67, 0x5e, 0x5d, 0x60, 0x7b,
 ];
 
 /// Cryptographic trust classification for an `.artapp` package or system update manifest.
@@ -266,8 +265,7 @@ pub fn sign_artapp_bytes(bytes: &[u8], seed: &[u8; 32]) -> Result<Vec<u8>, &'sta
     Ok(buf)
 }
 
-/// Verifies an optional Ed25519 signature embedded in a system update manifest (`/Data/System/pending_update.cfg`).
-#[allow(dead_code)]
+/// Verifies an optional Ed25519 signature embedded in a system update manifest.
 pub fn verify_update_manifest(raw: &str) -> SignatureStatus {
     let mut pub_hex: Option<&str> = None;
     let mut sig_hex: Option<&str> = None;
@@ -363,6 +361,83 @@ pub fn verify_artdrv_bytes(bytes: &[u8]) -> Result<SignatureStatus, &'static str
     sig.copy_from_slice(&sig_sec[32..96]);
 
     let digest = compute_artdrv_digest(bytes)?;
+    if !ed25519::verify(&pubkey, &digest, &sig) {
+        return Ok(SignatureStatus::InvalidTampered);
+    }
+    Ok(classify_pubkey(&pubkey))
+}
+
+/// Computes the canonical SHA-256 digest over an `.artupd` system update container
+/// (excluding `entry_action::SIGNATURE` entries).
+pub fn compute_artupd_digest(bytes: &[u8]) -> Result<[u8; 32], &'static str> {
+    use artan_shared::artupd::{
+        entry_action, entry_payload, get_entry, verify_container,
+    };
+    let hdr = verify_container(bytes)?;
+    let mut h = Sha256::new();
+    h.update(UPD_DOMAIN_TAG);
+    h.update(&hdr.format_version.to_le_bytes());
+    h.update(&hdr.flags.to_le_bytes());
+    h.update(&hdr.target_version);
+    h.update(&hdr.min_version);
+    h.update(&hdr.channel);
+    h.update(&hdr.summary);
+
+    for i in 0..(hdr.entry_count as usize) {
+        let entry = get_entry(bytes, i).ok_or("ARTUPD: Missing entry")?;
+        if entry.action == entry_action::SIGNATURE {
+            continue;
+        }
+        let payload = entry_payload(bytes, &entry)?;
+        h.update(&[entry.action, entry.target_vol]);
+        h.update(&entry.flags.to_le_bytes());
+        h.update(&entry.length.to_le_bytes());
+        h.update(&entry.path);
+        h.update(&entry.sha256);
+        h.update(payload);
+    }
+    Ok(h.finalize())
+}
+
+/// Validates an `.artupd` system update container's CRC-32, per-file SHA-256 hashes,
+/// and RFC 8032 Ed25519 digital signature.
+pub fn verify_artupd_bytes(bytes: &[u8]) -> Result<SignatureStatus, &'static str> {
+    use artan_shared::artupd::{
+        entry_action, entry_payload, find_signature_section, get_entry, verify_container,
+        ARTUPD_FLAG_SIGNED,
+    };
+    let hdr = verify_container(bytes)?;
+
+    // Verify per-file SHA-256 integrity for every WRITE_FILE entry.
+    for i in 0..(hdr.entry_count as usize) {
+        let entry = get_entry(bytes, i).ok_or("ARTUPD: Missing entry")?;
+        if entry.action == entry_action::WRITE_FILE {
+            let payload = entry_payload(bytes, &entry)?;
+            let mut h = Sha256::new();
+            h.update(payload);
+            let actual = h.finalize();
+            if !ct_eq(&actual, &entry.sha256) {
+                return Ok(SignatureStatus::InvalidTampered);
+            }
+        }
+    }
+
+    let Some(sig_sec) = find_signature_section(bytes) else {
+        if (hdr.flags & ARTUPD_FLAG_SIGNED) != 0 {
+            return Ok(SignatureStatus::InvalidTampered);
+        }
+        return Ok(SignatureStatus::Unsigned);
+    };
+    if sig_sec.len() != 96 {
+        return Ok(SignatureStatus::InvalidTampered);
+    }
+
+    let mut pubkey = [0u8; 32];
+    let mut sig = [0u8; 64];
+    pubkey.copy_from_slice(&sig_sec[..32]);
+    sig.copy_from_slice(&sig_sec[32..96]);
+
+    let digest = compute_artupd_digest(bytes)?;
     if !ed25519::verify(&pubkey, &digest, &sig) {
         return Ok(SignatureStatus::InvalidTampered);
     }

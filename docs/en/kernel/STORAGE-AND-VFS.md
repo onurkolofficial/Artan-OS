@@ -35,9 +35,10 @@ Artan OS uses a single POSIX-style root tree instead of drive letters (`C:`, `D:
 
 | Mountpoint | Backend | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| `/` | Native Journaled **`AFS`** (`ARTAN_OS`) *(FAT fallback on Live ISO)* | **R/W** | System (`/System`), users (`/Artan/Users`), app data (`/Data/Apps`), and logs (`/Data/Logs`) |
+| `/` | Native Journaled **`AFS`** (`ARTAN_OS`, 131 MiB) *(FAT fallback on Live ISO)* | **R/W** | System (`/System`), users (`/Artan/Users`), app data (`/Data/Apps`), and logs (`/Data/Logs`) |
+| *(Ring 0 Internal)* | Hidden Native Journaled **`AFS`** (`ARTAN_RECOVERY`, 64 MiB, MBR `0x27`) | **Kernel-Only (`RECOVERY_AFS`)** | Clean factory system image (`/factory`), restore points (`/snapshots`), offline boot op queue (`pending_op.cfg`), and future `/updates` — completely invisible in `/Volumes`, File Manager, and Ring 3 apps |
 | `/Data/Temp` | **`RamFS`** (`ramfs.rs`) | **R/W (Ephemeral)** | In-memory temporary scratchpad cleared on every reboot |
-| `/Volumes/<label>` | `AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4` | **R/W** or **R/O** per FS | All non-root partitions, secondary hard drives, loopback images, and USB volumes |
+| `/Volumes/<label>` | `AFS`, `FAT12/16/32`, `NTFS 3.x`, `ext4` | **R/W** or **R/O** per FS | All non-root, non-recovery partitions, secondary hard drives, loopback images, and USB volumes |
 
 ### `/Volumes/<label>` Naming Priority
 
@@ -68,14 +69,12 @@ Artan OS uses a single POSIX-style root tree instead of drive letters (`C:`, `D:
 
 ---
 
-## 4. Hidden Boot / Firmware Partitions (`ARTAN_EFI` Policy)
+## 4. Hidden Boot, Firmware & Recovery Partitions (`ARTAN_EFI` & `ARTAN_RECOVERY`)
 
-On the Hybrid UEFI + AFS system disk, partition 1 is the FAT16 UEFI System Partition (`ARTAN_EFI`) containing `\EFI\BOOT\BOOTX64.EFI`, which the kernel VFS mounts at `/Volumes/ARTAN_EFI`:
-
-- **Kernel & System Tools:** `/Volumes/ARTAN_EFI` stays mounted in VFS for bootloader/firmware maintenance and capacity auditing; it remains accessible from Terminal (`mount`, `ls /Volumes/ARTAN_EFI`) and **System Settings → Storage**.
-- **File Manager (`filemanager.artapp`):** To prevent accidental deletion of boot files, firmware/boot volumes (`ARTAN_EFI`, `EFI`, `ESP`, `EFI_SYSTEM`) are **hidden by default**:
-  - Excluded from the **`DRIVES`** sidebar list.
-  - Hidden inside `/Volumes` unless the user explicitly enables **Show Hidden Files**.
+On the **256 MiB 3-partition Hybrid UEFI + AFS + Recovery** system disk (`scripts/lib/afs_disk.py`):
+- **Partition 1 (`ARTAN_EFI`, 60 MiB FAT16, `0xEF`):** Mounted at `/Volumes/ARTAN_EFI` for bootloader/firmware maintenance (`os-detector sync`, `mount`), while **File Manager** hides firmware/boot volumes (`ARTAN_EFI`, `EFI`, `ESP`, `EFI_SYSTEM`) from `DRIVES` and `/Volumes` by default unless **Show Hidden Files** is enabled.
+- **Partition 2 (`ARTAN_OS`, 131 MiB AFS, `0x83`):** Primary active root filesystem (`/`).
+- **Partition 3 (`ARTAN_RECOVERY`, 64 MiB AFS, `0x27`):** Mounted strictly inside Ring 0 (`RECOVERY_AFS` in `kernel/src/fs/mod.rs`) and **never exposed under `/Volumes`, `list_mounts()`, File Manager, or Ring 3 syscalls**. Accessed exclusively by `kernel/src/backup.rs`, the Ring 0 Recovery Environment, and admin-verified `backup` commands (including Settings → System Backup & Restore).
 - The File Manager sidebar is organized into three scrollable categories: **`PLACES`** (user folders & Trash), **`DRIVES`** (`System Drive` `/` + user-facing `/Volumes/*` volumes), and **`SYSTEM`** (`System Apps` `/System/Apps`).
 
 ---
@@ -114,4 +113,4 @@ See [`AFS-MULTIFS-AND-SECURITY.md`](AFS-MULTIFS-AND-SECURITY.md) for the on-disk
 - **Kernel Background Worker (`kernel/src/fs/fileops.rs`):** Copy, move, trash, and permanent delete requests submitted via `SYS_FS_OP::JOB_SUBMIT` run in a dedicated preemptible kernel worker in `64 KiB` streaming chunks (`CHUNK_BYTES`), supporting multiple concurrent jobs, `Pause` / `Resume` / `Cancel` / `Dismiss` via `JOB_CTL` (gated by `STORAGE_WRITE` or trusted shell/filemanager apps), start/finish desktop toast notifications, and live progress telemetry (`FOP|...`) for the panel indicator ring and floating job cards.
 - **Explicit VFS Error Propagation:** Directory creation (`CreateDir`), file removal (`RemoveFile`), and directory cleanup (`RemoveEmptyDir`) propagate underlying VFS errors cleanly to the active job state instead of failing silently.
 - **Encrypted Vault Boundary Safety (`kernel/src/fs/mod.rs`, `vault.rs`):** `read_file_range`, `write_file_chunk`, and `rename` transparently detect active `/Artan/Users/<user>/Vault/*` paths so chunked transfers and cross-Vault or intra-Vault renames always decrypt/re-seal with path-bound AEAD AAD rather than leaking or corrupting `ARTANVLT` ciphertext.
-- **AFS-Aware Recovery `fsck` (`kernel/src/recovery.rs`):** Recovery Mode `run_fsck` detects native AFS root mounts (`fs::is_root_afs()`) and audits the AFS superblock, backup superblock, WAL journal, inodes, and block bitmap via `fs::fsck_afs("/")`, falling back to FAT audit only on FAT-backed disks.
+- **AFS-Aware Recovery `fsck` (`kernel/src/recovery/mod.rs`):** Recovery Mode `run_fsck` detects native AFS root mounts (`fs::is_root_afs()`) and audits both `ARTAN_OS` (`fs::fsck_afs("/")`) and the hidden `ARTAN_RECOVERY` partition (`fs::recovery_fsck()`) — superblocks, backup superblocks, WAL journals, inodes, and block bitmaps — falling back to FAT audit only on FAT-backed disks.

@@ -2,6 +2,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use libartan::sys_config;
 use libartan_ui::Rect;
@@ -44,19 +45,43 @@ pub fn is_hidden_system_volume(name: &str) -> bool {
         || name.eq_ignore_ascii_case("EFI_SYSTEM")
 }
 
-pub fn active_user_home() -> String {
+pub fn normalize_vfs_path(path: &str) -> String {
+    let cleaned = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in cleaned.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." {
+            continue;
+        }
+        if s == ".." {
+            parts.pop();
+        } else {
+            parts.push(s);
+        }
+    }
+    if parts.is_empty() {
+        String::from("/")
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+pub fn active_user_home_and_admin() -> (String, bool) {
+    let mut home = String::from("/Artan/Users/artan");
+    let mut admin_active = false;
     let raw = sys_config();
     for line in raw.lines() {
         if let Some((k, v)) = line.split_once('=') {
-            if k.trim() == "user" {
-                let u = v.trim();
-                if !u.is_empty() {
-                    return format!("/Artan/Users/{}", u);
-                }
+            let key = k.trim();
+            let val = v.trim();
+            if key == "user" && !val.is_empty() {
+                home = format!("/Artan/Users/{}", val);
+            } else if key == "admin_active" {
+                admin_active = val.eq_ignore_ascii_case("true");
             }
         }
     }
-    String::from("/Artan/Users/artan")
+    (home, admin_active)
 }
 
 pub fn format_bytes(bytes: u64) -> String {

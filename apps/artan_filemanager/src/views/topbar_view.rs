@@ -4,7 +4,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan_ui::{
-    draw_icon, Canvas, Color, CsdState, IconId, Rect, TabStripItem, Theme, CSD_HEADER_H,
+    draw_icon, draw_outline_icon, Canvas, Color, CsdState, IconId, Rect, TabStripItem, Theme,
+    CSD_HEADER_H,
 };
 
 use crate::app::FileManagerWindow;
@@ -21,6 +22,40 @@ impl FileManagerWindow {
         };
         canvas.fill_rect(Rect::new(0, 0, w, CSD_HEADER_H), bar_bg);
         draw_icon(canvas, theme, IconId::FileManager, 12, 11, 22, 255);
+
+        if self.launched_as_admin {
+            let badge_r = self.tree.rectOf(id::ADMIN_BADGE);
+            if badge_r.w > 16 {
+                let badge_accent = Color::rgb(245, 158, 11);
+                let badge_bg = badge_accent.with_alpha(if theme.is_light { 42 } else { 46 });
+                let badge_bd = badge_accent.with_alpha(180);
+                let badge_fg = if theme.is_light {
+                    Color::rgb(146, 64, 14)
+                } else {
+                    Color::rgb(253, 224, 71)
+                };
+                canvas.fill_rounded_rect(badge_r, 8, badge_bg);
+                canvas.stroke_rounded_rect(badge_r, 8, badge_bd);
+                draw_outline_icon(
+                    canvas,
+                    IconId::ShieldAdmin,
+                    badge_r.x + 6,
+                    badge_r.y + 5,
+                    14,
+                    badge_fg,
+                    255,
+                );
+                let lbl = self.loc.tr("filemanager.admin_badge", "Admin");
+                canvas.draw_text_px(
+                    badge_r.x + 24,
+                    badge_r.y + 5,
+                    &lbl,
+                    badge_fg,
+                    13,
+                    (badge_r.w - 30).max(12),
+                );
+            }
+        }
 
         let labels: Vec<String> = self
             .tabs

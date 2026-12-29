@@ -40,11 +40,14 @@ pub(crate) struct ShellApp {
 
 
 impl ShellApp {
-    fn new(sw: i32, sh: i32) -> Self {
+    fn new(sw: i32, sh: i32, cli_safe_mode: bool) -> Self {
+        let mut st = ShellState::new();
+        st.cli_safe_mode = cli_safe_mode;
+        st.safe_mode = cli_safe_mode;
         Self {
             sw: sw.max(320),
             sh: sh.max(240),
-            st: ShellState::new(),
+            st,
             launcher: LauncherOverlay::new(),
             qs: QuickSettingsOverlay::new(),
             cal: CalendarOverlay::new(),
@@ -584,7 +587,10 @@ impl AppHandler for ShellApp {
 
 
 
-pub fn run(_args: &str) -> i32 {
+pub fn run(args: &str) -> i32 {
+    let cli_safe = args
+        .split_whitespace()
+        .any(|a| a.eq_ignore_ascii_case("--syssafemode"));
     let wa = shell_get_work_area().unwrap_or(WorkAreaInfo {
         x: 0,
         y: 44,
@@ -605,7 +611,7 @@ pub fn run(_args: &str) -> i32 {
             min_width: 320,
             min_height: 240,
         },
-        ShellApp::new(sw, sh),
+        ShellApp::new(sw, sh, cli_safe),
     )
 }
 

@@ -25,7 +25,7 @@ Proje kök dizininde tercih ettiğiniz ortam üzerinden çalıştırabilirsiniz:
 ### PowerShell (Windows)
 
 ```powershell
-# 1. Standart Release LTO derleme (33 hedef: boot + kernel + 21 .artapp + 12 .artdrv + 192 MiB Hibrit UEFI+AFS build\artan-disk.img)
+# 1. Standart Release LTO derleme (33 hedef: boot + kernel + 21 .artapp + 12 .artdrv + 256 MiB 3 Bölümlü Hibrit UEFI+AFS+Kurtarma build\artan-disk.img)
 .\scripts\build.ps1 -Release
 
 # 2. Derle ve QEMU (UEFI + WHPX) içinde hemen başlat
@@ -75,7 +75,8 @@ scripts\build.bat -BootOnly -Display sdl
 | PowerShell | Python / `sh` / `bat` | Varsayılan | Açıklama |
 | --- | --- | --- | --- |
 | `-Release` | `--release` | `false` (`debug`) | LTO optimizasyonlu Release derleme profili (önerilen; kernel ve `.artapp` boyutlarını belirgin biçimde küçültür) |
-| `-Iso` | `--iso` | `false` | `build/artan-disk.img` yanında önyüklenebilir **UEFI Live ISO** (`build/artan-os.iso`) oluşturur; `-Run`/`--run` veya `-BootOnly`/`--boot-only` ile birlikte verilirse QEMU'yu CD-ROM'dan başlatır |
+| `-Iso` | `--iso` | `false` | `build/artan-disk.img` yanında önyüklenebilir **UEFI Live ISO** (`build/artan-os.iso`; `\Boot\live.flag` içerir ve kurulu işaretçisi taşımaz, böylece açılışta 2 kartlı Canlı Karşılama ekranı açılır) oluşturur; `-Run`/`--run` veya `-BootOnly`/`--boot-only` ile birlikte verilirse QEMU'yu CD-ROM'dan başlatır |
+| — | `--uninstalled` | `false` | `build/artan-disk.img` üzerinde `\Boot\installed.flag` ve `/Data/System/installed.cfg` dosyalarını oluşturmaz; SATA diskte 2 kartlı **"Artan OS'u Yükle / Dene"** ekranını QEMU'da test etmeyi sağlar |
 | `-Run` | `--run` | `false` | Derleme tamamlandıktan sonra QEMU'yu otomatik başlatır |
 | `-BootOnly` | `--boot-only` | `false` | Derleme ve disk paketleme adımlarını atlayarak mevcut imajı doğrudan QEMU ile açar |
 | `-ResetDisk` | `--reset-disk` | `false` | Mevcut `build/artan-disk.img` içindeki kullanıcı verilerini (`/Artan/Users`, `/Data/*`, `/System/Logs`) taşımadan sıfır disk üretir |
@@ -103,9 +104,9 @@ scripts\build.bat -BootOnly -Display sdl
    - `assets\Languages\*.artloc` -> `/System/Languages/`
 6. **Temiz ISO & Kalıcı SATA Veri Koruma:**
    - **`build/artan-os.iso` (`--iso` / `-Iso` verildiğinde):** Yerel test verileri eklenmeden **önce** sıfır fabrika `build/esp` dizininden oluşturulur; bu sayede ISO içinde eski loglar, değiştirilmiş ayarlar veya yerel test dosyaları kesinlikle yer almaz.
-   - **`build/artan-disk.img` (192 MiB Hibrit UEFI + Yerel AFS):** `-ResetDisk` / `--reset-disk` verilmedikçe önceki disk içindeki `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System` ve `/System/Logs` dizinleri yalnızca yerel geliştirme SATA diskine aktarılır.
+   - **`build/artan-disk.img` (256 MiB 3 Bölümlü Hibrit UEFI + Yerel AFS + Gizli Kurtarma):** `-ResetDisk` / `--reset-disk` verilmedikçe önceki `ARTAN_OS` bölümündeki `/Artan/Users`, `/Data/Apps`, `/Data/Logs`, `/Data/System`, `/System/Logs` dizinleri ve `ARTAN_RECOVERY` içindeki `/snapshots` geri yükleme noktaları yerel geliştirme diskine aktarılır.
 7. **Disk ve ISO Paketleme:**
-   - **`build/artan-disk.img` (192 MiB):** `scripts/lib/afs_disk.py` tarafından oluşturulan **Hibrit UEFI ESP + Yerel Günlüklü AFS (Artan File System)** sabit disk imajı.
+   - **`build/artan-disk.img` (256 MiB):** `scripts/lib/afs_disk.py` tarafından oluşturulan **3 Bölümlü Hibrit MBR** SATA imajı: Bölüm 1 (`0xEF`, `60 MiB` FAT16 `ARTAN_EFI` ESP), Bölüm 2 (`0x83`, `131 MiB` Yerel Günlüklü AFS `ARTAN_OS`) ve Bölüm 3 (`0x27`, `64 MiB` Gizli Yerel AFS `ARTAN_RECOVERY` — temiz `/factory` imajı, `/snapshots` ve `/updates`); `--uninstalled` verilmedikçe `\Boot\installed.flag` ve `/Data/System/installed.cfg` yazar.
    - **`build/artan-os.iso`:** `scripts/lib/iso_builder.py` / `scripts/dotnet/IsoImageBuilder.cs` tarafından oluşturulan ECMA-119 ISO9660 + El Torito UEFI (`Platform 0xEF`, No-Emulation) optik disk imajı (`/Boot/live.flag` işaretçili).
    - **QEMU Ses & Donanım Yapılandırması:** QEMU başlatıcıları `-device ich9-intel-hda -device hda-duplex` ile çift yönlü Intel HDA (hoparlör/kulaklık çıkışı + Input Stream 0 mikrofon girişi) donanımını otomatik bağlar.
 
@@ -172,7 +173,7 @@ Pop-Location
 ### 7.2. Live ISO RAM-Disk Çalışma Mantığı
 
 - VirtualBox UEFI optik sürücüdeki El Torito EFI bölümünden `\EFI\BOOT\BOOTX64.EFI` dosyasını başlatır.
-- `artan-boot`, `\Boot\live.flag` işaretçisini (veya salt-okunur optik medyayı) algılayarak 30 MiB FAT16 sistem görüntüsünü `EFI_BLOCK_IO_PROTOCOL` üzerinden `EFI_LOADER_DATA` belleğine yükler ve `BootInfo` (v3) ile çekirdeğe aktarır.
+- `artan-boot`, `\Boot\live.flag` işaretçisini (veya salt-okunur optik medya / USB cihaz yolunu) algılayarak `ARTAN_LIVE` FAT16 sistem görüntüsünü `EFI_BLOCK_IO_PROTOCOL` üzerinden `EFI_LOADER_DATA` belleğine yükler ve HHDM adresi, boyutu ve `boot_flags` bilgisini **`BootInfo` (v4)** ile çekirdeğe aktarır; masaüstünden önce fare destekli 2 kartlı **"Artan OS'u Yükle / Artan OS'u Dene"** ekranı otomatik açılır.
 - Çekirdek, bağlı biçimlendirilmiş bir Artan SATA diski bulamazsa (disk yok veya boş VDI takılıysa) otomatik olarak bellek içi yazılabilir `ARTAN_LIVE` FAT16 RAM-Disk'e geçer. Ayarlar, notlar, loglar ve hesap makinesi geçmişi oturum boyunca tam okuma/yazma desteğiyle çalışır.
 
 ### 7.3. Opsiyonel: VirtualBox Seri Port (COM1) Logları
@@ -189,3 +190,19 @@ Pop-Location
 - **VirtualBox'ta USB Tablet fare hareket etmiyorsa:** **USB** ayarlarından **USB 3.0 (xHCI)** denetleyicisini etkinleştirin (OHCI 1.1 seçiliyse USB Tablet yerine **PS/2 Fare** kullanabilirsiniz).
 - **QEMU WHPX başlatılamıyorsa (Hyper-V/WHPX kapalı makinede):** `.\scripts\build.ps1 -Run -SoftwareTcg` parametresiyle yazılım hızlandırmalı QEMU kullanabilirsiniz.
 - **Kişisel TrueType yazı tipi eklemek için:** `.ttf` dosyalarını `assets\Fonts\local\` klasörüne koyup yeniden derlemeniz yeterlidir (`assets/Fonts/local/` git tarafından izlenmez).
+
+---
+
+## 9. İmzalı `.artupd` OTA Paketleme ve Google Cloud Run Dağıtımı
+
+- **İmzalı sürüm paketi üretme (`scripts/build-update.py` + `scripts/lib/artupd_packer.py`):**
+  ```bash
+  python scripts/build-update.py --version 1.0.0.2702 --channel stable --from-build \
+    --summary "Artan OS Toplu Güncellemesi" --out-dir services/artan_cloud/releases
+  ```
+  Sıfır dış bağımlılıkla `artan-os-<sürüm>.artupd` (CRC-32 + dosya bazlı SHA-256 + Ed25519), imzalı `manifest.cfg` ve `release.json` üretir (`--include-kernel` ile `Boot/kernel.elf` ve `EFI/BOOT/BOOTX64.EFI` de dahil edilebilir).
+- **Google Cloud Run dağıtımı (`services/artan_cloud/`):**
+  ```bash
+  gcloud run deploy artan-cloud --source services/artan_cloud --region europe-west1 --allow-unauthenticated
+  ```
+  İsteğe bağlı olarak Cloud Run'da `CDN_BASE_URL` ortam değişkenini ayarlayıp büyük `.artupd` indirmelerini `302` yönlendirmesiyle Cloudflare R2, Google Cloud Storage veya GitHub Releases üzerine aktarabilirsiniz. Artan OS istemcisinde **Sistem Ayarları → Sistem Güncellemesi** veya `update config url https://<servis>.run.app` ile sunucuyu bağlayın.

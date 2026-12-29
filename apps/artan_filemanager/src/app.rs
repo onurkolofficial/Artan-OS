@@ -18,7 +18,7 @@ use libartan_ui::{
     WidgetEvent, WindowConfig, CSD_HEADER_H,
 };
 
-use crate::data::fs_service::{active_user_home, is_same_or_descendant, parent_dir_of};
+use crate::data::fs_service::{active_user_home_and_admin, is_same_or_descendant, parent_dir_of};
 use crate::id;
 use crate::layouts::fm_layout::FmLayout;
 use crate::models::file_model::*;
@@ -29,6 +29,7 @@ pub(crate) struct FileManagerWindow {
     pub(crate) drag: DragRegionState,
     pub(crate) home_dir: String,
     pub(crate) trash_dir: String,
+    pub(crate) launched_as_admin: bool,
     pub(crate) tabs: Vec<FmTab>,
     pub(crate) active_tab: usize,
     pub(crate) tab_strip: TabStrip,
@@ -72,13 +73,28 @@ pub(crate) struct FileManagerWindow {
 }
 
 impl FileManagerWindow {
+    fn parse_initial_args(raw: &str) -> (bool, String) {
+        let trimmed = raw.trim();
+        if trimmed == "--admin" {
+            return (true, String::new());
+        }
+        if let Some(rest) = trimmed.strip_prefix("--admin ") {
+            return (true, String::from(rest.trim()));
+        }
+        if let Some(rest) = trimmed.strip_suffix(" --admin") {
+            return (true, String::from(rest.trim()));
+        }
+        (false, String::from(trimmed))
+    }
+
     fn new(initial_arg: &str) -> Self {
         let settings = AppSettings::load("artan.filemanager");
-        let home_dir = active_user_home();
+        let (want_admin, clean_arg) = Self::parse_initial_args(initial_arg);
+        let (home_dir, admin_active) = active_user_home_and_admin();
+        let launched_as_admin = want_admin && admin_active;
         let trash_dir = format!("{}/.Trash", home_dir);
-        let arg_clean = initial_arg.trim();
-        let start = if arg_clean.starts_with('/') {
-            String::from(arg_clean)
+        let start = if clean_arg.starts_with('/') {
+            clean_arg
         } else {
             settings.get("cwd").unwrap_or(&home_dir).into()
         };
@@ -95,6 +111,7 @@ impl FileManagerWindow {
             drag: DragRegionState::new(),
             home_dir,
             trash_dir,
+            launched_as_admin,
             tabs: vec![FmTab::new(start)],
             active_tab: 0,
             tab_strip: TabStrip::new(id::TAB_STRIP),
@@ -145,10 +162,29 @@ impl FileManagerWindow {
         s
     }
 
+    pub(crate) fn admin_badge_width(&self) -> i32 {
+        if !self.launched_as_admin {
+            return 0;
+        }
+        let lbl = self.loc.tr("filemanager.admin_badge", "Admin");
+        (Canvas::measure_text_px(&lbl, 13) + 34).clamp(68, 124)
+    }
+
+    pub(crate) fn sync_window_title(&self, win: &ArtanWindow) {
+        let title = if self.launched_as_admin {
+            self.loc
+                .tr("filemanager.title_admin", "File Manager (Administrator)")
+        } else {
+            self.loc.tr("filemanager.title", "File Manager")
+        };
+        win.setTitle(&title);
+    }
+
     #[inline]
     pub(crate) fn rebuild_layout(&mut self) {
         let in_tr = self.in_trash();
-        FmLayout::build(&mut self.tree, self.width, self.height, in_tr);
+        let badge_w = self.admin_badge_width();
+        FmLayout::build(&mut self.tree, self.width, self.height, in_tr, badge_w);
     }
 }
 
@@ -157,7 +193,7 @@ impl AppHandler for FileManagerWindow {
         self.width = win.width();
         self.height = win.height();
         self.rebuild_layout();
-        win.setTitle(&self.loc.tr("filemanager.title", "File Manager"));
+        self.sync_window_title(win);
     }
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
@@ -168,7 +204,8 @@ impl AppHandler for FileManagerWindow {
         let empty = self.loc.tr("filemanager.empty_dir", "This folder is empty.");
         self.table.empty_text = empty.clone();
         self.grid.empty_text = empty;
-        win.setTitle(&self.loc.tr("filemanager.title", "File Manager"));
+        self.rebuild_layout();
+        self.sync_window_title(win);
         self.refresh_drives();
         self.refresh();
     }
@@ -341,6 +378,18 @@ impl AppHandler for FileManagerWindow {
             }
         }
 
+        if !target_is_trash
+            && (!move_batch.is_empty() || !copy_batch.is_empty())
+            && !self.ensure_write_permission(win, &target_dir)
+        {
+            return true;
+        }
+        for src in trash_batch.iter().chain(move_batch.iter()) {
+            if !self.ensure_write_permission(win, src) {
+                return true;
+            }
+        }
+
         let mut submitted = 0usize;
         if !trash_batch.is_empty()
             && submit_file_op(fop_kind::TRASH, &trash_batch, &self.trash_dir).is_some()
@@ -357,7 +406,6 @@ impl AppHandler for FileManagerWindow {
         {
             submitted += copy_batch.len();
         }
-        let _ = win;
         if submitted > 0 {
             self.had_active_fop = true;
             self.status_note = format!("Queued {} item(s) -> {}", submitted, target_label);
@@ -394,7 +442,7 @@ impl AppHandler for FileManagerWindow {
         if tag == TAG_RUN_ADMIN {
             let target = core::mem::take(&mut self.pending_admin_target);
             if !target.is_empty() {
-                let _ = spawn_app(&target, "");
+                let _ = spawn_app(&target, "--admin");
                 self.status_note = format!("Launched elevated: {}", target);
                 return true;
             }
@@ -470,7 +518,7 @@ impl AppHandler for FileManagerWindow {
                     None
                 };
                 if let Some((tdir, tlbl)) = target {
-                    let _ = self.move_paths_into(&drag.paths, &tdir, &tlbl);
+                    let _ = self.move_paths_into(win, &drag.paths, &tdir, &tlbl);
                 }
                 return true;
             }
@@ -574,6 +622,10 @@ impl AppHandler for FileManagerWindow {
             let (dirty, res) = self.modal.handle_key(ch);
             match res {
                 ModalResult::Confirmed(TAG_NEW_DIR, name) => {
+                    let cur = String::from(self.cwd());
+                    if !self.ensure_write_permission(win, &cur) {
+                        return true;
+                    }
                     let clean = name.trim().trim_matches('/');
                     if !clean.is_empty() {
                         let p = self.join_path(clean);
@@ -581,10 +633,13 @@ impl AppHandler for FileManagerWindow {
                             let _ = sync();
                             self.refresh();
                             self.status_note = format!("Created folder: {}", clean);
+                        } else {
+                            self.notify_write_failed(win, &cur);
                         }
                     }
                     return true;
                 }
+                ModalResult::Confirmed(TAG_ADMIN_WARN, _) => return true,
                 ModalResult::Confirmed(TAG_DELETE, _) => {
                     let targets = core::mem::take(&mut self.pending_deletes);
                     let _ = self.submit_delete_or_trash(targets);
@@ -606,7 +661,7 @@ impl AppHandler for FileManagerWindow {
                 return true;
             }
             if ch == keys::ENTER || ch == '\r' {
-                return self.commit_inline_rename();
+                return self.commit_inline_rename(win);
             }
             let edit_r = self
                 .inline_rename
@@ -675,7 +730,7 @@ impl AppHandler for FileManagerWindow {
             }
             keys::F2 => {
                 if let Some(vis) = self.selected_vis_idx() {
-                    return self.begin_inline_rename(vis);
+                    return self.begin_inline_rename(win, vis);
                 }
                 false
             }
@@ -686,7 +741,7 @@ impl AppHandler for FileManagerWindow {
                 true
             }
             keys::CTRL_A => self.select_all_visible(),
-            keys::CTRL_N => self.create_new_folder_inline(),
+            keys::CTRL_N => self.create_new_folder_inline(win),
             keys::CTRL_C => self.copy_selected_files(false),
             keys::CTRL_X => self.copy_selected_files(true),
             keys::CTRL_V => self.paste_into_cwd(win),

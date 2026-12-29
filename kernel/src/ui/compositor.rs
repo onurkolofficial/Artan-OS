@@ -623,22 +623,6 @@ impl Compositor {
         self.backbuffer.copy_from_slice(&self.wallpaper);
     }
 
-    /// Restores only `rect` from the cached wallpaper into `backbuffer` (used for Phase 16D partial repaints).
-    pub fn restore_wallpaper_rect(&mut self, rect: Rect) {
-        let x0 = rect.x.clamp(0, self.width) as usize;
-        let y0 = rect.y.clamp(0, self.height) as usize;
-        let x1 = rect.right().clamp(0, self.width) as usize;
-        let y1 = rect.bottom().clamp(0, self.height) as usize;
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        let stride = self.width as usize;
-        for py in y0..y1 {
-            let off = py * stride;
-            self.backbuffer[off + x0..off + x1].copy_from_slice(&self.wallpaper[off + x0..off + x1]);
-        }
-    }
-
     /// Returns the exact screen bounding rectangle of cursor sprite `shape` placed at `(cx, cy)`.
     #[inline]
     pub fn cursor_bounds(cx: i32, cy: i32, shape: CursorShape) -> Rect {
@@ -1665,56 +1649,6 @@ impl Compositor {
         self.scene_cache.copy_from_slice(&self.backbuffer);
         self.draw_cursor(cx, cy, shape);
         self.dirty.mark_full();
-    }
-
-    /// Phase 16D partial scene commit: copies ONLY `dirty_rect` from `backbuffer` into `scene_cache`,
-    /// restores any old cursor pixels outside `dirty_rect`, draws the active cursor, and queues
-    /// strictly localized dirty rectangles (avoiding full-screen `3.6 MiB` copies & scans).
-    pub fn commit_rect_and_draw_cursor(
-        &mut self,
-        dirty_rect: Rect,
-        prev_x: i32,
-        prev_y: i32,
-        prev_shape: CursorShape,
-        cx: i32,
-        cy: i32,
-        shape: CursorShape,
-    ) {
-        let stride = self.width as usize;
-
-        // 1. Copy only the freshly rendered region into `scene_cache`.
-        let x0 = dirty_rect.x.clamp(0, self.width) as usize;
-        let y0 = dirty_rect.y.clamp(0, self.height) as usize;
-        let x1 = dirty_rect.right().clamp(0, self.width) as usize;
-        let y1 = dirty_rect.bottom().clamp(0, self.height) as usize;
-        if x1 > x0 && y1 > y0 {
-            for py in y0..y1 {
-                let off = py * stride;
-                self.scene_cache[off + x0..off + x1]
-                    .copy_from_slice(&self.backbuffer[off + x0..off + x1]);
-            }
-        }
-
-        // 2. Restore previous cursor pixels from the updated `scene_cache` (in case cursor moved).
-        let old_rect = Self::cursor_bounds(prev_x, prev_y, prev_shape);
-        let ox0 = old_rect.x.clamp(0, self.width) as usize;
-        let oy0 = old_rect.y.clamp(0, self.height) as usize;
-        let ox1 = old_rect.right().clamp(0, self.width) as usize;
-        let oy1 = old_rect.bottom().clamp(0, self.height) as usize;
-        if ox1 > ox0 && oy1 > oy0 {
-            for py in oy0..oy1 {
-                let off = py * stride;
-                self.backbuffer[off + ox0..off + ox1]
-                    .copy_from_slice(&self.scene_cache[off + ox0..off + ox1]);
-            }
-        }
-
-        // 3. Draw cursor on top and queue only the minimal dirty rectangles.
-        self.draw_cursor(cx, cy, shape);
-        self.dirty.add(dirty_rect, self.width, self.height);
-        self.dirty.add(old_rect, self.width, self.height);
-        self.dirty
-            .add(Self::cursor_bounds(cx, cy, shape), self.width, self.height);
     }
 
     /// Fast O(1) cursor update: restores `(prev_x, prev_y, prev_shape)` from `scene_cache`, draws

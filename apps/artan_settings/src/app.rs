@@ -92,6 +92,12 @@ pub(crate) struct SettingsWindow {
     pub(crate) perm_overrides: Vec<(String, String, bool)>,
     pub(crate) wifi_profiles: Vec<WifiProfileRecord>,
     pub(crate) selected_wifi_ssid: String,
+    pub(crate) backup_status: BackupStatusRecord,
+    pub(crate) backup_snapshots: Vec<BackupSnapshotRecord>,
+    pub(crate) backup_create_full: bool,
+    pub(crate) selected_backup_id: String,
+    pub(crate) update_status: UpdateStatusRecord,
+    pub(crate) update_history: Vec<UpdateHistoryRecord>,
 }
 
 impl SettingsWindow {
@@ -197,6 +203,12 @@ impl SettingsWindow {
             perm_overrides: Vec::new(),
             wifi_profiles: Vec::new(),
             selected_wifi_ssid: String::new(),
+            backup_status: BackupStatusRecord::default(),
+            backup_snapshots: Vec::new(),
+            backup_create_full: false,
+            selected_backup_id: String::new(),
+            update_status: UpdateStatusRecord::default(),
+            update_history: Vec::new(),
         };
         s.rebuild_layout();
         s.reload();

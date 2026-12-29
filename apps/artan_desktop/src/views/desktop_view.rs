@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use libartan::clipboard_get_files;
+use libartan::{clipboard_get_files, translate_system};
 use libartan_ui::{draw_icon, Canvas, Color, Rect, Theme};
 
 use crate::app::DesktopShell;
@@ -153,6 +153,19 @@ impl DesktopShell {
                 }
             }
             _ => {}
+        }
+
+        if self.safe_mode {
+            let badge = translate_system("recovery.safe_badge")
+                .unwrap_or_else(|| String::from("SAFE MODE"));
+            let watermark = format!("Artan OS  -  {}", badge);
+            let tw = Canvas::measure_text(&watermark, 1);
+            let wx = (self.width - tw - 18).max(12);
+            let wy = (self.height - 28).max(12);
+            let shadow = Color::rgba(4, 8, 16, 180);
+            let fg = Color::rgba(253, 224, 71, 210);
+            canvas.draw_text(wx + 1, wy + 1, &watermark, shadow, tw + 8);
+            canvas.draw_text(wx, wy, &watermark, fg, tw + 8);
         }
     }
 }

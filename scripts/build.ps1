@@ -88,6 +88,7 @@ if (-not $BootOnly) {
         @{ Dir = "apps\artan_settings";    Bin = "settings";    Dest = "System\Apps\settings.artapp"   },
         @{ Dir = "apps\artan_terminal";    Bin = "terminal";    Dest = "System\Apps\terminal.artapp"   },
         @{ Dir = "apps\artan_installer";   Bin = "installer";   Dest = "System\Apps\installer.artapp"  },
+        @{ Dir = "apps\artan_store";       Bin = "store";       Dest = "System\Apps\store.artapp"      },
         @{ Dir = "apps\artan_capture";     Bin = "capture";     Dest = "System\Apps\capture.artapp"    },
         @{ Dir = "apps\artan_notepad";     Bin = "notepad";     Dest = "System\Apps\notepad.artapp"    },
         @{ Dir = "apps\artan_photos";      Bin = "photos";      Dest = "System\Apps\photos.artapp"     },
@@ -543,7 +544,7 @@ if (-not $BootOnly) {
         }
         & $PythonCmd.Source @pyBuildArgs
         if ($LASTEXITCODE -ne 0) { throw "AFS disk build failed." }
-        Write-Host "[Artan OS] Built persistent 192 MiB Hybrid UEFI+AFS SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+        Write-Host "[Artan OS] Built persistent 256 MiB Hybrid UEFI+AFS+Recovery SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
     } else {
         $FatBuilderType::BuildFromDirectory($EspRoot, $DiskImgPath)
         Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green

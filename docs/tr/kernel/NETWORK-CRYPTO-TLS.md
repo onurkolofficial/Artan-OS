@@ -23,10 +23,10 @@
   - `ed25519.rs`: RFC 8032 `Ed25519` imzalama ve doğrulama
   - `rsa.rs` *(Faz 24A)*: 1024–4096-bit CIOS Montgomery modüler üs alma, **RSASSA-PSS (`MGF1` SHA-256/384/512)** ve **RSASSA-PKCS1-v1_5** doğrulama
   - `p256.rs` *(Faz 24A)*: 4-limb Montgomery `Fp`/`Fn` + Renes–Costello–Batina tam projektif nokta toplama ile **NIST P-256 (`secp256r1`) ECDSA** doğrulama
-  - `x509.rs` *(Faz 24A)*: Katı ASN.1 DER X.509v3 çözümleyici, saf Rust Base64/PEM Kök CA yükleyici (**`/System/Security/roots.ca`** — 24 genel WebPKI Kök CA + isteğe bağlı `/Data/System/custom_roots.ca`), `BasicConstraints` (`isCA`/`pathLen`), RFC 6125 **SAN** alan adı/joker karakter ve IP eşleştirme, CMOS/NTP UTC geçerlilik denetimi
+  - `x509.rs` *(Faz 24A)*: Katı ASN.1 DER X.509v3 çözümleyici, saf Rust Base64/PEM Kök CA yükleyici (**`/System/Security/roots.ca`** — `*.run.app` Cloud Run TLS 1.3 için **Google Trust Services `GTS Root R1` / `R2`** dahil 26 genel WebPKI Kök CA + isteğe bağlı `/Data/System/custom_roots.ca`), `BasicConstraints` (`isCA`/`pathLen`), RFC 6125 **SAN** alan adı/joker karakter ve IP eşleştirme, CMOS/NTP UTC geçerlilik denetimi
   - `rng.rs`: Donanım entropili ChaCha20 CSPRNG
-- **TLS 1.3 & HTTP/HTTPS (`tls.rs`, `http.rs`):** X25519 + `TLS_CHACHA20_POLY1305_SHA256` / `TLS_AES_128_GCM_SHA256`, SNI, tam X.509 sertifika zinciri doğrulaması, RFC 8446 §4.4.3 **`CertificateVerify`** kriptografik imza doğrulaması (`rsa_pss_rsae_sha256/384/512`, `ecdsa_secp256r1_sha256`, `ed25519`), `chunked` çözme ve yönlendirme takibi.
-- **SNTP (`ntp.rs`) & Ed25519 Paket İmzalama (`pkg_sign.rs`):** `UDP/123` NTPv4 saat eşitlemesi ve `.artapp`/`.artdrv` Ed25519 imza doğrulaması.
+- **TLS 1.3 & HTTP/HTTPS (`tls.rs`, `http.rs`):** X25519 + `TLS_CHACHA20_POLY1305_SHA256` / `TLS_AES_128_GCM_SHA256`, SNI, tam X.509 sertifika zinciri doğrulaması, RFC 8446 §4.4.3 **`CertificateVerify`** kriptografik imza doğrulaması (`rsa_pss_rsae_sha256/384/512`, `ecdsa_secp256r1_sha256`, `ed25519`), `chunked` çözme, yönlendirme takibi ve 16 KiB `fs::write_file_chunk` parçalarıyla doğrudan AFS'ye akan, canlı SHA-256 + atomik ilerleme (`DownloadProgress`) destekli **`http::download_to_file()`**.
+- **SNTP (`ntp.rs`) & Ed25519 Paket İmzalama (`pkg_sign.rs`):** `UDP/123` NTPv4 saat eşitlemesi, `.artapp`/`.artdrv` Ed25519 doğrulaması, imzalı OTA manifest (`ARTAN-UPDATE-ED25519-V1`) ve `.artupd` sistem güncelleme konteyneri (`ARTUPD-ED25519-V1`) CRC-32 + dosya bazlı SHA-256 + Ed25519 doğrulaması.
 
 ## 3. Ağ Yöneticisi Arayüzü ve Kabuk Komutları
 
