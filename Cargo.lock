@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "artan-boot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "artan-shared",
 ]
 
 [[package]]
 name = "artan-kernel"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "artan-shared",
  "artan-ui",
@@ -19,11 +19,11 @@ dependencies = [
 
 [[package]]
 name = "artan-shared"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "artan-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "artan-shared",
 ]

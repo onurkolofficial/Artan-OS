@@ -254,7 +254,7 @@ pub const APPS: AppConstants = AppConstants {
         FILE_MANAGER: &["artan.filemanager", "filemanager", "files", "fm"],
         MONITOR: &["artan.monitor", "monitor", "sysmon"],
         SETTINGS: &["artan.settings", "settings", "appearance", "wallpaper", "theme"],
-        UIKIT: &["artan.uikit", "uikit", "ui", "kit", "components", "demo"],
+        UIKIT: &["artan.uikit", "uikit", "ui", "kit", "components", "demo", "guide", "help", "quickstart", "rehber"],
         DEVICES: &["artan.devices", "devices", "hardware", "drivers"],
     },
     CATEGORY: AppCategoryConstants {

@@ -6,7 +6,7 @@ Bu belge, Artan OS'te **Ring 0 Kompozitör + İki İzole Ring 3 Sistem Kabuğu**
 
 - **Ring 0 Çekirdek Katmanı (Yüksek Hız & Güvenlik):**
   - `compositor.rs` & `effects.rs`: Canlı buzlu cam bulanıklığı (*blur*), yumuşak gölgeler, `scene_cache` O(1) imleç hızlandırması ve alt-dikdörtgen (*subrect*) kırpmalı `ARGB32` birleştirme.
-  - `window.rs`, `snap_flyout.rs`, `task_switcher.rs`, `context_menu.rs`, `dialog.rs`: SHM pencere yaşam döngüsü, 8 yönlü boyutlandırma, çalışma alanları (`1–4`), hem standart hem **CSD (`HIDE_TITLEBAR`)** pencerelerde çalışan **Snap Layouts Flyout**, `40px` kenarlıklı SVG bağlam menüleri ve `Alt+Tab`.
+  - `window.rs`, `snap_flyout.rs`, `task_switcher.rs`, `context_menu.rs`, `dialog.rs`: SHM pencere yaşam döngüsü, 8 yönlü boyutlandırma, çalışma alanları (`1–4`), hem standart hem **CSD (`HIDE_TITLEBAR`)** pencerelerde çalışan **Snap Layouts Flyout**, `38px` kenarlıklı SVG bağlam menüleri (basamaklı alt menüler ve `libartan::ctx_menu` SDK eklenti kaydı) ve `Alt+Tab`.
   - **Katman 5 (`Layer 5`) Sistem OSD & İpuçları (`osd.rs`, `tooltip.rs`):** `Fn+` / medya kısayollarıyla tetiklenen buzlu cam **Ses Seviyesi / Sessiz / Parlaklık OSD** kapsülü ve pencere düğmelerinde gecikmeli ipucu balonları.
   - `boot_splash.rs`, `live_welcome.rs` & `lock_screen.rs`: Güvenilir önyükleme, 2 kartlı Canlı/Kurulu Değil Karşılama ekranı, kurtarma ve kilit/oturum katmanı. Kullanılmayan eski Ring 0 kabuk modülleri (`calendar_popup.rs`, `quick_settings.rs`, `surface.rs`) kaldırılmıştır (`-8.248` satır temizlik); sistemin varsayılan duvar kağıdı `/System/ui/Wallpapers/wallpaper_05.jpg` olarak ayarlanmıştır.
 - **Ring 3 Kabuk 1 — Masaüstü Çalışma Alanı (`/System/Apps/desktop.artapp`, `artan.desktop`, Katman 1):**

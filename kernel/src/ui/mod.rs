@@ -347,37 +347,75 @@ fn screenshot_worker_entry() {
         let Some(job) = job_opt else {
             break;
         };
-        let Some(png_bytes) = crate::image::png_encode::encode_framebuffer_png(
-            &job.pixels,
-            job.rw,
-            job.fmt,
-            0,
-            0,
-            job.rw,
-            job.rh,
-        ) else {
+        let cfg = video::output_config();
+        let (img_bytes_opt, ext) = match cfg.image_format {
+            artan_shared::capture_img_fmt::JPEG => (
+                crate::image::jpeg_encode::encode_framebuffer_jpeg(
+                    &job.pixels,
+                    job.rw,
+                    job.fmt,
+                    0,
+                    0,
+                    job.rw,
+                    job.rh,
+                    job.rw,
+                    cfg.jpeg_quality,
+                )
+                .map(|(b, _, _)| b),
+                "jpg",
+            ),
+            artan_shared::capture_img_fmt::BMP => (
+                crate::image::bmp::encode_framebuffer_bmp(
+                    &job.pixels,
+                    job.rw,
+                    job.fmt,
+                    0,
+                    0,
+                    job.rw,
+                    job.rh,
+                ),
+                "bmp",
+            ),
+            _ => (
+                crate::image::png_encode::encode_framebuffer_png(
+                    &job.pixels,
+                    job.rw,
+                    job.fmt,
+                    0,
+                    0,
+                    job.rw,
+                    job.rh,
+                ),
+                "png",
+            ),
+        };
+        let Some(img_bytes) = img_bytes_opt else {
             notifications::push(
                 "Screenshot",
                 &crate::i18n::tr("screenshot.failed_title", "Screenshot Failed"),
-                "Could not encode compressed PNG",
+                "Could not encode screenshot image",
                 notifications::NotifyTone::Error,
             );
             continue;
         };
 
         let home = crate::security::active_user().home_dir;
-        let pic_dir = format!("{}/Pictures", home);
-        let _ = crate::fs::create_dir(&pic_dir);
+        let pic_dir = if cfg.image_dir.is_empty() {
+            format!("{}/Pictures", home)
+        } else {
+            cfg.image_dir
+        };
+        video::ensure_dir_recursive(&pic_dir);
         let dt = crate::drivers::rtc::now_local();
         let mut out_path = format!(
-            "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
-            pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+            "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}.{}",
+            pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, ext
         );
         if crate::fs::read_file(&out_path).is_ok() {
             for n in 1..=99u32 {
                 let cand = format!(
-                    "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.png",
-                    pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n
+                    "{}/screenshot_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.{}",
+                    pic_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n, ext
                 );
                 if crate::fs::read_file(&cand).is_err() {
                     out_path = cand;
@@ -385,19 +423,19 @@ fn screenshot_worker_entry() {
                 }
             }
         }
-        match crate::fs::write_file(&out_path, &png_bytes) {
+        match crate::fs::write_file(&out_path, &img_bytes) {
             Ok(()) => {
                 serial_println!(
-                    "[SCREENSHOT] Saved compressed '{}' ({} B, async).",
+                    "[SCREENSHOT] Saved '{}' ({} B, async).",
                     out_path,
-                    png_bytes.len()
+                    img_bytes.len()
                 );
                 video::record_saved_file(&out_path, false);
                 let short_label = out_path.rsplit('/').next().unwrap_or(&out_path);
                 notifications::push(
                     "Pictures",
                     &crate::i18n::tr("screenshot.saved_title", "Screenshot Saved"),
-                    &format!("{} ({} KiB)", short_label, (png_bytes.len() + 512) / 1024),
+                    &format!("{} ({} KiB)", short_label, (img_bytes.len() + 512) / 1024),
                     notifications::NotifyTone::Success,
                 );
             }
@@ -1427,9 +1465,12 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             scene_dirty = true;
         }
 
-        // Periodic RIFF AVI MJPEG frame capture whenever Screen Recording is active.
+        // Periodic RIFF AVI / MJPEG frame capture whenever Screen Recording is active.
         if let Some(rec_region) = video::due_recording_frame(now_ticks) {
-            if let Some((jpg, ew, eh)) = comp.capture_jpeg(rec_region, 640, 74) {
+            let cfg = video::output_config();
+            if let Some((jpg, ew, eh)) =
+                comp.capture_jpeg(rec_region, cfg.video_max_w, cfg.jpeg_quality.min(92))
+            {
                 let hit_cap = video::push_recorded_frame(jpg, ew, eh, now_ticks);
                 if hit_cap {
                     video::queue_request(video::CaptureRequest::StopRecording);

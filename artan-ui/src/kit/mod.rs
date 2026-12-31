@@ -16,6 +16,7 @@ pub mod label;
 pub mod layout;
 pub mod listview;
 pub mod modal;
+pub mod number_input;
 pub mod option_list;
 pub mod option_row;
 pub mod osd;
@@ -61,6 +62,7 @@ pub use label::{draw_label, Label};
 pub use layout::{Layout, LayoutDirection};
 pub use listview::{ListAction, ListItem, ListView, LIST_ITEM_HEIGHT};
 pub use modal::{ModalDialog, ModalKind, ModalResult};
+pub use number_input::{NumberInput, NUMBER_INPUT_HEIGHT};
 pub use option_list::{
     draw_option_list, interact_option_list, option_list_height, option_list_row_rect,
     OptionListItem, OPTION_LIST_ROW_HEIGHT,

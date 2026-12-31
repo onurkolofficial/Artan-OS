@@ -8,8 +8,8 @@ use alloc::format;
 use alloc::string::String;
 
 use libartan_ui::{
-    draw_button, draw_card, draw_icon, draw_outline_icon, draw_section_header, ButtonVariant,
-    Canvas, Color, IconId, Rect, Theme, WidgetId,
+    draw_button, draw_card, draw_icon, draw_outline_icon, draw_section_header, draw_spinner,
+    ButtonVariant, Canvas, Color, IconId, Rect, Theme, WidgetId,
 };
 
 use crate::app::StoreWindow;
@@ -104,9 +104,11 @@ impl StoreWindow {
         };
         canvas.fill_rect(content, bg);
 
-        if matches!(self.route, StoreRoute::Tab(TAB_DISCOVER)) {
+        if matches!(self.route, StoreRoute::Tab(TAB_DISCOVER)) && !self.server_offline {
             let sr = self.tree.rectOf(id::SEARCH_INPUT);
-            self.search.draw(canvas, theme, sr);
+            let s_hov = sr.contains(self.ui.mouse_x, self.ui.mouse_y);
+            self.search
+                .draw_styled(canvas, theme, sr, self.search.focused, s_hov, true);
             let rr = self.tree.rectOf(id::BTN_REFRESH);
             let ref_lbl = self.loc.tr("store.action.refresh", "Refresh");
             draw_button(
@@ -131,6 +133,17 @@ impl StoreWindow {
         canvas.set_clip(Some(vp));
 
         let route_clone = self.route.clone();
+        let needs_online = !matches!(
+            route_clone,
+            StoreRoute::Tab(TAB_INSTALLED) | StoreRoute::Tab(TAB_SETTINGS)
+        );
+        if self.server_offline && needs_online {
+            self.draw_offline_screen(canvas, theme, vp, &mut next_id);
+            canvas.set_clip(None);
+            self.content_scroll.set_bounds(vp.h, vp.h);
+            return;
+        }
+
         match route_clone {
             StoreRoute::Tab(TAB_DISCOVER) => {
                 self.draw_discover(canvas, theme, x, w, &mut y, &mut next_id);
@@ -164,6 +177,161 @@ impl StoreWindow {
         self.content_scroll.draw_scrollbar(canvas, theme, track);
     }
 
+    fn draw_offline_screen(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        theme: &Theme,
+        vp: Rect,
+        next_id: &mut WidgetId,
+    ) {
+        let card_w = (vp.w - 32).clamp(320, 520);
+        let card_h = 284;
+        let cx = vp.x + (vp.w - card_w) / 2;
+        let cy = vp.y + ((vp.h - card_h) / 2).max(12);
+        let card_r = Rect::new(cx, cy, card_w, card_h);
+        let mid_x = card_r.x + card_r.w / 2;
+        let inner_w = (card_w - 48).max(180);
+
+        draw_card(canvas, theme, card_r, 16);
+
+        // Centered Wi-Fi Off icon medallion
+        let badge_sz = 72;
+        let badge_r = Rect::new(mid_x - badge_sz / 2, card_r.y + 26, badge_sz, badge_sz);
+        let badge_bg = theme
+            .danger_red
+            .with_alpha(if theme.is_light { 24 } else { 34 });
+        let badge_rim = theme
+            .danger_red
+            .with_alpha(if theme.is_light { 84 } else { 104 });
+        canvas.fill_rounded_rect(badge_r, badge_sz / 2, badge_bg);
+        canvas.stroke_rounded_rect(badge_r, badge_sz / 2, badge_rim);
+        draw_outline_icon(
+            canvas,
+            IconId::WifiOff,
+            badge_r.x + (badge_sz - 34) / 2,
+            badge_r.y + (badge_sz - 34) / 2,
+            34,
+            theme.danger_red,
+            255,
+        );
+
+        // Title: "İnternet Bağlantısı Yok" / "No Internet Connection"
+        let title = self
+            .loc
+            .tr("store.offline.title", "No Internet Connection");
+        let tw = Canvas::measure_text_px(&title, 20).min(inner_w);
+        let ty = badge_r.bottom() + 18;
+        canvas.draw_text_px(mid_x - tw / 2, ty, &title, theme.text_primary, 20, inner_w);
+
+        // Friendly two-line explanation
+        let desc1 = self.loc.tr(
+            "store.offline.desc_1",
+            "Could not connect to the Artan Store server.",
+        );
+        let desc2 = self.loc.tr(
+            "store.offline.desc_2",
+            "Check your internet connection or server settings and try again.",
+        );
+        let d1w = Canvas::measure_text_px(&desc1, 13).min(inner_w);
+        let d2w = Canvas::measure_text_px(&desc2, 13).min(inner_w);
+        canvas.draw_text_px(
+            mid_x - d1w / 2,
+            ty + 30,
+            &desc1,
+            theme.text_muted,
+            13,
+            inner_w,
+        );
+        canvas.draw_text_px(
+            mid_x - d2w / 2,
+            ty + 48,
+            &desc2,
+            theme.text_muted,
+            13,
+            inner_w,
+        );
+
+        // Server / diagnostic pill
+        let info_txt = if !self.offline_reason.is_empty() {
+            format!("{}  ·  {}", self.server_url, self.offline_reason)
+        } else {
+            self.server_url.clone()
+        };
+        let pw = (Canvas::measure_text_px(&info_txt, 12) + 24).clamp(140, inner_w);
+        let pr = Rect::new(mid_x - pw / 2, ty + 76, pw, 26);
+        draw_pill(
+            canvas,
+            pr,
+            &info_txt,
+            theme.text_muted,
+            if theme.is_light {
+                Color::rgba(0, 0, 0, 10)
+            } else {
+                theme.surface_alt.with_alpha(120)
+            },
+            if theme.is_light {
+                theme.border.with_alpha(72)
+            } else {
+                Color::rgba(255, 255, 255, 26)
+            },
+        );
+
+        // Action buttons: Retry (Primary, shows spinner while reconnecting) + Store Settings (Standard)
+        let retrying = self.pending_job.is_some();
+        let retry_lbl = if retrying {
+            self.loc.tr("store.offline.retrying", "Connecting...")
+        } else {
+            self.loc.tr("store.offline.retry", "Try Again")
+        };
+        let set_lbl = self.loc.tr("store.offline.settings", "Store Settings");
+        let rw = (Canvas::measure_text(&retry_lbl, 1) + if retrying { 48 } else { 32 }).clamp(124, 186);
+        let sw = (Canvas::measure_text(&set_lbl, 1) + 28).clamp(124, 186);
+        let gap = 12;
+        let total_bw = rw + gap + sw;
+        let bx = mid_x - total_bw / 2;
+        let by = card_r.bottom() - 54;
+
+        let retry_r = Rect::new(bx, by, rw, 34);
+        if retrying {
+            canvas.fill_rounded_rect(retry_r, 8, theme.accent.with_alpha(64));
+            canvas.stroke_rounded_rect(retry_r, 8, theme.accent.with_alpha(140));
+            draw_spinner(canvas, retry_r.x + 18, retry_r.y + 17, 7, theme.accent, self.anim_ms);
+            canvas.draw_text_px(
+                retry_r.x + 34,
+                retry_r.y + 9,
+                &retry_lbl,
+                theme.text_primary,
+                13,
+                retry_r.w - 40,
+            );
+        } else {
+            let retry_id = self.push_hit(next_id, retry_r, HitAction::RetryConnection);
+            draw_button(
+                canvas,
+                theme,
+                &self.ui,
+                retry_id,
+                retry_r,
+                &retry_lbl,
+                ButtonVariant::Primary,
+                1,
+            );
+        }
+
+        let set_r = Rect::new(retry_r.right() + gap, by, sw, 34);
+        let set_id = self.push_hit(next_id, set_r, HitAction::OpenSettings);
+        draw_button(
+            canvas,
+            theme,
+            &self.ui,
+            set_id,
+            set_r,
+            &set_lbl,
+            ButtonVariant::Standard,
+            1,
+        );
+    }
+
     fn draw_app_cards_grid(
         &mut self,
         canvas: &mut Canvas<'_>,
@@ -190,8 +358,20 @@ impl StoreWindow {
 
             // Card background click opens App Detail
             let open_id = self.push_hit(next_id, cr, HitAction::OpenApp(app.app_id.clone()));
-            if self.ui.is_hovered(open_id) {
-                canvas.stroke_rounded_rect(cr, 12, theme.accent.with_alpha(120));
+            if self.ui.is_active(open_id) {
+                canvas.fill_rounded_rect(cr, 12, theme.accent.with_alpha(if theme.is_light { 26 } else { 32 }));
+                canvas.stroke_rounded_rect(cr, 12, theme.accent.with_alpha(175));
+            } else if self.ui.is_hovered(open_id) {
+                canvas.fill_rounded_rect(
+                    cr,
+                    12,
+                    if theme.is_light {
+                        Color::rgb(255, 255, 255).with_alpha(46)
+                    } else {
+                        Color::rgba(255, 255, 255, 12)
+                    },
+                );
+                canvas.stroke_rounded_rect(cr, 12, theme.accent.with_alpha(128));
             }
 
             // App icon tile
@@ -324,8 +504,11 @@ impl StoreWindow {
             let active = self.selected_cat == idx;
             let pid = self.push_hit(next_id, pr, HitAction::SelectCategory(idx));
             let hov = self.ui.is_hovered(pid);
+            let prs = self.ui.is_active(pid);
             let bg = if active {
-                theme.accent.with_alpha(54)
+                theme.accent.with_alpha(if prs { 72 } else if hov { 62 } else { 54 })
+            } else if prs {
+                theme.surface_alt.with_alpha(190)
             } else if hov {
                 theme.surface_alt.with_alpha(150)
             } else {
@@ -355,21 +538,30 @@ impl StoreWindow {
         if self.catalog.is_empty() {
             let empty_r = Rect::new(x, *y, w, 88);
             draw_card(canvas, theme, empty_r, 12);
-            let msg = if !self.last_error.is_empty() {
-                self.last_error.clone()
+            if self.pending_job.is_some() {
+                draw_spinner(canvas, x + 32, *y + 44, 12, theme.accent, self.anim_ms);
+                let msg = self
+                    .loc
+                    .tr("store.status.connecting", "Connecting to Artan Store server...");
+                canvas.draw_text(x + 56, *y + 24, &msg, theme.text_primary, w - 72);
+                canvas.draw_text_px(x + 56, *y + 48, &self.server_url, theme.text_muted, 13, w - 72);
             } else {
-                self.loc.tr(
-                    "store.discover.empty",
-                    "No applications found. Check your Store server URL or publish your first .artapp in Developer Studio.",
-                )
-            };
-            canvas.draw_text(x + 16, *y + 20, &msg, theme.text_muted, w - 32);
-            let srv_note = format!(
-                "{}: {}",
-                self.loc.tr("store.settings.server_url", "Store Server URL"),
-                self.server_url
-            );
-            canvas.draw_text_px(x + 16, *y + 48, &srv_note, theme.accent, 13, w - 32);
+                let msg = if !self.last_error.is_empty() {
+                    self.last_error.clone()
+                } else {
+                    self.loc.tr(
+                        "store.discover.empty",
+                        "No applications found. Check your Store server URL or publish your first .artapp in Developer Studio.",
+                    )
+                };
+                canvas.draw_text(x + 16, *y + 20, &msg, theme.text_muted, w - 32);
+                let srv_note = format!(
+                    "{}: {}",
+                    self.loc.tr("store.settings.server_url", "Store Server URL"),
+                    self.server_url
+                );
+                canvas.draw_text_px(x + 16, *y + 48, &srv_note, theme.accent, 13, w - 32);
+            }
             *y += 100;
             return;
         }
@@ -399,6 +591,31 @@ impl StoreWindow {
         );
         draw_section_header(canvas, theme, Rect::new(x, *y, w, 40), &title, Some(&sub));
         *y += 48;
+
+        if self.server_offline {
+            let br = Rect::new(x, *y, w, 54);
+            draw_card(canvas, theme, br, 12);
+            canvas.stroke_rounded_rect(br, 12, theme.danger_red.with_alpha(96));
+            draw_outline_icon(canvas, IconId::WifiOff, x + 14, *y + 17, 20, theme.danger_red, 255);
+            let retry_lbl = self.loc.tr("store.offline.retry", "Try Again");
+            let rw = (Canvas::measure_text(&retry_lbl, 1) + 24).clamp(96, 136);
+            let msg = self.loc.tr(
+                "store.offline.installed_banner",
+                "No internet connection — showing locally installed apps only.",
+            );
+            canvas.draw_text_px(
+                x + 44,
+                *y + 19,
+                &msg,
+                theme.text_primary,
+                13,
+                (w - 64 - rw).max(120),
+            );
+            let rr = Rect::new(br.right() - 12 - rw, *y + 12, rw, 30);
+            let rid = self.push_hit(next_id, rr, HitAction::RetryConnection);
+            draw_button(canvas, theme, &self.ui, rid, rr, &retry_lbl, ButtonVariant::Primary, 1);
+            *y += 64;
+        }
 
         let list = self.installed.clone();
         for app in &list {
@@ -499,11 +716,19 @@ impl StoreWindow {
         if self.developers.is_empty() {
             let r = Rect::new(x, *y, w, 64);
             draw_card(canvas, theme, r, 12);
-            let msg = self.loc.tr(
-                "store.devs.empty",
-                "No developers registered on this server yet. Create an account in Developer Studio!",
-            );
-            canvas.draw_text(x + 16, *y + 22, &msg, theme.text_muted, w - 32);
+            if self.pending_job.is_some() {
+                draw_spinner(canvas, x + 28, *y + 32, 10, theme.accent, self.anim_ms);
+                let msg = self
+                    .loc
+                    .tr("store.status.connecting", "Connecting to Artan Store server...");
+                canvas.draw_text(x + 48, *y + 22, &msg, theme.text_primary, w - 64);
+            } else {
+                let msg = self.loc.tr(
+                    "store.devs.empty",
+                    "No developers registered on this server yet. Create an account in Developer Studio!",
+                );
+                canvas.draw_text(x + 16, *y + 22, &msg, theme.text_muted, w - 32);
+            }
             *y += 76;
             return;
         }
@@ -523,7 +748,19 @@ impl StoreWindow {
             draw_card(canvas, theme, cr, 12);
 
             let hid = self.push_hit(next_id, cr, HitAction::OpenDevPage(d.handle.clone()));
-            if self.ui.is_hovered(hid) {
+            if self.ui.is_active(hid) {
+                canvas.fill_rounded_rect(cr, 12, theme.accent.with_alpha(if theme.is_light { 26 } else { 32 }));
+                canvas.stroke_rounded_rect(cr, 12, theme.accent.with_alpha(175));
+            } else if self.ui.is_hovered(hid) {
+                canvas.fill_rounded_rect(
+                    cr,
+                    12,
+                    if theme.is_light {
+                        Color::rgb(255, 255, 255).with_alpha(46)
+                    } else {
+                        Color::rgba(255, 255, 255, 12)
+                    },
+                );
                 canvas.stroke_rounded_rect(cr, 12, theme.accent.with_alpha(128));
             }
 
@@ -897,6 +1134,58 @@ impl StoreWindow {
         draw_section_header(canvas, theme, Rect::new(x, *y, w, 40), &title, Some(&sub));
         *y += 48;
 
+        if self.server_is_static {
+            let card = Rect::new(x, *y, w, 214);
+            draw_card(canvas, theme, card, 14);
+            let h1 = self
+                .loc
+                .tr("store.studio.github_title", "Publish Applications via GitHub");
+            let d1 = self.loc.tr(
+                "store.studio.github_desc_1",
+                "Artan Store is connected to the free GitHub Pages & GitHub Releases distribution repository.",
+            );
+            let d2 = self.loc.tr(
+                "store.studio.github_desc_2",
+                "To publish a signed .artapp package, upload it to GitHub Releases and submit a Pull Request to store/apps.json.",
+            );
+            let repo_note = self.loc.tr(
+                "store.studio.github_repo_note",
+                "GitHub Repository: https://github.com/onurkolofficial/Artan-OS",
+            );
+            canvas.draw_text_scaled(x + 18, *y + 16, &h1, theme.text_primary, 2, w - 36);
+            canvas.draw_text_px(x + 18, *y + 52, &d1, theme.text_muted, 13, w - 36);
+            canvas.draw_text_px(x + 18, *y + 72, &d2, theme.text_muted, 13, w - 36);
+
+            let pw = (Canvas::measure_text_px(&repo_note, 12) + 24).min(w - 36);
+            draw_pill(
+                canvas,
+                Rect::new(x + 18, *y + 102, pw, 26),
+                &repo_note,
+                theme.accent,
+                theme.accent.with_alpha(28),
+                theme.accent.with_alpha(84),
+            );
+
+            let sw_lbl = self
+                .loc
+                .tr("store.studio.switch_server_btn", "Configure Custom Server");
+            let sw = (Canvas::measure_text(&sw_lbl, 1) + 28).clamp(170, 250);
+            let sr = Rect::new(x + 18, *y + 152, sw, 36);
+            let sid = self.push_hit(next_id, sr, HitAction::OpenSettings);
+            draw_button(
+                canvas,
+                theme,
+                &self.ui,
+                sid,
+                sr,
+                &sw_lbl,
+                ButtonVariant::Standard,
+                1,
+            );
+            *y += 228;
+            return;
+        }
+
         if !self.dev_session.logged_in {
             let card = Rect::new(x, *y, w, 178);
             draw_card(canvas, theme, card, 14);
@@ -1078,30 +1367,99 @@ impl StoreWindow {
         let title = self.loc.tr("store.tab.settings", "Store Settings");
         let sub = self.loc.tr(
             "store.settings.sub",
-            "Configure the Artan Cloud (Google Cloud Run / HTTPS) server used for apps and developer accounts",
+            "Configure the GitHub Pages or Artan Cloud (HTTPS) repository used for applications and updates",
         );
         draw_section_header(canvas, theme, Rect::new(x, *y, w, 40), &title, Some(&sub));
         *y += 48;
 
-        let cr = Rect::new(x, *y, w, 74);
+        let cr = Rect::new(x, *y, w, 86);
         draw_card(canvas, theme, cr, 12);
         let lbl = self.loc.tr("store.settings.server_url", "Store Server URL");
-        canvas.draw_text(x + 16, *y + 14, &lbl, theme.text_primary, (w - 170).max(120));
-        canvas.draw_text_px(x + 16, *y + 38, &self.server_url, theme.accent, 13, (w - 170).max(120));
+        let mode_lbl = if self.server_is_static {
+            self.loc
+                .tr("store.settings.mode_github", "GitHub Pages (Static)")
+        } else {
+            self.loc
+                .tr("store.settings.mode_server", "Artan Cloud Server")
+        };
+        canvas.draw_text(x + 16, *y + 12, &lbl, theme.text_primary, (w - 170).max(120));
+        canvas.draw_text_px(x + 16, *y + 36, &self.server_url, theme.accent, 13, (w - 170).max(120));
+        let mw = (Canvas::measure_text_px(&mode_lbl, 12) + 20).min((w - 170).max(100));
+        draw_pill(
+            canvas,
+            Rect::new(x + 16, *y + 56, mw, 22),
+            &mode_lbl,
+            if self.server_is_static {
+                theme.ok_green
+            } else {
+                theme.accent
+            },
+            if self.server_is_static {
+                theme.ok_green.with_alpha(28)
+            } else {
+                theme.accent.with_alpha(28)
+            },
+            if self.server_is_static {
+                theme.ok_green.with_alpha(84)
+            } else {
+                theme.accent.with_alpha(84)
+            },
+        );
         let btn_lbl = self.loc.tr("store.settings.change_btn", "Change");
         let bw = (Canvas::measure_text(&btn_lbl, 1) + 26).clamp(90, 128);
-        let br = Rect::new(cr.right() - 14 - bw, *y + 20, bw, 34);
+        let br = Rect::new(cr.right() - 14 - bw, *y + 26, bw, 34);
         let bid = self.push_hit(next_id, br, HitAction::EditServerUrl);
         draw_button(canvas, theme, &self.ui, bid, br, &btn_lbl, ButtonVariant::Primary, 1);
+        *y += 98;
+
+        // Connection status & test card
+        let st_r = Rect::new(x, *y, w, 74);
+        draw_card(canvas, theme, st_r, 12);
+        let st_title = self
+            .loc
+            .tr("store.settings.conn_status", "Server Connection");
+        let (st_desc, st_col) = if self.server_offline {
+            (
+                self.loc
+                    .tr("store.offline.title", "No Internet Connection"),
+                theme.danger_red,
+            )
+        } else {
+            (
+                self.loc.tr("store.status.ready", "Connected to Artan Store"),
+                theme.ok_green,
+            )
+        };
+        canvas.fill_circle(x + 22, *y + 22, 4, st_col);
+        canvas.draw_text(x + 34, *y + 14, &st_title, theme.text_primary, (w - 180).max(120));
+        canvas.draw_text_px(x + 16, *y + 40, &st_desc, st_col, 13, (w - 180).max(120));
+        let test_lbl = self.loc.tr("store.offline.retry", "Try Again");
+        let tw = (Canvas::measure_text(&test_lbl, 1) + 26).clamp(96, 140);
+        let tr = Rect::new(st_r.right() - 14 - tw, *y + 20, tw, 34);
+        let tid = self.push_hit(next_id, tr, HitAction::RetryConnection);
+        draw_button(canvas, theme, &self.ui, tid, tr, &test_lbl, ButtonVariant::Standard, 1);
         *y += 88;
 
         let info_r = Rect::new(x, *y, w, 86);
         draw_card(canvas, theme, info_r, 12);
-        let h = self.loc.tr("store.settings.cloud_title", "Artan Cloud Web Portal");
-        let d = self.loc.tr(
-            "store.settings.cloud_desc",
-            "Developers can also manage accounts and upload .artapp builds from any browser at <server_url>/developer.",
-        );
+        let (h, d) = if self.server_is_static {
+            (
+                self.loc
+                    .tr("store.settings.github_title", "GitHub Pages & Releases Distribution"),
+                self.loc.tr(
+                    "store.settings.github_desc",
+                    "Catalog metadata is served statically via GitHub Pages and verified .artapp packages stream directly from GitHub Releases.",
+                ),
+            )
+        } else {
+            (
+                self.loc.tr("store.settings.cloud_title", "Artan Cloud Web Portal"),
+                self.loc.tr(
+                    "store.settings.cloud_desc",
+                    "Developers can also manage accounts and upload .artapp builds from any browser at <server_url>/developer.",
+                ),
+            )
+        };
         canvas.draw_text(x + 16, *y + 16, &h, theme.text_primary, w - 32);
         canvas.draw_text_px(x + 16, *y + 44, &d, theme.text_muted, 13, w - 32);
         *y += 98;

@@ -1,14 +1,15 @@
 //! # Calculator Application Window Bridge (`src/app.rs`)
 
+use libartan::cursor_kind;
 use libartan::locale::LocaleCatalog;
 use libartan_ui::{
-    AppHandler, ArtanApp, ArtanWindow, Canvas, PointerEvent, Theme, UiState, ViewTree,
+    AppHandler, ArtanApp, ArtanWindow, Canvas, PointerEvent, ScrollState, Theme, UiState, ViewTree,
     WindowConfig,
 };
 
 use crate::controllers::calc_controller::CalcController;
 use crate::layouts::calc_layout::CalcLayout;
-use crate::views::main_view;
+use crate::views::{history_view, main_view};
 
 struct CalculatorWindow {
     ctrl: CalcController,
@@ -16,6 +17,7 @@ struct CalculatorWindow {
     ui: UiState,
     tree: ViewTree,
     layout: CalcLayout,
+    history_scroll: ScrollState,
     width: i32,
     height: i32,
 }
@@ -24,15 +26,22 @@ impl CalculatorWindow {
     fn new() -> Self {
         let ctrl = CalcController::new();
         let mut tree = ViewTree::new();
-        let layout = CalcLayout::build(&mut tree, 344, 446, ctrl.model.show_history, ctrl.model.history.len());
+        let layout = CalcLayout::build(
+            &mut tree,
+            368,
+            486,
+            ctrl.model.show_history,
+            ctrl.model.scientific_mode,
+        );
         Self {
             ctrl,
             loc: LocaleCatalog::for_current_app("artan.calculator"),
             ui: UiState::new(),
             tree,
             layout,
-            width: 344,
-            height: 446,
+            history_scroll: ScrollState::new(),
+            width: 368,
+            height: 486,
         }
     }
 
@@ -42,21 +51,37 @@ impl CalculatorWindow {
             self.width,
             self.height,
             self.ctrl.model.show_history,
-            self.ctrl.model.history.len(),
+            self.ctrl.model.scientific_mode,
         );
     }
 
-    fn dispatch_pointer(&mut self, ev: PointerEvent) -> bool {
+    fn dispatch_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
         self.ui.begin(ev);
-        let acted = if let Some(action) = main_view::handle_pointer(&self.tree, &self.layout, &mut self.ui, ev) {
+        let (dirty, act_opt) = main_view::handle_pointer(
+            &self.tree,
+            &self.layout,
+            &mut self.ui,
+            &mut self.history_scroll,
+            self.ctrl.model.history.len(),
+            ev,
+        );
+        let mut acted = dirty;
+        if let Some(action) = act_opt {
+            let was_hist = self.ctrl.model.show_history;
             let changed = self.ctrl.dispatch(action);
             if changed {
+                if !was_hist && self.ctrl.model.show_history {
+                    self.history_scroll.offset = 0;
+                }
                 self.rebuild_layout();
+                acted = true;
             }
-            changed
+        }
+        win.setCursor(if self.ui.hovered.is_some() {
+            cursor_kind::HAND
         } else {
-            false
-        };
+            cursor_kind::ARROW
+        });
         let visual_dirty = self.ui.finish(ev);
         acted || visual_dirty
     }
@@ -81,21 +106,35 @@ impl AppHandler for CalculatorWindow {
         self.rebuild_layout();
     }
 
-    fn onMouseMove(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
-        self.dispatch_pointer(PointerEvent::Move { x, y })
+    fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
+        self.dispatch_pointer(win, PointerEvent::Move { x, y })
     }
 
-    fn onMouseDown(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
-        self.dispatch_pointer(PointerEvent::Down { x, y, button })
+    fn onMouseDown(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        self.dispatch_pointer(win, PointerEvent::Down { x, y, button })
     }
 
-    fn onMouseUp(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
-        self.dispatch_pointer(PointerEvent::Up { x, y, button })
+    fn onMouseUp(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
+        self.dispatch_pointer(win, PointerEvent::Up { x, y, button })
+    }
+
+    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
+        history_view::on_scroll(
+            &self.tree,
+            &self.layout,
+            &mut self.history_scroll,
+            self.ctrl.model.history.len(),
+            delta_y,
+        )
     }
 
     fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        let was_hist = self.ctrl.model.show_history;
         let changed = self.ctrl.handle_key(ch);
         if changed {
+            if !was_hist && self.ctrl.model.show_history {
+                self.history_scroll.offset = 0;
+            }
             self.rebuild_layout();
         }
         changed
@@ -108,6 +147,7 @@ impl AppHandler for CalculatorWindow {
             &self.ui,
             &self.tree,
             &self.layout,
+            &mut self.history_scroll,
             &self.loc,
             &self.ctrl.model,
         );
@@ -119,14 +159,16 @@ impl AppHandler for CalculatorWindow {
 }
 
 pub fn run(_args: &str) -> i32 {
+    let loc = LocaleCatalog::for_current_app("artan.calculator");
+    let title = loc.tr("calc.title", "Calculator");
     ArtanApp::run(
         WindowConfig {
             app_id: "artan.calculator",
-            title: "Calculator",
-            width: 344,
-            height: 446,
-            min_width: 280,
-            min_height: 360,
+            title: &title,
+            width: 368,
+            height: 486,
+            min_width: 310,
+            min_height: 410,
         },
         CalculatorWindow::new(),
     )

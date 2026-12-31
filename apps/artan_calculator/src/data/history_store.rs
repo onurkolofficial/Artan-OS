@@ -10,7 +10,7 @@ use crate::models::calc_model::CalcRecord;
 
 const APP_ID: &str = "artan.calculator";
 const HISTORY_PATH: &str = "/Data/Apps/artan.calculator/history.dat";
-pub const MAX_HISTORY_ITEMS: usize = 24;
+pub const MAX_HISTORY_ITEMS: usize = 48;
 
 pub struct HistoryStore;
 
@@ -59,13 +59,19 @@ impl PrefsStore {
         }
     }
 
-    pub fn show_history(&self) -> bool {
-        self.settings.get_bool("show_history", false)
+    pub fn scientific_mode(&self) -> bool {
+        self.settings.get_bool("scientific_mode", false)
     }
 
-    pub fn save_show_history(&mut self, show: bool) {
+    pub fn deg_mode(&self) -> bool {
+        self.settings.get_bool("deg_mode", true)
+    }
+
+    pub fn save_prefs(&mut self, scientific: bool, deg_mode: bool) {
         self.settings
-            .set("show_history", if show { "true" } else { "false" });
+            .set("scientific_mode", if scientific { "true" } else { "false" });
+        self.settings
+            .set("deg_mode", if deg_mode { "true" } else { "false" });
         let _ = self.settings.save();
     }
 }

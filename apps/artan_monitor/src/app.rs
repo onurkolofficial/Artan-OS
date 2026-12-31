@@ -4,16 +4,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
+use libartan::settings::AppSettings;
 use libartan::{uptime_ms, ServiceRecord, SystemInfoSnapshot};
 use libartan_ui::{
-    AppHandler, AppRouter, ArtanApp, ArtanWindow, Canvas, ContextMenuState, CsdState,
-    DragRegionState, ListView, ModalDialog, ModalResult, PointerEvent, SortDirection, TableView,
-    TextInput, Theme, UiState, ViewTree, WidgetEvent, WindowConfig,
+    ctrl_held, keys, AppHandler, AppRouter, ArtanApp, ArtanWindow, Canvas, ContextMenuState,
+    CsdState, DragRegionState, ListView, ModalDialog, ModalResult, NumberInput, PointerEvent, Rect,
+    ScrollState, SortDirection, TableView, TextInput, Theme, UiState, ViewTree, WidgetEvent,
+    WindowConfig, CSD_HEADER_H,
 };
 
 use crate::id;
 use crate::layouts::monitor_layout::MonitorLayout;
 use crate::models::monitor_model::*;
+use crate::views::settings_view;
 
 pub(crate) struct MonitorWindow {
     pub(crate) ui: UiState,
@@ -23,6 +26,13 @@ pub(crate) struct MonitorWindow {
     pub(crate) modal: ModalDialog,
     pub(crate) filter: TextInput,
     pub(crate) loc: LocaleCatalog,
+    pub(crate) settings_store: AppSettings,
+    pub(crate) prefs: MonitorPrefs,
+    pub(crate) settings_open: bool,
+    pub(crate) settings_cat: MonitorSettingsCat,
+    pub(crate) settings_scroll: ScrollState,
+    pub(crate) num_refresh_ms: NumberInput,
+    pub(crate) num_row_height: NumberInput,
     pub(crate) hw: HardwareMeta,
     pub(crate) snap: SystemInfoSnapshot,
     pub(crate) tasks: Vec<TaskRow>,
@@ -42,6 +52,7 @@ pub(crate) struct MonitorWindow {
     pub(crate) pending_jump_pid: Option<u64>,
     pub(crate) last_sample_ms: u64,
     pub(crate) prev_task_ticks: Vec<(u64, u64)>,
+    pub(crate) prev_task_disk: Vec<(u64, u64)>,
     pub(crate) prev_ctx: u64,
     pub(crate) prev_disk_writes: u64,
     pub(crate) prev_active_ticks: u64,
@@ -66,6 +77,8 @@ pub(crate) struct MonitorWindow {
 impl MonitorWindow {
     fn new() -> Self {
         let loc = LocaleCatalog::for_current_app("artan.monitor");
+        let settings_store = AppSettings::load("artan.monitor");
+        let prefs = MonitorPrefs::load(&settings_store);
         let mut filter =
             TextInput::new(&loc.tr("monitor.filter", "Filter processes by name or PID..."))
                 .with_max_len(40);
@@ -74,10 +87,21 @@ impl MonitorWindow {
         let hw = HardwareMeta::probe();
         let mut proc_table = TableView::new().with_empty_text("No matching tasks");
         proc_table.set_sort(1, SortDirection::Ascending); // Default sort by PID
+        proc_table.row_height = prefs.row_height;
         let mut app_table = TableView::new().with_empty_text("No user applications running");
         app_table.set_sort(0, SortDirection::Ascending);
+        app_table.row_height = prefs.row_height;
         let mut svc_table = TableView::new().with_empty_text("No .artdrv services discovered");
         svc_table.set_sort(0, SortDirection::Ascending);
+        svc_table.row_height = prefs.row_height;
+
+        let num_refresh_ms = NumberInput::new(prefs.refresh_ms, 250, 5000)
+            .with_step(100)
+            .with_suffix("ms");
+        let num_row_height = NumberInput::new(prefs.row_height, 28, 52)
+            .with_step(2)
+            .with_suffix("px");
+        let init_tab = MonitorTab::from_index(prefs.default_tab);
 
         let mut s = Self {
             ui: UiState::new(),
@@ -87,7 +111,14 @@ impl MonitorWindow {
             modal: ModalDialog::new(),
             filter,
             loc,
-            router: AppRouter::new(MonitorTab::Applications),
+            settings_store,
+            prefs,
+            settings_open: false,
+            settings_cat: MonitorSettingsCat::General,
+            settings_scroll: ScrollState::new(),
+            num_refresh_ms,
+            num_row_height,
+            router: AppRouter::new(init_tab),
             tree: ViewTree::new(),
             hw,
             snap: SystemInfoSnapshot::default(),
@@ -108,6 +139,7 @@ impl MonitorWindow {
             pending_jump_pid: None,
             last_sample_ms: 0,
             prev_task_ticks: Vec::new(),
+            prev_task_disk: Vec::new(),
             prev_ctx: 0,
             prev_disk_writes: 0,
             prev_active_ticks: 0,
@@ -134,6 +166,26 @@ impl MonitorWindow {
     pub(crate) fn rebuild_layout(&mut self) {
         let tab = self.active_tab();
         MonitorLayout::build(&mut self.tree, self.width, self.height, tab);
+    }
+
+    #[inline]
+    pub(crate) fn settings_area(&self) -> Rect {
+        Rect::new(
+            10,
+            CSD_HEADER_H + 8,
+            (self.width - 20).max(160),
+            (self.height - CSD_HEADER_H - 16).max(120),
+        )
+    }
+
+    pub(crate) fn apply_prefs_live(&mut self) {
+        let rh = self.prefs.row_height.clamp(28, 52);
+        self.app_table.row_height = rh;
+        self.proc_table.row_height = rh;
+        self.svc_table.row_height = rh;
+        self.prefs.save(&mut self.settings_store);
+        let theme = libartan_ui::current_theme();
+        self.sync_tables(&theme);
     }
 }
 
@@ -165,8 +217,24 @@ impl AppHandler for MonitorWindow {
     }
 
     fn onTick(&mut self, _win: &mut ArtanWindow, now_ms: u64) -> bool {
-        if now_ms.saturating_sub(self.last_sample_ms) >= 900 || self.tasks.is_empty() {
+        let interval = self.prefs.refresh_ms.clamp(250, 5000) as u64;
+        if now_ms.saturating_sub(self.last_sample_ms) >= interval || self.tasks.is_empty() {
             self.refresh(now_ms);
+            return true;
+        }
+        false
+    }
+
+    fn onDialogResult(
+        &mut self,
+        _win: &mut ArtanWindow,
+        tag: u32,
+        accepted: bool,
+        _color_rgb: u32,
+        value: &str,
+    ) -> bool {
+        if tag == TAG_RUN_TASK && accepted {
+            self.run_new_task_cmd(value);
             return true;
         }
         false
@@ -184,7 +252,25 @@ impl AppHandler for MonitorWindow {
         self.dispatch_pointer(win, PointerEvent::Up { x, y, button })
     }
 
-    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
+    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
+        if self.settings_open {
+            let area = self.settings_area();
+            let (dirty, prefs_changed) = settings_view::scroll_settings_wheel(
+                area,
+                self.settings_cat,
+                &mut self.prefs,
+                &mut self.num_refresh_ms,
+                &mut self.num_row_height,
+                &mut self.settings_scroll,
+                x,
+                y,
+                delta_y,
+            );
+            if prefs_changed {
+                self.apply_prefs_live();
+            }
+            return dirty;
+        }
         match self.active_tab() {
             TAB_APPLICATIONS => self.app_table.on_scroll(self.tree.rectOf(id::TAB_TABLE), delta_y),
             TAB_PROCESSES => self.proc_table.on_scroll(self.tree.rectOf(id::TAB_TABLE), delta_y),
@@ -194,7 +280,7 @@ impl AppHandler for MonitorWindow {
         }
     }
 
-    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+    fn onKey(&mut self, win: &mut ArtanWindow, ch: char) -> bool {
         if self.modal.open {
             let (dirty, res) = self.modal.handle_key(ch);
             match res {
@@ -206,12 +292,55 @@ impl AppHandler for MonitorWindow {
                     }
                     return true;
                 }
+                ModalResult::Confirmed(TAG_RUN_TASK, val) => {
+                    self.run_new_task_cmd(&val);
+                    return true;
+                }
                 ModalResult::Cancelled => {
                     self.pending_jump_pid = None;
                     return true;
                 }
                 _ => return dirty,
             }
+        }
+        if ch == ',' && ctrl_held() {
+            self.settings_open = !self.settings_open;
+            return true;
+        }
+        if self.settings_open {
+            let (consumed, prefs_changed) = settings_view::handle_settings_key(
+                &mut self.prefs,
+                self.settings_cat,
+                &mut self.num_refresh_ms,
+                &mut self.num_row_height,
+                ch,
+            );
+            if prefs_changed {
+                self.apply_prefs_live();
+            }
+            if consumed {
+                return true;
+            }
+            if ch == keys::ESC {
+                self.settings_open = false;
+                return true;
+            }
+            return false;
+        }
+        if ch == keys::CTRL_N {
+            self.prompt_run_new_task(win);
+            return true;
+        }
+        if ch == keys::CTRL_F {
+            if self.active_tab() != TAB_PROCESSES {
+                self.switch_tab(MonitorTab::Processes);
+            }
+            self.filter.focused = true;
+            return true;
+        }
+        if ch == keys::F5 {
+            self.refresh(uptime_ms());
+            return true;
         }
         if self.active_tab() == TAB_PROCESSES && self.filter.focused {
             let r_filter = self.tree.rectOf(id::PROC_FILTER);

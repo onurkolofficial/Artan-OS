@@ -6,6 +6,13 @@ use libartan_ui::{Color, Theme};
 const APP_ID: &str = "artan.terminal";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermSettingsCat {
+    Appearance,
+    Behavior,
+    Colors,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorStyle {
     Bar = 0,
     Block = 1,
@@ -164,41 +171,7 @@ impl TermSettings {
     }
 
     pub fn line_h(&self) -> i32 {
-        (self.font_px + 4).clamp(16, 28)
-    }
-
-    pub fn font_idx(&self) -> usize {
-        match self.font_px {
-            ..=14 => 0,
-            15..=16 => 1,
-            17..=18 => 2,
-            _ => 3,
-        }
-    }
-
-    pub fn set_font_idx(&mut self, idx: usize) {
-        self.font_px = match idx {
-            0 => 14,
-            1 => 16,
-            2 => 18,
-            _ => 20,
-        };
-    }
-
-    pub fn scrollback_idx(&self) -> usize {
-        match self.max_lines {
-            ..=300 => 0,
-            301..=700 => 1,
-            _ => 2,
-        }
-    }
-
-    pub fn set_scrollback_idx(&mut self, idx: usize) {
-        self.max_lines = match idx {
-            0 => 250,
-            1 => 500,
-            _ => 1000,
-        };
+        (self.font_px + 4).clamp(16, 40)
     }
 
     pub fn select_preset(&mut self, preset: ColorPreset) {
@@ -325,18 +298,11 @@ impl TermSettings {
     pub fn load() -> Self {
         let cfg = AppSettings::load(APP_ID);
         let mut s = Self::defaults();
-        let fp = cfg.get_i32("font_px", 16);
-        s.font_px = match fp {
-            ..=14 => 14,
-            15..=16 => 16,
-            17..=18 => 18,
-            _ => 20,
-        };
+        s.font_px = cfg.get_i32("font_px", 16).clamp(12, 32);
         s.cursor_style = CursorStyle::from_idx(cfg.get_i32("cursor_style", 0).max(0) as usize);
         s.cursor_blink = cfg.get_bool("cursor_blink", true);
         s.short_path = cfg.get_bool("short_path", false);
-        let ml = cfg.get_i32("max_lines", 500).clamp(250, 1000) as usize;
-        s.max_lines = ml;
+        s.max_lines = cfg.get_i32("max_lines", 500).clamp(100, 5000) as usize;
         s.copy_on_select = cfg.get_bool("copy_on_select", false);
         s.auto_scroll = cfg.get_bool("auto_scroll", true);
         s.preset = ColorPreset::from_idx(cfg.get_i32("preset", 0).max(0) as usize);

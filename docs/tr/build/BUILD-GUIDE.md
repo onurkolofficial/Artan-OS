@@ -193,16 +193,18 @@ Pop-Location
 
 ---
 
-## 9. İmzalı `.artupd` OTA Paketleme ve Google Cloud Run Dağıtımı
+## 9. İmzalı `.artupd` OTA Paketleme ve GitHub Pages Dağıtımı
 
 - **İmzalı sürüm paketi üretme (`scripts/build-update.py` + `scripts/lib/artupd_packer.py`):**
   ```bash
   python scripts/build-update.py --version 1.0.0.2702 --channel stable --from-build \
-    --summary "Artan OS Toplu Güncellemesi" --out-dir services/artan_cloud/releases
+    --summary "Artan OS Toplu Güncellemesi" --github-release-tag os-v1.0.0.2702 \
+    --out-dir store/updates
   ```
   Sıfır dış bağımlılıkla `artan-os-<sürüm>.artupd` (CRC-32 + dosya bazlı SHA-256 + Ed25519), imzalı `manifest.cfg` ve `release.json` üretir (`--include-kernel` ile `Boot/kernel.elf` ve `EFI/BOOT/BOOTX64.EFI` de dahil edilebilir).
-- **Google Cloud Run dağıtımı (`services/artan_cloud/`):**
+- **GitHub Pages ve GitHub Releases dağıtımı (`store/`, `scripts/build-github-repo.py`, `.github/workflows/deploy-pages.yml`):**
   ```bash
-  gcloud run deploy artan-cloud --source services/artan_cloud --region europe-west1 --allow-unauthenticated
+  python scripts/build-github-repo.py --validate-only
+  python scripts/build-github-repo.py --out-dir dist/gh-pages
   ```
-  İsteğe bağlı olarak Cloud Run'da `CDN_BASE_URL` ortam değişkenini ayarlayıp büyük `.artupd` indirmelerini `302` yönlendirmesiyle Cloudflare R2, Google Cloud Storage veya GitHub Releases üzerine aktarabilirsiniz. Artan OS istemcisinde **Sistem Ayarları → Sistem Güncellemesi** veya `update config url https://<servis>.run.app` ile sunucuyu bağlayın.
+  `.artupd` / `.artapp` ikili paketlerini ilgili GitHub Release etiketine yükleyin ve `store/` kayıtlarını depoya göndererek statik Mağaza & OTA API'sini GitHub Pages üzerinden otomatik yayınlayın. Artan OS istemcisinde **Sistem Ayarları → Sistem Güncellemesi** veya `update config url https://<kullanici>.github.io/<depo>` ile sunucuyu bağlayın.

@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use libartan::exec_shell;
+use libartan::{exec_shell, notify};
 
 use crate::app::StoreWindow;
 use crate::models::store_model::*;
@@ -72,15 +72,222 @@ fn parse_catalog_app_row(line: &str, dev_console_layout: bool) -> Option<StoreAp
     })
 }
 
+/// Extracts the detail message after a case-insensitive failure prefix (e.g. `"store list failed:"`).
+pub(crate) fn extract_failure_detail<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    let trimmed = line.trim();
+    if trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return Some(trimmed[prefix.len()..].trim());
+    }
+    None
+}
+
+/// Returns `true` when an error message indicates network / server-connectivity failure
+/// (as opposed to an application-level 4xx/validation response from a reachable server).
+pub(crate) fn is_connection_error(err: &str) -> bool {
+    let low = err.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    const APP_LEVEL: [&str; 12] = [
+        "not found",
+        "unauthorized",
+        "invalid password",
+        "invalid credentials",
+        "already exists",
+        "already taken",
+        "not signed in",
+        "session invalid",
+        "expired",
+        "forbidden",
+        "invalid handle",
+        "invalid email",
+    ];
+    if APP_LEVEL.iter().any(|k| low.contains(k)) {
+        return false;
+    }
+    const NET_LEVEL: [&str; 22] = [
+        "dns",
+        "tcp",
+        "tls",
+        "ssl",
+        "http",
+        "network",
+        "socket",
+        "timeout",
+        "timed out",
+        "refused",
+        "reset",
+        "unreachable",
+        "no route",
+        "arp",
+        "dhcp",
+        "offline",
+        "connect",
+        "handshake",
+        "eof",
+        "malformed",
+        "empty host",
+        "invalid port",
+    ];
+    NET_LEVEL.iter().any(|k| low.contains(k)) || low.contains("request failed")
+}
+
+/// Returns `true` when `url` points to a static GitHub Pages / Raw GitHub repository host.
+pub(crate) fn is_static_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = authority.split(':').next().unwrap_or(authority);
+    let low = host.to_ascii_lowercase();
+    low.ends_with(".github.io")
+        || low == "github.io"
+        || low == "raw.githubusercontent.com"
+        || low == "github.com"
+}
+
 impl StoreWindow {
+    pub(crate) fn start_bg_job(&mut self, cmd: &str, kind: PendingJobKind) {
+        if let Some((old_id, _)) = self.pending_job.take() {
+            let _ = exec_shell(&format!("jobcancel {}", old_id));
+        }
+        let resp = exec_shell(&format!("bg --raw {}", cmd));
+        for line in resp.lines() {
+            if let Some(id_s) = line.trim().strip_prefix("JOB_ID=") {
+                if let Ok(jid) = id_s.trim().parse::<u32>() {
+                    self.pending_job = Some((jid, kind));
+                    self.status = self
+                        .loc
+                        .tr("store.status.connecting", "Connecting to Artan Store server...");
+                    return;
+                }
+            }
+        }
+        // Fallback if kernel doesn't support `bg --raw`: execute synchronously
+        let raw = exec_shell(cmd);
+        self.apply_job_result(kind, &raw);
+    }
+
+    pub(crate) fn poll_pending_job(&mut self, now_ms: u64) -> bool {
+        let Some((jid, _)) = self.pending_job else {
+            return false;
+        };
+        self.anim_ms = now_ms;
+        let out = exec_shell(&format!("jobpoll {}", jid));
+        let first = out.lines().next().unwrap_or("").trim();
+        if first == "STATE=RUNNING" {
+            return true;
+        }
+        let Some((_, kind)) = self.pending_job.take() else {
+            return true;
+        };
+        if first == "STATE=DONE" {
+            let payload = out
+                .split_once('\n')
+                .and_then(|(_, rest)| rest.split_once('\n'))
+                .map(|(_, body)| body)
+                .unwrap_or("");
+            self.apply_job_result(kind, payload);
+        }
+        true
+    }
+
+    fn apply_job_result(&mut self, kind: PendingJobKind, raw: &str) {
+        match kind {
+            PendingJobKind::Catalog => self.apply_catalog_raw(raw),
+            PendingJobKind::Developers => self.apply_developers_raw(raw),
+            PendingJobKind::AppDetail(_) => {
+                let _ = self.apply_app_detail_raw(raw);
+            }
+            PendingJobKind::DevPage(_) => {
+                let _ = self.apply_developer_page_raw(raw);
+            }
+            PendingJobKind::DevMe => self.apply_dev_me_raw(raw),
+            PendingJobKind::DevApps => self.apply_dev_apps_raw(raw),
+            PendingJobKind::InstallApp(_) => self.apply_install_raw(raw),
+            PendingJobKind::DevRegister => self.apply_dev_register_raw(raw),
+            PendingJobKind::DevLogin => self.apply_dev_login_raw(raw),
+            PendingJobKind::DevPublish => self.apply_dev_publish_raw(raw),
+        }
+    }
+
+    pub(crate) fn set_offline(&mut self, offline: bool, reason: &str) {
+        let changed = self.server_offline != offline;
+        self.server_offline = offline;
+        if offline {
+            let clean = reason.trim();
+            self.offline_reason = String::from(clean);
+            self.last_error = if clean.is_empty() {
+                self.loc
+                    .tr("store.offline.title", "No Internet Connection")
+            } else {
+                String::from(clean)
+            };
+            self.status = self.loc.tr(
+                "store.offline.status",
+                "No internet connection — cannot reach Artan Store server",
+            );
+            self.search.focused = false;
+        } else {
+            self.offline_reason.clear();
+            self.last_error.clear();
+        }
+        if changed {
+            self.rebuild_layout();
+        }
+    }
+
+    pub(crate) fn retry_connection(&mut self) {
+        self.refresh_status();
+        self.refresh_installed();
+        match self.route.clone() {
+            StoreRoute::Tab(TAB_DISCOVER) | StoreRoute::Tab(TAB_INSTALLED) => {
+                self.refresh_catalog();
+                self.refresh_installed();
+            }
+            StoreRoute::Tab(TAB_DEVELOPERS) => {
+                self.refresh_developers();
+            }
+            StoreRoute::Tab(TAB_DEV_STUDIO) => {
+                self.refresh_dev_studio();
+                if !self.dev_session.logged_in {
+                    self.refresh_catalog();
+                }
+            }
+            StoreRoute::Tab(TAB_SETTINGS) => {
+                self.refresh_catalog();
+            }
+            StoreRoute::AppDetail(app_id) => {
+                let _ = self.load_app_detail(&app_id);
+                self.refresh_installed();
+            }
+            StoreRoute::DeveloperPage(handle) => {
+                let _ = self.load_developer_page(&handle);
+            }
+            _ => {
+                self.refresh_catalog();
+            }
+        }
+    }
+
     pub(crate) fn refresh_status(&mut self) {
         let raw = exec_shell("store status --raw");
         let mut sess = DevSessionState::default();
+        let mut explicit_mode: Option<bool> = None;
         for line in raw.lines() {
             if let Some((k, v)) = line.trim().split_once('=') {
                 let val = v.trim();
                 match k.trim() {
                     "server_url" if !val.is_empty() => self.server_url = String::from(val),
+                    "server_mode" => {
+                        if val.eq_ignore_ascii_case("github") || val.eq_ignore_ascii_case("static") {
+                            explicit_mode = Some(true);
+                        } else if val.eq_ignore_ascii_case("server") {
+                            explicit_mode = Some(false);
+                        }
+                    }
                     "dev_logged_in" => sess.logged_in = val.eq_ignore_ascii_case("true"),
                     "dev_handle" => sess.handle = String::from(val),
                     "dev_name" => sess.display_name = String::from(val),
@@ -90,6 +297,7 @@ impl StoreWindow {
                 }
             }
         }
+        self.server_is_static = explicit_mode.unwrap_or_else(|| is_static_url(&self.server_url));
         self.dev_session = sess;
     }
 
@@ -103,15 +311,22 @@ impl StoreWindow {
         if !q.is_empty() {
             cmd.push_str(&format!(" q={}", q));
         }
-        let raw = exec_shell(&cmd);
+        self.start_bg_job(&cmd, PendingJobKind::Catalog);
+    }
+
+    pub(crate) fn apply_catalog_raw(&mut self, raw: &str) {
         let first = raw.lines().next().unwrap_or("").trim();
-        if first.to_ascii_lowercase().contains("store list failed:") {
-            self.last_error = String::from(first);
+        if let Some(detail) = extract_failure_detail(first, "store list failed:") {
             self.catalog.clear();
-            self.status = String::from(first);
+            self.set_offline(true, detail);
             return;
         }
-        self.last_error.clear();
+        if first.to_ascii_lowercase().contains("failed:") {
+            self.catalog.clear();
+            self.set_offline(true, first);
+            return;
+        }
+        self.set_offline(false, "");
         let mut items = Vec::new();
         for line in raw.lines() {
             if let Some(a) = parse_catalog_app_row(line, false) {
@@ -119,6 +334,7 @@ impl StoreWindow {
             }
         }
         self.catalog = items;
+        self.refresh_installed();
         self.status = self.loc.tr_fmt(
             "store.status.catalog_count",
             "{count} application(s) available",
@@ -166,15 +382,22 @@ impl StoreWindow {
     }
 
     pub(crate) fn refresh_developers(&mut self) {
-        let raw = exec_shell("store devs --raw");
+        self.start_bg_job("store devs --raw", PendingJobKind::Developers);
+    }
+
+    pub(crate) fn apply_developers_raw(&mut self, raw: &str) {
         let first = raw.lines().next().unwrap_or("").trim();
-        if first.to_ascii_lowercase().contains("store devs failed:") {
-            self.last_error = String::from(first);
+        if let Some(detail) = extract_failure_detail(first, "store devs failed:") {
             self.developers.clear();
-            self.status = String::from(first);
+            self.set_offline(true, detail);
             return;
         }
-        self.last_error.clear();
+        if first.to_ascii_lowercase().contains("failed:") {
+            self.developers.clear();
+            self.set_offline(true, first);
+            return;
+        }
+        self.set_offline(false, "");
         let mut list = Vec::new();
         for line in raw.lines() {
             let Some(rest) = line.trim().strip_prefix("DEV|") else {
@@ -203,14 +426,26 @@ impl StoreWindow {
     }
 
     pub(crate) fn load_app_detail(&mut self, app_id: &str) -> bool {
-        let raw = exec_shell(&format!("store info --raw {}", app_id.trim()));
+        let clean = app_id.trim();
+        self.start_bg_job(
+            &format!("store info --raw {}", clean),
+            PendingJobKind::AppDetail(String::from(clean)),
+        );
+        true
+    }
+
+    pub(crate) fn apply_app_detail_raw(&mut self, raw: &str) -> bool {
         let first = raw.lines().next().unwrap_or("").trim();
-        if first.to_ascii_lowercase().contains("store info failed:") {
-            self.last_error = String::from(first);
-            self.status = String::from(first);
+        if let Some(detail) = extract_failure_detail(first, "store info failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
             return false;
         }
-        self.last_error.clear();
+        self.set_offline(false, "");
         let mut d = StoreAppDetail::default();
         for line in raw.lines() {
             let t = line.trim();
@@ -256,18 +491,31 @@ impl StoreWindow {
             return false;
         }
         self.app_detail = Some(d);
+        self.refresh_installed();
         true
     }
 
     pub(crate) fn load_developer_page(&mut self, handle: &str) -> bool {
-        let raw = exec_shell(&format!("store dev-page --raw {}", handle.trim()));
+        let clean = handle.trim();
+        self.start_bg_job(
+            &format!("store dev-page --raw {}", clean),
+            PendingJobKind::DevPage(String::from(clean)),
+        );
+        true
+    }
+
+    pub(crate) fn apply_developer_page_raw(&mut self, raw: &str) -> bool {
         let first = raw.lines().next().unwrap_or("").trim();
-        if first.to_ascii_lowercase().contains("store dev-page failed:") {
-            self.last_error = String::from(first);
-            self.status = String::from(first);
+        if let Some(detail) = extract_failure_detail(first, "store dev-page failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
             return false;
         }
-        self.last_error.clear();
+        self.set_offline(false, "");
         let mut p = DeveloperPageData::default();
         for line in raw.lines() {
             let t = line.trim();
@@ -301,20 +549,28 @@ impl StoreWindow {
 
     pub(crate) fn refresh_dev_studio(&mut self) {
         self.refresh_status();
-        if !self.dev_session.logged_in {
+        if !self.dev_session.logged_in || self.server_is_static {
             self.dev_me = None;
             self.dev_my_apps.clear();
             return;
         }
-        let raw_me = exec_shell("store dev me --raw");
+        self.start_bg_job("store dev me --raw", PendingJobKind::DevMe);
+    }
+
+    pub(crate) fn apply_dev_me_raw(&mut self, raw_me: &str) {
         let first = raw_me.lines().next().unwrap_or("").trim();
-        if first.to_ascii_lowercase().contains("store dev me failed:") {
-            self.last_error = String::from(first);
+        if let Some(detail) = extract_failure_detail(first, "store dev me failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
             self.dev_me = None;
             self.dev_my_apps.clear();
             return;
         }
-        self.last_error.clear();
+        self.set_offline(false, "");
         let mut p = DeveloperPageData::default();
         for line in raw_me.lines() {
             if let Some((k, v)) = line.trim().split_once('=') {
@@ -335,8 +591,10 @@ impl StoreWindow {
             }
         }
         self.dev_me = Some(p);
+        self.start_bg_job("store dev apps --raw", PendingJobKind::DevApps);
+    }
 
-        let raw_apps = exec_shell("store dev apps --raw");
+    pub(crate) fn apply_dev_apps_raw(&mut self, raw_apps: &str) {
         let mut mine = Vec::new();
         for line in raw_apps.lines() {
             if let Some(a) = parse_catalog_app_row(line, true) {
@@ -344,6 +602,105 @@ impl StoreWindow {
             }
         }
         self.dev_my_apps = mine;
+    }
+
+    pub(crate) fn apply_install_raw(&mut self, out: &str) {
+        let first = out.lines().next().unwrap_or("").trim();
+        let ntitle = self.loc.tr("store.title", "Store");
+        if let Some(detail) = extract_failure_detail(first, "store install failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
+        } else {
+            self.set_offline(false, "");
+            self.status = if first.is_empty() {
+                self.loc
+                    .tr("store.status.installed", "Application installed successfully")
+            } else {
+                String::from(first)
+            };
+            let _ = notify(&ntitle, &self.status, 1);
+            self.refresh_installed();
+            if let StoreRoute::AppDetail(ref cur_id) = self.route.clone() {
+                let _ = self.load_app_detail(cur_id);
+            } else {
+                self.refresh_catalog();
+            }
+        }
+    }
+
+    pub(crate) fn apply_dev_register_raw(&mut self, out: &str) {
+        let first = out.lines().next().unwrap_or("").trim();
+        if let Some(detail) = extract_failure_detail(first, "store dev register failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
+        } else if first.to_ascii_lowercase().contains("failed:") {
+            self.last_error = String::from(first);
+            self.status = String::from(first);
+        } else {
+            self.set_offline(false, "");
+            self.refresh_dev_studio();
+            self.status = String::from(first);
+            let _ = notify(
+                &self
+                    .loc
+                    .tr("store.studio.heading", "Artan Developer Studio"),
+                &self.status,
+                1,
+            );
+        }
+    }
+
+    pub(crate) fn apply_dev_login_raw(&mut self, out: &str) {
+        let first = out.lines().next().unwrap_or("").trim();
+        if let Some(detail) = extract_failure_detail(first, "store dev login failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
+        } else if first.to_ascii_lowercase().contains("failed:") {
+            self.last_error = String::from(first);
+            self.status = String::from(first);
+        } else {
+            self.set_offline(false, "");
+            self.refresh_dev_studio();
+            self.status = String::from(first);
+        }
+    }
+
+    pub(crate) fn apply_dev_publish_raw(&mut self, out: &str) {
+        let first = out.lines().next().unwrap_or("").trim();
+        if let Some(detail) = extract_failure_detail(first, "store dev publish failed:") {
+            if is_connection_error(detail) {
+                self.set_offline(true, detail);
+            } else {
+                self.last_error = String::from(first);
+                self.status = String::from(first);
+            }
+        } else if first.to_ascii_lowercase().contains("failed:") {
+            self.last_error = String::from(first);
+            self.status = String::from(first);
+        } else {
+            self.set_offline(false, "");
+            self.refresh_dev_studio();
+            self.status = String::from(first);
+            let _ = notify(
+                &self
+                    .loc
+                    .tr("store.studio.heading", "Artan Developer Studio"),
+                &self.status,
+                1,
+            );
+        }
     }
 
     pub(crate) fn find_local_app_path(&self, app_id: &str) -> Option<String> {

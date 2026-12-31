@@ -4,7 +4,14 @@ use crate::app::ClockApp;
 use crate::data::alarm_store::DIAL_LUT;
 
 impl ClockApp {
-    pub(crate) fn draw_analog_dial(&self, canvas: &mut Canvas<'_>, theme: &Theme, cx: i32, cy: i32, rad: i32) {
+    pub(crate) fn draw_analog_dial(
+        &self,
+        canvas: &mut Canvas<'_>,
+        theme: &Theme,
+        cx: i32,
+        cy: i32,
+        rad: i32,
+    ) {
         canvas.fill_circle(
             cx,
             cy,
@@ -38,12 +45,17 @@ impl ClockApp {
                 x1,
                 y1,
                 if h % 3 == 0 { 2 } else { 1 },
-                if h % 3 == 0 { theme.accent } else { theme.text_muted },
+                if h % 3 == 0 {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
             );
         }
 
         // Hour hand
-        let h_idx = (((self.now_dt.hour as usize % 12) * 5) + (self.now_dt.minute as usize / 12)) % 60;
+        let h_idx =
+            (((self.now_dt.hour as usize % 12) * 5) + (self.now_dt.minute as usize / 12)) % 60;
         let (hx, hy) = DIAL_LUT[h_idx];
         canvas.draw_line(
             cx,
@@ -65,16 +77,18 @@ impl ClockApp {
             theme.text_primary,
         );
 
-        // Second hand
-        let (sx, sy) = DIAL_LUT[(self.now_dt.second as usize) % 60];
-        canvas.draw_line(
-            cx,
-            cy,
-            cx + (sx * (rad * 84 / 100)) / 1000,
-            cy + (sy * (rad * 84 / 100)) / 1000,
-            1,
-            theme.accent,
-        );
+        // Optional second hand
+        if self.prefs.show_seconds {
+            let (sx, sy) = DIAL_LUT[(self.now_dt.second as usize) % 60];
+            canvas.draw_line(
+                cx,
+                cy,
+                cx + (sx * (rad * 84 / 100)) / 1000,
+                cy + (sy * (rad * 84 / 100)) / 1000,
+                1,
+                theme.accent,
+            );
+        }
         canvas.fill_circle(cx, cy, 4, theme.accent);
     }
 }

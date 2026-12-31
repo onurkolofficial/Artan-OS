@@ -308,6 +308,96 @@ pub(super) fn handle(f: &mut InterruptFrame) -> bool {
                     }
                     return true;
                 }
+                fs_op::JOB_BEGIN_EXT => {
+                    if !require_cap(
+                        crate::security::AppCapabilities::STORAGE_WRITE,
+                        "SYS_FS_OP::JOB_BEGIN_EXT",
+                    ) {
+                        f.rax = SYSCALL_ERR;
+                        return true;
+                    }
+                    let Some(kind) = crate::fs::fileops::FileOpKind::from_u32(desc.flags) else {
+                        f.rax = SYSCALL_ERR;
+                        return true;
+                    };
+                    let cur_name = if desc.buf_ptr != 0 && desc.buf_len > 0 {
+                        user_mem::copy_from_user_string(
+                            desc.buf_ptr,
+                            (desc.buf_len as usize).min(256),
+                            256,
+                        )
+                        .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let dest_label = if desc.path_ptr != 0 && desc.path_len > 0 {
+                        user_mem::copy_from_user_string(
+                            desc.path_ptr,
+                            (desc.path_len as usize).min(128),
+                            128,
+                        )
+                        .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let total_items = ((desc.path2_len >> 32) as u32).max(desc.node_kind).max(1);
+                    let pid = crate::task::current_pid();
+                    match crate::fs::fileops::begin_external_job(
+                        pid,
+                        kind,
+                        cur_name,
+                        dest_label,
+                        total_items,
+                        desc.total_size,
+                    ) {
+                        Ok(job_id) => {
+                            desc.offset = job_id;
+                            if user_mem::write_user_struct(arg1, &desc) {
+                                f.rax = job_id;
+                            } else {
+                                f.rax = SYSCALL_ERR;
+                            }
+                        }
+                        Err(_) => f.rax = SYSCALL_ERR,
+                    }
+                    return true;
+                }
+                fs_op::JOB_UPDATE_EXT => {
+                    let cur_name = if desc.buf_ptr != 0 && desc.buf_len > 0 {
+                        user_mem::copy_from_user_string(
+                            desc.buf_ptr,
+                            (desc.buf_len as usize).min(256),
+                            256,
+                        )
+                    } else {
+                        None
+                    };
+                    let done_items = (desc.path2_len & 0xFFFF_FFFF) as u32;
+                    let total_items = (desc.path2_len >> 32) as u32;
+                    let done_bytes = desc.path2_ptr;
+                    let total_bytes = desc.total_size;
+                    let pid = crate::task::current_pid();
+                    if let Some(live_state) = crate::fs::fileops::update_external_job(
+                        pid,
+                        desc.offset,
+                        desc.flags,
+                        cur_name,
+                        done_items,
+                        total_items,
+                        done_bytes,
+                        total_bytes,
+                    ) {
+                        desc.node_kind = live_state;
+                        f.rax = if user_mem::write_user_struct(arg1, &desc) {
+                            0
+                        } else {
+                            SYSCALL_ERR
+                        };
+                    } else {
+                        f.rax = SYSCALL_ERR;
+                    }
+                    return true;
+                }
                 _ => {}
             }
 

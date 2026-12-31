@@ -548,3 +548,78 @@ fn decode_rle4(
         }
     }
 }
+
+/// Encodes a sub-rectangle `(rx, ry, rw, rh)` from a packed `u32` framebuffer (`stride` pixels/row)
+/// into a standards-compliant 24-bit `BI_RGB` bottom-up Windows BMP byte vector.
+pub fn encode_framebuffer_bmp(
+    pixels: &[u32],
+    stride: usize,
+    fmt: artan_shared::PixelFormat,
+    rx: usize,
+    ry: usize,
+    rw: usize,
+    rh: usize,
+) -> Option<Vec<u8>> {
+    if rw == 0 || rh == 0 || stride == 0 {
+        return None;
+    }
+    let row_stride = (rw.checked_mul(3)? + 3) & !3;
+    let img_bytes = row_stride.checked_mul(rh)?;
+    let file_size = 54usize.checked_add(img_bytes)?;
+    let mut out = Vec::with_capacity(file_size);
+
+    // BITMAPFILEHEADER (14 bytes)
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(file_size as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+
+    // BITMAPINFOHEADER (40 bytes)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(rw as i32).to_le_bytes());
+    out.extend_from_slice(&(rh as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&BI_RGB.to_le_bytes());
+    out.extend_from_slice(&(img_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+
+    let is_bgr = matches!(
+        fmt,
+        artan_shared::PixelFormat::Bgr | artan_shared::PixelFormat::Unknown
+    );
+    let pad = row_stride - rw * 3;
+    for y in (0..rh).rev() {
+        let src_row = (ry + y).checked_mul(stride)?;
+        if src_row + rx + rw > pixels.len() {
+            return None;
+        }
+        for x in 0..rw {
+            let px = pixels[src_row + rx + x];
+            let (r, g, b) = if is_bgr {
+                (
+                    ((px >> 16) & 0xFF) as u8,
+                    ((px >> 8) & 0xFF) as u8,
+                    (px & 0xFF) as u8,
+                )
+            } else {
+                (
+                    (px & 0xFF) as u8,
+                    ((px >> 8) & 0xFF) as u8,
+                    ((px >> 16) & 0xFF) as u8,
+                )
+            };
+            out.push(b);
+            out.push(g);
+            out.push(r);
+        }
+        for _ in 0..pad {
+            out.push(0);
+        }
+    }
+
+    Some(out)
+}

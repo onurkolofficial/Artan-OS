@@ -8,13 +8,20 @@ use crate::models::store_model::{FOOTER_H, SIDEBAR_W, StoreRoute, TAB_DISCOVER};
 pub struct StoreLayout;
 
 impl StoreLayout {
-    pub fn build(tree: &mut ViewTree, width: i32, height: i32, route: &StoreRoute) {
+    pub fn build(
+        tree: &mut ViewTree,
+        width: i32,
+        height: i32,
+        route: &StoreRoute,
+        server_offline: bool,
+    ) {
         tree.beginLayout();
 
         let w = width.max(640);
         let h = height.max(420);
 
         tree.register(id::TOP_BAR, Rect::new(0, 0, w, CSD_HEADER_H));
+        tree.register(id::FOOTER, Rect::new(0, h - FOOTER_H, w, FOOTER_H));
 
         let side = Rect::new(0, CSD_HEADER_H, SIDEBAR_W, (h - CSD_HEADER_H - FOOTER_H).max(120));
         tree.register(id::SIDEBAR, side);
@@ -33,7 +40,7 @@ impl StoreLayout {
         );
         tree.register(id::CONTENT, content);
 
-        let show_search = matches!(route, StoreRoute::Tab(TAB_DISCOVER));
+        let show_search = matches!(route, StoreRoute::Tab(TAB_DISCOVER)) && !server_offline;
         let ref_w = 104;
         let search_r = Rect::new(
             content.x + 18,

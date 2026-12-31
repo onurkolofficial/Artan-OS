@@ -6,7 +6,9 @@
 
 [calc]
 title=Hesap Makinesi
-description=Kalıcı geçmiş destekli masaüstü hesap makinesi
+description=Standart ve gelişmiş bilimsel modlu, tam ekran geçmiş destekli hesap makinesi
 mode.standard=Standart
+mode.advanced=Gelişmiş
 history=Geçmiş
+history.back=< Geri
 history.empty=Henüz işlem yok

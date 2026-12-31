@@ -1498,9 +1498,15 @@ pub(super) fn try_exec(
             if sub.eq_ignore_ascii_case("status") {
                 let cfg = crate::store::load_config();
                 let sess = crate::store::load_dev_session();
+                let is_github = crate::store::is_static_host(&cfg.server_url);
                 if is_raw {
                     sink.set_color(text_primary);
                     let _ = writeln!(SinkWriter(sink), "server_url={}", cfg.server_url);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "server_mode={}",
+                        if is_github { "github" } else { "server" }
+                    );
                     let _ = writeln!(SinkWriter(sink), "dev_logged_in={}", sess.logged_in);
                     let _ = writeln!(SinkWriter(sink), "dev_handle={}", sess.handle);
                     let _ = writeln!(SinkWriter(sink), "dev_name={}", sess.display_name);
@@ -1511,6 +1517,15 @@ pub(super) fn try_exec(
                     let _ = writeln!(SinkWriter(sink), "Artan OS Application Store");
                     sink.set_color(text_primary);
                     let _ = writeln!(SinkWriter(sink), "  Server URL : {}", cfg.server_url);
+                    let _ = writeln!(
+                        SinkWriter(sink),
+                        "  Mode       : {}",
+                        if is_github {
+                            "GitHub Static Repository"
+                        } else {
+                            "Artan Cloud Server"
+                        }
+                    );
                     if sess.logged_in {
                         let _ = writeln!(
                             SinkWriter(sink),
@@ -2539,7 +2554,20 @@ pub(super) fn try_exec(
             if rest.is_empty() {
                 LAST_EXIT_CODE.store(2, Ordering::Relaxed);
                 sink.set_color(warn_amber);
-                let _ = writeln!(SinkWriter(sink), "Usage: bg <command | script.artsc>  (or append '&')");
+                let _ = writeln!(SinkWriter(sink), "Usage: bg [--raw] <command | script.artsc>  (or append '&')");
+            } else if let Some(raw_cmd) = rest.strip_prefix("--raw ") {
+                match task::jobs::submit_bg_job_silent(raw_cmd.trim()) {
+                    Ok(jid) => {
+                        LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+                        sink.set_color(text_primary);
+                        let _ = writeln!(SinkWriter(sink), "JOB_ID={}", jid);
+                    }
+                    Err(e) => {
+                        LAST_EXIT_CODE.store(1, Ordering::Relaxed);
+                        sink.set_color(warn_amber);
+                        let _ = writeln!(SinkWriter(sink), "bg error: {}", e);
+                    }
+                }
             } else {
                 match task::jobs::submit_bg_job(rest) {
                     Ok(jid) => {
@@ -2614,6 +2642,49 @@ pub(super) fn try_exec(
                 LAST_EXIT_CODE.store(2, Ordering::Relaxed);
                 sink.set_color(warn_amber);
                 let _ = writeln!(SinkWriter(sink), "Usage: joblog <job_id>");
+            }
+        }
+        "jobpoll" => {
+            if let Ok(jid) = rest.trim().trim_start_matches('#').parse::<u32>() {
+                sink.set_color(text_primary);
+                match task::jobs::poll_job_consume(jid) {
+                    Some((task::jobs::BgJobState::Queued | task::jobs::BgJobState::Running, _)) => {
+                        let _ = writeln!(SinkWriter(sink), "STATE=RUNNING");
+                    }
+                    Some((task::jobs::BgJobState::Done(code), Some(out))) => {
+                        let _ = writeln!(SinkWriter(sink), "STATE=DONE");
+                        let _ = writeln!(SinkWriter(sink), "EXIT={}", code);
+                        if !out.is_empty() {
+                            sink.write_text(&out);
+                            if !out.ends_with('\n') {
+                                sink.write_text("\n");
+                            }
+                        }
+                    }
+                    Some((task::jobs::BgJobState::Cancelled, _)) => {
+                        let _ = writeln!(SinkWriter(sink), "STATE=CANCELLED");
+                    }
+                    _ => {
+                        let _ = writeln!(SinkWriter(sink), "STATE=MISSING");
+                    }
+                }
+                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+            } else {
+                LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                let _ = writeln!(SinkWriter(sink), "STATE=MISSING");
+            }
+        }
+        "jobcancel" => {
+            if let Ok(jid) = rest.trim().trim_start_matches('#').parse::<u32>() {
+                if task::jobs::cancel_job(jid) {
+                    let _ = writeln!(SinkWriter(sink), "OK");
+                } else {
+                    let _ = writeln!(SinkWriter(sink), "NOT_FOUND");
+                }
+                LAST_EXIT_CODE.store(0, Ordering::Relaxed);
+            } else {
+                LAST_EXIT_CODE.store(2, Ordering::Relaxed);
+                let _ = writeln!(SinkWriter(sink), "NOT_FOUND");
             }
         }
         "jobkill" => {

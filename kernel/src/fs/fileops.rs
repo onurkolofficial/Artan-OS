@@ -44,6 +44,9 @@ pub enum FileOpKind {
     Move,
     Delete,
     Trash,
+    ArchiveCreate,
+    ArchiveExtract,
+    Custom,
 }
 
 impl FileOpKind {
@@ -53,6 +56,9 @@ impl FileOpKind {
             fop_kind::MOVE => Some(Self::Move),
             fop_kind::DELETE => Some(Self::Delete),
             fop_kind::TRASH => Some(Self::Trash),
+            fop_kind::ARCHIVE_CREATE => Some(Self::ArchiveCreate),
+            fop_kind::ARCHIVE_EXTRACT => Some(Self::ArchiveExtract),
+            fop_kind::CUSTOM => Some(Self::Custom),
             _ => None,
         }
     }
@@ -63,6 +69,9 @@ impl FileOpKind {
             Self::Move => fop_kind::MOVE,
             Self::Delete => fop_kind::DELETE,
             Self::Trash => fop_kind::TRASH,
+            Self::ArchiveCreate => fop_kind::ARCHIVE_CREATE,
+            Self::ArchiveExtract => fop_kind::ARCHIVE_EXTRACT,
+            Self::Custom => fop_kind::CUSTOM,
         }
     }
 }
@@ -134,6 +143,9 @@ struct FileOpJob {
     id: u64,
     kind: FileOpKind,
     state: FileOpState,
+    /// `None` for kernel-driven chunked jobs; `Some(pid)` for Ring 3 app-driven progress jobs.
+    owner_pid: Option<u64>,
+    last_notify_tick: u64,
     dest_label: String,
     first_name: String,
     source_count: u32,
@@ -639,6 +651,9 @@ pub fn submit_job(
                     valid_sources += 1;
                 }
             }
+            FileOpKind::ArchiveCreate | FileOpKind::ArchiveExtract | FileOpKind::Custom => {
+                return Err("External file op kinds must use JOB_BEGIN_EXT");
+            }
         }
     }
 
@@ -647,7 +662,10 @@ pub fn submit_job(
     }
 
     let dest_label = match kind {
-        FileOpKind::Delete => String::new(),
+        FileOpKind::Delete
+        | FileOpKind::ArchiveCreate
+        | FileOpKind::ArchiveExtract
+        | FileOpKind::Custom => String::new(),
         FileOpKind::Trash => i18n::tr("filemanager.place.trash", "Trash"),
         FileOpKind::Copy | FileOpKind::Move => String::from(leaf_name(&dest_dir)),
     };
@@ -668,6 +686,8 @@ pub fn submit_job(
             id,
             kind,
             state: FileOpState::Running,
+            owner_pid: None,
+            last_notify_tick: 0,
             dest_label: dest_label.clone(),
             first_name: first_name.clone(),
             source_count: valid_sources,
@@ -696,6 +716,151 @@ pub fn submit_job(
         total_bytes
     );
     Ok(job_id)
+}
+
+/// Registers an externally-driven Ring 3 progress job (e.g., Archive creation/extraction)
+/// inside the unified bottom-corner system File Operations overlay.
+pub fn begin_external_job(
+    owner_pid: u64,
+    kind: FileOpKind,
+    current_name: String,
+    dest_label: String,
+    total_items: u32,
+    total_bytes: u64,
+) -> Result<u64, &'static str> {
+    let now = timer::ticks();
+    let job_id = {
+        let mut mgr = FILEOPS.lock();
+        if mgr.jobs.len() >= MAX_JOBS {
+            if let Some(pos) = mgr.jobs.iter().position(|j| j.state.is_finished()) {
+                mgr.jobs.remove(pos);
+            } else {
+                return Err("Maximum concurrent file operations reached");
+            }
+        }
+        let id = mgr.next_id;
+        mgr.next_id += 1;
+        mgr.jobs.push(FileOpJob {
+            id,
+            kind,
+            state: FileOpState::Running,
+            owner_pid: Some(owner_pid),
+            last_notify_tick: now,
+            dest_label,
+            first_name: current_name.clone(),
+            source_count: total_items.max(1),
+            steps: Vec::new(),
+            step_idx: 0,
+            total_bytes,
+            done_bytes: 0,
+            total_items: total_items.max(1),
+            done_items: 0,
+            current_name,
+            error_msg: String::new(),
+            reserved_paths: Vec::new(),
+            finished_tick: None,
+        });
+        id
+    };
+
+    ensure_worker_started();
+    shell_svc::notify_panel_state_changed();
+    Ok(job_id)
+}
+
+/// Updates progress and/or terminal state for a Ring 3 app-owned external job.
+/// Returns the authoritative live `fop_state::*` so the caller can honor user Pause/Cancel clicks.
+#[allow(clippy::too_many_arguments)]
+pub fn update_external_job(
+    owner_pid: u64,
+    job_id: u64,
+    desired_state: u32,
+    current_name: Option<String>,
+    done_items: u32,
+    total_items: u32,
+    done_bytes: u64,
+    total_bytes: u64,
+) -> Option<u32> {
+    let now = timer::ticks();
+    let mut should_notify = false;
+    let mut bumped_gen = false;
+
+    let live_state = {
+        let mut mgr = FILEOPS.lock();
+        let job = mgr
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job_id && j.owner_pid == Some(owner_pid))?;
+
+        // Never overwrite a user-triggered cancellation
+        if job.state == FileOpState::Cancelled {
+            return Some(fop_state::CANCELLED);
+        }
+        // Preserve user-triggered Pause while caller reports Running
+        if job.state == FileOpState::Paused && desired_state == fop_state::RUNNING {
+            return Some(fop_state::PAUSED);
+        }
+
+        if let Some(name) = current_name {
+            if !name.is_empty() {
+                job.current_name = name;
+            }
+        }
+        if total_items > 0 {
+            job.total_items = total_items;
+        }
+        job.done_items = done_items.min(job.total_items);
+        if total_bytes > 0 {
+            job.total_bytes = total_bytes;
+        }
+        job.done_bytes = done_bytes.min(job.total_bytes.max(done_bytes));
+
+        let prev_finished = job.state.is_finished();
+        match desired_state {
+            fop_state::COMPLETED => {
+                job.state = FileOpState::Completed;
+                job.done_items = job.total_items;
+                job.done_bytes = job.total_bytes;
+                job.finished_tick = Some(now);
+                should_notify = true;
+                if !prev_finished {
+                    bumped_gen = true;
+                }
+            }
+            fop_state::CANCELLED => {
+                job.state = FileOpState::Cancelled;
+                job.finished_tick = Some(now);
+                should_notify = true;
+                if !prev_finished {
+                    bumped_gen = true;
+                }
+            }
+            fop_state::FAILED => {
+                job.state = FileOpState::Failed;
+                job.finished_tick = Some(now);
+                should_notify = true;
+                if !prev_finished {
+                    bumped_gen = true;
+                }
+            }
+            _ => {
+                if now.saturating_sub(job.last_notify_tick) >= PROGRESS_NOTIFY_INTERVAL_TICKS {
+                    job.last_notify_tick = now;
+                    should_notify = true;
+                }
+            }
+        }
+
+        job.state.as_u32()
+    };
+
+    if bumped_gen {
+        COMPLETED_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+    if should_notify {
+        shell_svc::notify_panel_state_changed();
+    }
+    Some(live_state)
 }
 
 /// Controls an active/paused/finished background file operation job.
@@ -886,7 +1051,9 @@ fn worker_loop() {
                 let start = mgr.rr_cursor % n;
                 for off in 0..n {
                     let idx = (start + off) % n;
-                    if mgr.jobs[idx].state != FileOpState::Running {
+                    if mgr.jobs[idx].owner_pid.is_some()
+                        || mgr.jobs[idx].state != FileOpState::Running
+                    {
                         continue;
                     }
                     mgr.rr_cursor = (idx + 1) % n;

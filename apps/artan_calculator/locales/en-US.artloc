@@ -6,7 +6,9 @@
 
 [calc]
 title=Calculator
-description=Precision desktop calculator with persistent history
+description=Precision Standard & Advanced scientific calculator with full-window history
 mode.standard=Standard
+mode.advanced=Advanced
 history=History
+history.back=< Back
 history.empty=No calculations yet

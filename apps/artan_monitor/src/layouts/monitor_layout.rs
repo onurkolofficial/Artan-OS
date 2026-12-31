@@ -69,11 +69,23 @@ impl MonitorLayout {
         tree.register(id::STARTUP_LIST, startup_r);
 
         let btn_left = Rect::new(content.x + 16, height - 74, 146, BUTTON_HEIGHT);
+        let btn_app_ref = Rect::new(content.x + 16, height - 74, 118, BUTTON_HEIGHT);
         let btn_right = Rect::new(width - 172, height - 74, 156, BUTTON_HEIGHT);
+
+        let new_task_r = if active_tab == TAB_APPLICATIONS {
+            Rect::new(btn_app_ref.right() + 10, height - 74, 168, BUTTON_HEIGHT)
+        } else {
+            Rect::new(content.x + 16, height - 74, 168, BUTTON_HEIGHT)
+        };
+        tree.setVisible(
+            id::BTN_NEW_TASK,
+            matches!(active_tab, TAB_APPLICATIONS | TAB_PROCESSES),
+        );
+        tree.register(id::BTN_NEW_TASK, new_task_r).focusable();
 
         tree.setVisible(id::BTN_APP_REFRESH, active_tab == TAB_APPLICATIONS);
         tree.setVisible(id::BTN_END_APP, active_tab == TAB_APPLICATIONS);
-        tree.register(id::BTN_APP_REFRESH, btn_left).focusable();
+        tree.register(id::BTN_APP_REFRESH, btn_app_ref).focusable();
         tree.register(id::BTN_END_APP, btn_right).focusable();
 
         tree.setVisible(id::BTN_END_TASK, active_tab == TAB_PROCESSES);

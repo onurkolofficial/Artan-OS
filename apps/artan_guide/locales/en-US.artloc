@@ -1,0 +1,151 @@
+# Artan Guide & UI Studio Localization (.artloc)
+@format=artloc/1
+@locale=en-US
+@name=English
+@fallback=en-US
+
+[uikit]
+title=Artan Guide & UI Studio
+subtitle=Quick Start, System Help & Artan UI Studio
+search_placeholder=Search guide & components...
+ready=Explore system features or try live Artan UI widgets
+controls_hdr=Artan UI Interactive Controls  (Clicks: {n})
+dialog_hint=Click any button to test native Layer 5 system dialogs
+glass_toggle=Frosted Glass Surface
+checkbox_demo=Enable Live Effects
+progress_lbl=Linked Progress Bar: {pct}%
+
+[uikit.hero]
+title=Welcome to Artan OS
+subtitle=Quick start guide, system tips, and interactive Artan UI design studio
+
+[uikit.home]
+no_results=No guide topics match your search
+
+[uikit.group]
+system=GETTING STARTED & SYSTEM
+studio=ARTAN UI DESIGN & STUDIO
+
+[uikit.topic]
+quickstart=Quick Start
+quickstart_desc=Desktop tour, Dockbar, workspaces, Snap Layouts, and context menus
+apps=Built-in Applications
+apps_desc=Overview and one-click launch for Files, Archive, Notepad, Terminal & more
+shortcuts=Keyboard Shortcuts
+shortcuts_desc=System, window management, File Manager, Archive, and Terminal hotkeys
+security=Recovery, Security & OTA
+security_desc=Hidden ARTAN_RECOVERY, Safe Mode, Ed25519 signing, UAC, and OTA updates
+design=Design Language & Theme
+design_desc=Frosted glass surfaces, Dark/Light tokens, typography, and Ring 3 telemetry
+controls=Interactive Controls
+controls_desc=Live playground for buttons, NumberInput, sliders, toggles, SelectBox & more
+views=Views & Layouts
+views_desc=Interactive SplitPane, 44px ListView, GridView, and scrollable TextView
+dialogs=Dialogs, Color & SDK
+dialogs_desc=ColorPicker, Layer 5 system dialogs, context-menu extensions & FileOpProgress
+
+[uikit.qs]
+desktop_t=Desktop, Top Panel & Dockbar
+desktop_1=• Use the Start Launcher or Dockbar to open apps and switch between 4 virtual workspaces.
+desktop_2=• Click Quick Settings on the top-right to toggle Wi-Fi, Audio, Theme, Location, and Night Mode.
+desktop_3=• Right-click the Desktop or files to access quick actions and side-opening app submenus.
+snap_t=Window Management & Snap Layouts
+snap_1=• Drag any CSD titlebar to screen edges or hover the Maximize button for 11-zone Snap Layouts.
+snap_2=• Press F11 for borderless Fullscreen, Alt+Tab to switch windows, or pin windows Always-on-Top.
+snap_3=• Drag files across File Manager tabs, Desktop icons, or drop archives directly into Archive Manager.
+files_t=Files, Archives & Background Progress
+files_1=• Copy, Move, Trash, and Archive operations run asynchronously in the bottom-right progress card.
+files_2=• Right-click any file or folder -> Archive Manager to compress to ZIP, AES-256 ZIP, TAR.GZ, or TAR.
+files_3=• Click Pause, Resume, Cancel, or Hide-to-Panel directly on active progress cards.
+store_t=Personalization & Application Store
+store_1=• Open Control Center to switch Dark/Light themes, accent colors, wallpapers, blur, and language (TR/EN).
+store_2=• Use Artan Store to browse, verify Ed25519 signatures, and install standalone .artapp packages.
+store_3=• Every core app (Notepad, Terminal, Files, Monitor, Archive) includes unified in-app Settings.
+
+[uikit.app]
+files=File Manager
+files_desc=Multi-tab VFS browser, drag-and-drop, Trash, and SDK context menus
+archive=Archive Manager
+archive_desc=ZIP/AES-256, TAR, TAR.GZ, ISO 9660, RAR4/5, GZIP, and CPIO browser & packer
+notepad=Notepad
+notepad_desc=Multi-tab UTF-8 editor with rich Markdown preview, find/replace, and settings
+terminal=Terminal
+terminal_desc=Interactive Ring 3 shell, .artsc automation scripts, and system commands
+store=Artan Store
+store_desc=Discover, verify, install, and update signed .artapp applications
+monitor=System Monitor
+monitor_desc=Live CPU, RAM, Disk % telemetry, running tasks, and New Task launcher
+settings=Control Center
+settings_desc=Themes, frosted glass blur, display, sound, network, backup, and updates
+devices=Device Manager
+devices_desc=Inspect PCI, storage, network, audio, display, USB, and .artdrv drivers
+
+[uikit.keys]
+sys_group=System & Window Management
+alttab=Switch between open windows
+f11=Toggle edge-to-edge Fullscreen
+monitor=Open System Monitor
+f8=Start Artan OS in Safe Mode
+f9=Enter Ring 0 Kernel Recovery
+fm_group=File Manager & Desktop
+tabs=Open new tab / close current tab
+rename_del=Rename inline / Move to Trash
+clip=Cut, Copy, and Paste files asynchronously
+search_ref=Search folder / Refresh directory
+apps_group=Archive Manager, Notepad & Terminal
+open_new=Open file or archive / Create new
+arc_eu=Extract all / Unlock encrypted archive
+settings=Toggle unified in-app Settings
+back=Navigate back or close active modal
+
+[uikit.sec]
+recovery_t=Hidden ARTAN_RECOVERY Partition
+recovery_1=• A dedicated 64 MiB hidden AFS partition stores system snapshots and factory repair files.
+recovery_2=• Press F9 during boot or use Control Center -> System Backup & Restore to repair or reset.
+signing_t=Ed25519 Signed .artapp & .artupd Containers
+signing_1=• Apps (.artapp) and OTA updates (.artupd) carry CRC32 + SHA-256 + RFC 8032 Ed25519 signatures.
+signing_2=• Each Ring 3 app runs in its own private CR3 address space with strict capability checks.
+uac_t=Administrator Elevation (UAC) & Safe Mode
+uac_1=• Privileged system changes request native Layer 5 Administrator authentication before executing.
+uac_2=• Press F8 at startup for one-shot Safe Mode (--syssafemode) to troubleshoot without data loss.
+ota_t=Offline Atomic OTA Updates & Auto-Rollback
+ota_1=• Verified updates stage offline, create an automatic pre_update snapshot, and protect /Artan/Users.
+ota_2=• Manage updates via Control Center -> System Update or the 'update' command in Terminal.
+
+[uikit.des]
+arch_t=Artan UI Unified Cross-Ring Architecture
+arch_1=• Pure-integer #![no_std] + alloc toolkit shared identically by Ring 0 overlays and Ring 3 apps.
+arch_2=• Zero floating-point math, zero external crates, live Dark/Light themes, and frosted glass blur.
+arch_3=• Standardized 44px CSD headers, 38px cascading context menus, and 2-column sidebar App Settings.
+palette=Active Theme Semantic Tokens
+telemetry=Live Ring 3 Process Telemetry
+metrics_t=Standard Artan UI Metrics
+metrics_1=• CSD Header: 44px  |  Context Menu Row: 38px  |  ListView Row: 44px  |  Card Radius: 12–18px
+metrics_2=• NumberInput: 32px  |  Toggle / OptionRow: 44–48px  |  Sidebar Width: 180–220px
+
+[uikit.btn]
+primary=Primary
+operator=Operator
+standard=Standard
+
+[uikit.seg]
+compact=Compact
+balanced=Balanced
+comfortable=Comfortable
+
+[uikit.radio]
+a=Option A
+b=Option B
+c=Option C
+
+[uikit.dlg]
+file=Open File...
+confirm=Confirm
+info=Info Dialog
+pw=Password...
+
+[uikit.sdk]
+title=Artan OS SDK Extension APIs
+l1=• Context Menus: Declare ctx_menu_group + ctx_menu= in app.manifest or call libartan::ctx_menu::register_context_menu().
+l2=• Background Progress: Use libartan::FileOpProgress::start(...) to publish live cards to the bottom-right overlay.
+l3=• App Settings: Persist preferences via AppSettings::load("app.id") with unified 2-column sidebar Settings.

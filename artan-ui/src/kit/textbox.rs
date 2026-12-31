@@ -37,6 +37,8 @@ pub struct TextBox {
     pub show_line_numbers: bool,
     pub word_wrap: bool,
     pub case_sensitive: bool,
+    pub tab_spaces: usize,
+    pub auto_indent: bool,
     pub modified: bool,
     pub find_query: String,
     dragging_sel: bool,
@@ -67,6 +69,8 @@ impl TextBox {
             show_line_numbers: true,
             word_wrap: false,
             case_sensitive: false,
+            tab_spaces: 4,
+            auto_indent: true,
             modified: false,
             find_query: String::new(),
             dragging_sel: false,
@@ -195,7 +199,7 @@ impl TextBox {
         true
     }
 
-    fn byte_index_of_char(s: &str, char_idx: usize) -> usize {
+    pub fn byte_index_of_char(s: &str, char_idx: usize) -> usize {
         s.char_indices()
             .nth(char_idx)
             .map(|(i, _)| i)
@@ -211,7 +215,7 @@ impl TextBox {
         self.cur_col = self.cur_col.min(max_c);
     }
 
-    fn selection_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
+    pub fn selection_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
         let anc = self.sel_anchor?;
         let cur = (self.cur_line, self.cur_col);
         if anc == cur {
@@ -541,8 +545,287 @@ impl TextBox {
         }
     }
 
-    fn gutter_w(&self) -> i32 {
+    pub fn gutter_w(&self) -> i32 {
         if self.show_line_numbers { 44 } else { 10 }
+    }
+
+    /// Strips optional `<p align="...">...</p>` wrapper, returning `(align_tag_opt, inner_slice)`.
+    fn split_align_wrapper(line: &str) -> (Option<&str>, &str) {
+        let trimmed = line.trim();
+        for tag in [
+            "<p align=\"center\">",
+            "<p align=\"right\">",
+            "<p align=\"left\">",
+        ] {
+            if let Some(rest) = trimmed.strip_prefix(tag) {
+                if let Some(inner) = rest.strip_suffix("</p>") {
+                    return (Some(tag), inner);
+                }
+            }
+        }
+        (None, line)
+    }
+
+    /// Undo-safe inline formatting helper: wraps/unwraps selected text with `prefix`/`suffix`,
+    /// or inserts `prefix + placeholder + suffix` and selects `placeholder`.
+    pub fn wrap_selection(&mut self, prefix: &str, suffix: &str, placeholder: &str) {
+        self.clamp_cursor();
+        self.push_undo();
+        let pre_chars = prefix.chars().count();
+        let suf_chars = suffix.chars().count();
+
+        if let Some(((l0, c0), (l1, c1))) = self.selection_bounds() {
+            let sel = self.selected_text();
+            // Case 1: Selected text itself starts with prefix & ends with suffix -> unwrap.
+            if sel.len() >= prefix.len() + suffix.len()
+                && sel.starts_with(prefix)
+                && sel.ends_with(suffix)
+            {
+                let inner = String::from(&sel[prefix.len()..sel.len() - suffix.len()]);
+                let _ = self.delete_selection();
+                let start_l = self.cur_line;
+                let start_c = self.cur_col;
+                self.insert_str_no_undo(&inner);
+                self.sel_anchor = Some((start_l, start_c));
+                self.modified = true;
+                self.ensure_cursor_visible();
+                return;
+            }
+            // Case 2: Single-line selection immediately surrounded by prefix/suffix -> unwrap.
+            if l0 == l1 && c0 >= pre_chars {
+                let line = &self.lines[l0];
+                let line_chars = line.chars().count();
+                if c1 + suf_chars <= line_chars {
+                    let b_pre0 = Self::byte_index_of_char(line, c0 - pre_chars);
+                    let b_c0 = Self::byte_index_of_char(line, c0);
+                    let b_c1 = Self::byte_index_of_char(line, c1);
+                    let b_suf1 = Self::byte_index_of_char(line, c1 + suf_chars);
+                    if &line[b_pre0..b_c0] == prefix && &line[b_c1..b_suf1] == suffix {
+                        self.lines[l0].drain(b_c1..b_suf1);
+                        self.lines[l0].drain(b_pre0..b_c0);
+                        self.sel_anchor = Some((l0, c0 - pre_chars));
+                        self.cur_line = l0;
+                        self.cur_col = c1 - pre_chars;
+                        self.modified = true;
+                        self.ensure_cursor_visible();
+                        return;
+                    }
+                }
+            }
+            // Case 3: Wrap selected text.
+            let _ = self.delete_selection();
+            let mut wrapped = String::with_capacity(prefix.len() + sel.len() + suffix.len());
+            wrapped.push_str(prefix);
+            wrapped.push_str(&sel);
+            wrapped.push_str(suffix);
+            let start_l = self.cur_line;
+            let start_c = self.cur_col + pre_chars;
+            self.insert_str_no_undo(&wrapped);
+            // Keep inner content selected if single line.
+            if l0 == l1 {
+                self.sel_anchor = Some((start_l, start_c));
+                self.cur_line = start_l;
+                self.cur_col = start_c + sel.chars().count();
+            } else {
+                self.sel_anchor = None;
+            }
+            self.modified = true;
+            self.ensure_cursor_visible();
+            return;
+        }
+
+        // No selection: insert prefix + placeholder + suffix and select placeholder.
+        let start_l = self.cur_line;
+        let start_c = self.cur_col + pre_chars;
+        let mut snippet = String::with_capacity(prefix.len() + placeholder.len() + suffix.len());
+        snippet.push_str(prefix);
+        snippet.push_str(placeholder);
+        snippet.push_str(suffix);
+        self.insert_str_no_undo(&snippet);
+        self.sel_anchor = Some((start_l, start_c));
+        self.cur_line = start_l;
+        self.cur_col = start_c + placeholder.chars().count();
+        self.modified = true;
+        self.ensure_cursor_visible();
+    }
+
+    fn insert_str_no_undo(&mut self, s: &str) {
+        for ch in s.chars() {
+            if ch == '\r' {
+                continue;
+            }
+            if ch == '\n' {
+                let bi = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col);
+                let tail = self.lines[self.cur_line].split_off(bi);
+                self.cur_line += 1;
+                self.lines.insert(self.cur_line, tail);
+                self.cur_col = 0;
+            } else {
+                let bi = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col);
+                self.lines[self.cur_line].insert(bi, ch);
+                self.cur_col += 1;
+            }
+        }
+    }
+
+    /// Cycles heading level on the current line (`""` -> `"# "` -> `"## "` -> `"### "` -> `""`).
+    pub fn cycle_heading(&mut self) {
+        self.clamp_cursor();
+        self.push_undo();
+        let line = self.lines[self.cur_line].clone();
+        let (align_tag, inner) = Self::split_align_wrapper(&line);
+        let new_inner = if let Some(rest) = inner.strip_prefix("### ") {
+            String::from(rest)
+        } else if let Some(rest) = inner.strip_prefix("## ") {
+            format!("### {}", rest)
+        } else if let Some(rest) = inner.strip_prefix("# ") {
+            format!("## {}", rest)
+        } else {
+            format!("# {}", inner)
+        };
+        let rebuilt = match align_tag {
+            Some(tag) => format!("{}{}</p>", tag, new_inner),
+            None => new_inner,
+        };
+        let old_len = self.lines[self.cur_line].chars().count();
+        let new_len = rebuilt.chars().count();
+        self.lines[self.cur_line] = rebuilt;
+        if new_len >= old_len {
+            self.cur_col = (self.cur_col + (new_len - old_len)).min(new_len);
+        } else {
+            self.cur_col = self.cur_col.saturating_sub(old_len - new_len).min(new_len);
+        }
+        self.sel_anchor = None;
+        self.modified = true;
+        self.ensure_cursor_visible();
+    }
+
+    /// Strips a leading Markdown list/quote prefix (`"- [ ] "`, `"- [x] "`, `"- "`, `"* "`, `"> "`, `"1. "`).
+    fn strip_list_prefix(s: &str) -> (&str, &str) {
+        for p in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "> "] {
+            if let Some(rest) = s.strip_prefix(p) {
+                return (p, rest);
+            }
+        }
+        let bytes = s.as_bytes();
+        let mut digits = 0usize;
+        while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+            digits += 1;
+        }
+        if digits > 0 && digits + 1 < bytes.len() && bytes[digits] == b'.' && bytes[digits + 1] == b' ' {
+            return (&s[..digits + 2], &s[digits + 2..]);
+        }
+        ("", s)
+    }
+
+    /// Toggles a Markdown line prefix (`"- "`, `"1. "`, `"- [ ] "`, `"> "`) on the current line
+    /// or all lines covered by the active selection.
+    pub fn toggle_line_prefix(&mut self, prefix: &str) {
+        self.clamp_cursor();
+        self.push_undo();
+        let (l0, l1) = self
+            .selection_bounds()
+            .map(|((a, _), (b, _))| (a, b))
+            .unwrap_or((self.cur_line, self.cur_line));
+        let is_numbered = prefix == "1. ";
+
+        // If every target line already has the requested prefix, toggle OFF; otherwise toggle ON.
+        let mut all_have = true;
+        for li in l0..=l1 {
+            let trimmed_start = self.lines[li].trim_start_matches(' ');
+            let (existing, _) = Self::strip_list_prefix(trimmed_start);
+            let matches = if is_numbered {
+                !existing.is_empty() && existing.as_bytes()[0].is_ascii_digit()
+            } else if prefix == "- [ ] " {
+                existing == "- [ ] " || existing == "- [x] " || existing == "- [X] "
+            } else {
+                existing == prefix
+            };
+            if !matches {
+                all_have = false;
+                break;
+            }
+        }
+
+        for (idx, li) in (l0..=l1).enumerate() {
+            let line = self.lines[li].clone();
+            let indent_len = line.len() - line.trim_start_matches(' ').len();
+            let indent = &line[..indent_len];
+            let (_, rest) = Self::strip_list_prefix(&line[indent_len..]);
+            let rebuilt = if all_have {
+                format!("{}{}", indent, rest)
+            } else if is_numbered {
+                format!("{}{}. {}", indent, idx + 1, rest)
+            } else {
+                format!("{}{}{}", indent, prefix, rest)
+            };
+            self.lines[li] = rebuilt;
+        }
+        self.clamp_cursor();
+        if l0 == l1 {
+            self.cur_col = self.lines[self.cur_line].chars().count();
+        }
+        self.sel_anchor = None;
+        self.modified = true;
+        self.ensure_cursor_visible();
+    }
+
+    /// Sets Markdown paragraph alignment (`0` = Left, `1` = Center, `2` = Right) on the current line
+    /// or all selected lines using GitHub-Flavored `<p align="...">...</p>` tags.
+    pub fn set_line_alignment(&mut self, align: u8) {
+        self.clamp_cursor();
+        self.push_undo();
+        let (l0, l1) = self
+            .selection_bounds()
+            .map(|((a, _), (b, _))| (a, b))
+            .unwrap_or((self.cur_line, self.cur_line));
+
+        for li in l0..=l1 {
+            let line = self.lines[li].clone();
+            let (_, inner) = Self::split_align_wrapper(&line);
+            self.lines[li] = match align {
+                1 => format!("<p align=\"center\">{}</p>", inner),
+                2 => format!("<p align=\"right\">{}</p>", inner),
+                _ => String::from(inner),
+            };
+        }
+        self.clamp_cursor();
+        self.sel_anchor = None;
+        self.modified = true;
+        self.ensure_cursor_visible();
+    }
+
+    /// Inserts a Markdown hyperlink `[label](url)` wrapping the current selection (or `"link"`).
+    pub fn insert_link(&mut self, url: &str) {
+        self.clamp_cursor();
+        self.push_undo();
+        let clean_url = url.trim();
+        let target_url = if clean_url.is_empty() {
+            "https://example.com"
+        } else {
+            clean_url
+        };
+        let had_sel = self.selection_bounds().is_some();
+        let label = if had_sel {
+            let s = self.selected_text();
+            let _ = self.delete_selection();
+            s
+        } else {
+            String::from("link")
+        };
+        let start_l = self.cur_line;
+        let start_c = self.cur_col + 1;
+        let md = format!("[{}]({})", label, target_url);
+        self.insert_str_no_undo(&md);
+        if !had_sel {
+            self.sel_anchor = Some((start_l, start_c));
+            self.cur_line = start_l;
+            self.cur_col = start_c + label.chars().count();
+        } else {
+            self.sel_anchor = None;
+        }
+        self.modified = true;
+        self.ensure_cursor_visible();
     }
 
     fn hit_pos(&self, rect: Rect, mx: i32, my: i32) -> (usize, usize) {
@@ -851,17 +1134,56 @@ impl TextBox {
             keys::ENTER => {
                 self.push_undo();
                 let _ = self.delete_selection();
+                let mut carried = String::new();
                 let bi = Self::byte_index_of_char(&self.lines[self.cur_line], self.cur_col);
+                if self.auto_indent {
+                    let before = &self.lines[self.cur_line][..bi];
+                    let indent: String = before
+                        .chars()
+                        .take_while(|c| *c == ' ' || *c == '\t')
+                        .collect();
+                    let after_indent = &before[indent.len()..];
+                    let (marker, rest) = Self::strip_list_prefix(after_indent);
+                    let tail_empty = self.lines[self.cur_line][bi..].trim().is_empty();
+                    if !marker.is_empty() && rest.is_empty() && tail_empty {
+                        // Pressing Enter on an empty bullet/checklist clears the bullet cleanly.
+                        self.lines[self.cur_line] = indent;
+                        self.cur_col = self.lines[self.cur_line].chars().count();
+                        self.modified = true;
+                        self.ensure_cursor_visible();
+                        return true;
+                    }
+                    carried.push_str(&indent);
+                    if !marker.is_empty() {
+                        if marker == "- [x] " || marker == "- [X] " {
+                            carried.push_str("- [ ] ");
+                        } else if marker.as_bytes()[0].is_ascii_digit() {
+                            let num_str = marker.trim_end_matches(". ");
+                            let next_num = num_str.parse::<usize>().unwrap_or(1) + 1;
+                            carried.push_str(&format!("{}. ", next_num));
+                        } else {
+                            carried.push_str(marker);
+                        }
+                    }
+                }
                 let tail = self.lines[self.cur_line].split_off(bi);
+                let mut next_line = String::with_capacity(carried.len() + tail.len());
+                next_line.push_str(&carried);
+                next_line.push_str(&tail);
                 self.cur_line += 1;
-                self.lines.insert(self.cur_line, tail);
-                self.cur_col = 0;
+                self.lines.insert(self.cur_line, next_line);
+                self.cur_col = carried.chars().count();
                 self.modified = true;
                 self.ensure_cursor_visible();
                 true
             }
             keys::TAB => {
-                self.insert_str("    ");
+                let n = self.tab_spaces.clamp(1, 8);
+                let mut spaces = String::with_capacity(n);
+                for _ in 0..n {
+                    spaces.push(' ');
+                }
+                self.insert_str(&spaces);
                 self.ensure_cursor_visible();
                 true
             }

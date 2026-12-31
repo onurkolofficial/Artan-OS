@@ -1,8 +1,9 @@
 //! # Notepad Unified 44px CSD Header View (`src/views/toolbar_view.rs`)
 //!
 //! Combines the app icon, File/Edit dropdown menus, Chrome-style document tabs
-//! (with active accent bottom underline), `+` new-tab button, Find, Settings gear,
-//! window drag region, and CSD window controls into one slim 44px bar.
+//! (with active accent bottom underline), `+` new-tab button, Rich-view toggle,
+//! Formatting-bar toggle, Find, Settings gear, window drag region, and CSD controls
+//! into one slim 44px bar.
 
 use alloc::vec::Vec;
 
@@ -29,6 +30,8 @@ pub fn handle_header_pointer(
 ) -> (bool, Option<NotepadAction>) {
     let file_r = tree.rectOf(id::BTN_MENU_FILE);
     let edit_r = tree.rectOf(id::BTN_MENU_EDIT);
+    let rich_r = tree.rectOf(id::BTN_RICH_TOGGLE);
+    let fmt_r = tree.rectOf(id::BTN_FORMAT_BAR);
     let find_r = tree.rectOf(id::BTN_FIND);
     let set_r = tree.rectOf(id::BTN_SETTINGS);
 
@@ -54,19 +57,17 @@ pub fn handle_header_pointer(
             }),
         );
     }
+    if ui.interact(id::BTN_RICH_TOGGLE, rich_r, ev) {
+        return (true, Some(NotepadAction::ToggleRichRender));
+    }
+    if ui.interact(id::BTN_FORMAT_BAR, fmt_r, ev) {
+        return (true, Some(NotepadAction::ToggleFormatBar));
+    }
     if ui.interact(id::BTN_FIND, find_r, ev) {
         return (true, Some(NotepadAction::ToggleFind));
     }
     if ui.interact(id::BTN_SETTINGS, set_r, ev) {
-        return (
-            true,
-            Some(NotepadAction::OpenSettingsMenu {
-                right_x: set_r.right(),
-                y: CSD_HEADER_H,
-                win_w,
-                win_h,
-            }),
-        );
+        return (true, Some(NotepadAction::ToggleSettings));
     }
 
     let zone = tree.rectOf(id::TAB_STRIP);
@@ -87,6 +88,8 @@ pub fn handle_header_pointer(
         .exclude_rects();
     excludes.push(file_r);
     excludes.push(edit_r);
+    excludes.push(rich_r);
+    excludes.push(fmt_r);
     excludes.push(find_r);
     excludes.push(set_r);
     let consumed = csd.interact_header(win, ui, ev, &excludes);
@@ -236,15 +239,33 @@ pub fn render_header(
         .tab_strip
         .draw(canvas, theme, ui, zone, &items, model.active_tab, true, true);
 
-    // 4. Right utility buttons: Find & Settings Gear + divider + CSD controls
-    let find_r = tree.rectOf(id::BTN_FIND);
-    let set_r = tree.rectOf(id::BTN_SETTINGS);
+    // 4. Right utility buttons: Rich View, Formatting Bar, Find, Settings Gear + CSD controls
+    draw_icon_pill(
+        canvas,
+        theme,
+        ui,
+        id::BTN_RICH_TOGGLE,
+        tree.rectOf(id::BTN_RICH_TOGGLE),
+        IconId::Sparkles,
+        model.rich_render,
+        false,
+    );
+    draw_icon_pill(
+        canvas,
+        theme,
+        ui,
+        id::BTN_FORMAT_BAR,
+        tree.rectOf(id::BTN_FORMAT_BAR),
+        IconId::Font,
+        model.show_format_bar,
+        false,
+    );
     draw_icon_pill(
         canvas,
         theme,
         ui,
         id::BTN_FIND,
-        find_r,
+        tree.rectOf(id::BTN_FIND),
         IconId::Search,
         model.show_find,
         false,
@@ -254,15 +275,15 @@ pub fn render_header(
         theme,
         ui,
         id::BTN_SETTINGS,
-        set_r,
+        tree.rectOf(id::BTN_SETTINGS),
         IconId::Settings,
-        false,
+        model.show_settings,
         true,
     );
 
     canvas.fill_rect(Rect::new(w - 116, 13, 1, 18), sep_col);
     CsdState::draw_window_controls(canvas, theme, ui);
 
-    // Crisp bottom hairline divider separating the 44px header from editor / Find bar
+    // Crisp bottom hairline divider separating the 44px header from editor / aux bars
     draw_divider(canvas, theme, 8, CSD_HEADER_H - 1, (w - 16).max(16));
 }

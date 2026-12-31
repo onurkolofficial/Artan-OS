@@ -1,5 +1,3 @@
-use alloc::format;
-
 use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
 use libartan::{
@@ -18,17 +16,17 @@ pub(crate) struct CaptureBar {
     pub(crate) ui: UiState,
     pub(crate) loc: LocaleCatalog,
     pub(crate) settings: AppSettings,
+    pub(crate) prefs: CapturePrefs,
     pub(crate) mode: CaptureMode,
     pub(crate) use_region: bool,
-    pub(crate) mic_with_video: bool,
     pub(crate) voice_recording: bool,
     pub(crate) voice_start_ms: u64,
     pub(crate) mic_peak: u8,
-    pub(crate) fps_idx: usize,
     pub(crate) status: CaptureStatusDesc,
     pub(crate) last_sig: (u32, u32, u32, u32, u32),
     pub(crate) close_after_save: bool,
     pub(crate) pulse_tick: u32,
+    pub(crate) prefs_poll_tick: u32,
     pub(crate) tree: ViewTree,
 }
 
@@ -36,12 +34,8 @@ impl CaptureBar {
     fn new(args: &str) -> Self {
         let settings = AppSettings::load("artan.capture");
         let loc = LocaleCatalog::for_current_app("artan.capture");
-        let fps_saved = settings
-            .get("fps_idx")
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(1)
-            .min(FPS_CHOICES.len() - 1);
-        let mic_saved = settings.get("mic_with_video") == Some("true");
+        let prefs = CapturePrefs::load(&settings);
+        prefs.sync_to_kernel();
 
         let arg = args.trim();
         let status = capture_status().unwrap_or_default();
@@ -58,21 +52,20 @@ impl CaptureBar {
             ui: UiState::new(),
             loc,
             settings,
+            prefs,
             mode,
             use_region,
-            mic_with_video: mic_saved,
             voice_recording: false,
             voice_start_ms: 0,
             mic_peak: 0,
-            fps_idx: fps_saved,
             status,
             last_sig: (0, 0, 0, 0, 0),
             close_after_save: false,
             pulse_tick: 0,
+            prefs_poll_tick: 0,
             tree: ViewTree::new(),
         }
     }
-
 
     pub(crate) fn rebuild_layout(&mut self) {
         CaptureLayout::build(&mut self.tree, self.mode);
@@ -83,6 +76,7 @@ impl AppHandler for CaptureBar {
     fn onCreate(&mut self, win: &mut ArtanWindow) {
         let title = self.loc.tr("capture.title", "Screen Capture");
         win.setTitle(&title);
+        self.prefs.sync_to_kernel();
     }
 
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
@@ -116,7 +110,7 @@ impl AppHandler for CaptureBar {
                 win.requestClose();
                 true
             }
-            '\n' => {
+            '\n' | '\r' => {
                 self.trigger_primary(win);
                 true
             }
@@ -166,10 +160,14 @@ impl AppHandler for CaptureBar {
             if self.pulse_tick % 3 == 0 {
                 dirty = true;
             }
+        } else {
+            self.prefs_poll_tick = self.prefs_poll_tick.wrapping_add(1);
+            if self.prefs_poll_tick % 20 == 0 && self.reload_prefs() {
+                dirty = true;
+            }
         }
         dirty
     }
-
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         self.rebuild_layout();
@@ -177,14 +175,14 @@ impl AppHandler for CaptureBar {
     }
 
     fn onSaveState(&mut self) {
-        self.settings.set("fps_idx", format!("{}", self.fps_idx));
-        self.settings.set("mic_with_video", if self.mic_with_video { "true" } else { "false" });
-        let _ = self.settings.save();
+        self.save_prefs();
     }
 }
 
-
 pub fn run(args: &str) -> i32 {
+    if args.trim() == "--settings" {
+        return crate::views::settings_window::run_settings();
+    }
     let flags = win_flags::BORDERLESS
         | win_flags::ALWAYS_ON_TOP
         | win_flags::TOP_CENTER

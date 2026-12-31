@@ -225,6 +225,29 @@ pub enum CaptureRequest {
     },
 }
 
+#[derive(Debug, Clone)]
+pub struct CaptureOutputConfig {
+    pub image_format: u32,
+    pub video_format: u32,
+    pub jpeg_quality: u8,
+    pub video_max_w: usize,
+    pub image_dir: String,
+    pub video_dir: String,
+}
+
+impl CaptureOutputConfig {
+    const fn default_const() -> Self {
+        Self {
+            image_format: artan_shared::capture_img_fmt::PNG,
+            video_format: artan_shared::capture_vid_fmt::AVI,
+            jpeg_quality: 88,
+            video_max_w: 640,
+            image_dir: String::new(),
+            video_dir: String::new(),
+        }
+    }
+}
+
 struct CaptureServiceState {
     recording: bool,
     selecting_region: bool,
@@ -240,6 +263,7 @@ struct CaptureServiceState {
     last_saved_path: String,
     last_saved_is_video: bool,
     pending: CaptureRequest,
+    output_cfg: CaptureOutputConfig,
 }
 
 impl CaptureServiceState {
@@ -259,8 +283,70 @@ impl CaptureServiceState {
             last_saved_path: String::new(),
             last_saved_is_video: false,
             pending: CaptureRequest::None,
+            output_cfg: CaptureOutputConfig::default_const(),
         }
     }
+}
+
+fn sanitize_dir(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || !trimmed.starts_with('/') {
+        return String::new();
+    }
+    for seg in trimmed.split('/') {
+        if seg == ".." {
+            return String::new();
+        }
+    }
+    String::from(trimmed)
+}
+
+/// Ensures every directory prefix of an absolute VFS path exists.
+pub fn ensure_dir_recursive(path: &str) {
+    let trimmed = path.trim().trim_end_matches('/');
+    if trimmed.is_empty() || !trimmed.starts_with('/') {
+        return;
+    }
+    let mut cur = String::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        cur.push('/');
+        cur.push_str(seg);
+        let _ = fs::create_dir(&cur);
+    }
+}
+
+/// Updates output format, quality, resolution, and save directories for screenshots & recordings.
+pub fn set_output_config(
+    image_format: u32,
+    video_format: u32,
+    jpeg_quality: u32,
+    video_max_w: u32,
+    image_dir: &str,
+    video_dir: &str,
+) {
+    let mut s = CAPTURE_SVC.lock();
+    s.output_cfg.image_format = image_format.min(artan_shared::capture_img_fmt::BMP);
+    s.output_cfg.video_format = video_format.min(artan_shared::capture_vid_fmt::MJPEG);
+    s.output_cfg.jpeg_quality = if jpeg_quality == 0 {
+        88
+    } else {
+        jpeg_quality.clamp(50, 98) as u8
+    };
+    s.output_cfg.video_max_w = if video_max_w == 0 {
+        640
+    } else {
+        video_max_w.clamp(480, 1280) as usize
+    };
+    s.output_cfg.image_dir = sanitize_dir(image_dir);
+    s.output_cfg.video_dir = sanitize_dir(video_dir);
+}
+
+/// Returns a cloned snapshot of the active screen capture output configuration.
+pub fn output_config() -> CaptureOutputConfig {
+    CAPTURE_SVC.lock().output_cfg.clone()
 }
 
 static CAPTURE_SVC: IrqSpinLock<CaptureServiceState> = IrqSpinLock::new(CaptureServiceState::new());
@@ -417,9 +503,9 @@ pub fn push_recorded_frame(jpg: Vec<u8>, w: usize, h: usize, now_tick: u64) -> b
     writer.frame_count() >= MAX_RECORD_FRAMES || writer.estimated_bytes() >= MAX_RECORD_BYTES
 }
 
-/// Finalizes the active AVI screen recording and writes it to `/Artan/Users/<user>/Videos/recording_YYYYMMDD_HHMMSS.avi`.
+/// Finalizes the active screen recording and writes it as `.avi` or `.mjpeg` into the configured folder.
 pub fn finish_and_save_recording() -> Result<(String, usize, usize), &'static str> {
-    let writer_opt = {
+    let (writer_opt, cfg) = {
         let mut s = CAPTURE_SVC.lock();
         if !s.recording {
             return Err("No active screen recording");
@@ -427,7 +513,7 @@ pub fn finish_and_save_recording() -> Result<(String, usize, usize), &'static st
         s.recording = false;
         IS_RECORDING_FAST.store(false, Ordering::Release);
         REC_ELAPSED_SECS_FAST.store(0, Ordering::Relaxed);
-        s.writer.take()
+        (s.writer.take(), s.output_cfg.clone())
     };
 
     let Some(writer) = writer_opt else {
@@ -437,21 +523,29 @@ pub fn finish_and_save_recording() -> Result<(String, usize, usize), &'static st
     if frame_count == 0 {
         return Err("Recording contained zero frames");
     }
-    let avi_bytes = writer.finish();
+    let (out_bytes, ext) = if cfg.video_format == artan_shared::capture_vid_fmt::MJPEG {
+        (writer.finish_mjpeg(), "mjpeg")
+    } else {
+        (writer.finish(), "avi")
+    };
 
     let home = crate::security::active_user().home_dir;
-    let vid_dir = format!("{}/Videos", home);
-    let _ = fs::create_dir(&vid_dir);
+    let vid_dir = if cfg.video_dir.is_empty() {
+        format!("{}/Videos", home)
+    } else {
+        cfg.video_dir
+    };
+    ensure_dir_recursive(&vid_dir);
     let dt = rtc::now_local();
     let mut out_path = format!(
-        "{}/recording_{:04}{:02}{:02}_{:02}{:02}{:02}.avi",
-        vid_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+        "{}/recording_{:04}{:02}{:02}_{:02}{:02}{:02}.{}",
+        vid_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, ext
     );
     if fs::read_file(&out_path).is_ok() {
         for n in 1..=99u32 {
             let cand = format!(
-                "{}/recording_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.avi",
-                vid_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n
+                "{}/recording_{:04}{:02}{:02}_{:02}{:02}{:02}_{}.{}",
+                vid_dir, dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, n, ext
             );
             if fs::read_file(&cand).is_err() {
                 out_path = cand;
@@ -460,14 +554,14 @@ pub fn finish_and_save_recording() -> Result<(String, usize, usize), &'static st
         }
     }
 
-    fs::write_file(&out_path, &avi_bytes)?;
+    fs::write_file(&out_path, &out_bytes)?;
     invalidate_video_cache();
     record_saved_file(&out_path, true);
     serial_println!(
         "[REC] Saved '{}' ({} frames, {} bytes).",
         out_path,
         frame_count,
-        avi_bytes.len()
+        out_bytes.len()
     );
-    Ok((out_path, frame_count, avi_bytes.len()))
+    Ok((out_path, frame_count, out_bytes.len()))
 }

@@ -1,20 +1,28 @@
-//! # Calculator Header & Display View (`src/views/display_view.rs`)
+//! # Calculator Header, Mode Switcher & Display View (`src/views/display_view.rs`)
 
 use libartan::locale::LocaleCatalog;
 use libartan_ui::{
-    draw_button, draw_card, ButtonVariant, Canvas, PointerEvent, Rect, Theme, UiState, ViewTree,
+    draw_button, draw_card, draw_segmented_control, ButtonVariant, Canvas, PointerEvent, Rect,
+    SegmentedControl, Theme, UiState, ViewTree,
 };
 
 use crate::controllers::calc_controller::CalcAction;
-use crate::id;
+use crate::id::{self, ID_MODE_SEG_BASE};
 use crate::models::calc_model::CalcModel;
 
 pub fn handle_pointer(tree: &ViewTree, ui: &mut UiState, ev: PointerEvent) -> Option<CalcAction> {
-    if tree.interact(ui, id::BTN_HISTORY, ev) {
-        Some(CalcAction::ToggleHistory)
-    } else {
-        None
+    if let Some(seg) = tree.getById(id::MODE_SEG) {
+        for i in 0..2 {
+            let ir = SegmentedControl::item_rect(seg.rect, 2, i);
+            if ui.interact(ID_MODE_SEG_BASE + i as u32, ir, ev) {
+                return Some(CalcAction::SetMode(i == 1));
+            }
+        }
     }
+    if tree.interact(ui, id::BTN_HISTORY, ev) {
+        return Some(CalcAction::ToggleHistory);
+    }
+    None
 }
 
 pub fn render(
@@ -25,20 +33,28 @@ pub fn render(
     loc: &LocaleCatalog,
     model: &CalcModel,
 ) {
-    if let Some(hdr) = tree.getById(id::HEADER) {
-        let mode_lbl = loc.tr("calc.mode.standard", "Standard");
-        canvas.draw_text(
-            hdr.rect.x + 2,
-            hdr.rect.y + 5,
-            &mode_lbl,
-            theme.text_primary,
-            hdr.rect.w - 140,
+    if let Some(seg) = tree.getById(id::MODE_SEG) {
+        let l_std = loc.tr("calc.mode.standard", "Standard");
+        let l_adv = loc.tr("calc.mode.advanced", "Advanced");
+        draw_segmented_control(
+            canvas,
+            theme,
+            ui,
+            ID_MODE_SEG_BASE,
+            seg.rect,
+            &[l_std.as_str(), l_adv.as_str()],
+            Some(if model.scientific_mode { 1 } else { 0 }),
         );
         if model.has_memory() {
-            let badge_r = Rect::new(hdr.rect.x + 86, hdr.rect.y + 2, 26, hdr.rect.h - 4);
-            canvas.fill_rounded_rect(badge_r, 6, theme.accent.with_alpha(48));
-            canvas.stroke_rounded_rect(badge_r, 6, theme.accent.with_alpha(160));
-            canvas.draw_text_centered(badge_r, "M", theme.accent, 1);
+            if let Some(hist_btn) = tree.getById(id::BTN_HISTORY) {
+                let bx = seg.rect.right() + 6;
+                if hist_btn.rect.x - bx >= 26 {
+                    let badge_r = Rect::new(bx, seg.rect.y + 3, 24, seg.rect.h - 6);
+                    canvas.fill_rounded_rect(badge_r, 6, theme.accent.with_alpha(48));
+                    canvas.stroke_rounded_rect(badge_r, 6, theme.accent.with_alpha(160));
+                    canvas.draw_text_centered(badge_r, "M", theme.accent, 1);
+                }
+            }
         }
     }
 
@@ -55,6 +71,9 @@ pub fn render(
     let Some(disp_node) = tree.getById(id::DISPLAY_CARD) else {
         return;
     };
+    if !disp_node.visible {
+        return;
+    }
     let display = disp_node.rect;
     draw_card(canvas, theme, display, 10);
 

@@ -15,6 +15,7 @@ use crate::app::FileManagerWindow;
 use crate::data::fs_service::{is_same_or_descendant, normalized_rect, rects_overlap};
 use crate::id;
 use crate::models::file_model::*;
+use crate::views::settings_view;
 
 impl FileManagerWindow {
     pub(crate) fn dispatch_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
@@ -159,7 +160,14 @@ impl FileManagerWindow {
                     }
                     CTX_TOGGLE_HIDDEN => {
                         self.show_hidden = !self.show_hidden;
+                        self.prefs.show_hidden = self.show_hidden;
+                        self.prefs.save(&mut self.settings);
                         self.refresh();
+                    }
+                    CTX_OPEN_SETTINGS => {
+                        self.settings_open = true;
+                        self.cache_cleared_note = false;
+                        self.internal_drag = None;
                     }
                     CTX_EMPTY_TRASH => {
                         if !win.confirmDialog(
@@ -233,6 +241,16 @@ impl FileManagerWindow {
                             .map(|e| self.join_path(&e.name))
                             .unwrap_or_else(|| String::from(self.cwd()));
                         let _ = win.propertiesDialog(TAG_PROPERTIES, &target);
+                    }
+                    c if c >= CTX_EXT_BASE => {
+                        if let Some((_, app_path, args)) = self
+                            .ctx_ext_actions
+                            .iter()
+                            .find(|(id, _, _)| *id == c)
+                            .cloned()
+                        {
+                            let _ = spawn_app(&app_path, &args);
+                        }
                     }
                     _ => {}
                 }
@@ -308,6 +326,42 @@ impl FileManagerWindow {
                 cursor_kind::ARROW
             });
             return dirty;
+        }
+
+        // Categorized Settings Panel (replaces toolbar/sidebar/main/footer while open)
+        if self.settings_open {
+            let area = self.settings_area();
+            let res = settings_view::handle_settings_pointer(
+                area,
+                &mut self.ui,
+                &mut self.prefs,
+                &mut self.settings_cat,
+                &mut self.num_grid_tile,
+                &mut self.num_row_height,
+                &mut self.num_cache_limit,
+                &mut self.settings_scroll,
+                ev,
+            );
+            if res.close_settings {
+                self.settings_open = false;
+            }
+            if res.clear_cache {
+                self.thumb_cache.clear();
+                self.cache_cleared_note = true;
+            }
+            if res.prefs_changed {
+                self.cache_cleared_note = false;
+                self.apply_prefs_live();
+            }
+            if res.over_ibeam {
+                win.setCursor(cursor_kind::IBEAM);
+            } else if self.ui.hovered.is_some() {
+                win.setCursor(cursor_kind::HAND);
+            } else {
+                win.setCursor(cursor_kind::ARROW);
+            }
+            let vis = self.ui.finish(ev);
+            return res.dirty || vis;
         }
 
         // Navigation + Unified Breadcrumb + Search + View/More Toolbar

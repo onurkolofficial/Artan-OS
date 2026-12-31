@@ -17,7 +17,7 @@ use crate::crypto::sha256::Sha256;
 use crate::drivers::net::{dns, tcp, tls};
 
 const MAX_HTTP_BODY: usize = 512 * 1024;
-const MAX_REDIRECTS: usize = 3;
+const MAX_REDIRECTS: usize = 6;
 const MAX_HDR_BYTES: usize = 16 * 1024;
 const MAX_STREAM_DOWNLOAD_BYTES: usize = 24 * 1024 * 1024;
 const MAX_CHUNKED_DOWNLOAD_BYTES: usize = 8 * 1024 * 1024;
@@ -166,9 +166,14 @@ fn get_once(u: &ParsedUrl) -> Result<(HttpResponse, Option<String>), &'static st
     let (ip, _, _) = dns::resolve(&u.host)?;
     let handle = tcp::connect(ip, u.port, 0, 5000)?;
 
+    let host_hdr = if (u.https && u.port == 443) || (!u.https && u.port == 80) {
+        u.host.clone()
+    } else {
+        format!("{}:{}", u.host, u.port)
+    };
     let req = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ArtanOS\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-        u.path, u.host
+        u.path, host_hdr
     );
 
     let (raw, tls_cipher, peer_cert_cn, cert_verified, verified_root_ca) = if u.https {

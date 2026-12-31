@@ -35,8 +35,11 @@ pub const STORE_TEMP_PKG: &str = "/Data/Temp/Store/pkg.artapp";
 pub const DEV_SESSION_DIR: &str = "/Data/Apps/artan.store";
 /// Saved developer login token & identity (`handle`, `display_name`, `email`, `verified`, `token`).
 pub const DEV_SESSION_PATH: &str = "/Data/Apps/artan.store/dev_session.cfg";
-/// Default Artan Cloud Store URL (shared with OTA Cloud Run service).
-pub const DEFAULT_STORE_URL: &str = "https://updates.artanos.org";
+/// Default Artan Store URL (GitHub Pages static repository; compatible with custom Artan Cloud servers).
+pub const DEFAULT_STORE_URL: &str = "https://onurkolofficial.github.io/Artan-OS";
+
+const GITHUB_READONLY_ERR: &str =
+    "GitHub static Store is read-only; publish via GitHub PR/Releases or switch to an Artan Cloud server";
 
 const MAX_STORE_PKG_BYTES: usize = 16 * 1024 * 1024;
 
@@ -183,6 +186,33 @@ fn ensure_dir_all(dir_path: &str) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+/// Returns `true` when `url` targets a static GitHub Pages / Raw GitHub host.
+pub fn is_static_host(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = authority.split(':').next().unwrap_or(authority);
+    let low = host.to_ascii_lowercase();
+    low.ends_with(".github.io")
+        || low == "github.io"
+        || low == "raw.githubusercontent.com"
+        || low == "github.com"
+}
+
+fn get_dual(base: &str, dynamic_url: &str, static_url: &str) -> Result<http::HttpResponse, String> {
+    if is_static_host(base) {
+        return http::get(static_url).map_err(String::from);
+    }
+    let resp = http::get(dynamic_url).map_err(String::from)?;
+    if matches!(resp.status, 404 | 405) {
+        return http::get(static_url).map_err(String::from);
+    }
+    Ok(resp)
 }
 
 fn extract_origin(url: &str) -> String {
@@ -367,21 +397,46 @@ pub fn fetch_catalog(
     developer: &str,
 ) -> Result<Vec<StoreAppSummary>, String> {
     let cfg = load_config();
-    let url = format!(
+    let base = cfg.server_url.trim_end_matches('/');
+    let dyn_url = format!(
         "{}/v1/store/catalog?format=kv&q={}&category={}&developer={}",
-        cfg.server_url.trim_end_matches('/'),
+        base,
         percent_encode(query.trim()),
         percent_encode(category.trim()),
         percent_encode(developer.trim())
     );
-    let resp = http::get(&url).map_err(String::from)?;
+    let static_url = format!("{}/v1/store/catalog.kv", base);
+    let resp = get_dual(&cfg.server_url, &dyn_url, &static_url)?;
     if resp.status != 200 {
         return Err(extract_kv_error(&resp.body, "Store catalog request failed"));
     }
     let text = core::str::from_utf8(&resp.body).map_err(|_| String::from("Invalid UTF-8 catalog"))?;
+    let q_low = query.trim().to_ascii_lowercase();
+    let cat_trim = category.trim();
+    let dev_trim = developer.trim();
     let mut out = Vec::new();
     for line in text.lines() {
         if let Some(item) = parse_app_row(line) {
+            if !cat_trim.is_empty()
+                && !cat_trim.eq_ignore_ascii_case("all")
+                && !item.category.eq_ignore_ascii_case(cat_trim)
+            {
+                continue;
+            }
+            if !dev_trim.is_empty() && !item.dev_handle.eq_ignore_ascii_case(dev_trim) {
+                continue;
+            }
+            if !q_low.is_empty() {
+                let matched = item.app_id.to_ascii_lowercase().contains(&q_low)
+                    || item.name.to_ascii_lowercase().contains(&q_low)
+                    || item.summary.to_ascii_lowercase().contains(&q_low)
+                    || item.dev_handle.to_ascii_lowercase().contains(&q_low)
+                    || item.dev_name.to_ascii_lowercase().contains(&q_low)
+                    || item.category.to_ascii_lowercase().contains(&q_low);
+                if !matched {
+                    continue;
+                }
+            }
             out.push(item);
         }
     }
@@ -391,12 +446,11 @@ pub fn fetch_catalog(
 /// Fetches detailed metadata and release history for a single Store application.
 pub fn fetch_app_detail(app_id: &str) -> Result<StoreAppDetail, String> {
     let cfg = load_config();
-    let url = format!(
-        "{}/v1/store/apps/{}?format=kv",
-        cfg.server_url.trim_end_matches('/'),
-        percent_encode(app_id.trim())
-    );
-    let resp = http::get(&url).map_err(String::from)?;
+    let base = cfg.server_url.trim_end_matches('/');
+    let enc = percent_encode(app_id.trim());
+    let dyn_url = format!("{}/v1/store/apps/{}?format=kv", base, enc);
+    let static_url = format!("{}/v1/store/apps/{}.kv", base, enc);
+    let resp = get_dual(&cfg.server_url, &dyn_url, &static_url)?;
     if resp.status != 200 {
         return Err(extract_kv_error(&resp.body, "Application not found in Store"));
     }
@@ -482,8 +536,10 @@ pub fn fetch_app_detail(app_id: &str) -> Result<StoreAppDetail, String> {
 /// Lists registered Store developers.
 pub fn fetch_developers() -> Result<Vec<DeveloperProfile>, String> {
     let cfg = load_config();
-    let url = format!("{}/v1/store/developers?format=kv", cfg.server_url.trim_end_matches('/'));
-    let resp = http::get(&url).map_err(String::from)?;
+    let base = cfg.server_url.trim_end_matches('/');
+    let dyn_url = format!("{}/v1/store/developers?format=kv", base);
+    let static_url = format!("{}/v1/store/developers.kv", base);
+    let resp = get_dual(&cfg.server_url, &dyn_url, &static_url)?;
     if resp.status != 200 {
         return Err(extract_kv_error(&resp.body, "Failed to list developers"));
     }
@@ -517,12 +573,11 @@ pub fn fetch_developers() -> Result<Vec<DeveloperProfile>, String> {
 /// Fetches a public Developer Profile Page along with all published apps by `handle`.
 pub fn fetch_developer_page(handle: &str) -> Result<DeveloperProfile, String> {
     let cfg = load_config();
-    let url = format!(
-        "{}/v1/store/developers/{}?format=kv",
-        cfg.server_url.trim_end_matches('/'),
-        percent_encode(handle.trim())
-    );
-    let resp = http::get(&url).map_err(String::from)?;
+    let base = cfg.server_url.trim_end_matches('/');
+    let enc = percent_encode(handle.trim());
+    let dyn_url = format!("{}/v1/store/developers/{}?format=kv", base, enc);
+    let static_url = format!("{}/v1/store/developers/{}.kv", base, enc);
+    let resp = get_dual(&cfg.server_url, &dyn_url, &static_url)?;
     if resp.status != 200 {
         return Err(extract_kv_error(&resp.body, "Developer not found"));
     }
@@ -650,6 +705,9 @@ pub fn dev_register(
     country: &str,
 ) -> Result<DevSession, String> {
     let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let url = format!("{}/v1/dev/register?format=kv", cfg.server_url.trim_end_matches('/'));
     let payload = format!(
         "handle={}\ndisplay_name={}\nemail={}\npassword={}\nbio={}\nwebsite={}\ncountry={}\n",
@@ -680,6 +738,9 @@ pub fn dev_register(
 /// Signs in an existing Developer account (`handle` or `email`) and saves the Bearer session.
 pub fn dev_login(identifier: &str, password: &str) -> Result<DevSession, String> {
     let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let url = format!("{}/v1/dev/login?format=kv", cfg.server_url.trim_end_matches('/'));
     let payload = format!(
         "identifier={}\npassword={}\n",
@@ -707,9 +768,11 @@ pub fn dev_logout() -> Result<(), String> {
     let sess = load_dev_session();
     if sess.logged_in {
         let cfg = load_config();
-        let url = format!("{}/v1/dev/logout?format=kv", cfg.server_url.trim_end_matches('/'));
-        let auth = format!("Bearer {}", sess.token);
-        let _ = http::request("POST", &url, &[("Authorization", &auth)], &[]);
+        if !is_static_host(&cfg.server_url) {
+            let url = format!("{}/v1/dev/logout?format=kv", cfg.server_url.trim_end_matches('/'));
+            let auth = format!("Bearer {}", sess.token);
+            let _ = http::request("POST", &url, &[("Authorization", &auth)], &[]);
+        }
     }
     clear_dev_session();
     serial_println!("[STORE] Developer signed out.");
@@ -718,11 +781,14 @@ pub fn dev_logout() -> Result<(), String> {
 
 /// Fetches the authenticated Developer's profile and statistics.
 pub fn dev_me() -> Result<DeveloperProfile, String> {
+    let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let sess = load_dev_session();
     if !sess.logged_in {
         return Err(String::from("Not signed in to a developer account"));
     }
-    let cfg = load_config();
     let url = format!("{}/v1/dev/me?format=kv", cfg.server_url.trim_end_matches('/'));
     let auth = format!("Bearer {}", sess.token);
     let resp = http::request("GET", &url, &[("Authorization", &auth)], &[]).map_err(String::from)?;
@@ -761,11 +827,14 @@ pub fn dev_update_profile(
     country: Option<&str>,
     ed25519_pubkey: Option<&str>,
 ) -> Result<DeveloperProfile, String> {
+    let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let sess = load_dev_session();
     if !sess.logged_in {
         return Err(String::from("Not signed in to a developer account"));
     }
-    let cfg = load_config();
     let url = format!("{}/v1/dev/profile?format=kv", cfg.server_url.trim_end_matches('/'));
     let mut payload = String::new();
     if let Some(v) = display_name {
@@ -809,11 +878,14 @@ pub fn dev_update_profile(
 
 /// Lists all applications owned by the signed-in Developer (published & unlisted).
 pub fn dev_my_apps() -> Result<Vec<StoreAppSummary>, String> {
+    let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let sess = load_dev_session();
     if !sess.logged_in {
         return Err(String::from("Not signed in to a developer account"));
     }
-    let cfg = load_config();
     let url = format!("{}/v1/dev/apps?format=kv", cfg.server_url.trim_end_matches('/'));
     let auth = format!("Bearer {}", sess.token);
     let resp = http::request("GET", &url, &[("Authorization", &auth)], &[]).map_err(String::from)?;
@@ -839,6 +911,10 @@ pub fn dev_publish_app(
     category: &str,
     changelog: &str,
 ) -> Result<(String, String, String), String> {
+    let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let sess = load_dev_session();
     if !sess.logged_in {
         return Err(String::from("Not signed in to a developer account"));
@@ -851,7 +927,6 @@ pub fn dev_publish_app(
     }
     drop(raw);
 
-    let cfg = load_config();
     let url = format!(
         "{}/v1/dev/apps/publish?format=kv",
         cfg.server_url.trim_end_matches('/')
@@ -911,11 +986,14 @@ pub fn dev_publish_app(
 
 /// Unpublishes an owned application from the public Store catalog.
 pub fn dev_unpublish_app(app_id: &str) -> Result<(), String> {
+    let cfg = load_config();
+    if is_static_host(&cfg.server_url) {
+        return Err(String::from(GITHUB_READONLY_ERR));
+    }
     let sess = load_dev_session();
     if !sess.logged_in {
         return Err(String::from("Not signed in to a developer account"));
     }
-    let cfg = load_config();
     let url = format!(
         "{}/v1/dev/apps/{}/unpublish?format=kv",
         cfg.server_url.trim_end_matches('/'),

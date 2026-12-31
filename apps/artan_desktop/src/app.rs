@@ -6,8 +6,9 @@ use libartan::artcut::{ArtCutKind, ArtCutRef, ARTCUT_EXT};
 use libartan::{
     clipboard_clear_if_cut, clipboard_mime, create_dir, cursor_kind, file_op_status, fop_kind,
     is_editable_text_or_script, read_file_vec, shell_cmd, shell_get_desktop_gen,
-    shell_get_work_area, shell_has_window_at, shell_list_installed_apps, shell_open_desktop_menu,
-    shell_open_path, shell_register_desktop, spawn_app, stat_path, submit_file_op, uptime_ms,
+    shell_get_work_area, shell_has_window_at, shell_list_installed_apps,
+    shell_open_desktop_menu_with_paths, shell_open_path, shell_register_desktop, spawn_app,
+    stat_path, submit_file_op, uptime_ms,
     InstalledAppInfo, WorkAreaInfo,
 };
 use libartan_ui::{
@@ -447,12 +448,37 @@ impl AppHandler for DesktopShell {
                 }
                 (false, false, false)
             };
-            let _ = shell_open_desktop_menu(
+            let mut sel_paths: Vec<String> = Vec::new();
+            if on_sc {
+                for sc in &self.shortcuts {
+                    if !sc.selected || sc.id == "sys:trash" || sc.source_file.is_empty() {
+                        continue;
+                    }
+                    let low = sc.source_file.to_ascii_lowercase();
+                    if low.ends_with(ARTCUT_EXT) {
+                        if let Some(bytes) = read_file_vec(&sc.source_file) {
+                            if let Ok(txt) = core::str::from_utf8(&bytes) {
+                                if let Some(cut) = ArtCutRef::parse(txt) {
+                                    if matches!(cut.kind, ArtCutKind::File | ArtCutKind::Folder)
+                                        && cut.target.starts_with('/')
+                                    {
+                                        sel_paths.push(String::from(cut.target));
+                                    }
+                                }
+                            }
+                        }
+                    } else if sc.source_file.starts_with('/') {
+                        sel_paths.push(sc.source_file.clone());
+                    }
+                }
+            }
+            let _ = shell_open_desktop_menu_with_paths(
                 self.wa_x + x,
                 self.wa_y + y,
                 on_sc,
                 can_edit,
                 can_open_with,
+                &sel_paths,
             );
             return dirty;
         }

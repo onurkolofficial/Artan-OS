@@ -1,0 +1,28 @@
+name: Validate Artan Store PR
+
+on:
+  pull_request:
+    paths:
+      - "store/**"
+      - "scripts/build-github-repo.py"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pull request
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Store & OTA metadata
+        run: python3 scripts/build-github-repo.py --validate-only
+
+      - name: Test static site generation
+        run: python3 scripts/build-github-repo.py --out-dir /tmp/artan-gh-pages --repo "${{ github.repository }}"

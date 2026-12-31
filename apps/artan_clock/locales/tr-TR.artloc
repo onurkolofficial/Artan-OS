@@ -6,18 +6,56 @@
 
 [clock]
 title=Saat
+sidebar.heading=SAAT
+sidebar.settings=Ayarlar
 tab.world=Dünya Saati
+tab.world_short=Dünya
 tab.stopwatch=Kronometre
 tab.timer=Sayaç
 tab.alarms=Alarmlar
+local=Yerel
 start=Başlat
 pause=Duraklat
 resume=Devam
 reset=Sıfırla
 lap=Tur
 add_alarm=Alarm Ekle
+test_chime=Test Et
 delete=Sil
 timer_done=Geri Sayım Tamamlandı!
 alarm_ring=Alarm Çalıyor!
 no_laps=Tur sürelerini kaydetmek için çalışırken Tur'a basın.
 no_alarms=Henüz alarm eklenmedi.
+sc_tabs=Yan Menü Bölümü Değiştir
+sc_space=Kronometre veya Sayacı Başlat / Duraklat
+sc_lap=Kronometre Turu Kaydet
+sc_settings=Ayarları Aç / Kapat
+sc_esc=Ayarları Kapat
+
+[clock.settings]
+title=AYARLAR
+back=Geri
+reset=Varsayılanlar
+cat_display=Görünüm
+cat_alerts=Uyarılar ve Sayaç
+cat_shortcuts=Kısayollar
+display_sub=12/24 saat biçimi, analog kadran, başlangıç sekmesi ve sistem tepsisi simgesi.
+alerts_sub=Varsayılan sayaç süresi, zil tonu, bildirimler ve alarm dakika adımı.
+shortcuts_sub=Klavye kısayolları ve Artan Saat sürüm bilgileri.
+time_format=Saat Biçimi
+fmt_24h=24 Saat
+fmt_12h=12 Saat
+startup_view=Başlangıç Görünümü
+show_seconds=Saniyeyi Göster
+show_analog=Analog Saat Kadranını Göster
+show_tray=Sistem Tepsisinde Saat Simgesini Göster
+default_timer=Varsayılan Sayaç Süresi
+alarm_step=Alarm Dakika Adımı
+chime_tone=Zil Tonu
+tone_classic=Klasik
+tone_bright=Parlak
+tone_soft=Yumuşak
+preview_chime=Zil Önizleme
+play_chime=Alarm ve Sayaçta Zil Sesi Çal
+desktop_notify=Masaüstü Bildirimlerini Göster
+about=Artan Saat v1.0.0  -  Dünya Saati, Kronometre, Sayaç ve Alarmlar

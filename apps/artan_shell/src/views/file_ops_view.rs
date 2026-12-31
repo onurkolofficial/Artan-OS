@@ -291,6 +291,8 @@ impl FileOpsOverlay {
             _ => match j.kind {
                 fop_kind::MOVE => IconId::Cut,
                 fop_kind::DELETE | fop_kind::TRASH => IconId::Trash,
+                fop_kind::ARCHIVE_CREATE => IconId::ArchiveApp,
+                fop_kind::ARCHIVE_EXTRACT | fop_kind::CUSTOM => IconId::Package,
                 _ => IconId::Copy,
             },
         };
@@ -306,6 +308,9 @@ impl FileOpsOverlay {
                 fop_kind::MOVE => tr("fop.moving", "Moving"),
                 fop_kind::DELETE => tr("fop.deleting", "Deleting"),
                 fop_kind::TRASH => tr("fop.trashing", "Moving to Trash"),
+                fop_kind::ARCHIVE_CREATE => tr("fop.archiving", "Creating Archive"),
+                fop_kind::ARCHIVE_EXTRACT => tr("fop.extracting", "Extracting Archive"),
+                fop_kind::CUSTOM => tr("fop.working", "Processing"),
                 _ => tr("fop.copying", "Copying"),
             },
         };
@@ -404,7 +409,14 @@ impl FileOpsOverlay {
 
         // Middle row: current file + destination on left, percentage on right
         let detail = if !j.dest_label.is_empty()
-            && matches!(j.kind, fop_kind::COPY | fop_kind::MOVE | fop_kind::TRASH)
+            && matches!(
+                j.kind,
+                fop_kind::COPY
+                    | fop_kind::MOVE
+                    | fop_kind::TRASH
+                    | fop_kind::ARCHIVE_CREATE
+                    | fop_kind::ARCHIVE_EXTRACT
+            )
         {
             format!("{} -> {}", j.current_name, j.dest_label)
         } else {

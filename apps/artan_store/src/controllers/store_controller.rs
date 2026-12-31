@@ -2,15 +2,35 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use libartan::{exec_shell, notify};
-use libartan_ui::{ArtanWindow, PointerEvent, WidgetEvent};
+use libartan::{cursor_kind, exec_shell};
+use libartan_ui::{keys, ArtanWindow, PointerEvent, Rect, WidgetEvent, CSD_HEADER_H};
 
 use crate::app::StoreWindow;
 use crate::id;
 use crate::models::store_model::*;
 
+#[inline]
+fn intersect_rect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+}
+
 impl StoreWindow {
+    fn update_cursor(&self, win: &mut ArtanWindow, over_ibeam: bool, over_interactive: bool) {
+        if over_ibeam {
+            win.setCursor(cursor_kind::IBEAM);
+        } else if over_interactive || self.ui.hovered.is_some() {
+            win.setCursor(cursor_kind::HAND);
+        } else {
+            win.setCursor(cursor_kind::ARROW);
+        }
+    }
+
     pub(crate) fn navigate_tab(&mut self, tab: usize) {
         self.back_stack.clear();
         self.route = StoreRoute::Tab(tab);
@@ -31,6 +51,9 @@ impl StoreWindow {
             }
             TAB_DEV_STUDIO => {
                 self.refresh_dev_studio();
+                if !self.dev_session.logged_in && self.server_offline {
+                    self.refresh_catalog();
+                }
             }
             TAB_SETTINGS => {
                 self.refresh_status();
@@ -75,6 +98,9 @@ impl StoreWindow {
         }
         if trimmed.eq_ignore_ascii_case("--dev") || trimmed.eq_ignore_ascii_case("--studio") {
             self.navigate_tab(TAB_DEV_STUDIO);
+            if !self.dev_session.logged_in {
+                self.refresh_catalog();
+            }
             return true;
         }
         if let Some(rest) = trimmed.strip_prefix("--developer ") {
@@ -89,13 +115,33 @@ impl StoreWindow {
     }
 
     pub(crate) fn handle_key(&mut self, ch: char) -> bool {
-        if ch == '\x1b' {
+        if ch == keys::F5 {
+            self.retry_connection();
+            return true;
+        }
+        if ch == keys::CTRL_F
+            && matches!(self.route, StoreRoute::Tab(TAB_DISCOVER))
+            && !self.server_offline
+        {
+            self.search.focused = true;
+            self.search.select_all_text();
+            return true;
+        }
+        if ch == keys::ESC {
+            if self.search.focused {
+                self.search.focused = false;
+                self.search.clear_selection();
+                return true;
+            }
             if !matches!(self.route, StoreRoute::Tab(_)) {
                 self.navigate_back();
                 return true;
             }
         }
-        if matches!(self.route, StoreRoute::Tab(TAB_DISCOVER)) && self.search.focused {
+        if matches!(self.route, StoreRoute::Tab(TAB_DISCOVER))
+            && !self.server_offline
+            && self.search.focused
+        {
             let sr = self.tree.rectOf(id::SEARCH_INPUT);
             match self.search.handle_key_ex(Some(sr), ch) {
                 WidgetEvent::Submitted => {
@@ -113,123 +159,127 @@ impl StoreWindow {
     }
 
     pub(crate) fn dispatch_pointer(&mut self, win: &mut ArtanWindow, ev: PointerEvent) -> bool {
-        let (x, y) = match ev {
-            PointerEvent::Move { x, y }
-            | PointerEvent::Down { x, y, .. }
-            | PointerEvent::Up { x, y, .. } => (x, y),
-        };
+        self.ui.begin(ev);
+        let (mx, my) = ev.coords();
+        let mut acted = false;
+        let mut over_ibeam = false;
+        let mut over_interactive = false;
 
-        // 1. CSD header window controls & dragging
-        if self.csd.interact_header(win, &mut self.ui, ev, &[]) {
+        let vp = self.tree.rectOf(id::VIEWPORT);
+        let sb_track = Rect::new(vp.right() - 6, vp.y, 6, vp.h);
+
+        // 1. Continue active scrollbar dragging smoothly across the window
+        if self.content_scroll.is_dragging() {
+            let dirty = self.content_scroll.interact_scrollbar(sb_track, ev);
+            let vis = self.ui.finish(ev);
+            self.update_cursor(win, false, true);
+            return dirty || vis;
+        }
+
+        // 2. CSD Header: window controls (min/max/close with full hover/press), @dev badge, drag & menu
+        if my >= 0 && my < CSD_HEADER_H {
+            let mut excludes = Vec::new();
+            if let Some(badge_r) = self.dev_badge_rect() {
+                excludes.push(badge_r);
+                if self.ui.interact(id::DEV_BADGE, badge_r, ev) {
+                    self.navigate_tab(TAB_DEV_STUDIO);
+                    acted = true;
+                }
+            }
+            if self.csd.interact_header(win, &mut self.ui, ev, &excludes) {
+                acted = true;
+            }
+            let visual_dirty = self.ui.finish(ev);
+            self.update_cursor(win, false, false);
+            return acted || visual_dirty;
+        }
+
+        // 3. Docked Left Sidebar: tabs, Settings & empty-area window drag
+        let side = self.tree.rectOf(id::SIDEBAR);
+        if side.contains(mx, my) {
+            let mut side_btns = Vec::with_capacity(5);
+            for i in 0..4 {
+                let r = self.tree.rectOf(id::side_tab(i));
+                side_btns.push(r);
+                if self.ui.interact(id::side_tab(i), r, ev) {
+                    self.navigate_tab(i);
+                    acted = true;
+                }
+            }
+            let set_r = self.tree.rectOf(id::SIDE_SETTINGS);
+            side_btns.push(set_r);
+            if self.ui.interact(id::SIDE_SETTINGS, set_r, ev) {
+                self.navigate_tab(TAB_SETTINGS);
+                acted = true;
+            }
+            if !acted && self.drag.interact(win, side, ev, &side_btns, false) {
+                let _ = self.ui.finish(ev);
+                return true;
+            }
+        }
+
+        // 4. Status Footer: free-area drag strip
+        let footer = self.tree.rectOf(id::FOOTER);
+        if footer.contains(mx, my) && self.drag.interact(win, footer, ev, &[], false) {
+            let _ = self.ui.finish(ev);
             return true;
         }
 
-        let vp = self.tree.rectOf(id::VIEWPORT);
-
-        match ev {
-            PointerEvent::Move { .. } => {
-                let prev = self.ui.hovered;
-                self.ui.hovered = None;
-                for i in 0..4 {
-                    if self.tree.rectOf(id::side_tab(i)).contains(x, y) {
-                        self.ui.hovered = Some(id::side_tab(i));
-                    }
-                }
-                if self.tree.rectOf(id::SIDE_SETTINGS).contains(x, y) {
-                    self.ui.hovered = Some(id::SIDE_SETTINGS);
-                }
-                if matches!(self.route, StoreRoute::Tab(TAB_DISCOVER))
-                    && self.tree.rectOf(id::BTN_REFRESH).contains(x, y)
-                {
-                    self.ui.hovered = Some(id::BTN_REFRESH);
-                }
-                if vp.contains(x, y) {
-                    // Reverse order so inner buttons win over card background
-                    for h in self.hits.iter().rev() {
-                        if h.rect.contains(x, y) {
-                            self.ui.hovered = Some(h.id);
-                            break;
-                        }
-                    }
-                }
-                return self.ui.hovered != prev;
+        // 5. Discover Search Input & Refresh Button (when online on Discover tab)
+        let show_search =
+            matches!(self.route, StoreRoute::Tab(TAB_DISCOVER)) && !self.server_offline;
+        if show_search {
+            let sr = self.tree.rectOf(id::SEARCH_INPUT);
+            if sr.contains(mx, my) {
+                self.ui.hovered = Some(id::SEARCH_INPUT);
+                over_ibeam = true;
             }
-            PointerEvent::Down { button: 0, .. } => {
-                // Search input focus & click
-                if matches!(self.route, StoreRoute::Tab(TAB_DISCOVER)) {
-                    let sr = self.tree.rectOf(id::SEARCH_INPUT);
-                    if sr.contains(x, y) {
-                        self.search.focused = true;
-                        let _ = self.search.handle_pointer_ex(sr, x, y, true, false, false);
-                        return true;
-                    } else if self.search.focused {
-                        self.search.focused = false;
-                    }
-                    if self.tree.rectOf(id::BTN_REFRESH).contains(x, y) {
-                        self.ui.active = Some(id::BTN_REFRESH);
-                        return true;
-                    }
-                }
-                for i in 0..4 {
-                    if self.tree.rectOf(id::side_tab(i)).contains(x, y) {
-                        self.ui.active = Some(id::side_tab(i));
-                        return true;
-                    }
-                }
-                if self.tree.rectOf(id::SIDE_SETTINGS).contains(x, y) {
-                    self.ui.active = Some(id::SIDE_SETTINGS);
-                    return true;
-                }
-                if vp.contains(x, y) {
-                    for h in self.hits.iter().rev() {
-                        if h.rect.contains(x, y) {
-                            self.ui.active = Some(h.id);
-                            return true;
-                        }
-                    }
-                }
-                return false;
-            }
-            PointerEvent::Up { button: 0, .. } => {
-                let Some(act_id) = self.ui.active.take() else {
-                    return false;
-                };
-                for i in 0..4 {
-                    if act_id == id::side_tab(i) && self.tree.rectOf(id::side_tab(i)).contains(x, y)
-                    {
-                        self.navigate_tab(i);
-                        return true;
-                    }
-                }
-                if act_id == id::SIDE_SETTINGS
-                    && self.tree.rectOf(id::SIDE_SETTINGS).contains(x, y)
-                {
-                    self.navigate_tab(TAB_SETTINGS);
-                    return true;
-                }
-                if act_id == id::BTN_REFRESH
-                    && self.tree.rectOf(id::BTN_REFRESH).contains(x, y)
-                {
+            let prev_text = self.search.text.clone();
+            let (s_dirty, _inside) = self.search.interact(sr, ev);
+            if s_dirty {
+                acted = true;
+                if prev_text != self.search.text {
+                    self.content_scroll.offset = 0;
                     self.refresh_catalog();
-                    self.refresh_installed();
-                    return true;
                 }
-                if vp.contains(x, y) {
-                    let chosen = self
-                        .hits
-                        .iter()
-                        .rev()
-                        .find(|h| h.id == act_id && h.rect.contains(x, y))
-                        .map(|h| h.action.clone());
-                    if let Some(action) = chosen {
-                        self.run_action(win, action);
-                        return true;
+            }
+            let rr = self.tree.rectOf(id::BTN_REFRESH);
+            if self.ui.interact(id::BTN_REFRESH, rr, ev) {
+                self.refresh_catalog();
+                self.refresh_installed();
+                acted = true;
+            }
+        }
+
+        // 6. Scrollable Viewport scrollbar + interactive hit regions
+        if self.content_scroll.interact_scrollbar(sb_track, ev) {
+            acted = true;
+            over_interactive = true;
+        } else if vp.contains(mx, my) {
+            if sb_track.contains(mx, my) && self.content_scroll.max_offset() > 0 {
+                over_interactive = true;
+            } else {
+                // Reverse order so inner buttons/links take priority over outer card backgrounds
+                let mut chosen: Option<HitAction> = None;
+                for h in self.hits.iter().rev() {
+                    let vis = intersect_rect(h.rect, vp);
+                    if vis.w > 0 && vis.h > 0 && vis.contains(mx, my) {
+                        if self.ui.interact(h.id, vis, ev) {
+                            chosen = Some(h.action.clone());
+                        }
+                        break;
                     }
                 }
-                return true;
+                if let Some(action) = chosen {
+                    self.run_action(win, action);
+                    acted = true;
+                }
             }
-            _ => false,
         }
+
+        let visual_dirty = self.ui.finish(ev);
+        self.update_cursor(win, over_ibeam, over_interactive);
+        acted || visual_dirty
     }
 
     fn run_action(&mut self, win: &mut ArtanWindow, action: HitAction) {
@@ -247,26 +297,10 @@ impl StoreWindow {
                 self.navigate_dev_page(&handle);
             }
             HitAction::InstallApp(app_id) => {
-                let out = exec_shell(&format!("store install {}", app_id));
-                let first = out.lines().next().unwrap_or("").trim();
-                let ntitle = self.loc.tr("store.title", "Store");
-                if first.to_ascii_lowercase().contains("store install failed:") {
-                    self.last_error = String::from(first);
-                    self.status = String::from(first);
-                } else {
-                    self.last_error.clear();
-                    self.status = if first.is_empty() {
-                        self.loc.tr("store.status.installed", "Application installed successfully")
-                    } else {
-                        String::from(first)
-                    };
-                    let _ = notify(&ntitle, &self.status, 1);
-                    self.refresh_catalog();
-                    self.refresh_installed();
-                    if let StoreRoute::AppDetail(ref cur_id) = self.route.clone() {
-                        let _ = self.load_app_detail(cur_id);
-                    }
-                }
+                self.start_bg_job(
+                    &format!("store install {}", app_id),
+                    PendingJobKind::InstallApp(app_id),
+                );
             }
             HitAction::UninstallPrompt(app_id, app_name) => {
                 self.pending_action_id = app_id;
@@ -378,6 +412,14 @@ impl StoreWindow {
                 let cur = self.server_url.clone();
                 let _ = win.inputDialog(TAG_STORE_URL, 4, &title, &prompt, &cur);
             }
+            HitAction::RetryConnection => {
+                if self.pending_job.is_none() {
+                    self.retry_connection();
+                }
+            }
+            HitAction::OpenSettings => {
+                self.navigate_tab(TAB_SETTINGS);
+            }
         }
     }
 
@@ -444,17 +486,7 @@ impl StoreWindow {
                     self.wiz_handle, self.wiz_email, self.wiz_pass, dname
                 );
                 self.wiz_pass.clear();
-                let out = exec_shell(&cmd);
-                let first = out.lines().next().unwrap_or("").trim();
-                if first.to_ascii_lowercase().contains("failed:") {
-                    self.last_error = String::from(first);
-                    self.status = String::from(first);
-                } else {
-                    self.last_error.clear();
-                    self.refresh_dev_studio();
-                    self.status = String::from(first);
-                    let _ = notify(&self.loc.tr("store.studio.heading", "Artan Developer Studio"), &self.status, 1);
-                }
+                self.start_bg_job(&cmd, PendingJobKind::DevRegister);
                 true
             }
             TAG_DEV_LOGIN_ID => {
@@ -471,16 +503,7 @@ impl StoreWindow {
             TAG_DEV_LOGIN_PASS => {
                 if !val.is_empty() && !self.wiz_login_id.is_empty() {
                     let cmd = format!("store dev login {} {}", self.wiz_login_id, val);
-                    let out = exec_shell(&cmd);
-                    let first = out.lines().next().unwrap_or("").trim();
-                    if first.to_ascii_lowercase().contains("failed:") {
-                        self.last_error = String::from(first);
-                        self.status = String::from(first);
-                    } else {
-                        self.last_error.clear();
-                        self.refresh_dev_studio();
-                        self.status = String::from(first);
-                    }
+                    self.start_bg_job(&cmd, PendingJobKind::DevLogin);
                 }
                 true
             }
@@ -507,18 +530,7 @@ impl StoreWindow {
                     } else {
                         format!("store dev publish {} {}", self.wiz_pub_path, val)
                     };
-                    let out = exec_shell(&cmd);
-                    let first = out.lines().next().unwrap_or("").trim();
-                    if first.to_ascii_lowercase().contains("failed:") {
-                        self.last_error = String::from(first);
-                        self.status = String::from(first);
-                    } else {
-                        self.last_error.clear();
-                        self.refresh_dev_studio();
-                        self.refresh_catalog();
-                        self.status = String::from(first);
-                        let _ = notify(&self.loc.tr("store.studio.heading", "Artan Developer Studio"), &self.status, 1);
-                    }
+                    self.start_bg_job(&cmd, PendingJobKind::DevPublish);
                 }
                 true
             }
@@ -545,7 +557,9 @@ impl StoreWindow {
                     self.last_error.clear();
                     self.refresh_status();
                     self.refresh_catalog();
-                    self.status = String::from(out.trim());
+                    if !self.server_offline && !out.trim().is_empty() {
+                        self.status = String::from(out.trim());
+                    }
                 } else {
                     self.status = self
                         .loc

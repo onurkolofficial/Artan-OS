@@ -1,6 +1,6 @@
 //! # Artan UI Frosted-Glass Right-Click Context Menu (`kernel/src/ui/context_menu.rs`)
 //!
-//! Renders and hit-tests `Layer 4` floating frosted-glass context menus (`40px` rows)
+//! Renders and hit-tests `Layer 4` floating frosted-glass context menus (`38px` rows)
 //! with cascading hover submenus (`>`) and active-option checkmarks.
 
 use alloc::string::String;
@@ -104,6 +104,7 @@ pub enum ContextMenuCommand {
     DockToggleWindow(WindowId),
     DockCloseWindows(Vec<WindowId>),
     LauncherOpen(String),
+    LaunchAppWithArgs { app_path: String, args: String },
     LauncherRunAsAdmin { path: String, name: String },
     LauncherProperties(String),
     LauncherUninstall { app_id: String, name: String },

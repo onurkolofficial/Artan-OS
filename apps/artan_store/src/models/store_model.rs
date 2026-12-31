@@ -177,6 +177,24 @@ pub enum HitAction {
     DevUnpublishPrompt(String, String),
     DevOpenMyPage,
     EditServerUrl,
+    RetryConnection,
+    OpenSettings,
+}
+
+/// Active asynchronous background shell job being polled by `StoreWindow::onTick`.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub enum PendingJobKind {
+    Catalog,
+    Developers,
+    AppDetail(String),
+    DevPage(String),
+    DevMe,
+    DevApps,
+    InstallApp(String),
+    DevRegister,
+    DevLogin,
+    DevPublish,
 }
 
 /// Rendered interactive rectangle inside the scrollable viewport.

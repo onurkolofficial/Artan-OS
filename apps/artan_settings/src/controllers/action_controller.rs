@@ -747,7 +747,7 @@ impl SettingsWindow {
                     .tr("settings.update.url_dialog_title", "Update Server URL");
                 let prompt = self.loc.tr(
                     "settings.update.url_dialog_prompt",
-                    "Enter Cloud Run or HTTPS update server base URL (e.g. https://updates.artanos.org):",
+                    "Enter GitHub Pages or HTTPS update server base URL (e.g. https://onurkolofficial.github.io/Artan-OS):",
                 );
                 let cur = self.update_status.server_url.clone();
                 if !win.inputDialog(TAG_UPDATE_URL_INPUT, 4, &title, &prompt, &cur) {

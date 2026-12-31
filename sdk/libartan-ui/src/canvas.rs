@@ -452,6 +452,20 @@ impl<'a> Canvas<'a> {
         color: Color,
         clip_right: i32,
     ) {
+        self.blit_alpha_glyph_styled(x, y, m, alpha, color, clip_right, false, false);
+    }
+
+    fn blit_alpha_glyph_styled(
+        &mut self,
+        x: i32,
+        y: i32,
+        m: &SharedGlyphMetrics,
+        alpha: &[u8],
+        color: Color,
+        clip_right: i32,
+        bold: bool,
+        italic: bool,
+    ) {
         if m.width <= 0 || m.height <= 0 || alpha.is_empty() {
             return;
         }
@@ -465,6 +479,11 @@ impl<'a> Canvas<'a> {
             if py < 0 || py >= self.height {
                 continue;
             }
+            let shear = if italic {
+                (m.height - 1 - ry).max(0) / 4
+            } else {
+                0
+            };
             let row_off = (ry as usize) * (m.width as usize);
             for rx in 0..m.width {
                 let idx = row_off + (rx as usize);
@@ -475,12 +494,20 @@ impl<'a> Canvas<'a> {
                 if ga == 0 {
                     continue;
                 }
-                let px = gx0 + rx;
-                if px < 0 || px >= max_x {
-                    continue;
-                }
+                let px = gx0 + rx + shear;
                 let eff_a = ((ga * base_a + 127) / 255) as u8;
-                self.blend_pixel(px, py, color.with_alpha(eff_a));
+                if px >= 0 && px < max_x {
+                    self.blend_pixel(px, py, color.with_alpha(eff_a));
+                }
+                if bold {
+                    let bpx = px + 1;
+                    if bpx >= 0 && bpx < max_x {
+                        let bold_a = ((eff_a as u32 * 3) / 4) as u8;
+                        if bold_a > 0 {
+                            self.blend_pixel(bpx, py, color.with_alpha(bold_a));
+                        }
+                    }
+                }
             }
         }
     }
@@ -552,16 +579,33 @@ impl<'a> Canvas<'a> {
     /// Draws UTF-8 text at an explicit TrueType pixel height (`12..=48px`, e.g. `13px` tray labels).
     pub fn draw_text_px(
         &mut self,
-        mut x: i32,
+        x: i32,
         y: i32,
         text: &str,
         color: Color,
         px_height: i32,
         max_w: i32,
     ) {
+        let _ = self.draw_text_styled_px(x, y, text, color, px_height, max_w, false, false);
+    }
+
+    /// Draws UTF-8 text at an explicit TrueType pixel height (`12..=48px`) with optional
+    /// faux-bold and sheared italic styling, returning total horizontal advance in pixels.
+    pub fn draw_text_styled_px(
+        &mut self,
+        mut x: i32,
+        y: i32,
+        text: &str,
+        color: Color,
+        px_height: i32,
+        max_w: i32,
+        bold: bool,
+        italic: bool,
+    ) -> i32 {
         if max_w <= 0 {
-            return;
+            return 0;
         }
+        let start_x = x;
         let ph = px_height.clamp(12, 48);
         let limit_x = x + max_w;
         for ch in text.chars() {
@@ -569,7 +613,7 @@ impl<'a> Canvas<'a> {
                 break;
             }
             let drawn = with_cached_glyph(ch, ph, |m, alpha| {
-                self.blit_alpha_glyph(x, y, m, alpha, color, limit_x);
+                self.blit_alpha_glyph_styled(x, y, m, alpha, color, limit_x, bold, italic);
                 m.advance
             });
             match drawn {
@@ -577,11 +621,15 @@ impl<'a> Canvas<'a> {
                 None => {
                     if ch != ' ' {
                         self.draw_char_fallback(x, y, ch, color, 1);
+                        if bold {
+                            self.draw_char_fallback(x + 1, y, ch, color.with_alpha((color.a() as u32 * 3 / 4) as u8), 1);
+                        }
                     }
                     x += (CHAR_ADVANCE * ph) / 16;
                 }
             }
         }
+        x - start_x
     }
 
     /// Measures UTF-8 text width at an explicit TrueType pixel height (`12..=48px`).

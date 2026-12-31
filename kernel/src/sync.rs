@@ -76,6 +76,25 @@ impl<T> IrqSpinLock<T> {
             saved_rflags,
         }
     }
+
+    /// Attempts to acquire the lock without spinning; returns `None` if already locked.
+    #[inline]
+    pub fn try_lock(&self) -> Option<IrqSpinLockGuard<'_, T>> {
+        let saved_rflags = save_rflags_and_cli();
+        if self
+            .locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            Some(IrqSpinLockGuard {
+                lock: self,
+                saved_rflags,
+            })
+        } else {
+            restore_rflags(saved_rflags);
+            None
+        }
+    }
 }
 
 /// RAII guard releasing [`IrqSpinLock`] and restoring `RFLAGS.IF` on drop.

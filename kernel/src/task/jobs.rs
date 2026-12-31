@@ -16,7 +16,7 @@ use crate::shell::{self, StringShellSink};
 use crate::sync::IrqSpinLock;
 
 const MAX_BG_JOBS: usize = 32;
-const MAX_OUTPUT_BYTES: usize = 8192;
+const MAX_OUTPUT_BYTES: usize = 65536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BgJobState {
@@ -56,6 +56,7 @@ struct BgJobEntry {
     started_ms: u64,
     finished_ms: u64,
     output: String,
+    silent: bool,
 }
 
 struct JobManager {
@@ -123,7 +124,7 @@ fn bg_worker_loop() {
             output.push_str("\n...[truncated]\n");
         }
 
-        let cancelled = {
+        let (cancelled, silent) = {
             let mut mgr = JOB_MGR.lock();
             if let Some(job) = mgr.jobs.iter_mut().find(|j| j.id == jid) {
                 let was_cancelled = job.state == BgJobState::Cancelled;
@@ -132,13 +133,13 @@ fn bg_worker_loop() {
                 }
                 job.finished_ms = fin_ms;
                 job.output = output;
-                was_cancelled
+                (was_cancelled, job.silent)
             } else {
-                false
+                (false, true)
             }
         };
 
-        if !cancelled {
+        if !cancelled && !silent {
             let summary = format!("[job #{}] done (exit={}) — {}\n", jid, code, cmd);
             super::enqueue_console_output(&summary);
             serial_println!("[JOBS] {}", summary.trim());
@@ -146,8 +147,7 @@ fn bg_worker_loop() {
     }
 }
 
-/// Submits a shell command or `.artsc` script for asynchronous background execution.
-pub fn submit_bg_job(cmd: &str) -> Result<u32, &'static str> {
+fn submit_bg_job_inner(cmd: &str, silent: bool) -> Result<u32, &'static str> {
     let clean = cmd.trim();
     if clean.is_empty() {
         return Err("empty background command");
@@ -176,9 +176,21 @@ pub fn submit_bg_job(cmd: &str) -> Result<u32, &'static str> {
         started_ms: timer::uptime_ms(),
         finished_ms: 0,
         output: String::new(),
+        silent,
     });
     mgr.queue.push_back(id);
     Ok(id)
+}
+
+/// Submits a shell command or `.artsc` script for asynchronous background execution.
+pub fn submit_bg_job(cmd: &str) -> Result<u32, &'static str> {
+    submit_bg_job_inner(cmd, false)
+}
+
+/// Submits a silent background shell command (no Terminal console completion banner),
+/// intended for non-blocking Ring 3 GUI apps polling via `jobpoll`.
+pub fn submit_bg_job_silent(cmd: &str) -> Result<u32, &'static str> {
+    submit_bg_job_inner(cmd, true)
 }
 
 /// Returns a snapshot of all tracked background jobs.
@@ -204,6 +216,19 @@ pub fn job_output(id: u32) -> Option<(String, BgJobState, String)> {
         .iter()
         .find(|j| j.id == id)
         .map(|j| (j.command.clone(), j.state, j.output.clone()))
+}
+
+/// Polls a background job and consumes its entry + output once finished or cancelled.
+pub fn poll_job_consume(id: u32) -> Option<(BgJobState, Option<String>)> {
+    let mut mgr = JOB_MGR.lock();
+    let pos = mgr.jobs.iter().position(|j| j.id == id)?;
+    let st = mgr.jobs[pos].state;
+    if matches!(st, BgJobState::Queued | BgJobState::Running) {
+        Some((st, None))
+    } else {
+        let entry = mgr.jobs.remove(pos);
+        Some((st, Some(entry.output)))
+    }
 }
 
 /// Marks a queued or running background job as cancelled.

@@ -7,14 +7,14 @@ use libartan::locale::LocaleCatalog;
 use libartan::{clipboard_get, clipboard_set, exec_shell, poll_console, sys_config};
 use libartan_ui::{
     ctrl_held, keys, shift_held, AppHandler, ArtanApp, ArtanWindow, Canvas, ContextMenuState,
-    CsdState, PointerEvent, ScrollState, TabStrip, Theme, Tooltip, UiState, ViewTree,
+    CsdState, NumberInput, PointerEvent, ScrollState, TabStrip, Theme, Tooltip, UiState, ViewTree,
     WindowConfig, CSD_HEADER_H,
 };
 
 use crate::id;
 use crate::layouts::term_layout::TermLayout;
 use crate::models::term_model::*;
-use crate::models::term_settings::TermSettings;
+use crate::models::term_settings::{TermSettings, TermSettingsCat};
 use crate::views::settings_view;
 
 pub(crate) struct TerminalWindow {
@@ -29,7 +29,10 @@ pub(crate) struct TerminalWindow {
     pub(crate) history: Vec<String>,
     pub(crate) settings: TermSettings,
     pub(crate) settings_open: bool,
+    pub(crate) settings_cat: TermSettingsCat,
     pub(crate) settings_scroll: ScrollState,
+    pub(crate) num_font: NumberInput,
+    pub(crate) num_scrollback: NumberInput,
     pub(crate) history_cleared_note: bool,
     pub(crate) launched_as_admin: bool,
     pub(crate) home_dir: String,
@@ -93,8 +96,13 @@ impl TerminalWindow {
             active_tab: 0,
             tab_strip: TabStrip::new(id::TAB_STRIP),
             history: Vec::new(),
+            num_font: NumberInput::new(settings.font_px, 12, 32)
+                .with_step(1)
+                .with_suffix("px"),
+            num_scrollback: NumberInput::new(settings.max_lines as i32, 100, 5000).with_step(50),
             settings,
             settings_open: false,
+            settings_cat: TermSettingsCat::Appearance,
             settings_scroll: ScrollState::new(),
             history_cleared_note: false,
             launched_as_admin,
@@ -355,7 +363,17 @@ impl AppHandler for TerminalWindow {
         }
         let area = self.tree.rectOf(id::TERM_AREA);
         if self.settings_open {
-            return settings_view::scroll_settings(area, &mut self.settings_scroll, delta_y);
+            return settings_view::scroll_settings_wheel(
+                area,
+                self.settings_cat,
+                &mut self.settings,
+                &mut self.num_font,
+                &mut self.num_scrollback,
+                &mut self.settings_scroll,
+                x,
+                y,
+                delta_y,
+            );
         }
         let line_h = self.settings.line_h();
         let tab = self.cur_mut();
@@ -438,6 +456,15 @@ impl AppHandler for TerminalWindow {
         }
 
         if self.settings_open {
+            if settings_view::handle_settings_key(
+                &mut self.settings,
+                self.settings_cat,
+                &mut self.num_font,
+                &mut self.num_scrollback,
+                ch,
+            ) {
+                return true;
+            }
             if ch == keys::ESC {
                 self.settings_open = false;
                 return true;

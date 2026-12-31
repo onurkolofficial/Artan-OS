@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod alloc_heap;
+pub mod ctx_menu;
 pub mod locale;
 pub mod logger;
 pub mod net;
@@ -41,13 +42,14 @@ pub use artan_shared::syscall::{
     SYS_WRITE_FILE, SYS_YIELD,
 };
 pub use artan_shared::{
-    artcut, artdrv, audio_op, camera_op, capture_cmd, clipboard_mime, cursor_kind, dialog_kind,
-    dialog_op, drv_op, fop_ctl, fop_kind, fop_state, fs_op, image_op, loc_op, net_op, notify_tone,
-    shell_action, shell_cmd, shell_op, shell_region_flags, shell_region_style, video_op, win_ctl,
-    win_event, win_flags, AudioOpDesc, CameraOpDesc, CaptureActionDesc, CaptureStatusDesc,
-    DrvOpDesc, DrvPciDevice, FsOpDesc, ImageOpDesc, LocationFix, NetOpDesc, NotifyDesc,
-    RawInputState, RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion,
-    SysDialogDesc, SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION,
+    artcut, artdrv, audio_op, camera_op, capture_cmd, capture_img_fmt, capture_vid_fmt,
+    clipboard_mime, cursor_kind, dialog_kind, dialog_op, drv_op, fop_ctl, fop_kind, fop_state,
+    fs_op, image_op, loc_op, net_op, notify_tone, shell_action, shell_cmd, shell_op,
+    shell_region_flags, shell_region_style, video_op, win_ctl, win_event, win_flags, AudioOpDesc,
+    CameraOpDesc, CaptureActionDesc, CaptureConfigDesc, CaptureStatusDesc, DrvOpDesc,
+    DrvPciDevice, FsOpDesc, ImageOpDesc, LocationFix, NetOpDesc, NotifyDesc, RawInputState,
+    RtcDateTime, SharedGlyphMetrics, SharedThemeInfo, ShellOpDesc, ShellRegion, SysDialogDesc,
+    SystemInfoSnapshot, VideoOpDesc, WinCreateDesc, WinEvent, ARTAN_KERNEL_VERSION,
     ARTAN_OS_VERSION,
 };
 
@@ -958,6 +960,174 @@ pub fn file_op_status() -> Option<(u32, u64)> {
     }
 }
 
+/// Registers an app-driven progress card (e.g., `fop_kind::ARCHIVE_CREATE` / `ARCHIVE_EXTRACT` / `CUSTOM`)
+/// inside the system bottom-corner File Operations overlay (`SYS_FS_OP::JOB_BEGIN_EXT`).
+pub fn begin_file_op_progress(
+    kind: u32,
+    current_name: &str,
+    dest_label: &str,
+    total_items: u32,
+    total_bytes: u64,
+) -> Option<u64> {
+    let mut desc = FsOpDesc {
+        path_ptr: if dest_label.is_empty() { 0 } else { dest_label.as_ptr() as u64 },
+        path_len: dest_label.len() as u64,
+        buf_ptr: if current_name.is_empty() { 0 } else { current_name.as_ptr() as u64 },
+        buf_len: current_name.len() as u64,
+        path2_len: ((total_items.max(1) as u64) << 32),
+        total_size: total_bytes,
+        flags: kind,
+        node_kind: total_items.max(1),
+        ..FsOpDesc::default()
+    };
+    let r = syscall2(
+        SYS_FS_OP,
+        fs_op::JOB_BEGIN_EXT,
+        (&mut desc as *mut FsOpDesc) as u64,
+    );
+    if r == SYSCALL_ERR || desc.offset == 0 {
+        None
+    } else {
+        Some(desc.offset)
+    }
+}
+
+/// Updates an app-driven progress card (`SYS_FS_OP::JOB_UPDATE_EXT`).
+/// Returns the authoritative live `fop_state::*` (allowing apps to honor Pause/Cancel clicks).
+pub fn update_file_op_progress(
+    job_id: u64,
+    state: u32,
+    current_name: &str,
+    done_items: u32,
+    total_items: u32,
+    done_bytes: u64,
+    total_bytes: u64,
+) -> Option<u32> {
+    if job_id == 0 {
+        return None;
+    }
+    let mut desc = FsOpDesc {
+        buf_ptr: if current_name.is_empty() { 0 } else { current_name.as_ptr() as u64 },
+        buf_len: current_name.len() as u64,
+        offset: job_id,
+        path2_ptr: done_bytes,
+        path2_len: ((total_items as u64) << 32) | (done_items as u64),
+        total_size: total_bytes,
+        flags: state,
+        ..FsOpDesc::default()
+    };
+    if syscall2(
+        SYS_FS_OP,
+        fs_op::JOB_UPDATE_EXT,
+        (&mut desc as *mut FsOpDesc) as u64,
+    ) == 0
+    {
+        Some(desc.node_kind)
+    } else {
+        None
+    }
+}
+
+/// Ergonomic SDK handle for reporting live Ring 3 operation progress into the native
+/// bottom-corner File Operations progress overlay, with built-in cooperative Pause/Cancel handling.
+pub struct FileOpProgress {
+    job_id: u64,
+    finished: bool,
+}
+
+impl FileOpProgress {
+    pub fn start(
+        kind: u32,
+        current_name: &str,
+        dest_label: &str,
+        total_items: u32,
+        total_bytes: u64,
+    ) -> Self {
+        let job_id =
+            begin_file_op_progress(kind, current_name, dest_label, total_items, total_bytes)
+                .unwrap_or(0);
+        Self {
+            job_id,
+            finished: false,
+        }
+    }
+
+    /// Reports incremental progress; blocks cooperatively while paused on the overlay card.
+    /// Returns `false` if the user clicked Cancel (`×`) so the caller should abort cleanly.
+    pub fn report(
+        &mut self,
+        current_name: &str,
+        done_items: u32,
+        total_items: u32,
+        done_bytes: u64,
+        total_bytes: u64,
+    ) -> bool {
+        if self.job_id == 0 || self.finished {
+            return true;
+        }
+        loop {
+            match update_file_op_progress(
+                self.job_id,
+                fop_state::RUNNING,
+                current_name,
+                done_items,
+                total_items,
+                done_bytes,
+                total_bytes,
+            ) {
+                Some(fop_state::CANCELLED) => {
+                    self.finished = true;
+                    return false;
+                }
+                Some(fop_state::PAUSED) => {
+                    sleep_ms(40);
+                }
+                _ => {
+                    yield_now();
+                    return true;
+                }
+            }
+        }
+    }
+
+    pub fn finish(&mut self, current_name: &str, total_items: u32, total_bytes: u64) {
+        if self.job_id != 0 && !self.finished {
+            let _ = update_file_op_progress(
+                self.job_id,
+                fop_state::COMPLETED,
+                current_name,
+                total_items.max(1),
+                total_items.max(1),
+                total_bytes,
+                total_bytes,
+            );
+            self.finished = true;
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if self.job_id != 0 && !self.finished {
+            let _ = update_file_op_progress(self.job_id, fop_state::CANCELLED, "", 0, 0, 0, 0);
+            self.finished = true;
+        }
+    }
+
+    pub fn fail(&mut self, current_name: &str) {
+        if self.job_id != 0 && !self.finished {
+            let _ = update_file_op_progress(
+                self.job_id,
+                fop_state::FAILED,
+                current_name,
+                0,
+                0,
+                0,
+                0,
+            );
+            self.finished = true;
+        }
+    }
+}
+
 /// Queries the current GPS/GNSS coordinate fix (`SYS_LOCATION_OP::GET_FIX`).
 /// Returns `None` if system Location Services are off or this app's location access is blocked.
 pub fn get_location_fix() -> Option<LocationFix> {
@@ -1429,6 +1599,34 @@ pub fn capture_select_region(auto_action: u32, fps: u32, hide_self: bool) -> boo
 /// Clears any stored screen capture region selection.
 pub fn capture_clear_region() -> bool {
     syscall2(SYS_CAPTURE_CTL, capture_cmd::CLEAR_REGION, 0) == 0
+}
+
+/// Configures output file formats, encoding quality, video width, and save folders for Screen Capture.
+pub fn capture_set_config(
+    image_format: u32,
+    video_format: u32,
+    jpeg_quality: u32,
+    video_max_w: u32,
+    image_dir: &str,
+    video_dir: &str,
+) -> bool {
+    let ib = image_dir.as_bytes();
+    let vb = video_dir.as_bytes();
+    let desc = CaptureConfigDesc {
+        image_format,
+        video_format,
+        jpeg_quality,
+        video_max_w,
+        image_dir_ptr: if ib.is_empty() { 0 } else { ib.as_ptr() as u64 },
+        image_dir_len: ib.len() as u64,
+        video_dir_ptr: if vb.is_empty() { 0 } else { vb.as_ptr() as u64 },
+        video_dir_len: vb.len() as u64,
+    };
+    syscall2(
+        SYS_CAPTURE_CTL,
+        capture_cmd::SET_CONFIG,
+        (&desc as *const CaptureConfigDesc) as u64,
+    ) == 0
 }
 
 /// High-level video metadata returned by [`video_probe`].
@@ -2228,7 +2426,14 @@ pub fn is_archive_extension(name: &str) -> bool {
                 .zip(ext.iter())
                 .all(|(a, b)| a.to_ascii_lowercase() == *b)
     };
-    ends(b".zip") || ends(b".tar")
+    ends(b".zip")
+        || ends(b".tar")
+        || ends(b".tgz")
+        || ends(b".tar.gz")
+        || ends(b".gz")
+        || ends(b".iso")
+        || ends(b".rar")
+        || ends(b".cpio")
 }
 
 /// Decoded image metadata returned by [`image_probe`], [`image_decode`], and [`image_decode_anim_frame`].
@@ -2438,13 +2643,37 @@ pub fn shell_open_desktop_menu(
     can_edit: bool,
     can_open_with: bool,
 ) -> bool {
+    shell_open_desktop_menu_with_paths(screen_x, screen_y, on_shortcut, can_edit, can_open_with, &[])
+}
+
+pub fn shell_open_desktop_menu_with_paths(
+    screen_x: i32,
+    screen_y: i32,
+    on_shortcut: bool,
+    can_edit: bool,
+    can_open_with: bool,
+    selected_paths: &[alloc::string::String],
+) -> bool {
     let flags = (if on_shortcut { 1 } else { 0 })
         | (if can_edit { 2 } else { 0 })
         | (if can_open_with { 4 } else { 0 });
+    let mut joined = alloc::string::String::new();
+    for p in selected_paths {
+        let t = p.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push('\n');
+        }
+        joined.push_str(t);
+    }
     let mut desc = ShellOpDesc {
         a: screen_x,
         b: screen_y,
         c: flags,
+        in_ptr: if joined.is_empty() { 0 } else { joined.as_ptr() as u64 },
+        in_len: joined.len() as u64,
         ..ShellOpDesc::default()
     };
     syscall2(

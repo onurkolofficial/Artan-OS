@@ -352,6 +352,40 @@ pub mod capture_cmd {
     pub const STOP_RECORD: u64 = 3;
     pub const SELECT_REGION: u64 = 4;
     pub const CLEAR_REGION: u64 = 5;
+    pub const SET_CONFIG: u64 = 6;
+}
+
+/// Screenshot output format IDs for [`CaptureConfigDesc::image_format`].
+pub mod capture_img_fmt {
+    pub const PNG: u32 = 0;
+    pub const JPEG: u32 = 1;
+    pub const BMP: u32 = 2;
+}
+
+/// Screen recording output format IDs for [`CaptureConfigDesc::video_format`].
+pub mod capture_vid_fmt {
+    pub const AVI: u32 = 0;
+    pub const MJPEG: u32 = 1;
+}
+
+/// Output format & save directory configuration passed to `SYS_CAPTURE_CTL (capture_cmd::SET_CONFIG)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaptureConfigDesc {
+    /// `0 = PNG`, `1 = JPEG`, `2 = BMP`.
+    pub image_format: u32,
+    /// `0 = AVI (MJPEG)`, `1 = Raw MJPEG (.mjpeg)`.
+    pub video_format: u32,
+    /// JPEG / MJPEG encoding quality (`50..=98`, `0` = default `88`).
+    pub jpeg_quality: u32,
+    /// Maximum encoded video frame width (`480..=1280`, `0` = default `640`).
+    pub video_max_w: u32,
+    /// Optional UTF-8 directory path for screenshots (empty = default `~/Pictures`).
+    pub image_dir_ptr: u64,
+    pub image_dir_len: u64,
+    /// Optional UTF-8 directory path for recordings (empty = default `~/Videos`).
+    pub video_dir_ptr: u64,
+    pub video_dir_len: u64,
 }
 
 /// Action descriptor passed to `SYS_CAPTURE_CTL` (`TAKE_SCREENSHOT`, `START_RECORD`, `SELECT_REGION`).
@@ -1076,6 +1110,8 @@ pub mod shell_op {
     pub const TRAY_UNREGISTER: u64 = 16;
     /// Hit-test whether screen point `(a=screen_x, b=screen_y)` lies over a visible Ring 3 app window (`a=1/0`).
     pub const HIT_TEST_WINDOW: u64 = 17;
+    /// List registered application context-menu extensions (`app_id|app_path|group|group_icon|item_id|target|icon|label|args\n`).
+    pub const LIST_CONTEXT_MENUS: u64 = 18;
 }
 
 /// Command IDs delivered inside [`win_event::SHELL_CMD`] (`ev.a`).
@@ -1250,14 +1286,19 @@ pub mod fs_op {
     pub const JOB_SUBMIT: u64 = 4;
     pub const JOB_CTL: u64 = 5;
     pub const JOB_STATUS: u64 = 6;
+    pub const JOB_BEGIN_EXT: u64 = 7;
+    pub const JOB_UPDATE_EXT: u64 = 8;
 }
 
-/// Asynchronous background file operation kinds (`SYS_FS_OP::JOB_SUBMIT`).
+/// Asynchronous background file operation kinds (`SYS_FS_OP::JOB_SUBMIT` / `JOB_BEGIN_EXT`).
 pub mod fop_kind {
     pub const COPY: u32 = 1;
     pub const MOVE: u32 = 2;
     pub const DELETE: u32 = 3;
     pub const TRASH: u32 = 4;
+    pub const ARCHIVE_CREATE: u32 = 5;
+    pub const ARCHIVE_EXTRACT: u32 = 6;
+    pub const CUSTOM: u32 = 7;
 }
 
 /// Control commands for background file operation jobs (`SYS_FS_OP::JOB_CTL`).

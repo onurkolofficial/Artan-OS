@@ -188,7 +188,7 @@ python scripts/build-app.py apps/artan_notlar --release --installer
 `apps/` altındaki tüm yerleşik grafik uygulamalar ve hibrit kabuk katmanları bu standartta geliştirilmiştir:
 - **Referans Pilotlar:** [`apps/artan_calculator/`](../../../apps/artan_calculator/), [`apps/artan_notepad/`](../../../apps/artan_notepad/)
 - **Çekirdek Sistem Uygulamaları:** [`apps/artan_filemanager/`](../../../apps/artan_filemanager/), [`apps/artan_monitor/`](../../../apps/artan_monitor/), [`apps/artan_settings/`](../../../apps/artan_settings/)
-- **Üretkenlik & Medya Uygulamaları:** `artan_archive`, `artan_clock`, `artan_terminal`, `artan_devices`, `artan_installer`, `artan_uikit`, `artan_media`, `artan_photos`, `artan_video`, `artan_capture`, `artan_camera`
+- **Üretkenlik & Medya Uygulamaları:** `artan_archive`, `artan_clock`, `artan_terminal`, `artan_devices`, `artan_installer`, `artan_guide`, `artan_media`, `artan_photos`, `artan_video`, `artan_capture`, `artan_camera`
 - **Hibrit Masaüstü ve Panel Kabuğu:** [`apps/artan_desktop/`](../../../apps/artan_desktop/), [`apps/artan_shell/`](../../../apps/artan_shell/)
 
 Bu tek tip mimari, gelecekteki **Faz 26B — Artan Software Studio (`studio.artapp`)** yerel IDE'sinin GUI, CLI, sürücü (`.artdrv`) ve servis projelerini tek standart üzerinden oluşturup yönetmesini doğrudan destekler.

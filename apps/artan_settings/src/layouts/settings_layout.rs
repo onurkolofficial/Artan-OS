@@ -50,11 +50,16 @@ impl SettingsLayout {
         tree.register(id::SIDEBAR_HOME, sb_home).focusable();
         tree.register(id::SIDEBAR_NAV, sb_nav);
 
-        // Home hero & viewport
+        // Home scrollable viewport (contains welcome hero banner, heading, and category cards)
         let hero_h = if height < 560 { 96 } else { 112 };
-        let hero = Rect::new(HOME_SIDE_PAD, CSD_HEADER_H + 10, (width - HOME_SIDE_PAD * 2).max(160), hero_h);
-        let hvp_y = hero.bottom() + 48;
-        let hvp = Rect::new(HOME_SIDE_PAD, hvp_y, (width - HOME_SIDE_PAD * 2).max(160), (height - 30 - hvp_y).max(80));
+        let hvp_y = CSD_HEADER_H + 10;
+        let hero = Rect::new(HOME_SIDE_PAD, hvp_y, (width - HOME_SIDE_PAD * 2).max(160), hero_h);
+        let hvp = Rect::new(
+            HOME_SIDE_PAD,
+            hvp_y,
+            (width - HOME_SIDE_PAD * 2).max(160),
+            (height - 30 - hvp_y).max(80),
+        );
         tree.setVisible(id::HOME_HERO, page == PAGE_HOME);
         tree.setVisible(id::HOME_VIEWPORT, page == PAGE_HOME);
         tree.register(id::HOME_HERO, hero);

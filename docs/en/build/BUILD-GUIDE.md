@@ -193,16 +193,18 @@ To capture early bootloader and kernel logs in VirtualBox, enable **Serial Ports
 
 ---
 
-## 9. Building Signed `.artupd` OTA Releases & Cloud Run Deployment
+## 9. Building Signed `.artupd` OTA Releases & GitHub Pages Hosting
 
 - **Pack a signed release (`scripts/build-update.py` + `scripts/lib/artupd_packer.py`):**
   ```bash
   python scripts/build-update.py --version 1.0.0.2702 --channel stable --from-build \
-    --summary "Artan OS Cumulative Update" --out-dir services/artan_cloud/releases
+    --summary "Artan OS Cumulative Update" --github-release-tag os-v1.0.0.2702 \
+    --out-dir store/updates
   ```
   Generates `artan-os-<ver>.artupd` (CRC-32 + per-file SHA-256 + Ed25519), signed `manifest.cfg`, and `release.json` with zero external dependencies (add `--include-kernel` to also bundle `Boot/kernel.elf` and `EFI/BOOT/BOOTX64.EFI`).
-- **Deploy to Google Cloud Run (`services/artan_cloud/`):**
+- **Publish via GitHub Pages & GitHub Releases (`store/`, `scripts/build-github-repo.py`, `.github/workflows/deploy-pages.yml`):**
   ```bash
-  gcloud run deploy artan-cloud --source services/artan_cloud --region europe-west1 --allow-unauthenticated
+  python scripts/build-github-repo.py --validate-only
+  python scripts/build-github-repo.py --out-dir dist/gh-pages
   ```
-  Optionally set `CDN_BASE_URL` on Cloud Run to offload large `.artupd` downloads to Cloudflare R2, Google Cloud Storage, or GitHub Releases via `302` redirect while Cloud Run serves signed manifests (`scale-to-zero`). Point Artan OS via **System Settings → System Update** or `update config url https://<service>.run.app`.
+  Upload the `.artupd` / `.artapp` binaries to the matching GitHub Release tag and push `store/` updates to deploy the static Store & OTA API automatically via GitHub Pages. Point Artan OS via **System Settings → System Update** or `update config url https://<owner>.github.io/<repo>`.

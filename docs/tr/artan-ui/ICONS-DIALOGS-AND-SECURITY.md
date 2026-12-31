@@ -12,7 +12,7 @@ Bu belge **Faz 7F**, **Faz 8**, **Faz 8A**, **Faz 8B**, **Faz 9** ve **Faz 10** 
 
 ## 3. Faz 8B — Masaüstü Kısayolları, Marquee Seçim ve Sağ Tık Menüsü
 - **`kernel/src/ui/surface.rs`:** `86x90` ızgara hücreli sürükle-bırak kısayollar (`/Data/Artan/desktop_icons.cfg`), boş alanda fare sürükleyerek çoklu **Marquee seçim dikdörtgeni**, çift tık / `Enter` başlatma ve `Delete` kaldırma.
-- **`kernel/src/ui/context_menu.rs`:** `40px` kenarlıklı SVG simgeli buzlu cam sağ tık menüleri, basamaklı alt menüler, yukarı açılan menüler (`open_above_anchor`, Başlatıcı Güç menüsü) ve **devre dışı (`disabled`) öğe desteği** (`ContextMenuItem::with_disabled`; panoda kopyalanmış/kesilmiş dosya yoksa masaüstünde `Yapıştır`/`Kes`/`Kopyala` otomatik devre dışı kalır).
+- **`kernel/src/ui/context_menu.rs`:** `38px` kenarlıklı SVG simgeli buzlu cam sağ tık menüleri, basamaklı alt menüler, SDK bağlam menüsü eklentileri (`libartan::ctx_menu`), yukarı açılan menüler (`open_above_anchor`, Başlatıcı Güç menüsü) ve **devre dışı (`disabled`) öğe desteği** (`ContextMenuItem::with_disabled`; panoda kopyalanmış/kesilmiş dosya yoksa masaüstünde `Yapıştır`/`Kes`/`Kopyala` otomatik devre dışı kalır).
 
 ## 4. Faz 9 — Artan UI Modal Diyalog Pencereleri (`Layer 5`)
 - **`kernel/src/ui/dialog.rs`:** Birleşik `artan-ui` bileşenleriyle (`Button`, `TextInput`, `Breadcrumb`, `SegmentedControl`, `ColorPicker`) oluşturulan ve Ring 3'e `SYS_DIALOG (53)` ile sunulan `Layer 5` buzlu cam diyalogları:

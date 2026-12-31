@@ -30,7 +30,7 @@ exclude = [
     "drivers/artan_drv_usb_xhci",
     "drivers/artan_drv_camera",
     "apps/artan_calculator",
-    "apps/artan_uikit",
+    "apps/artan_guide",
     "apps/artan_monitor",
     "apps/artan_devices",
     "apps/artan_filemanager",
@@ -53,7 +53,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 authors = ["Onur"]
 license = "MIT"

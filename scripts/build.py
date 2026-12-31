@@ -44,7 +44,7 @@ STANDALONE_DRIVERS: Sequence[Tuple[str, str, str, str, bool]] = (
 
 STANDALONE_APPS: Sequence[Tuple[str, str, str]] = (
     ("apps/artan_calculator", "calculator", "System/Apps/calculator.artapp"),
-    ("apps/artan_uikit", "uikit", "System/Apps/uikit.artapp"),
+    ("apps/artan_guide", "uikit", "System/Apps/uikit.artapp"),
     ("apps/artan_monitor", "monitor", "System/Apps/monitor.artapp"),
     ("apps/artan_devices", "devices", "System/Apps/devices.artapp"),
     ("apps/artan_filemanager", "filemanager", "System/Apps/filemanager.artapp"),

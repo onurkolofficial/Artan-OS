@@ -164,7 +164,10 @@ pub fn builtin_default_handler(path: &str) -> Option<FileAssocHandler> {
         Some(FileAssocHandler::App(String::from(apps.VIDEO)))
     } else if crate::image::is_supported_extension(path) {
         Some(FileAssocHandler::App(String::from(apps.PHOTOS)))
-    } else if ext == ".zip" || ext == ".tar" {
+    } else if matches!(
+        ext.as_str(),
+        ".zip" | ".tar" | ".tgz" | ".gz" | ".iso" | ".rar" | ".cpio"
+    ) {
         Some(FileAssocHandler::App(String::from(apps.ARCHIVE)))
     } else if matches!(
         ext.as_str(),

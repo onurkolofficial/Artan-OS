@@ -1,55 +1,98 @@
 use libartan::{
     audio_mic_save_wav, audio_mic_start, audio_mic_stop, capture_clear_region,
     capture_select_region, capture_start_recording, capture_stop_recording,
-    capture_take_screenshot, uptime_ms, CaptureStatusDesc,
+    capture_take_screenshot, cursor_kind, spawn_app, uptime_ms, CaptureStatusDesc,
 };
 use libartan_ui::{ArtanWindow, PointerEvent};
 
 use crate::app::CaptureBar;
+use crate::data::capture_service;
 use crate::id;
 use crate::models::capture_model::*;
 
 impl CaptureBar {
     pub(crate) fn sig(st: &CaptureStatusDesc) -> (u32, u32, u32, u32, u32) {
-        crate::data::capture_service::status_sig(st)
+        capture_service::status_sig(st)
     }
-
 
     pub(crate) fn is_any_recording(&self) -> bool {
         self.status.recording != 0 || self.voice_recording
     }
 
+    pub(crate) fn reload_prefs(&mut self) -> bool {
+        let store = libartan::settings::AppSettings::load("artan.capture");
+        let fresh = CapturePrefs::load(&store);
+        let changed = fresh.image_format != self.prefs.image_format
+            || fresh.video_format != self.prefs.video_format
+            || fresh.jpeg_quality != self.prefs.jpeg_quality
+            || fresh.fps_idx != self.prefs.fps_idx
+            || fresh.video_width_idx != self.prefs.video_width_idx
+            || fresh.mic_with_video != self.prefs.mic_with_video
+            || fresh.hide_bar_on_screenshot != self.prefs.hide_bar_on_screenshot
+            || fresh.auto_close_after_capture != self.prefs.auto_close_after_capture
+            || fresh.image_dir != self.prefs.image_dir
+            || fresh.video_dir != self.prefs.video_dir
+            || fresh.audio_dir != self.prefs.audio_dir;
+        if changed {
+            self.settings = store;
+            self.prefs = fresh;
+            self.prefs.sync_to_kernel();
+        }
+        changed
+    }
+
+    pub(crate) fn save_prefs(&mut self) {
+        self.prefs.save(&mut self.settings);
+        self.prefs.sync_to_kernel();
+    }
+
+    pub(crate) fn open_settings(&self) {
+        let _ = spawn_app("/System/Apps/capture.artapp", "--settings");
+    }
+
     pub(crate) fn trigger_primary(&mut self, win: &mut ArtanWindow) {
-        let fps = FPS_CHOICES[self.fps_idx];
+        if !self.is_any_recording() {
+            let _ = self.reload_prefs();
+            self.prefs.sync_to_kernel();
+        }
+        let fps = FPS_CHOICES[self.prefs.fps_idx.min(FPS_CHOICES.len() - 1)];
+
         if self.voice_recording {
             self.voice_recording = false;
             let _ = audio_mic_stop();
-            let _ = audio_mic_save_wav(None);
-            win.requestClose();
+            let custom_wav = capture_service::build_voice_wav_path(&self.prefs.audio_dir);
+            let _ = audio_mic_save_wav(custom_wav.as_deref());
+            if self.prefs.auto_close_after_capture {
+                win.requestClose();
+            }
             return;
         }
         if self.status.recording != 0 {
             let _ = capture_stop_recording();
-            if self.mic_with_video {
+            if self.prefs.mic_with_video {
                 let _ = audio_mic_stop();
-                let _ = audio_mic_save_wav(None);
+                let custom_wav = capture_service::build_voice_wav_path(&self.prefs.audio_dir);
+                let _ = audio_mic_save_wav(custom_wav.as_deref());
             }
-            self.close_after_save = true;
+            self.close_after_save = self.prefs.auto_close_after_capture;
             return;
         }
         match self.mode {
             CaptureMode::Photo => {
+                let hide = self.prefs.hide_bar_on_screenshot;
                 if self.use_region {
                     let _ = capture_clear_region();
-                    let _ = capture_select_region(1, fps, true);
-                    self.close_after_save = true;
+                    let _ = capture_select_region(1, fps, hide);
+                    self.close_after_save = self.prefs.auto_close_after_capture;
                 } else {
-                    let _ = capture_take_screenshot(false, true);
-                    win.requestClose();
+                    let _ = capture_take_screenshot(false, hide);
+                    if self.prefs.auto_close_after_capture {
+                        win.requestClose();
+                    }
                 }
             }
             CaptureMode::Video => {
-                if self.mic_with_video {
+                if self.prefs.mic_with_video {
                     let _ = audio_mic_start();
                 }
                 if self.use_region {
@@ -84,13 +127,18 @@ impl CaptureBar {
                 }
                 if self.status.recording != 0 {
                     let _ = capture_stop_recording();
-                    if self.mic_with_video {
+                    if self.prefs.mic_with_video {
                         let _ = audio_mic_stop();
                     }
                 }
                 win.requestClose();
                 dirty = true;
             }
+            win.setCursor(if self.ui.hovered.is_some() {
+                cursor_kind::HAND
+            } else {
+                cursor_kind::ARROW
+            });
             return self.ui.finish(ev) || dirty;
         }
 
@@ -118,11 +166,13 @@ impl CaptureBar {
         }
         if self.mode == CaptureMode::Video {
             if self.ui.interact(id::BTN_MIC, Self::rect_mic(), ev) {
-                self.mic_with_video = !self.mic_with_video;
+                self.prefs.mic_with_video = !self.prefs.mic_with_video;
+                self.save_prefs();
                 dirty = true;
             }
             if self.ui.interact(id::BTN_FPS, Self::rect_fps(), ev) {
-                self.fps_idx = (self.fps_idx + 1) % FPS_CHOICES.len();
+                self.prefs.fps_idx = (self.prefs.fps_idx + 1) % FPS_CHOICES.len();
+                self.save_prefs();
                 dirty = true;
             }
         }
@@ -130,12 +180,21 @@ impl CaptureBar {
             self.trigger_primary(win);
             dirty = true;
         }
+        if self.ui.interact(id::BTN_SETTINGS, Self::rect_settings(), ev) {
+            self.open_settings();
+            dirty = true;
+        }
         if self.ui.interact(id::BTN_CLOSE, Self::rect_close(), ev) {
             win.requestClose();
             dirty = true;
         }
 
+        win.setCursor(if self.ui.hovered.is_some() {
+            cursor_kind::HAND
+        } else {
+            cursor_kind::ARROW
+        });
+
         self.ui.finish(ev) || dirty
     }
-
 }

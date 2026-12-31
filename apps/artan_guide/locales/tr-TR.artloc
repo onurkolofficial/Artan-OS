@@ -1,0 +1,151 @@
+# Artan Rehber ve UI Stüdyosu Yerelleştirme (.artloc)
+@format=artloc/1
+@locale=tr-TR
+@name=Türkçe
+@fallback=en-US
+
+[uikit]
+title=Artan Rehber ve UI Stüdyosu
+subtitle=Hızlı Başlangıç, Sistem Yardımı ve Artan UI Stüdyosu
+search_placeholder=Rehber ve bileşenlerde ara...
+ready=Sistem özelliklerini keşfedin veya canlı Artan UI bileşenlerini deneyin
+controls_hdr=Artan UI Etkileşimli Kontroller  (Tıklama: {n})
+dialog_hint=Yerel Katman 5 sistem diyaloglarını test etmek için herhangi bir düğmeye tıklayın
+glass_toggle=Buzlu Cam Yüzey
+checkbox_demo=Canlı Efektleri Etkinleştir
+progress_lbl=Bağlı İlerleme Çubuğu: %{pct}
+
+[uikit.hero]
+title=Artan OS'a Hoş Geldiniz
+subtitle=Hızlı başlangıç kılavuzu, sistem ipuçları ve etkileşimli Artan UI tasarım stüdyosu
+
+[uikit.home]
+no_results=Aramanızla eşleşen rehber konusu bulunamadı
+
+[uikit.group]
+system=HIZLI BAŞLANGIÇ VE SİSTEM
+studio=ARTAN UI TASARIM VE STÜDYO
+
+[uikit.topic]
+quickstart=Hızlı Başlangıç
+quickstart_desc=Masaüstü turu, dok çubuğu, çalışma alanları, Snap Layouts ve bağlam menüleri
+apps=Yerleşik Uygulamalar
+apps_desc=Dosyalar, Arşiv, Not Defteri, Terminal, Mağaza ve Ayarlar rehberi ile tek tıkla açma
+shortcuts=Klavye Kısayolları
+shortcuts_desc=Sistem, pencere yönetimi, Dosya Yöneticisi, Arşiv ve Terminal kısayolları
+security=Kurtarma, Güvenlik ve OTA
+security_desc=Gizli ARTAN_RECOVERY, Güvenli Kip, Ed25519 imzalama, UAC ve OTA güncellemeler
+design=Tasarım Dili ve Tema
+design_desc=Buzlu cam yüzeyleri, Açık/Koyu tema paleti, ölçüler ve Ring 3 telemetri
+controls=Etkileşimli Kontroller
+controls_desc=Düğmeler, NumberInput, kaydırıcı, anahtar, onay kutusu, SelectBox ve araç ipucu
+views=Görünümler ve Düzenler
+views_desc=Etkileşimli SplitPane, 44px ListView, GridView ve kaydırılabilir TextView
+dialogs=Diyaloglar, Renk ve SDK
+dialogs_desc=ColorPicker, Katman 5 sistem diyalogları, bağlam menüsü eklentileri ve FileOpProgress
+
+[uikit.qs]
+desktop_t=Masaüstü, Üst Panel ve Dok Çubuğu
+desktop_1=• Uygulamaları açmak ve 4 sanal çalışma alanı arasında geçmek için Başlatıcı veya Dok Çubuğunu kullanın.
+desktop_2=• Sağ üstteki Hızlı Ayarlar ile Wi-Fi, Ses, Tema, Konum ve Gece Modunu anında değiştirin.
+desktop_3=• Masaüstüne veya dosyalara sağ tıklayarak hızlı işlemlere ve yandan açılan uygulama alt menülerine ulaşın.
+snap_t=Pencere Yönetimi ve Snap Layouts
+snap_1=• Pencere başlığını ekran kenarlarına sürükleyin veya Büyüt düğmesinde bekleyip 11 bölgeli Snap Layouts seçin.
+snap_2=• Tam ekran için F11, pencereler arası geçiş için Alt+Tab kullanın veya pencereyi her zaman üstte sabitleyin.
+snap_3=• Dosyaları sekmeler ve masaüstü arasında sürükleyin; arşivleri doğrudan Arşiv Yöneticisi'ne bırakın.
+files_t=Dosyalar, Arşivler ve Arka Plan İlerlemesi
+files_1=• Kopyalama, taşıma, silme ve arşiv işlemleri sağ alt köşedeki ilerleme kartında donmadan çalışır.
+files_2=• Dosya veya klasöre sağ tıklayıp Arşiv Yöneticisi alt menüsünden ZIP, AES-256 ZIP, TAR.GZ veya TAR oluşturun.
+files_3=• İlerleme kartı üzerinden Duraklat, Sürdür, İptal Et veya Panele Gizle işlemlerini doğrudan yapın.
+store_t=Kişiselleştirme ve Uygulama Mağazası
+store_1=• Kontrol Merkezi'nden Açık/Koyu tema, vurgu rengi, duvar kağıdı, cam bulanıklığı ve dili (TR/EN) ayarlayın.
+store_2=• Artan Mağaza üzerinden Ed25519 imzalı .artapp uygulamalarını keşfedin ve güvenle kurun.
+store_3=• Not Defteri, Terminal, Dosyalar, İzleyici ve Arşiv Yöneticisi standart 2 sütunlu uygulama içi ayarlar sunar.
+
+[uikit.app]
+files=Dosya Yöneticisi
+files_desc=Çok sekmeli VFS gezgini, sürükle-bırak, Çöp Kutusu ve SDK bağlam menüleri
+archive=Arşiv Yöneticisi
+archive_desc=ZIP/AES-256, TAR, TAR.GZ, ISO 9660, RAR4/5, GZIP ve CPIO gezgini ve sıkıştırıcı
+notepad=Not Defteri
+notepad_desc=Çok sekmeli UTF-8 düzenleyici, zengin Markdown önizleme, bul/değiştir ve ayarlar
+terminal=Terminal
+terminal_desc=Etkileşimli Ring 3 kabuğu, .artsc otomasyon betikleri ve sistem komutları
+store=Artan Mağaza
+store_desc=İmzalı .artapp uygulamalarını keşfedin, doğrulayın, kurun ve güncelleyin
+monitor=Sistem İzleyici
+monitor_desc=Canlı CPU, RAM, Disk % telemetrisi, çalışan görevler ve Yeni İşlem başlatıcı
+settings=Kontrol Merkezi
+settings_desc=Tema, buzlu cam, ekran, ses, ağ, sistem yedekleme ve OTA güncellemeleri
+devices=Aygıt Yöneticisi
+devices_desc=PCI, depolama, ağ, ses, ekran, USB donanımları ve .artdrv sürücüleri
+
+[uikit.keys]
+sys_group=Sistem ve Pencere Yönetimi
+alttab=Açık pencereler arasında geçiş yap
+f11=Kenarsız Tam Ekran modunu aç/kapat
+monitor=Sistem İzleyiciyi aç
+f8=Artan OS'u Güvenli Kipte başlat
+f9=Ring 0 Çekirdek Kurtarma ortamına gir
+fm_group=Dosya Yöneticisi ve Masaüstü
+tabs=Yeni sekme aç / etkin sekmeyi kapat
+rename_del=Satır içi yeniden adlandır / Çöp Kutusuna taşı
+clip=Dosyaları arka planda Kes, Kopyala ve Yapıştır
+search_ref=Klasörde ara / Dizini yenile
+apps_group=Arşiv Yöneticisi, Not Defteri ve Terminal
+open_new=Dosya veya arşiv aç / Yeni oluştur
+arc_eu=Tümünü çıkar / Şifreli arşivin kilidini aç
+settings=Standart uygulama içi Ayarları aç/kapat
+back=Geri dön veya açık pencereyi kapat
+
+[uikit.sec]
+recovery_t=Gizli ARTAN_RECOVERY Kurtarma Bölümü
+recovery_1=• 64 MiB gizli AFS bölümü sistem geri yükleme noktalarını ve fabrika onarım dosyalarını güvenle saklar.
+recovery_2=• Açılışta F9'a basarak veya Kontrol Merkezi -> Sistem Yedekleme üzerinden onarım/sıfırlama yapabilirsiniz.
+signing_t=Ed25519 İmzalı .artapp ve .artupd Paketleri
+signing_1=• Uygulamalar (.artapp) ve OTA paketleri (.artupd) CRC32 + SHA-256 + RFC 8032 Ed25519 imzası taşır.
+signing_2=• Her Ring 3 uygulaması kendi izole CR3 bellek alanında ve yetenek (capability) kısıtlarıyla çalışır.
+uac_t=Yönetici Yetki Yükseltme (UAC) ve Güvenli Kip
+uac_1=• Kritik sistem değişiklikleri uygulanmadan önce yerel Katman 5 Yönetici kimlik doğrulaması istenir.
+uac_2=• Sorun gidermek için açılışta F8 ile tek seferlik Güvenli Kipe (--syssafemode) girebilirsiniz.
+ota_t=Çevrimdışı Atomik OTA Güncellemeleri ve Geri Alma
+ota_1=• Doğrulanan güncellemeler otomatik pre_update yedeği alır, /Artan/Users klasörünü korur ve hata anında geri alır.
+ota_2=• Güncellemeleri Kontrol Merkezi -> Sistem Güncellemesi veya Terminal'deki 'update' komutuyla yönetin.
+
+[uikit.des]
+arch_t=Artan UI Birleşik Çift-Halka Mimarisi
+arch_1=• Hem Ring 0 masaüstü katmanları hem Ring 3 .artapp uygulamaları aynı saf tamsayı #![no_std] kiti paylaşır.
+arch_2=• Sıfır kayan nokta matematiği, sıfır dış bağımlılık, canlı Açık/Koyu tema ve gerçek buzlu cam bulanıklığı.
+arch_3=• Standart 44px CSD başlık, 38px basamaklı bağlam menüleri ve sol kenar çubuklu 2 sütunlu ayar ekranları.
+palette=Etkin Tema Anlamsal Renk Paleti
+telemetry=Canlı Ring 3 Süreç Telemetrisi
+metrics_t=Standart Artan UI Ölçüleri
+metrics_1=• CSD Başlık: 44px  |  Bağlam Menüsü: 38px  |  ListView Satırı: 44px  |  Kart Köşesi: 12–18px
+metrics_2=• NumberInput: 32px  |  Toggle / OptionRow: 44–48px  |  Kenar Çubuğu: 180–220px
+
+[uikit.btn]
+primary=Birincil
+operator=Operatör
+standard=Standart
+
+[uikit.seg]
+compact=Sıkı
+balanced=Dengeli
+comfortable=Rahat
+
+[uikit.radio]
+a=Seçenek A
+b=Seçenek B
+c=Seçenek C
+
+[uikit.dlg]
+file=Dosya Aç...
+confirm=Onayla
+info=Bilgi Diyaloğu
+pw=Şifre...
+
+[uikit.sdk]
+title=Artan OS SDK Eklenti API'leri
+l1=• Bağlam Menüleri: app.manifest içinde ctx_menu_group + ctx_menu= tanımlayın veya libartan::ctx_menu kullanın.
+l2=• İlerleme Kartı: libartan::FileOpProgress::start(...) ile sağ alt köşe ilerleme kartına canlı durum gönderin.
+l3=• Uygulama Ayarları: AppSettings::load("app.id") ve standart 2 sütunlu kenar çubuğu düzeni ile ayar saklayın.

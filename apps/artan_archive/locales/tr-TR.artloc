@@ -7,13 +7,133 @@
 [archive]
 title=Arşiv Yöneticisi
 open=Aç
+new=Yeni v
 extract_all=Tümünü Çıkar
-extract_one=Seçiliyi Çıkar
+extract_one=Çıkar
+test=Doğrula
+unlock=Kilidi Aç
+enter_password=Şifre Gir
+continue=Devam Et
+locked_badge=Şifreli
+filter_placeholder=Arşiv içeriğinde ara...
+empty_folder=Bu görünümde eşleşen öğe yok.
 create_zip=ZIP Oluştur
+create_zip_enc=Şifreli ZIP Oluştur
+create_targz=TAR.GZ Oluştur
 create_tar=TAR Oluştur
-open_prompt=VFS .zip veya .tar arşiv dosya yolunu girin:
+save_zip=ZIP Arşivini Kaydet
+save_targz=TAR.GZ Arşivini Kaydet
+save_tar=TAR Arşivini Kaydet
+open_prompt=Arşiv dosya yolunu girin (.zip, .tar, .tar.gz, .gz, .iso, .rar, .cpio):
 extract_prompt=Arşivin çıkarılacağı hedef klasörü girin:
 pack_prompt=Arşivlenecek VFS dosya veya klasör yolunu girin:
-empty=İncelemek ve çıkarmak için bir .zip (Stored/DEFLATE) veya .tar arşivi açın veya sürükleyin.
 extracted=Başarıyla çıkarıldı
 created=Arşiv oluşturuldu
+no_files={path} konumunda okunabilir dosya bulunamadı
+
+[archive.col]
+name=Ad
+type=Tür
+size=Boyut
+packed=Sıkıştırılmış
+method=Yöntem
+
+[archive.type]
+folder=Klasör
+
+[archive.welcome]
+title=Bir Arşiv Açın veya Sürükleyin
+subtitle=Sıkıştırılmış ve şifreli arşivleri yerel olarak inceleyin, doğrulayın, çıkarın veya oluşturun.
+locked_title=Şifreli Arşiv Kilitli
+locked_sub=Bu arşivin başlıkları şifrelenmiş. İçeriği görmek ve çıkarmak için şifreyi girin.
+open_btn=Arşiv Aç...
+create_btn=Arşiv Oluştur...
+
+[archive.sec]
+locked=Şifre ile Kilitli
+unlocked=Kilit Açıldı
+standard=Standart Arşiv
+
+[archive.info]
+files=Dosyalar
+folders=Klasörler
+unpacked=Orijinal
+packed=Arşiv Boyutu
+savings=Tasarruf
+
+[archive.preview]
+folder_hint='{path}' sanal klasörü. İçeriği görmek için çift tıklayın.
+locked=Bu öğe şifrelenmiş. Şifreyi girmek için 'Kilidi Aç' butonuna tıklayın veya Ctrl+U'ya basın.
+unsupported=Arşiv üst verisinden listelendi. Özel RAR-LZ akışı yerel olarak çözülemiyor.
+dir=Arşiv içi klasör öğesi.
+empty_file=Boş dosya (0 bayt).
+select=Anlık metin, hex veya üst veri incelemesi için yukarıdan bir dosya seçin.
+
+[archive.pw]
+title=Şifreli Arşiv Kilidini Aç
+prompt=Bu arşivin şifresini çözmek ve kilidini açmak için şifreyi girin:
+wrong_prompt=Şifre hatalı. Lütfen arşiv şifresini tekrar girin:
+
+[archive.pack_pw]
+title=Arşiv Şifresi Belirle
+prompt=Yeni ZIP arşivini ({cipher}) şifrelemek için bir parola girin:
+
+[archive.err]
+read={path} okunamadı
+pw_required=Şifreli arşiv başlıklarını açmak için parola gerekiyor.
+wrong_pw=Parola hatalı. Kilidi açmak için tekrar deneyin.
+unlock_first=Çıkarmadan önce şifreli arşivin kilidini parolayla açın.
+
+[archive.menu]
+new_zip=ZIP Arşivi (.zip)
+new_zip_enc=Şifreli ZIP (.zip · AES-256)
+new_targz=GZip TAR Arşivi (.tar.gz)
+new_tar=TAR Arşivi (.tar)
+
+[archive.ctx]
+extract_one=Seçiliyi Çıkar...
+extract_all=Tümünü Çıkar...
+unlock=Şifreyle Kilidi Aç...
+copy_name=Yolu Kopyala
+open=Arşiv Aç...
+
+[archive.ctx_ext]
+pack_zip=ZIP olarak sıkıştır (.zip)
+pack_zip_enc=Şifreli ZIP oluştur (.zip)...
+pack_targz=TAR.GZ olarak sıkıştır (.tar.gz)
+pack_tar=TAR olarak sıkıştır (.tar)
+extract_here=Buraya Çıkar
+extract_to=Klasöre Çıkar...
+
+[archive.settings]
+back=Geri
+title=AYARLAR
+reset=Varsayılanlar
+cat_general=Genel
+cat_compression=Sıkıştırma
+cat_shortcuts=Kısayollar
+general_sub=Arşiv gezinti düzenini, satır yüksekliğini ve önizleme davranışını yapılandırın.
+compression_sub=Varsayılan arşiv biçimini, ZIP sıkıştırma yöntemini ve şifreleme algoritmasını seçin.
+shortcuts_sub=Klavye kısayolları ve desteklenen arşiv motoru özellikleri.
+browse_mode=Gezinme Modu
+mode_folders=Klasörler
+mode_flat=Düz Liste
+row_height=Tablo Satır Yüksekliği
+show_preview=Önizleme Panelini Göster
+auto_open=Çıkarma Sonrası Hedef Klasörü Aç
+default_fmt=Varsayılan Arşiv Biçimi
+zip_method=ZIP Sıkıştırma Yöntemi
+zip_deflate=DEFLATE
+zip_store=Depola
+zip_cipher=Şifreli ZIP Algoritması
+preserve_paths=Çıkarırken Klasör Yapısını Koru
+
+[archive.key]
+open=Arşiv dosyası aç
+new=Yeni arşiv oluştur
+extract=Tüm öğeleri çıkar
+search=Öğeleri filtrele
+unlock=Şifreli arşivin kilidini aç
+settings=Ayarları aç/kapat
+up=Üst sanal klasöre çık
+esc=Pencereyi veya ayarları kapat

@@ -1,4 +1,4 @@
-//! # Calculator Memory Strip & Tactile Keypad View (`src/views/keypad_view.rs`)
+//! # Calculator Memory Strip & Standard / Advanced Keypad View (`src/views/keypad_view.rs`)
 
 use libartan_ui::{
     draw_button, ButtonVariant, Canvas, PointerEvent, Theme, UiState, ViewTree, WidgetId,
@@ -6,7 +6,7 @@ use libartan_ui::{
 
 use crate::controllers::calc_controller::CalcAction;
 use crate::id;
-use crate::models::calc_model::BinaryOp;
+use crate::models::calc_model::{BinaryOp, CalcModel};
 
 struct KeySpec {
     id: WidgetId,
@@ -29,6 +29,16 @@ enum KeyKind {
     Square,
     Sqrt,
     Reciprocal,
+    Sin,
+    Cos,
+    Tan,
+    Log10,
+    Ln,
+    Factorial,
+    Abs,
+    Pow10,
+    InsertPi,
+    InsertE,
     MemClear,
     MemRecall,
     MemAdd,
@@ -50,6 +60,16 @@ impl KeyKind {
             Self::Square => CalcAction::Square,
             Self::Sqrt => CalcAction::Sqrt,
             Self::Reciprocal => CalcAction::Reciprocal,
+            Self::Sin => CalcAction::Sin,
+            Self::Cos => CalcAction::Cos,
+            Self::Tan => CalcAction::Tan,
+            Self::Log10 => CalcAction::Log10,
+            Self::Ln => CalcAction::Ln,
+            Self::Factorial => CalcAction::Factorial,
+            Self::Abs => CalcAction::Abs,
+            Self::Pow10 => CalcAction::Pow10,
+            Self::InsertPi => CalcAction::InsertPi,
+            Self::InsertE => CalcAction::InsertE,
             Self::MemClear => CalcAction::MemClear,
             Self::MemRecall => CalcAction::MemRecall,
             Self::MemAdd => CalcAction::MemAdd,
@@ -65,7 +85,8 @@ const MEM_KEYS: [KeySpec; 4] = [
     KeySpec { id: id::MEM_SUB, label: "M-", variant: ButtonVariant::Subtle, kind: KeyKind::MemSub },
 ];
 
-const KEYPAD_KEYS: [KeySpec; 24] = [
+const ALL_KEYPAD_SPECS: [KeySpec; 36] = [
+    // Standard 24 keys
     KeySpec { id: id::KEY_PERCENT,   label: "%",   variant: ButtonVariant::Subtle,   kind: KeyKind::Percent },
     KeySpec { id: id::KEY_CE,        label: "CE",  variant: ButtonVariant::Subtle,   kind: KeyKind::ClearEntry },
     KeySpec { id: id::KEY_C,         label: "C",   variant: ButtonVariant::Danger,   kind: KeyKind::ClearAll },
@@ -90,19 +111,35 @@ const KEYPAD_KEYS: [KeySpec; 24] = [
     KeySpec { id: id::KEY_0,         label: "0",   variant: ButtonVariant::Standard, kind: KeyKind::Digit('0') },
     KeySpec { id: id::KEY_DOT,       label: ".",   variant: ButtonVariant::Standard, kind: KeyKind::Decimal },
     KeySpec { id: id::KEY_EQ,        label: "=",   variant: ButtonVariant::Primary,  kind: KeyKind::Equals },
+    // Advanced 12 scientific keys
+    KeySpec { id: id::KEY_SIN,       label: "sin", variant: ButtonVariant::Subtle,   kind: KeyKind::Sin },
+    KeySpec { id: id::KEY_COS,       label: "cos", variant: ButtonVariant::Subtle,   kind: KeyKind::Cos },
+    KeySpec { id: id::KEY_TAN,       label: "tan", variant: ButtonVariant::Subtle,   kind: KeyKind::Tan },
+    KeySpec { id: id::KEY_PI,        label: "π",   variant: ButtonVariant::Subtle,   kind: KeyKind::InsertPi },
+    KeySpec { id: id::KEY_E,         label: "e",   variant: ButtonVariant::Subtle,   kind: KeyKind::InsertE },
+    KeySpec { id: id::KEY_POW,       label: "xʸ",  variant: ButtonVariant::Subtle,   kind: KeyKind::Op(BinaryOp::Pow) },
+    KeySpec { id: id::KEY_LOG,       label: "log", variant: ButtonVariant::Subtle,   kind: KeyKind::Log10 },
+    KeySpec { id: id::KEY_LN,        label: "ln",  variant: ButtonVariant::Subtle,   kind: KeyKind::Ln },
+    KeySpec { id: id::KEY_FACT,      label: "n!",  variant: ButtonVariant::Subtle,   kind: KeyKind::Factorial },
+    KeySpec { id: id::KEY_ABS,       label: "|x|", variant: ButtonVariant::Subtle,   kind: KeyKind::Abs },
+    KeySpec { id: id::KEY_POW10,     label: "10ˣ", variant: ButtonVariant::Subtle,   kind: KeyKind::Pow10 },
+    KeySpec { id: id::KEY_MOD,       label: "mod", variant: ButtonVariant::Subtle,   kind: KeyKind::Op(BinaryOp::Mod) },
 ];
 
 pub fn handle_pointer(tree: &ViewTree, ui: &mut UiState, ev: PointerEvent) -> Option<CalcAction> {
+    if !tree.isVisible(id::KEYPAD_GRID) {
+        return None;
+    }
     let mut triggered = None;
     for spec in &MEM_KEYS {
         if tree.interact(ui, spec.id, ev) {
             triggered = Some(spec.kind.to_action());
         }
     }
-    if !tree.isVisible(id::KEYPAD_GRID) {
-        return triggered;
+    if tree.interact(ui, id::BTN_ANGLE_MODE, ev) {
+        triggered = Some(CalcAction::ToggleAngleMode);
     }
-    for spec in &KEYPAD_KEYS {
+    for spec in &ALL_KEYPAD_SPECS {
         if tree.interact(ui, spec.id, ev) {
             triggered = Some(spec.kind.to_action());
         }
@@ -110,7 +147,16 @@ pub fn handle_pointer(tree: &ViewTree, ui: &mut UiState, ev: PointerEvent) -> Op
     triggered
 }
 
-pub fn render(canvas: &mut Canvas<'_>, theme: &Theme, ui: &UiState, tree: &ViewTree) {
+pub fn render(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    ui: &UiState,
+    tree: &ViewTree,
+    model: &CalcModel,
+) {
+    if !tree.isVisible(id::KEYPAD_GRID) {
+        return;
+    }
     for spec in &MEM_KEYS {
         if let Some(node) = tree.getById(spec.id) {
             if node.visible {
@@ -118,10 +164,13 @@ pub fn render(canvas: &mut Canvas<'_>, theme: &Theme, ui: &UiState, tree: &ViewT
             }
         }
     }
-    if !tree.isVisible(id::KEYPAD_GRID) {
-        return;
+    if let Some(ang) = tree.getById(id::BTN_ANGLE_MODE) {
+        if ang.visible {
+            let lbl = if model.deg_mode { "DEG" } else { "RAD" };
+            draw_button(canvas, theme, ui, ang.id, ang.rect, lbl, ButtonVariant::Operator, 1);
+        }
     }
-    for spec in &KEYPAD_KEYS {
+    for spec in &ALL_KEYPAD_SPECS {
         if let Some(node) = tree.getById(spec.id) {
             if node.visible {
                 draw_button(canvas, theme, ui, node.id, node.rect, spec.label, spec.variant, 1);

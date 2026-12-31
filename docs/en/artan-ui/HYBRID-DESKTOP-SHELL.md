@@ -6,7 +6,7 @@ This document describes Artan OS's **Ring 0 Compositor + Dual Isolated Ring 3 Sy
 
 - **Ring 0 Core (Performance & Security Boundary):**
   - `compositor.rs` & `effects.rs`: Real-time frosted-glass backdrop blur, soft drop shadows, `scene_cache` O(1) cursor fast-path, and subrect-clipped `ARGB32` blitting.
-  - `window.rs`, `snap_flyout.rs`, `task_switcher.rs`, `context_menu.rs`, `dialog.rs`: SHM window lifecycle, 8-way resize, virtual workspaces (`1–4`), **Snap Layouts Flyout** for both decorated and **CSD (`HIDE_TITLEBAR`)** windows, `40px` outline SVG context menus, and `Alt+Tab`.
+  - `window.rs`, `snap_flyout.rs`, `task_switcher.rs`, `context_menu.rs`, `dialog.rs`: SHM window lifecycle, 8-way resize, virtual workspaces (`1–4`), **Snap Layouts Flyout** for both decorated and **CSD (`HIDE_TITLEBAR`)** windows, `38px` outline SVG context menus (with cascading submenus & SDK context-menu extension registry `libartan::ctx_menu`), and `Alt+Tab`.
   - **Layer 5 System OSD & Tooltips (`osd.rs`, `tooltip.rs`):** Frosted-glass **Volume / Mute / Brightness OSD** triggered by `Fn+` / media hotkeys, plus delayed hover tooltips on window controls.
   - `boot_splash.rs`, `live_welcome.rs` & `lock_screen.rs`: Trusted boot, 2-card Live/Uninstalled Welcome Screen, recovery, and full-screen Lock/Sign-In surface. Obsolete legacy Ring 0 shell modules (`calendar_popup.rs`, `quick_settings.rs`, `surface.rs`) have been retired and removed (`-8,248` LoC cleanup); the system default wallpaper is `/System/ui/Wallpapers/wallpaper_05.jpg`.
 - **Ring 3 Shell 1 — Desktop Workspace (`/System/Apps/desktop.artapp`, `artan.desktop`, Layer 1):**

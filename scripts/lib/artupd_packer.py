@@ -285,6 +285,8 @@ def write_release_bundle(
     entries: Sequence[UpdateEntrySpec],
     signing_seed: Optional[bytes] = DEFAULT_SIGNING_SEED,
     package_url_prefix: Optional[str] = None,
+    package_url_override: Optional[str] = None,
+    flat_url_prefix: bool = False,
 ) -> dict:
     """Packs ``artan-os-<version>.artupd``, ``manifest.cfg``, and ``release.json`` under ``<out_dir>/<channel>/``."""
     ch = channel.strip().lower() or "stable"
@@ -304,8 +306,13 @@ def write_release_bundle(
     )
 
     includes_kernel = any(e.target_vol == VOL_EFI_ESP for e in entries)
-    if package_url_prefix:
-        pkg_url = f"{package_url_prefix.rstrip('/')}/{ch}/{pkg_name}"
+    if package_url_override and package_url_override.strip():
+        pkg_url = package_url_override.strip()
+    elif package_url_prefix:
+        if flat_url_prefix:
+            pkg_url = f"{package_url_prefix.rstrip('/')}/{pkg_name}"
+        else:
+            pkg_url = f"{package_url_prefix.rstrip('/')}/{ch}/{pkg_name}"
     else:
         pkg_url = f"/v1/updates/packages/{ch}/{pkg_name}"
 

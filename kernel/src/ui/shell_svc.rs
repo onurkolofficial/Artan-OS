@@ -78,6 +78,7 @@ pub enum ShellPendingAction {
         on_shortcut: bool,
         can_edit: bool,
         can_open_with: bool,
+        selected_paths: Vec<String>,
     },
     TriggerAction(i32),
     ControlWindow {

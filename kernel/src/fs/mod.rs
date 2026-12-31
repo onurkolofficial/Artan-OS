@@ -1290,11 +1290,20 @@ pub fn list_dir(path: &str) -> Result<Vec<VfsDirEntry>, &'static str> {
         });
     }
 
+    crate::task::record_disk_io(512);
     Ok(merged)
 }
 
 /// Reads a file from `path` across mounted AFS/FAT32/NTFS/ext4 volumes, RamFS, or Root FAT.
 pub fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
+    let res = read_file_inner(path);
+    if let Ok(ref data) = res {
+        crate::task::record_disk_io(data.len().max(512) as u64);
+    }
+    res
+}
+
+fn read_file_inner(path: &str) -> Result<Vec<u8>, &'static str> {
     let rel = trim_root(path);
     if rel.is_empty() {
         return Err("Cannot read root directory '/' as a file");
@@ -1339,6 +1348,20 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, &'static str> {
 /// Reads up to `out.len()` bytes of `path` starting at `offset` (zero-freeze streaming read).
 /// Returns `(bytes_read, total_file_size)`.
 pub fn read_file_range(
+    path: &str,
+    offset: usize,
+    out: &mut [u8],
+) -> Result<(usize, usize), &'static str> {
+    let res = read_file_range_inner(path, offset, out);
+    if let Ok((n, _)) = res {
+        if n > 0 {
+            crate::task::record_disk_io((n as u64).max(512));
+        }
+    }
+    res
+}
+
+fn read_file_range_inner(
     path: &str,
     offset: usize,
     out: &mut [u8],
@@ -1437,6 +1460,14 @@ pub fn read_file_range(
 
 /// Writes `data` to `path` across mounted AFS/FAT32/ext4 volumes, `/Data/Temp`, Root AFS, or Root FAT.
 pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
+    let res = write_file_inner(path, data);
+    if res.is_ok() {
+        crate::task::record_disk_io(data.len().max(512) as u64);
+    }
+    res
+}
+
+fn write_file_inner(path: &str, data: &[u8]) -> Result<(), &'static str> {
     let rel = trim_root(path);
     if rel.is_empty() {
         return Err("Invalid file path '/'");
@@ -1509,6 +1540,20 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), &'static str> {
 
 /// Streams a chunk of a large file into `path` (`truncate_first=true` pre-allocates `total_size_hint` on AFS).
 pub fn write_file_chunk(
+    path: &str,
+    offset: usize,
+    chunk: &[u8],
+    total_size_hint: usize,
+    truncate_first: bool,
+) -> Result<(), &'static str> {
+    let res = write_file_chunk_inner(path, offset, chunk, total_size_hint, truncate_first);
+    if res.is_ok() {
+        crate::task::record_disk_io((chunk.len() as u64).max(512));
+    }
+    res
+}
+
+fn write_file_chunk_inner(
     path: &str,
     offset: usize,
     chunk: &[u8],

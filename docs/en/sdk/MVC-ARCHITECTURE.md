@@ -188,7 +188,7 @@ Each generated GUI project automatically includes:
 All first-party GUI applications and hybrid shell layers in `apps/` implement this standard:
 - **Reference Pilots:** [`apps/artan_calculator/`](../../../apps/artan_calculator/), [`apps/artan_notepad/`](../../../apps/artan_notepad/)
 - **Core System Apps:** [`apps/artan_filemanager/`](../../../apps/artan_filemanager/), [`apps/artan_monitor/`](../../../apps/artan_monitor/), [`apps/artan_settings/`](../../../apps/artan_settings/)
-- **Productivity & Media Apps:** `artan_archive`, `artan_clock`, `artan_terminal`, `artan_devices`, `artan_installer`, `artan_uikit`, `artan_media`, `artan_photos`, `artan_video`, `artan_capture`, `artan_camera`
+- **Productivity & Media Apps:** `artan_archive`, `artan_clock`, `artan_terminal`, `artan_devices`, `artan_installer`, `artan_guide`, `artan_media`, `artan_photos`, `artan_video`, `artan_capture`, `artan_camera`
 - **Hybrid Desktop & Panel Shell:** [`apps/artan_desktop/`](../../../apps/artan_desktop/), [`apps/artan_shell/`](../../../apps/artan_shell/)
 
 This unified structure directly enables **Phase 26B — Artan Software Studio (`studio.artapp`)**, allowing the future native IDE to generate, inspect, and visually bind GUI, CLI, driver (`.artdrv`), and daemon projects through a single predictable layout.

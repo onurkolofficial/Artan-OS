@@ -27,7 +27,9 @@ pub use animation::{
     HoverTransition, RectTween, ScalarTween, Q16_ONE,
 };
 pub use color::{Color, Rect, Theme, ThemeMode};
-pub use icons::{draw_icon, draw_outline_icon, icon_asset_spec, outline_icon_asset_name, IconId};
+pub use icons::{
+    draw_icon, draw_outline_icon, icon_asset_spec, icon_from_name, outline_icon_asset_name, IconId,
+};
 pub use id::{ui_id, ui_id_indexed, IntoUiId};
 pub use kit::{
     compute_snap_flyout_bounds, compute_tooltip_rect, draw_button, draw_button_styled, draw_card,
@@ -45,14 +47,14 @@ pub use kit::{
     BreadcrumbAction, BreadcrumbItem, Button, ButtonVariant, Checkbox, ColorPicker, ContextMenuRow,
     ContextMenuState, DialogTone, Divider, GridAction, GridItem, GridView, Label, Layout,
     LayoutDirection, ListAction, ListItem, ListView, MenuEntry, ModalDialog, ModalKind,
-    ModalResult, OptionListItem, OptionRow, OsdKind, RadioButton, ScrollState, SectionHeader,
+    ModalResult, NumberInput, OptionListItem, OptionRow, OsdKind, RadioButton, ScrollState, SectionHeader,
     SegmentedControl, SelectBox, Sidebar, SidebarStyle, Slider, SnapTile, SnapZone, SortDirection,
     SplitOrientation, SplitPane, SubPage, SubPageAction, TabBar, TabStrip, TabStripAction,
     TabStripItem, TabStripLayout, TableAction, TableColSpec,
     TableColumn, TableRowData, TableView, TextBox, TextInput, TextView, Tile, ToastTone,
     ToggleSwitch, Tooltip, TooltipPlacement, ARTAN_ACCENT_SWATCHES, BREADCRUMB_HEIGHT,
     BUTTON_HEIGHT, BUTTON_HEIGHT_COMPACT, BUTTON_HEIGHT_LARGE, CHECKBOX_HEIGHT,
-    CONTEXT_MENU_ITEM_HEIGHT, CONTEXT_MENU_SEP_HEIGHT, LIST_ITEM_HEIGHT, OPTION_LIST_ROW_HEIGHT,
+    CONTEXT_MENU_ITEM_HEIGHT, CONTEXT_MENU_SEP_HEIGHT, LIST_ITEM_HEIGHT, NUMBER_INPUT_HEIGHT, OPTION_LIST_ROW_HEIGHT,
     OPTION_ROW_HEIGHT, OPTION_ROW_PADDING, OSD_HEIGHT, OSD_WIDTH, RADIO_HEIGHT, SEGMENTED_HEIGHT,
     SELECT_BOX_HEIGHT, SELECT_BOX_ITEM_HEIGHT,
     SIDEBAR_ITEM_HEIGHT, SIDEBAR_SECTION_HEIGHT, SIDEBAR_WIDTH, SLIDER_HEIGHT, SNAP_FLYOUT_H,

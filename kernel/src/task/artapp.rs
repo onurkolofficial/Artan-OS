@@ -24,6 +24,17 @@ use crate::ui::icons::{self, AppIcon, IconId};
 use crate::image::ImageBuffer;
 use crate::ui::ipc;
 
+/// Declarative context-menu extension declared in an `.artapp` manifest (`ctx_menu=...`).
+#[derive(Debug, Clone)]
+pub struct ContextMenuDecl {
+    pub id: String,
+    pub target: String,
+    pub icon: String,
+    pub label_key: String,
+    pub label: String,
+    pub args_template: String,
+}
+
 /// Parsed UTF-8 `key=value` manifest embedded inside a `.artapp` package's `Manifest` section.
 #[derive(Debug, Clone)]
 pub struct ArtAppManifest {
@@ -43,6 +54,10 @@ pub struct ArtAppManifest {
     pub help_usage: String,
     pub help_details: String,
     pub help_examples: Vec<String>,
+    pub ctx_menu_group: String,
+    pub ctx_menu_group_key: String,
+    pub ctx_menu_icon: String,
+    pub ctx_menus: Vec<ContextMenuDecl>,
 }
 
 impl ArtAppManifest {
@@ -64,6 +79,10 @@ impl ArtAppManifest {
             help_usage: String::new(),
             help_details: String::new(),
             help_examples: Vec::new(),
+            ctx_menu_group: String::new(),
+            ctx_menu_group_key: String::new(),
+            ctx_menu_icon: String::new(),
+            ctx_menus: Vec::new(),
         };
 
         for line in raw.lines() {
@@ -98,6 +117,27 @@ impl ArtAppManifest {
                             .filter(|s| !s.is_empty())
                             .map(String::from)
                             .collect();
+                    }
+                    "ctx_menu_group" => m.ctx_menu_group = String::from(val),
+                    "ctx_menu_group_key" => m.ctx_menu_group_key = String::from(val),
+                    "ctx_menu_icon" => m.ctx_menu_icon = String::from(val),
+                    "ctx_menu" => {
+                        // Format: id|target|icon|label_key|fallback_label|args_template
+                        let parts: Vec<&str> = val.splitn(6, '|').collect();
+                        if parts.len() == 6 {
+                            let id = parts[0].trim();
+                            let label = parts[4].trim();
+                            if !id.is_empty() && !label.is_empty() {
+                                m.ctx_menus.push(ContextMenuDecl {
+                                    id: String::from(id),
+                                    target: String::from(parts[1].trim()),
+                                    icon: String::from(parts[2].trim()),
+                                    label_key: String::from(parts[3].trim()),
+                                    label: String::from(label),
+                                    args_template: String::from(parts[5].trim()),
+                                });
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -587,4 +627,257 @@ pub fn uninstall_artapp(app_id_or_path: &str) -> Result<String, &'static str> {
         count
     );
     Ok(pkg.localized_name())
+}
+
+// ============================================================================
+// Unified SDK Context-Menu Extension Registry (Manifest + Dynamic .cfg)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct ResolvedContextMenuEntry {
+    pub app_id: String,
+    pub app_path: String,
+    pub group_label: String,
+    pub group_icon: String,
+    pub item_id: String,
+    pub target: String,
+    pub item_icon: String,
+    pub label: String,
+    pub args_template: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedContextMenuGroup {
+    pub app_id: String,
+    pub group_label: String,
+    pub group_icon: String,
+    pub items: Vec<ResolvedContextMenuEntry>,
+}
+
+fn is_archive_path(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    low.ends_with(".zip")
+        || low.ends_with(".tar")
+        || low.ends_with(".tar.gz")
+        || low.ends_with(".tgz")
+        || low.ends_with(".gz")
+        || low.ends_with(".iso")
+        || low.ends_with(".rar")
+        || low.ends_with(".cpio")
+}
+
+/// Evaluates whether a context-menu target spec (`any`, `file`, `dir`, `archive`,
+/// `ext:.foo,.bar`, with optional `:single` suffix) matches the current selection.
+pub fn ctx_target_matches(target: &str, selected: &[(String, bool)]) -> bool {
+    if selected.is_empty() {
+        return false;
+    }
+    let clean = target.trim().to_ascii_lowercase();
+    let (base, single_only) = if let Some(b) = clean.strip_suffix(":single") {
+        (b, true)
+    } else {
+        (clean.as_str(), false)
+    };
+    if single_only && selected.len() != 1 {
+        return false;
+    }
+    if base.is_empty() || base == "any" {
+        return true;
+    }
+    if base == "file" {
+        return selected.iter().all(|(_, is_dir)| !*is_dir);
+    }
+    if base == "dir" {
+        return selected.iter().all(|(_, is_dir)| *is_dir);
+    }
+    if base == "archive" {
+        return selected
+            .iter()
+            .all(|(p, is_dir)| !*is_dir && is_archive_path(p));
+    }
+    if let Some(exts) = base.strip_prefix("ext:") {
+        let allowed: Vec<&str> = exts
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if allowed.is_empty() {
+            return false;
+        }
+        return selected.iter().all(|(p, is_dir)| {
+            if *is_dir {
+                return false;
+            }
+            let low = p.to_ascii_lowercase();
+            allowed.iter().any(|e| low.ends_with(e))
+        });
+    }
+    false
+}
+
+fn quote_cli_arg(s: &str) -> String {
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c == '"') {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for ch in s.chars() {
+            if ch == '"' || ch == '\\' {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out
+    } else {
+        String::from(s)
+    }
+}
+
+/// Expands `{path}`, `{paths}`, and `{dir}` placeholders in a context-menu args template.
+pub fn format_ctx_args(template: &str, paths: &[String]) -> String {
+    let first = paths.first().map(|s| s.as_str()).unwrap_or("");
+    let parent = match first.trim_end_matches('/').rfind('/') {
+        Some(0) | None => "/",
+        Some(i) => &first[..i],
+    };
+    let q_first = quote_cli_arg(first);
+    let q_dir = quote_cli_arg(parent);
+    let mut q_all = String::new();
+    for (i, p) in paths.iter().enumerate() {
+        if i > 0 {
+            q_all.push(' ');
+        }
+        q_all.push_str(&quote_cli_arg(p));
+    }
+    template
+        .replace("{paths}", &q_all)
+        .replace("{path}", &q_first)
+        .replace("{dir}", &q_dir)
+}
+
+/// Lists all localized context-menu extension entries declared in installed `.artapp`
+/// manifests plus any dynamic registrations under `/Data/System/context_menus/*.cfg`.
+pub fn list_context_menu_entries() -> Vec<ResolvedContextMenuEntry> {
+    let mut out = Vec::new();
+    for pkg in installed_apps() {
+        if pkg.manifest.ctx_menus.is_empty() {
+            continue;
+        }
+        let group_label = if !pkg.manifest.ctx_menu_group_key.is_empty() {
+            pkg.lookup_locale(&pkg.manifest.ctx_menu_group_key)
+                .unwrap_or_else(|| {
+                    if pkg.manifest.ctx_menu_group.is_empty() {
+                        pkg.localized_name()
+                    } else {
+                        pkg.manifest.ctx_menu_group.clone()
+                    }
+                })
+        } else {
+            pkg.manifest.ctx_menu_group.clone()
+        };
+        let group_icon = if pkg.manifest.ctx_menu_icon.is_empty() {
+            String::from("package")
+        } else {
+            pkg.manifest.ctx_menu_icon.clone()
+        };
+        for decl in &pkg.manifest.ctx_menus {
+            let label = if !decl.label_key.is_empty() {
+                pkg.lookup_locale(&decl.label_key)
+                    .unwrap_or_else(|| decl.label.clone())
+            } else {
+                decl.label.clone()
+            };
+            out.push(ResolvedContextMenuEntry {
+                app_id: pkg.manifest.id.clone(),
+                app_path: pkg.path.clone(),
+                group_label: group_label.clone(),
+                group_icon: group_icon.clone(),
+                item_id: decl.id.clone(),
+                target: decl.target.clone(),
+                item_icon: decl.icon.clone(),
+                label,
+                args_template: decl.args_template.clone(),
+            });
+        }
+    }
+
+    // Dynamic SDK registrations under `/Data/System/context_menus/*.cfg`
+    if let Ok(entries) = fs::list_dir("/Data/System/context_menus") {
+        for ent in entries {
+            if ent.kind != VfsNodeKind::File || !ent.name.to_ascii_lowercase().ends_with(".cfg") {
+                continue;
+            }
+            let cfg_path = format!("/Data/System/context_menus/{}", ent.name);
+            let Ok(bytes) = fs::read_file(&cfg_path) else {
+                continue;
+            };
+            let Ok(txt) = core::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let mut app_id = String::new();
+            let mut app_path = String::new();
+            let mut group = String::new();
+            let mut group_icon = String::from("package");
+            for line in txt.lines() {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    let val = v.trim();
+                    match k.trim() {
+                        "app_id" => app_id = String::from(val),
+                        "app_path" => app_path = String::from(val),
+                        "group" => group = String::from(val),
+                        "group_icon" => group_icon = String::from(val),
+                        "item" => {
+                            let parts: Vec<&str> = val.splitn(5, '|').collect();
+                            if parts.len() == 5 && !app_path.is_empty() {
+                                out.push(ResolvedContextMenuEntry {
+                                    app_id: if app_id.is_empty() {
+                                        ent.name.clone()
+                                    } else {
+                                        app_id.clone()
+                                    },
+                                    app_path: app_path.clone(),
+                                    group_label: group.clone(),
+                                    group_icon: group_icon.clone(),
+                                    item_id: String::from(parts[0].trim()),
+                                    target: String::from(parts[1].trim()),
+                                    item_icon: String::from(parts[2].trim()),
+                                    label: String::from(parts[3].trim()),
+                                    args_template: String::from(parts[4].trim()),
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Filters and groups matching registered context-menu extensions for `selected` `(path, is_dir)`.
+pub fn matching_context_menu_groups(selected: &[(String, bool)]) -> Vec<ResolvedContextMenuGroup> {
+    let mut groups: Vec<ResolvedContextMenuGroup> = Vec::new();
+    for entry in list_context_menu_entries() {
+        if !ctx_target_matches(&entry.target, selected) {
+            continue;
+        }
+        if let Some(g) = groups
+            .iter_mut()
+            .find(|g| g.app_id == entry.app_id && g.group_label == entry.group_label)
+        {
+            g.items.push(entry);
+        } else {
+            groups.push(ResolvedContextMenuGroup {
+                app_id: entry.app_id.clone(),
+                group_label: entry.group_label.clone(),
+                group_icon: entry.group_icon.clone(),
+                items: alloc::vec![entry],
+            });
+        }
+    }
+    groups
 }

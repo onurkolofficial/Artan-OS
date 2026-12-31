@@ -81,7 +81,7 @@ if (-not $BootOnly) {
 
     $StandaloneApps = @(
         @{ Dir = "apps\artan_calculator";  Bin = "calculator";  Dest = "System\Apps\calculator.artapp" },
-        @{ Dir = "apps\artan_uikit";       Bin = "uikit";       Dest = "System\Apps\uikit.artapp"      },
+        @{ Dir = "apps\artan_guide";       Bin = "uikit";       Dest = "System\Apps\uikit.artapp"      },
         @{ Dir = "apps\artan_monitor";     Bin = "monitor";     Dest = "System\Apps\monitor.artapp"    },
         @{ Dir = "apps\artan_devices";     Bin = "devices";     Dest = "System\Apps\devices.artapp"    },
         @{ Dir = "apps\artan_filemanager"; Bin = "filemanager"; Dest = "System\Apps\filemanager.artapp"},

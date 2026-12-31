@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use libartan::{
     clipboard_set, cursor_kind, get_sysinfo, getpid, kill_task_checked, list_services, list_tasks,
-    read_file_vec, restart_service, spawn_app, start_service, stop_service, sync, uptime_ms,
-    write_file, KillOutcome,
+    path_exists, read_file_vec, restart_service, shell_list_installed_apps, spawn_app,
+    start_service, stop_service, sync, uptime_ms, write_file, KillOutcome,
 };
 use libartan_ui::{
     ArtanWindow, Color, IconId, ListAction, ListItem, MenuEntry, ModalResult, PointerEvent,
@@ -22,6 +22,7 @@ use crate::app::MonitorWindow;
 use crate::data::system_store::{format_tenths_pct, service_icon};
 use crate::id;
 use crate::models::monitor_model::*;
+use crate::views::settings_view;
 
 impl MonitorWindow {
     #[inline]
@@ -124,17 +125,18 @@ impl MonitorWindow {
         }
     }
 
-    pub(crate) fn app_col_labels(&self) -> [String; 5] {
+    pub(crate) fn app_col_labels(&self) -> [String; 6] {
         [
             self.loc.tr("monitor.col.app", "Application"),
             self.loc.tr("monitor.col.pid", "PID"),
             self.loc.tr("monitor.col.state", "State"),
             self.loc.tr("monitor.col.cpu", "CPU"),
             self.loc.tr("monitor.col.mem", "Memory"),
+            self.loc.tr("monitor.col.disk", "Disk"),
         ]
     }
 
-    pub(crate) fn proc_col_labels(&self) -> [String; 6] {
+    pub(crate) fn proc_col_labels(&self) -> [String; 7] {
         [
             self.loc.tr("monitor.col.process", "Process"),
             self.loc.tr("monitor.col.pid", "PID"),
@@ -142,6 +144,7 @@ impl MonitorWindow {
             self.loc.tr("monitor.col.state", "State"),
             self.loc.tr("monitor.col.cpu", "CPU"),
             self.loc.tr("monitor.col.mem", "Memory"),
+            self.loc.tr("monitor.col.disk", "Disk"),
         ]
     }
 
@@ -173,6 +176,7 @@ impl MonitorWindow {
                 2 => ta.state.cmp(&tb.state),
                 3 => ta.cpu_tenths.cmp(&tb.cpu_tenths).then_with(|| ta.ticks_num.cmp(&tb.ticks_num)),
                 4 => ta.mem_tenths.cmp(&tb.mem_tenths).then_with(|| ta.mem_kib.cmp(&tb.mem_kib)),
+                5 => ta.disk_tenths.cmp(&tb.disk_tenths).then_with(|| ta.disk_bytes.cmp(&tb.disk_bytes)),
                 _ => ta.name.to_ascii_lowercase().cmp(&tb.name.to_ascii_lowercase()),
             };
             if app_asc { ord } else { ord.reverse() }
@@ -190,6 +194,7 @@ impl MonitorWindow {
                         t.state.clone(),
                         format_tenths_pct(t.cpu_tenths),
                         format_tenths_pct(t.mem_tenths),
+                        format_tenths_pct(t.disk_tenths),
                     ],
                 )
                 .with_icon(IconId::UiKit)
@@ -203,10 +208,18 @@ impl MonitorWindow {
                 .position(|&i| self.tasks[i].pid == pid)
         });
 
-        // 2. Processes Table (all tasks with live filter & column sorting)
+        // 2. Processes Table (all tasks with live filter, prefs & column sorting)
         let q = self.filter.text.trim().to_ascii_lowercase();
+        let show_kernel = self.prefs.show_kernel_tasks;
+        let show_svc = self.prefs.show_service_tasks;
         self.visible_tasks.clear();
         for (i, t) in self.tasks.iter().enumerate() {
+            if !show_kernel && t.ring == "R0" {
+                continue;
+            }
+            if !show_svc && t.kind == "SVC" {
+                continue;
+            }
             if !q.is_empty() {
                 let pid_s = format!("{}", t.pid);
                 if !t.name.to_ascii_lowercase().contains(&q)
@@ -229,6 +242,7 @@ impl MonitorWindow {
                 3 => ta.state.cmp(&tb.state).then_with(|| ta.pid.cmp(&tb.pid)),
                 4 => ta.cpu_tenths.cmp(&tb.cpu_tenths).then_with(|| ta.ticks_num.cmp(&tb.ticks_num)),
                 5 => ta.mem_tenths.cmp(&tb.mem_tenths).then_with(|| ta.mem_kib.cmp(&tb.mem_kib)),
+                6 => ta.disk_tenths.cmp(&tb.disk_tenths).then_with(|| ta.disk_bytes.cmp(&tb.disk_bytes)),
                 _ => ta.pid.cmp(&tb.pid),
             };
             if p_asc { ord } else { ord.reverse() }
@@ -261,6 +275,7 @@ impl MonitorWindow {
                         t.state.clone(),
                         format_tenths_pct(t.cpu_tenths),
                         format_tenths_pct(t.mem_tenths),
+                        format_tenths_pct(t.disk_tenths),
                     ],
                 )
                 .with_icon(icon)
@@ -375,7 +390,10 @@ impl MonitorWindow {
         let raw = list_tasks();
         let mut active_ticks_sum: u64 = 0;
         let mut ui_ticks_sum: u64 = 0;
+        let mut total_disk_delta: u64 = 0;
         let mut next_prev_ticks: Vec<(u64, u64)> = Vec::new();
+        let mut next_prev_disk: Vec<(u64, u64)> = Vec::new();
+        const DISK_REF_BPS: u64 = 4_194_304; // 4 MiB/s virtual disk reference throughput
         for line in raw.lines() {
             let mut parts = line.split('|');
             if let (Some(pid_s), Some(ring), Some(ticks), Some(state), Some(name)) = (
@@ -387,6 +405,10 @@ impl MonitorWindow {
             ) {
                 let kind = parts.next().unwrap_or(if ring == "R0" { "SYS" } else { "APP" });
                 let mem_kib = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let disk_bytes = parts
                     .next()
                     .and_then(|s| s.trim().parse::<u64>().ok())
                     .unwrap_or(0);
@@ -416,17 +438,39 @@ impl MonitorWindow {
                     } else {
                         0
                     };
+                    let disk_tenths = if have_prev {
+                        let prev_d = self
+                            .prev_task_disk
+                            .iter()
+                            .find(|(p, _)| *p == pid)
+                            .map(|(_, b)| *b)
+                            .unwrap_or(disk_bytes);
+                        let delta_d = disk_bytes.saturating_sub(prev_d);
+                        total_disk_delta = total_disk_delta.saturating_add(delta_d);
+                        if delta_d == 0 {
+                            0
+                        } else {
+                            let bps = (delta_d.saturating_mul(1000)) / dt.max(1);
+                            let raw_d = ((bps.saturating_mul(1000)) / DISK_REF_BPS).min(1000) as u16;
+                            raw_d.max(1)
+                        }
+                    } else {
+                        0
+                    };
                     let raw_mem = ((mem_kib.saturating_mul(1000)) / total_ram_kib).min(1000) as u16;
                     let mem_tenths = if mem_kib > 0 && raw_mem == 0 { 1 } else { raw_mem };
                     next_prev_ticks.push((pid, ticks_num));
+                    next_prev_disk.push((pid, disk_bytes));
                     self.tasks.push(TaskRow {
                         pid,
                         ring: String::from(ring),
                         ticks: String::from(ticks),
                         ticks_num,
                         mem_kib,
+                        disk_bytes,
                         cpu_tenths,
                         mem_tenths,
+                        disk_tenths,
                         state: String::from(state),
                         name: String::from(name),
                         kind: String::from(kind),
@@ -435,6 +479,7 @@ impl MonitorWindow {
             }
         }
         self.prev_task_ticks = next_prev_ticks;
+        self.prev_task_disk = next_prev_disk;
 
         if let Some(sn) = sn_opt {
             let ram_tenths =
@@ -455,8 +500,14 @@ impl MonitorWindow {
                 self.gpu_pct = ui_pct.max(base_gpu).min(100);
 
                 let d_wr = sn.disk_writes.saturating_sub(self.prev_disk_writes);
-                let io_pct = ((d_wr.saturating_mul(1000)) / dt).min(100) as u8;
-                self.disk_pct = io_pct;
+                let wr_pct = ((d_wr.saturating_mul(1000)) / dt).min(100) as u8;
+                let task_bps = (total_disk_delta.saturating_mul(1000)) / dt.max(1);
+                let task_io_pct = if total_disk_delta > 0 {
+                    (((task_bps.saturating_mul(100)) / DISK_REF_BPS).min(100) as u8).max(1)
+                } else {
+                    0
+                };
+                self.disk_pct = wr_pct.max(task_io_pct);
             } else {
                 self.cpu_tenths = 42;
                 self.gpu_pct = 8;
@@ -475,6 +526,122 @@ impl MonitorWindow {
         self.services = list_services();
         let theme = libartan_ui::current_theme();
         self.sync_tables(&theme);
+    }
+
+    // ── Run New Task Launcher ───────────────────────────────────────────────
+
+    pub(crate) fn prompt_run_new_task(&mut self, win: &ArtanWindow) {
+        let title = self.loc.tr("monitor.run_task.title", "Run New Task");
+        let prompt = self.loc.tr(
+            "monitor.run_task.prompt",
+            "Type an app name or path with optional arguments (e.g. notepad /Artan/Users/ReadMe.txt):",
+        );
+        if !win.inputDialog(TAG_RUN_TASK, 0, &title, &prompt, "") {
+            let ok_lbl = self.loc.tr("monitor.run_task.ok", "Run");
+            self.modal.open_prompt(
+                TAG_RUN_TASK,
+                &title,
+                &prompt,
+                "",
+                "appname -arg",
+                &ok_lbl,
+            );
+        }
+    }
+
+    fn split_command_line(raw: &str) -> (&str, &str) {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some(end_q) = rest.find('"') {
+                return (&rest[..end_q], rest[end_q + 1..].trim());
+            }
+        }
+        match trimmed.find(|c: char| c.is_whitespace()) {
+            Some(i) => (&trimmed[..i], trimmed[i..].trim()),
+            None => (trimmed, ""),
+        }
+    }
+
+    pub(crate) fn run_new_task_cmd(&mut self, raw: &str) {
+        let (tok, args) = Self::split_command_line(raw);
+        if tok.is_empty() {
+            return;
+        }
+
+        // Script (.artsc) launch via Terminal
+        if tok.to_ascii_lowercase().ends_with(".artsc") && path_exists(tok) {
+            let term_arg = format!("--run {}", tok);
+            if let Some(pid) = spawn_app("/System/Apps/terminal.artapp", &term_arg) {
+                self.status_msg = self.loc.tr_fmt(
+                    "monitor.run_task.started",
+                    "Started '{name}' (PID {pid})",
+                    &[("name", tok), ("pid", &format!("{}", pid))],
+                );
+                self.status_warn = false;
+                self.refresh(uptime_ms());
+                return;
+            }
+        }
+
+        let mut resolved: Option<String> = None;
+        if tok.starts_with('/') {
+            if path_exists(tok) {
+                resolved = Some(String::from(tok));
+            }
+        } else {
+            let tok_low = tok.to_ascii_lowercase();
+            let tok_stem = tok_low
+                .strip_suffix(".artapp")
+                .or_else(|| tok_low.strip_suffix(".elf"))
+                .unwrap_or(&tok_low);
+            for app in shell_list_installed_apps() {
+                let leaf = app.path.rsplit('/').next().unwrap_or("");
+                let leaf_low = leaf.to_ascii_lowercase();
+                let leaf_stem = leaf_low.strip_suffix(".artapp").unwrap_or(&leaf_low);
+                if leaf_stem == tok_stem
+                    || leaf_low == tok_low
+                    || app.name.eq_ignore_ascii_case(tok)
+                {
+                    resolved = Some(app.path);
+                    break;
+                }
+            }
+            if resolved.is_none() {
+                let candidates = [
+                    format!("/System/Apps/{}", tok),
+                    format!("/System/Apps/{}.artapp", tok_stem),
+                    format!("/Data/Apps/{}/{}.artapp", tok_stem, tok_stem),
+                ];
+                for cand in &candidates {
+                    if path_exists(cand) {
+                        resolved = Some(cand.clone());
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(path) = resolved {
+            if let Some(pid) = spawn_app(&path, args) {
+                let leaf = path.rsplit('/').next().unwrap_or(&path);
+                let label = leaf.strip_suffix(".artapp").unwrap_or(leaf);
+                self.status_msg = self.loc.tr_fmt(
+                    "monitor.run_task.started",
+                    "Started '{name}' (PID {pid})",
+                    &[("name", label), ("pid", &format!("{}", pid))],
+                );
+                self.status_warn = false;
+                self.refresh(uptime_ms());
+                return;
+            }
+        }
+
+        self.status_msg = self.loc.tr_fmt(
+            "monitor.run_task.not_found",
+            "Could not start '{name}' (application not found)",
+            &[("name", tok)],
+        );
+        self.status_warn = true;
     }
 
     // ── Layout Geometry ─────────────────────────────────────────────────────
@@ -635,7 +802,7 @@ impl MonitorWindow {
                         if let Some(pid) = self.selected_pid {
                             if let Some(t) = self.tasks.iter().find(|t| t.pid == pid) {
                                 let info = format!(
-                                    "PID={} Name={} Ring={} Kind={} CPU={} Mem={} ({} KiB) Ticks={} State={}",
+                                    "PID={} Name={} Ring={} Kind={} CPU={} Mem={} ({} KiB) Disk={} Ticks={} State={}",
                                     t.pid,
                                     t.name,
                                     t.ring,
@@ -643,6 +810,7 @@ impl MonitorWindow {
                                     format_tenths_pct(t.cpu_tenths),
                                     format_tenths_pct(t.mem_tenths),
                                     t.mem_kib,
+                                    format_tenths_pct(t.disk_tenths),
                                     t.ticks,
                                     t.state
                                 );
@@ -678,6 +846,10 @@ impl MonitorWindow {
                     }
                     return true;
                 }
+                ModalResult::Confirmed(TAG_RUN_TASK, val) => {
+                    self.run_new_task_cmd(&val);
+                    return true;
+                }
                 ModalResult::Cancelled => {
                     self.pending_jump_pid = None;
                     return true;
@@ -689,6 +861,40 @@ impl MonitorWindow {
         if self.csd.interact_header(win, &mut self.ui, ev, &[]) {
             let _ = self.ui.finish(ev);
             return true;
+        }
+
+        if self.settings_open {
+            let area = self.settings_area();
+            let res = settings_view::handle_settings_pointer(
+                area,
+                &mut self.ui,
+                &mut self.prefs,
+                &mut self.settings_cat,
+                &mut self.num_refresh_ms,
+                &mut self.num_row_height,
+                &mut self.settings_scroll,
+                ev,
+            );
+            if res.close_settings {
+                self.settings_open = false;
+            }
+            if res.open_sys_settings {
+                let _ = spawn_app("/System/Apps/settings.artapp", "");
+                self.status_msg = String::from("Opened System Settings");
+                self.status_warn = false;
+            }
+            if res.prefs_changed {
+                self.apply_prefs_live();
+            }
+            win.setCursor(if res.over_ibeam {
+                cursor_kind::IBEAM
+            } else if self.ui.hovered.is_some() {
+                cursor_kind::HAND
+            } else {
+                cursor_kind::ARROW
+            });
+            let vis = self.ui.finish(ev);
+            return res.dirty || vis;
         }
 
         let (mx, my) = ev.coords();
@@ -716,9 +922,7 @@ impl MonitorWindow {
             let set_r = self.tree.rectOf(id::SIDE_SETTINGS);
             side_btns.push(set_r);
             if self.ui.interact(id::SIDE_SETTINGS, set_r, ev) {
-                let _ = spawn_app("/System/Apps/settings.artapp", "");
-                self.status_msg = String::from("Opened System Settings");
-                self.status_warn = false;
+                self.settings_open = !self.settings_open;
                 acted = true;
             }
             if !acted && self.drag.interact(win, side, ev, &side_btns, false) {
@@ -732,10 +936,11 @@ impl MonitorWindow {
                     let lbls = self.app_col_labels();
                     let cols = [
                         TableColSpec::flex(&lbls[0]),
-                        TableColSpec::new(&lbls[1], 68, true, true),
-                        TableColSpec::new(&lbls[2], 92, false, true),
-                        TableColSpec::new(&lbls[3], 80, true, true),
-                        TableColSpec::new(&lbls[4], 88, true, true),
+                        TableColSpec::new(&lbls[1], 64, true, true),
+                        TableColSpec::new(&lbls[2], 86, false, true),
+                        TableColSpec::new(&lbls[3], 72, true, true),
+                        TableColSpec::new(&lbls[4], 76, true, true),
+                        TableColSpec::new(&lbls[5], 72, true, true),
                     ];
                     match self.app_table.interact(tr, &cols, ev) {
                         TableAction::HeaderClicked(_) => {
@@ -758,6 +963,10 @@ impl MonitorWindow {
                     }
                     over_interactive =
                         self.app_table.hovered_row.is_some() || self.app_table.hovered_col.is_some();
+                    if self.tree.interact(&mut self.ui, id::BTN_NEW_TASK, ev) {
+                        self.prompt_run_new_task(win);
+                        acted = true;
+                    }
                     if self.tree.interact(&mut self.ui, id::BTN_END_APP, ev) {
                         self.try_end_pid(self.selected_app_pid);
                         acted = true;
@@ -782,11 +991,12 @@ impl MonitorWindow {
                     let lbls = self.proc_col_labels();
                     let cols = [
                         TableColSpec::flex(&lbls[0]),
-                        TableColSpec::new(&lbls[1], 64, true, true),
-                        TableColSpec::new(&lbls[2], 76, false, true),
-                        TableColSpec::new(&lbls[3], 88, false, true),
-                        TableColSpec::new(&lbls[4], 76, true, true),
-                        TableColSpec::new(&lbls[5], 84, true, true),
+                        TableColSpec::new(&lbls[1], 58, true, true),
+                        TableColSpec::new(&lbls[2], 68, false, true),
+                        TableColSpec::new(&lbls[3], 82, false, true),
+                        TableColSpec::new(&lbls[4], 68, true, true),
+                        TableColSpec::new(&lbls[5], 72, true, true),
+                        TableColSpec::new(&lbls[6], 68, true, true),
                     ];
                     match self.proc_table.interact(tr, &cols, ev) {
                         TableAction::HeaderClicked(_) => {
@@ -831,6 +1041,10 @@ impl MonitorWindow {
                     }
                     over_interactive =
                         self.proc_table.hovered_row.is_some() || self.proc_table.hovered_col.is_some();
+                    if self.tree.interact(&mut self.ui, id::BTN_NEW_TASK, ev) {
+                        self.prompt_run_new_task(win);
+                        acted = true;
+                    }
                     if self.tree.interact(&mut self.ui, id::BTN_END_TASK, ev) {
                         self.try_end_pid(self.selected_pid);
                         acted = true;

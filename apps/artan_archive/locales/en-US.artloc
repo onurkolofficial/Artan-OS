@@ -7,13 +7,133 @@
 [archive]
 title=Archive Manager
 open=Open
+new=New v
 extract_all=Extract All
-extract_one=Extract File
+extract_one=Extract
+test=Test
+unlock=Unlock
+enter_password=Enter Password
+continue=Continue
+locked_badge=Encrypted
+filter_placeholder=Filter entries...
+empty_folder=No matching entries in this view.
 create_zip=Create ZIP
+create_zip_enc=Create Encrypted ZIP
+create_targz=Create TAR.GZ
 create_tar=Create TAR
-open_prompt=Enter VFS .zip or .tar archive path:
+save_zip=Save ZIP Archive
+save_targz=Save TAR.GZ Archive
+save_tar=Save TAR Archive
+open_prompt=Enter archive path (.zip, .tar, .tar.gz, .gz, .iso, .rar, .cpio):
 extract_prompt=Extract archive entries into destination folder:
 pack_prompt=Enter VFS file or folder path to archive:
-empty=Open or drop any .zip (Stored/DEFLATE) or .tar archive to inspect and extract.
 extracted=Extracted successfully
 created=Archive created
+no_files=No readable files found at {path}
+
+[archive.col]
+name=Name
+type=Type
+size=Size
+packed=Packed
+method=Method
+
+[archive.type]
+folder=Folder
+
+[archive.welcome]
+title=Open or Drop an Archive
+subtitle=Browse, verify, extract, or create compressed and encrypted archives natively.
+locked_title=Encrypted Archive Locked
+locked_sub=This archive uses encrypted headers. Enter the password to inspect and extract its contents.
+open_btn=Open Archive...
+create_btn=Create Archive...
+
+[archive.sec]
+locked=Password Locked
+unlocked=Unlocked
+standard=Standard Archive
+
+[archive.info]
+files=Files
+folders=Folders
+unpacked=Unpacked
+packed=Archive Size
+savings=Saved
+
+[archive.preview]
+folder_hint=Virtual folder '{path}'. Double-click to open and inspect files inside.
+locked=Entry is encrypted. Click 'Unlock' or press Ctrl+U to enter the archive password.
+unsupported=Listed from archive metadata. Proprietary RAR-LZ stream cannot be decoded locally.
+dir=Directory entry inside archive.
+empty_file=Empty file (0 bytes).
+select=Select a file or folder above for instant text, hex, or metadata inspection.
+
+[archive.pw]
+title=Unlock Encrypted Archive
+prompt=Enter password to decrypt and unlock this archive:
+wrong_prompt=Incorrect password. Please enter the archive password:
+
+[archive.pack_pw]
+title=Set Archive Password
+prompt=Enter password to encrypt the new ZIP archive ({cipher}):
+
+[archive.err]
+read=Cannot read {path}
+pw_required=Encrypted archive headers require a password to open.
+wrong_pw=Incorrect password. Try again to unlock this archive.
+unlock_first=Unlock the encrypted archive with its password before extracting.
+
+[archive.menu]
+new_zip=ZIP Archive (.zip)
+new_zip_enc=Encrypted ZIP (.zip · AES-256)
+new_targz=GZip TAR Archive (.tar.gz)
+new_tar=TAR Archive (.tar)
+
+[archive.ctx]
+extract_one=Extract Selected...
+extract_all=Extract All...
+unlock=Unlock with Password...
+copy_name=Copy Path
+open=Open Archive...
+
+[archive.ctx_ext]
+pack_zip=Compress to ZIP (.zip)
+pack_zip_enc=Create Encrypted ZIP (.zip)...
+pack_targz=Compress to TAR.GZ (.tar.gz)
+pack_tar=Compress to TAR (.tar)
+extract_here=Extract Here
+extract_to=Extract to Folder...
+
+[archive.settings]
+back=Back
+title=SETTINGS
+reset=Reset Defaults
+cat_general=General
+cat_compression=Compression
+cat_shortcuts=Shortcuts
+general_sub=Configure archive browsing layout, row density, and preview behavior.
+compression_sub=Choose default archive format, ZIP compression mode, and encryption cipher.
+shortcuts_sub=Keyboard shortcuts and supported archive engine capabilities.
+browse_mode=Browse Mode
+mode_folders=Folders
+mode_flat=Flat List
+row_height=Table Row Height
+show_preview=Show Preview Inspector
+auto_open=Open Destination Folder After Extract
+default_fmt=Default Archive Format
+zip_method=ZIP Compression Method
+zip_deflate=DEFLATE
+zip_store=Store
+zip_cipher=Encrypted ZIP Cipher
+preserve_paths=Preserve Folder Structure on Extract
+
+[archive.key]
+open=Open archive file
+new=Create new archive
+extract=Extract all entries
+search=Filter entries
+unlock=Unlock encrypted archive
+settings=Toggle settings
+up=Go up one virtual folder
+esc=Close dialog or settings

@@ -1,0 +1,16 @@
+id=artan.uikit
+name=Artan Guide & UI Studio
+name_key=uikit.title
+version=1.0.0.2701
+category=System
+author=Artan OS Team
+description=Artan OS Quick Start guide, system help, and interactive Artan UI design studio
+description_key=app.uikit.desc
+entry=uikit
+min_os_version=1.0.0.2701
+icon=assets/icon.png
+permissions=storage.appdata
+help_summary=Artan OS Quick Start guide, system tips, and interactive Artan UI design studio
+help_usage=uikit
+help_details=Control-Center-style welcome guide covering desktop usage, apps, shortcuts, security/recovery, and live Artan UI components.
+help_examples=uikit|open guide|open uikit

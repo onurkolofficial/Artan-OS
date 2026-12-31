@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 authors = ["Onur"]
 license = "MIT"
-description = "Standalone Ring 3 Artan OS Zero-Dependency TAR & ZIP Archive Manager (.artapp)."
+description = "Standalone Ring 3 Artan OS Multi-Format & Encrypted Archive Manager (.artapp)."
 
 [[bin]]
 name = "archive"

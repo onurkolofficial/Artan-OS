@@ -312,7 +312,7 @@ SPECS = [
     ("tile_filemanager", "apps/artan_filemanager/assets/icon.png", "#FBBF24", "#D97706", glyph_filemanager),
     ("tile_monitor", "apps/artan_monitor/assets/icon.png", "#10B981", "#047857", glyph_monitor),
     ("tile_settings", "apps/artan_settings/assets/icon.png", "#8B5CF6", "#5B21B6", glyph_settings),
-    ("tile_uikit", "apps/artan_uikit/assets/icon.png", "#06B6D4", "#2563EB", glyph_uikit),
+    ("tile_uikit", "apps/artan_guide/assets/icon.png", "#06B6D4", "#2563EB", glyph_uikit),
     ("tile_devices", "apps/artan_devices/assets/icon.png", "#38BDF8", "#0369A1", glyph_devices),
     ("tile_notes", "apps/artan_notepad/assets/icon.png", "#F59E0B", "#B45309", glyph_notes),
     ("tile_calculator", "apps/artan_calculator/assets/icon.png", "#34D399", "#059669", glyph_calculator),

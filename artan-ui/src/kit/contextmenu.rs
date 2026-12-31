@@ -18,8 +18,8 @@ use crate::state::PointerEvent;
 /// Standard CSD header reserve so popup menus do not overlap top chrome.
 const MENU_TOP_MARGIN: i32 = 42;
 
-/// Standard Artan UI context menu row height (`40px`).
-pub const CONTEXT_MENU_ITEM_HEIGHT: i32 = 40;
+/// Standard Artan UI context menu row height (`38px`).
+pub const CONTEXT_MENU_ITEM_HEIGHT: i32 = 38;
 
 /// Standard Artan UI context menu divider height (`10px`).
 pub const CONTEXT_MENU_SEP_HEIGHT: i32 = 10;
@@ -242,7 +242,7 @@ pub fn draw_context_menu_animated<P: UiPainter>(
     painter.set_clip(None);
 }
 
-/// Single item inside an in-app [`ContextMenuState`].
+/// Single item (or cascading side-opening submenu) inside an in-app [`ContextMenuState`].
 #[derive(Debug, Clone)]
 pub struct MenuEntry {
     pub id: u32,
@@ -253,6 +253,8 @@ pub struct MenuEntry {
     pub divider_before: bool,
     pub checked: bool,
     pub disabled: bool,
+    /// Optional cascading child entries; when non-empty, hovering opens a side flyout menu.
+    pub submenu: Vec<MenuEntry>,
 }
 
 impl MenuEntry {
@@ -266,6 +268,21 @@ impl MenuEntry {
             divider_before: false,
             checked: false,
             disabled: false,
+            submenu: Vec::new(),
+        }
+    }
+
+    pub fn submenu(label: &str, children: Vec<MenuEntry>) -> Self {
+        Self {
+            id: 0,
+            label: String::from(label),
+            icon: None,
+            shortcut: String::new(),
+            danger: false,
+            divider_before: false,
+            checked: false,
+            disabled: false,
+            submenu: children,
         }
     }
 
@@ -279,6 +296,7 @@ impl MenuEntry {
             divider_before: true,
             checked: false,
             disabled: false,
+            submenu: Vec::new(),
         }
     }
 
@@ -306,17 +324,28 @@ impl MenuEntry {
         self.disabled = disabled;
         self
     }
+
+    pub fn with_submenu(mut self, children: Vec<MenuEntry>) -> Self {
+        self.submenu = children;
+        self
+    }
 }
 
-/// Floating frosted right-click popup menu for Ring 3 Artan UI applications.
+/// Floating frosted right-click popup menu for Ring 3 Artan UI applications,
+/// supporting cascading side-opening submenus (`>`).
 #[derive(Debug, Clone, Default)]
 pub struct ContextMenuState {
     pub open: bool,
     x: i32,
     y: i32,
     w: i32,
+    win_w: i32,
+    win_h: i32,
     entries: Vec<MenuEntry>,
     hovered_idx: Option<usize>,
+    open_sub: Option<usize>,
+    sub_rect: Rect,
+    sub_hovered: Option<usize>,
 }
 
 impl ContextMenuState {
@@ -326,9 +355,71 @@ impl ContextMenuState {
             x: 0,
             y: 0,
             w: 176,
+            win_w: 800,
+            win_h: 600,
             entries: Vec::new(),
             hovered_idx: None,
+            open_sub: None,
+            sub_rect: Rect::new(0, 0, 0, 0),
+            sub_hovered: None,
         }
+    }
+
+    fn calc_dims(entries: &[MenuEntry]) -> (i32, i32) {
+        let mut max_w = 196i32;
+        let mut h = 10i32;
+        for e in entries {
+            if e.divider_before {
+                h += CONTEXT_MENU_SEP_HEIGHT;
+            }
+            h += CONTEXT_MENU_ITEM_HEIGHT;
+            let ic_w = if e.icon.is_some() { 26 } else { 0 };
+            let right_w = if !e.submenu.is_empty() {
+                24
+            } else if e.checked {
+                24
+            } else if e.shortcut.is_empty() {
+                0
+            } else {
+                measure_text(&e.shortcut, 1) + 22
+            };
+            max_w = max_w.max(measure_text(&e.label, 1) + ic_w + right_w + 38);
+        }
+        (max_w.min(320), h)
+    }
+
+    fn item_rect_in(base: Rect, entries: &[MenuEntry], idx: usize) -> Rect {
+        let mut y = base.y + 5;
+        for (i, e) in entries.iter().enumerate() {
+            if e.divider_before {
+                y += CONTEXT_MENU_SEP_HEIGHT;
+            }
+            if i == idx {
+                return Rect::new(base.x + 5, y + 2, base.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
+            }
+            y += CONTEXT_MENU_ITEM_HEIGHT;
+        }
+        Rect::default()
+    }
+
+    fn compute_sub_rect(&self, parent_idx: usize) -> Rect {
+        let Some(parent) = self.entries.get(parent_idx) else {
+            return Rect::default();
+        };
+        if parent.submenu.is_empty() {
+            return Rect::default();
+        }
+        let (sw, sh) = Self::calc_dims(&parent.submenu);
+        let panel = Rect::new(self.x, self.y, self.w, self.total_height());
+        let anchor = Self::item_rect_in(panel, &self.entries, parent_idx);
+        let right_x = panel.right() - 2;
+        let sx = if right_x + sw <= self.win_w - 8 {
+            right_x
+        } else {
+            (panel.x - sw + 2).max(8)
+        };
+        let sy = (anchor.y - 5).clamp(MENU_TOP_MARGIN, (self.win_h - sh - 8).max(MENU_TOP_MARGIN));
+        Rect::new(sx, sy, sw, sh)
     }
 
     pub fn show(&mut self, x: i32, y: i32, win_w: i32, win_h: i32, entries: Vec<MenuEntry>) {
@@ -336,23 +427,17 @@ impl ContextMenuState {
             self.open = false;
             return;
         }
-        let mut max_w = 196i32;
-        for e in &entries {
-            let ic_w = if e.icon.is_some() { 26 } else { 0 };
-            let chk_w = if e.checked { 24 } else { 0 };
-            let sc_w = if e.shortcut.is_empty() {
-                0
-            } else {
-                measure_text(&e.shortcut, 1) + 22
-            };
-            max_w = max_w.max(measure_text(&e.label, 1) + ic_w + sc_w + chk_w + 38);
-        }
-        self.w = max_w.min(320);
+        let (w, total_h) = Self::calc_dims(&entries);
+        self.w = w;
+        self.win_w = win_w;
+        self.win_h = win_h;
         self.entries = entries;
-        let total_h = self.total_height();
         self.x = x.clamp(8, (win_w - self.w - 8).max(8));
         self.y = y.clamp(MENU_TOP_MARGIN, (win_h - total_h - 8).max(MENU_TOP_MARGIN));
         self.hovered_idx = None;
+        self.open_sub = None;
+        self.sub_rect = Rect::default();
+        self.sub_hovered = None;
         self.open = true;
     }
 
@@ -374,25 +459,80 @@ impl ContextMenuState {
     pub fn close(&mut self) {
         self.open = false;
         self.hovered_idx = None;
+        self.open_sub = None;
+        self.sub_rect = Rect::default();
+        self.sub_hovered = None;
     }
 
-    /// Handles keyboard navigation (`Up`/`Down`/`Enter`/`Esc`) while the context menu is open.
+    /// Handles keyboard navigation (`Up`/`Down`/`Left`/`Right`/`Enter`/`Esc`) while the menu is open.
     pub fn on_key(&mut self, ch: char) -> (bool, Option<u32>) {
         if !self.open || self.entries.is_empty() {
             return (false, None);
         }
+        if ch == crate::keys::ESC {
+            self.close();
+            return (true, None);
+        }
+        if let Some(p_idx) = self.open_sub {
+            let sub_len = self.entries.get(p_idx).map(|e| e.submenu.len()).unwrap_or(0);
+            if sub_len > 0 {
+                match ch {
+                    crate::keys::LEFT => {
+                        self.open_sub = None;
+                        self.sub_hovered = None;
+                        self.hovered_idx = Some(p_idx);
+                        return (true, None);
+                    }
+                    crate::keys::DOWN => {
+                        let start = self.sub_hovered.map(|i| (i + 1) % sub_len).unwrap_or(0);
+                        for step in 0..sub_len {
+                            let idx = (start + step) % sub_len;
+                            if !self.entries[p_idx].submenu[idx].disabled {
+                                self.sub_hovered = Some(idx);
+                                return (true, None);
+                            }
+                        }
+                        return (true, None);
+                    }
+                    crate::keys::UP => {
+                        let start = self
+                            .sub_hovered
+                            .map(|i| if i == 0 { sub_len - 1 } else { i - 1 })
+                            .unwrap_or(sub_len - 1);
+                        for step in 0..sub_len {
+                            let idx = (start + sub_len - step) % sub_len;
+                            if !self.entries[p_idx].submenu[idx].disabled {
+                                self.sub_hovered = Some(idx);
+                                return (true, None);
+                            }
+                        }
+                        return (true, None);
+                    }
+                    crate::keys::ENTER => {
+                        if let Some(si) = self.sub_hovered {
+                            if si < sub_len && !self.entries[p_idx].submenu[si].disabled {
+                                let id = self.entries[p_idx].submenu[si].id;
+                                self.close();
+                                return (true, Some(id));
+                            }
+                        }
+                        return (true, None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let n = self.entries.len();
         match ch {
-            crate::keys::ESC => {
-                self.close();
-                (true, None)
-            }
             crate::keys::DOWN => {
                 let start = self.hovered_idx.map(|i| (i + 1) % n).unwrap_or(0);
                 for step in 0..n {
                     let idx = (start + step) % n;
                     if !self.entries[idx].disabled {
                         self.hovered_idx = Some(idx);
+                        self.open_sub = None;
+                        self.sub_hovered = None;
                         return (true, None);
                     }
                 }
@@ -407,6 +547,19 @@ impl ContextMenuState {
                     let idx = (start + n - step) % n;
                     if !self.entries[idx].disabled {
                         self.hovered_idx = Some(idx);
+                        self.open_sub = None;
+                        self.sub_hovered = None;
+                        return (true, None);
+                    }
+                }
+                (true, None)
+            }
+            crate::keys::RIGHT => {
+                if let Some(i) = self.hovered_idx {
+                    if i < n && !self.entries[i].disabled && !self.entries[i].submenu.is_empty() {
+                        self.open_sub = Some(i);
+                        self.sub_rect = self.compute_sub_rect(i);
+                        self.sub_hovered = self.entries[i].submenu.iter().position(|c| !c.disabled);
                         return (true, None);
                     }
                 }
@@ -415,6 +568,13 @@ impl ContextMenuState {
             crate::keys::ENTER => {
                 if let Some(i) = self.hovered_idx {
                     if i < n && !self.entries[i].disabled {
+                        if !self.entries[i].submenu.is_empty() {
+                            self.open_sub = Some(i);
+                            self.sub_rect = self.compute_sub_rect(i);
+                            self.sub_hovered =
+                                self.entries[i].submenu.iter().position(|c| !c.disabled);
+                            return (true, None);
+                        }
                         let id = self.entries[i].id;
                         self.close();
                         return (true, Some(id));
@@ -427,28 +587,7 @@ impl ContextMenuState {
     }
 
     fn total_height(&self) -> i32 {
-        let mut h = 10;
-        for e in &self.entries {
-            if e.divider_before {
-                h += CONTEXT_MENU_SEP_HEIGHT;
-            }
-            h += CONTEXT_MENU_ITEM_HEIGHT;
-        }
-        h
-    }
-
-    fn item_rect(&self, idx: usize) -> Rect {
-        let mut y = self.y + 5;
-        for (i, e) in self.entries.iter().enumerate() {
-            if e.divider_before {
-                y += CONTEXT_MENU_SEP_HEIGHT;
-            }
-            if i == idx {
-                return Rect::new(self.x + 5, y + 2, self.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
-            }
-            y += CONTEXT_MENU_ITEM_HEIGHT;
-        }
-        Rect::default()
+        Self::calc_dims(&self.entries).1
     }
 
     pub fn interact(&mut self, ev: PointerEvent) -> (bool, Option<u32>) {
@@ -458,38 +597,110 @@ impl ContextMenuState {
         let panel = Rect::new(self.x, self.y, self.w, self.total_height());
         let (mx, my) = ev.coords();
         let prev_hov = self.hovered_idx;
-        let mut new_hov = None;
-        for i in 0..self.entries.len() {
-            if !self.entries[i].disabled && self.item_rect(i).contains(mx, my) {
-                new_hov = Some(i);
-                break;
+        let prev_sub = self.open_sub;
+        let prev_sub_hov = self.sub_hovered;
+
+        // 1. Check active cascading submenu first
+        if let Some(p_idx) = self.open_sub {
+            if self.sub_rect.w > 0 && self.sub_rect.contains(mx, my) {
+                let mut hit_child = None;
+                if let Some(parent) = self.entries.get(p_idx) {
+                    for ci in 0..parent.submenu.len() {
+                        if !parent.submenu[ci].disabled
+                            && Self::item_rect_in(self.sub_rect, &parent.submenu, ci)
+                                .contains(mx, my)
+                        {
+                            hit_child = Some(ci);
+                            break;
+                        }
+                    }
+                }
+                self.hovered_idx = Some(p_idx);
+                self.sub_hovered = hit_child;
+                return match ev {
+                    PointerEvent::Down { .. } => {
+                        if let Some(ci) = hit_child {
+                            let id = self.entries[p_idx].submenu[ci].id;
+                            self.close();
+                            (true, Some(id))
+                        } else {
+                            (true, None)
+                        }
+                    }
+                    PointerEvent::Move { .. } | PointerEvent::Up { .. } => (true, None),
+                };
             }
         }
-        self.hovered_idx = new_hov;
+
+        // 2. Check primary panel
+        let in_primary = panel.contains(mx, my);
+        let mut new_hov = None;
+        if in_primary {
+            self.sub_hovered = None;
+            for i in 0..self.entries.len() {
+                if !self.entries[i].disabled
+                    && Self::item_rect_in(panel, &self.entries, i).contains(mx, my)
+                {
+                    new_hov = Some(i);
+                    break;
+                }
+            }
+            self.hovered_idx = new_hov;
+            if let Some(i) = new_hov {
+                if !self.entries[i].submenu.is_empty() {
+                    if self.open_sub != Some(i) {
+                        self.open_sub = Some(i);
+                        self.sub_rect = self.compute_sub_rect(i);
+                        self.sub_hovered = None;
+                    }
+                } else {
+                    self.open_sub = None;
+                    self.sub_rect = Rect::default();
+                    self.sub_hovered = None;
+                }
+            }
+        } else {
+            self.hovered_idx = self.open_sub;
+            self.sub_hovered = None;
+        }
 
         match ev {
             PointerEvent::Down { .. } => {
-                if !panel.contains(mx, my) {
+                if !in_primary {
                     self.close();
                     return (true, None);
                 }
                 if let Some(i) = new_hov {
+                    if !self.entries[i].submenu.is_empty() {
+                        self.open_sub = Some(i);
+                        self.sub_rect = self.compute_sub_rect(i);
+                        return (true, None);
+                    }
                     let id = self.entries[i].id;
                     self.close();
                     return (true, Some(id));
                 }
                 (true, None)
             }
-            PointerEvent::Move { .. } => (panel.contains(mx, my) || prev_hov != self.hovered_idx, None),
-            PointerEvent::Up { .. } => (panel.contains(mx, my), None),
+            PointerEvent::Move { .. } => (
+                in_primary
+                    || prev_hov != self.hovered_idx
+                    || prev_sub != self.open_sub
+                    || prev_sub_hov != self.sub_hovered,
+                None,
+            ),
+            PointerEvent::Up { .. } => (in_primary, None),
         }
     }
 
-    pub fn draw<P: UiPainter>(&self, painter: &mut P, theme: &Theme) {
-        if !self.open {
-            return;
-        }
-        let panel = Rect::new(self.x, self.y, self.w, self.total_height());
+    fn draw_panel<P: UiPainter>(
+        painter: &mut P,
+        theme: &Theme,
+        panel: Rect,
+        entries: &[MenuEntry],
+        hovered: Option<usize>,
+        expanded_sub: Option<usize>,
+    ) {
         let menu_alpha = if theme.is_light {
             theme.launcher_alpha.saturating_add(12).min(255)
         } else {
@@ -505,34 +716,47 @@ impl ContextMenuState {
             theme.is_light,
         );
 
-        let mut y = self.y + 5;
-        for (i, e) in self.entries.iter().enumerate() {
+        let mut y = panel.y + 5;
+        for (i, e) in entries.iter().enumerate() {
             if e.divider_before {
                 painter.fill_rect(
-                    Rect::new(self.x + 12, y + CONTEXT_MENU_SEP_HEIGHT / 2, self.w - 24, 1),
+                    Rect::new(panel.x + 12, y + CONTEXT_MENU_SEP_HEIGHT / 2, panel.w - 24, 1),
                     theme.border.with_alpha(95),
                 );
                 y += CONTEXT_MENU_SEP_HEIGHT;
             }
-            let r = Rect::new(self.x + 5, y + 2, self.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
-            let hov = !e.disabled && self.hovered_idx == Some(i);
+            let r = Rect::new(panel.x + 5, y + 2, panel.w - 10, CONTEXT_MENU_ITEM_HEIGHT - 4);
+            let is_sub = !e.submenu.is_empty();
+            let expanded = is_sub && expanded_sub == Some(i);
+            let hov = !e.disabled && hovered == Some(i);
+
             if hov {
                 let bg = if e.danger {
                     theme.danger_red.with_alpha(212)
                 } else {
                     theme.accent.with_alpha(if theme.is_light { 42 } else { 56 })
                 };
-                painter.fill_rounded_rect(r, 10, bg);
+                painter.fill_rounded_rect(r, 9, bg);
+            } else if expanded {
+                painter.fill_rounded_rect(
+                    r,
+                    9,
+                    theme.accent.with_alpha(if theme.is_light { 30 } else { 42 }),
+                );
             }
+
             let fg = if e.disabled {
                 theme.text_muted.with_alpha(115)
             } else if hov && e.danger {
                 Color::rgb(255, 255, 255)
             } else if e.danger {
                 theme.danger_red
+            } else if expanded && theme.is_light {
+                theme.text_primary.mix(theme.accent, 180)
             } else {
                 theme.text_primary
             };
+
             let text_x = if let Some(ic) = e.icon {
                 let (ic_col, ic_alpha) = if e.disabled {
                     (theme.text_muted, 115)
@@ -540,6 +764,8 @@ impl ContextMenuState {
                     (Color::rgb(255, 255, 255), 255)
                 } else if e.danger {
                     (theme.danger_red, 255)
+                } else if expanded {
+                    (theme.accent, 255)
                 } else if hov {
                     (if theme.is_light { theme.accent } else { theme.text_primary }, 255)
                 } else {
@@ -550,7 +776,8 @@ impl ContextMenuState {
             } else {
                 r.x + 14
             };
-            let sc_reserve = if e.checked {
+
+            let right_reserve = if is_sub || e.checked {
                 26
             } else if e.shortcut.is_empty() {
                 0
@@ -562,9 +789,22 @@ impl ContextMenuState {
                 r.y + (r.h - 16) / 2,
                 &e.label,
                 fg,
-                (r.right() - text_x - sc_reserve - 8).max(24),
+                (r.right() - text_x - right_reserve - 8).max(24),
             );
-            if e.checked {
+
+            if is_sub {
+                let cx = r.right() - 15;
+                let cy_mid = r.y + r.h / 2;
+                let chev = if expanded || (hov && theme.is_light) {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                };
+                for k in 0..4 {
+                    painter.fill_rect(Rect::new(cx - 2 + k, cy_mid - 4 + k, 2, 2), chev);
+                    painter.fill_rect(Rect::new(cx - 2 + k, cy_mid + 3 - k, 2, 2), chev);
+                }
+            } else if e.checked {
                 let cx = r.right() - 16;
                 let cy_mid = r.y + r.h / 2;
                 let chk_c = if e.disabled {
@@ -594,6 +834,35 @@ impl ContextMenuState {
                 );
             }
             y += CONTEXT_MENU_ITEM_HEIGHT;
+        }
+    }
+
+    pub fn draw<P: UiPainter>(&self, painter: &mut P, theme: &Theme) {
+        if !self.open {
+            return;
+        }
+        let panel = Rect::new(self.x, self.y, self.w, self.total_height());
+        Self::draw_panel(
+            painter,
+            theme,
+            panel,
+            &self.entries,
+            self.hovered_idx,
+            self.open_sub,
+        );
+        if let Some(p_idx) = self.open_sub {
+            if let Some(parent) = self.entries.get(p_idx) {
+                if !parent.submenu.is_empty() && self.sub_rect.w > 0 {
+                    Self::draw_panel(
+                        painter,
+                        theme,
+                        self.sub_rect,
+                        &parent.submenu,
+                        self.sub_hovered,
+                        None,
+                    );
+                }
+            }
         }
     }
 }

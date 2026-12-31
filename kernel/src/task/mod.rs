@@ -138,6 +138,7 @@ pub struct TaskSnapshot {
     pub last_cpu: usize,
     pub is_service: bool,
     pub mem_kib: u64,
+    pub disk_io_bytes: u64,
 }
 
 /// Result of a user/application request to terminate a process (`SYS_KILL_TASK` / `kill`).
@@ -210,6 +211,7 @@ struct Task {
     /// Per-task nesting depth for kernel-internal `security::with_system_write` calls.
     system_write_depth: u32,
     cpu_ticks: u64,
+    disk_io_bytes: u64,
     running_on_cpu: Option<usize>,
     last_cpu: usize,
     pinned_bsp: bool,
@@ -720,6 +722,7 @@ pub fn init() {
             fpu_state: FxSaveArea::clean(),
             system_write_depth: 0,
             cpu_ticks: 0,
+            disk_io_bytes: 0,
             running_on_cpu: Some(0),
             last_cpu: 0,
             pinned_bsp: true,
@@ -853,6 +856,7 @@ pub fn spawn_kernel_thread(name: &str, entry: fn()) -> u64 {
             fpu_state: FxSaveArea::clean(),
             system_write_depth: 0,
             cpu_ticks: 0,
+            disk_io_bytes: 0,
             running_on_cpu: None,
             last_cpu: 0,
             pinned_bsp: false,
@@ -1051,6 +1055,7 @@ fn register_user_process_inner(
             fpu_state: FxSaveArea::clean(),
             system_write_depth: 0,
             cpu_ticks: 0,
+            disk_io_bytes: 0,
             running_on_cpu: None,
             last_cpu: 0,
             pinned_bsp: false,
@@ -1894,6 +1899,24 @@ pub fn current_pid() -> u64 {
     fast_current_pid()
 }
 
+/// Attributes `bytes` of VFS/disk I/O activity to the currently executing task (lock-safe, never deadlocks).
+pub fn record_disk_io(bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let cpu = apic::current_cpu_index().min(MAX_CPUS - 1);
+    if let Some(mut sched) = SCHEDULER.try_lock() {
+        if !sched.initialized {
+            return;
+        }
+        if let Some(slot) = sched.current_slot[cpu] {
+            if let Some(Some(t)) = sched.tasks.get_mut(slot) {
+                t.disk_io_bytes = t.disk_io_bytes.saturating_add(bytes);
+            }
+        }
+    }
+}
+
 pub fn enqueue_console_output(text: &str) {
     let mut q = CONSOLE_OUTPUT_QUEUE.lock();
     if q.len() + text.len() <= 4096 {
@@ -1931,6 +1954,7 @@ pub fn snapshot_tasks() -> Vec<TaskSnapshot> {
                             || t.caps.has(AppCapabilities::SYSTEM_SHELL)
                             || artand::is_artand_pid(t.pid),
                         mem_kib: 0,
+                        disk_io_bytes: t.disk_io_bytes,
                     },
                     t.owned_frames.len(),
                 )

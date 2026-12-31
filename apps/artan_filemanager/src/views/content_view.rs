@@ -7,6 +7,7 @@ use libartan_ui::{draw_icon, Canvas, Color, IconId, Rect, Theme};
 use crate::app::FileManagerWindow;
 use crate::data::fs_service::normalized_rect;
 use crate::id;
+use crate::views::settings_view;
 
 impl FileManagerWindow {
     pub(crate) fn draw_details_table(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
@@ -21,6 +22,33 @@ impl FileManagerWindow {
         canvas.clear(Color::TRANSPARENT);
 
         self.draw_topbar(canvas, theme);
+
+        if self.settings_open {
+            let area = self.settings_area();
+            settings_view::render_settings(
+                canvas,
+                theme,
+                &self.ui,
+                area,
+                &self.prefs,
+                self.settings_cat,
+                &self.num_grid_tile,
+                &self.num_row_height,
+                &self.num_cache_limit,
+                &mut self.settings_scroll,
+                &self.loc,
+                self.thumb_cache.len(),
+                self.cache_cleared_note,
+            );
+            self.ctx_menu.draw(canvas, theme);
+            self.modal.draw(canvas, theme, &self.ui);
+            if !self.ctx_menu.open && !self.modal.open {
+                self.tooltip
+                    .draw(canvas, theme, Rect::new(0, 0, self.width, self.height));
+            }
+            return;
+        }
+
         self.draw_toolbar(canvas, theme);
         self.draw_sidebar(canvas, theme);
 

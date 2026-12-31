@@ -127,8 +127,8 @@ pub(super) fn handle(f: &mut InterruptFrame) -> bool {
                     "APP"
                 };
                 out.push_str(&format!(
-                    "{}|R{}|{}|{}|{}|{}|{}\n",
-                    t.pid, t.ring, t.cpu_ticks, st, t.name, kind, t.mem_kib
+                    "{}|R{}|{}|{}|{}|{}|{}|{}\n",
+                    t.pid, t.ring, t.cpu_ticks, st, t.name, kind, t.mem_kib, t.disk_io_bytes
                 ));
             }
             f.rax = user_mem::copy_to_user_bytes(arg0, cap, out.as_bytes())

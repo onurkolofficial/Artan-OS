@@ -105,6 +105,7 @@ pub enum IconId {
     Copy,
     Paste,
     Edit,
+    Rename,
     Layers,
     Menu,
     Eye,
@@ -158,6 +159,38 @@ fn icon_rect<P: UiPainter>(
         painter.fill_rounded_rect(r, ((rad * sz) / 16).max(1), c);
     } else {
         painter.fill_rect(r, c);
+    }
+}
+
+/// Maps a lowercase manifest or SDK icon identifier string to a semantic [`IconId`].
+pub fn icon_from_name(name: &str) -> IconId {
+    match name.trim() {
+        "archive" | "archive_app" | "zip" => IconId::ArchiveApp,
+        "package" | "pkg" | "extract" => IconId::Package,
+        "lock" | "encrypt" | "encrypted" | "key" => IconId::Lock,
+        "folder" | "dir" => IconId::Folder,
+        "folder_plus" => IconId::FolderPlus,
+        "file" | "file_text" | "text" => IconId::FileText,
+        "file_plus" => IconId::FilePlus,
+        "file_code" | "code" => IconId::FileCode,
+        "file_image" | "image" => IconId::FileImage,
+        "edit" | "pencil" => IconId::Edit,
+        "rename" | "ibeam" => IconId::Rename,
+        "terminal" | "console" => IconId::Terminal,
+        "copy" => IconId::Copy,
+        "cut" => IconId::Cut,
+        "paste" => IconId::Paste,
+        "trash" | "delete" => IconId::Trash,
+        "info" | "properties" => IconId::Info,
+        "refresh" | "reload" => IconId::Refresh,
+        "settings" | "gear" => IconId::Settings,
+        "external_open" | "open" => IconId::ExternalOpen,
+        "shield" | "admin" => IconId::ShieldAdmin,
+        "sparkles" => IconId::Sparkles,
+        "download" => IconId::Download,
+        "sliders" => IconId::Sliders,
+        "search" => IconId::Search,
+        _ => IconId::Package,
     }
 }
 
@@ -281,6 +314,7 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Copy => ("copy", Some(fg)),
         IconId::Paste => ("paste", Some(fg)),
         IconId::Edit => ("edit", Some(fg)),
+        IconId::Rename => ("rename", Some(fg)),
         IconId::Layers => ("layers", Some(accent)),
         IconId::Menu => ("menu", Some(fg)),
         IconId::Eye => ("eye", Some(fg)),
@@ -322,6 +356,7 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::FileVideo => Some("video"),
         IconId::Capture => Some("camera"),
         IconId::Notes | IconId::Edit => Some("edit"),
+        IconId::Rename => Some("rename"),
         IconId::Cut => Some("cut"),
         IconId::Copy => Some("copy"),
         IconId::Paste => Some("paste"),
@@ -474,6 +509,23 @@ pub fn draw_outline_icon<P: UiPainter>(
             painter.stroke_rounded_rect(body, 3, c);
             let cx = x + size / 2;
             painter.fill_rect(Rect::new(cx - 1, y + size / 2 - 2, 2, 4), c);
+        }
+        IconId::Edit => {
+            // Crisp diagonal pencil fallback
+            let n = (size - 4).max(6);
+            for k in 0..n {
+                painter.fill_rect(Rect::new(x + 2 + k, y + size - 3 - k, 2, 2), c);
+            }
+            painter.fill_rect(Rect::new(x + size / 2, y + size - 2, size / 2 - 1, 1), c);
+        }
+        IconId::Rename => {
+            // Crisp I-beam text cursor inside rounded text-box frame
+            let box_r = Rect::new(x + 1, y + size / 4, (size - 2).max(8), (size / 2).max(6));
+            painter.stroke_rounded_rect(box_r, 2, c);
+            let bx = x + (size * 2) / 3;
+            painter.fill_rect(Rect::new(bx - 2, y + 1, 5, 1), c);
+            painter.fill_rect(Rect::new(bx, y + 2, 1, (size - 4).max(4)), c);
+            painter.fill_rect(Rect::new(bx - 2, y + size - 2, 5, 1), c);
         }
         IconId::Location => {
             // Crisp pure-integer stroked GPS Map Pin (teardrop outline + inner center ring)

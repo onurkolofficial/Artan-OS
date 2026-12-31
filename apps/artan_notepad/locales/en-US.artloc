@@ -15,6 +15,7 @@ undo=Undo
 redo=Redo
 find=Find
 replace=Replace
+all=All
 next=Next
 replace_all=Replace All
 line_nums=Ln #
@@ -38,3 +39,53 @@ unsaved_title=Unsaved Changes
 unsaved_window=One or more tabs have unsaved changes. Discard changes and close?
 unsaved_tab='{name}' has unsaved changes. Discard and close this tab?
 discard=Discard
+
+[notepad.mode]
+rich=Rich
+md=MD Preview
+plain=Plain
+rich_toggle=Rich Formatting View
+
+[notepad.fmt]
+rich=Rich
+md=MD
+bold=Bold
+bold_ph=bold text
+italic_ph=italic text
+underline_ph=underlined
+strike_ph=strikethrough
+code_ph=code
+
+[notepad.align]
+left=Left
+center=Center
+right=Right
+
+[notepad.link]
+title=Insert Link
+prompt=Enter destination URL:
+insert=Insert
+
+[notepad.settings]
+title=SETTINGS
+cat_appearance=Appearance
+cat_format=Formatting
+cat_editor=Editor
+cat_shortcuts=Shortcuts
+back=Back
+appearance_sub=Customize display options, font scale, and workspace layout.
+format_sub=Control the formatting toolbar, rich text rendering, and Markdown preview.
+editor_sub=Configure search sensitivity, smart list indentation, and tab spacing.
+shortcuts_sub=Keyboard shortcuts and application version details.
+status_bar=Show Status Bar
+font_size=Font Size
+show_fmt_bar=Show Formatting Toolbar
+rich_render=Rich Text View (Bold, Sizes, Links)
+md_preview=Markdown Preview Mode
+default_align=Default Alignment
+auto_indent=Auto-Indent & Smart Lists
+tab_size=Tab Width
+tab_2=2 Spaces
+tab_4=4 Spaces
+esc_hint=Close Find, Preview, or Settings
+about=Artan Notepad v1.0.0  •  Rich Text & Markdown Edition

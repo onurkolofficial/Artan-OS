@@ -12,7 +12,9 @@ use libartan_ui::{
 use crate::controllers::notepad_controller::{NotepadAction, NotepadController};
 use crate::id;
 use crate::layouts::editor_layout::EditorLayout;
-use crate::views::{editor_view, find_bar_view, toolbar_view};
+use crate::views::{
+    editor_view, find_bar_view, format_bar_view, rich_view, settings_view, toolbar_view,
+};
 
 struct NotepadWindow {
     ctrl: NotepadController,
@@ -30,7 +32,17 @@ impl NotepadWindow {
         let mut tree = ViewTree::new();
         let l_file = ctrl.loc.tr("notepad.menu_file", "File");
         let l_edit = ctrl.loc.tr("notepad.menu_edit", "Edit");
-        EditorLayout::build(&mut tree, 800, 540, ctrl.model.show_find, &l_file, &l_edit);
+        EditorLayout::build(
+            &mut tree,
+            800,
+            540,
+            ctrl.model.show_find,
+            ctrl.model.show_format_bar,
+            ctrl.model.show_settings,
+            ctrl.model.show_status_bar,
+            &l_file,
+            &l_edit,
+        );
         Self {
             ctrl,
             ui: UiState::new(),
@@ -50,6 +62,9 @@ impl NotepadWindow {
             self.win_w,
             self.win_h,
             self.ctrl.model.show_find,
+            self.ctrl.model.show_format_bar,
+            self.ctrl.model.show_settings,
+            self.ctrl.model.show_status_bar,
             &l_file,
             &l_edit,
         );
@@ -91,7 +106,7 @@ impl NotepadWindow {
             return vis;
         }
 
-        // 1. Unified 44px CSD Header (File/Edit menus, Document Tabs, Find, Settings, Controls & Drag)
+        // 1. Unified 44px CSD Header (File/Edit menus, Document Tabs, Rich, Format, Find, Settings, Controls & Drag)
         let mut dirty = false;
         let (hdr_consumed, hdr_act) = toolbar_view::handle_header_pointer(
             win,
@@ -115,6 +130,36 @@ impl NotepadWindow {
             return dirty || vis;
         }
 
+        // 2a. Categorized Settings Panel
+        if self.ctrl.model.show_settings {
+            let (s_dirty, over_ibeam, act_opt) =
+                settings_view::handle_pointer(&self.tree, &mut self.ui, &mut self.ctrl.model, ev);
+            dirty |= s_dirty;
+            if let Some(act) = act_opt {
+                dirty |= self.ctrl.dispatch(win, act);
+                self.rebuild_layout();
+            }
+            if over_ibeam {
+                win.setCursor(cursor_kind::IBEAM);
+            } else if self.ui.hovered.is_some() {
+                win.setCursor(cursor_kind::HAND);
+            } else {
+                win.setCursor(cursor_kind::ARROW);
+            }
+            let vis = self.ui.finish(ev);
+            return dirty || vis;
+        }
+
+        // 2b. Optional Formatting / Function Toolbar
+        if let Some(fmt_act) =
+            format_bar_view::handle_pointer(&self.tree, &mut self.ui, &self.ctrl.model, ev)
+        {
+            let _ = self.ctrl.dispatch(win, fmt_act);
+            self.rebuild_layout();
+            let _ = self.ui.finish(ev);
+            return true;
+        }
+
         // 3. Collapsible Find/Replace bar
         let fb = find_bar_view::handle_pointer(&self.tree, &mut self.ui, &mut self.ctrl.model, ev);
         dirty |= fb.dirty;
@@ -123,10 +168,10 @@ impl NotepadWindow {
             self.rebuild_layout();
         }
 
-        // 4. Multi-line Editor + Right-Click Context Menu
+        // 4. Main Editor / Rich Editor / Markdown Preview + Right-Click Context Menu
         let er = self.tree.rectOf(id::EDITOR_AREA);
         if let PointerEvent::Down { x, y, button: 2 } = ev {
-            if er.contains(x, y) {
+            if er.contains(x, y) && !self.ctrl.model.md_preview {
                 self.ctrl.dispatch(
                     win,
                     NotepadAction::OpenContextMenu {
@@ -140,7 +185,16 @@ impl NotepadWindow {
                 return true;
             }
         }
-        if self.ctrl.model.cur_mut().editor.interact(win, er, ev) {
+
+        let editor_consumed = if self.ctrl.model.md_preview {
+            rich_view::interact_md_preview(win, &mut self.ctrl.model, er, ev)
+        } else if self.ctrl.model.rich_render {
+            rich_view::interact_rich_editor(win, &mut self.ctrl.model, er, ev)
+        } else {
+            self.ctrl.model.cur_mut().editor.interact(win, er, ev)
+        };
+
+        if editor_consumed {
             self.ctrl.model.find_input.focused = false;
             self.ctrl.model.replace_input.focused = false;
             dirty = true;
@@ -191,8 +245,20 @@ impl AppHandler for NotepadWindow {
         self.handle_pointer(win, PointerEvent::Up { x, y, button })
     }
 
-    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
+    fn onMouseScroll(&mut self, win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
         if self.ctrl.modal.open {
+            return false;
+        }
+        if self.ctrl.model.show_settings {
+            if let Some(act) = settings_view::scroll_wheel(
+                &self.tree,
+                &mut self.ctrl.model,
+                x,
+                y,
+                delta_y,
+            ) {
+                return self.ctrl.dispatch(win, act);
+            }
             return false;
         }
         if y >= 0 && y < CSD_HEADER_H {
@@ -204,12 +270,16 @@ impl AppHandler for NotepadWindow {
                 .tab_strip
                 .scroll_wheel(zone, n, true, x, y, delta_y);
         }
+        if self.ctrl.model.md_preview {
+            return self.ctrl.model.preview_scroll.scroll_wheel(delta_y, 60);
+        }
         self.ctrl.model.cur_mut().editor.scroll_wheel(delta_y)
     }
 
     fn onDrop(&mut self, win: &mut ArtanWindow, _x: i32, _y: i32, _mime: u32, payload: &str) -> bool {
         let changed = self.ctrl.on_drop(win, payload);
         if changed {
+            self.rebuild_layout();
             self.ensure_active_tab_visible();
         }
         changed
@@ -225,6 +295,7 @@ impl AppHandler for NotepadWindow {
     ) -> bool {
         let changed = self.ctrl.on_dialog_result(win, tag, accepted, value);
         if changed {
+            self.rebuild_layout();
             self.ensure_active_tab_visible();
         }
         changed
@@ -235,11 +306,22 @@ impl AppHandler for NotepadWindow {
     }
 
     fn onKey(&mut self, win: &mut ArtanWindow, ch: char) -> bool {
-        let prev_find = self.ctrl.model.show_find;
+        let prev_flags = (
+            self.ctrl.model.show_find,
+            self.ctrl.model.show_format_bar,
+            self.ctrl.model.show_settings,
+            self.ctrl.model.show_status_bar,
+        );
         let prev_tabs = self.ctrl.model.tabs.len();
         let prev_active = self.ctrl.model.active_tab;
         let changed = self.ctrl.handle_key(win, ch);
-        if self.ctrl.model.show_find != prev_find {
+        let cur_flags = (
+            self.ctrl.model.show_find,
+            self.ctrl.model.show_format_bar,
+            self.ctrl.model.show_settings,
+            self.ctrl.model.show_status_bar,
+        );
+        if cur_flags != prev_flags {
             self.rebuild_layout();
         }
         if self.ctrl.model.tabs.len() != prev_tabs || self.ctrl.model.active_tab != prev_active {

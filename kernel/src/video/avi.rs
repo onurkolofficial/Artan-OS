@@ -186,6 +186,15 @@ impl AviWriter {
 
         out
     }
+
+    /// Concatenates all recorded JPEG frames into a raw Motion-JPEG (`.mjpeg`) stream.
+    pub fn finish_mjpeg(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.total_payload_bytes);
+        for frame in &self.frames {
+            out.extend_from_slice(frame);
+        }
+        out
+    }
 }
 
 struct ParsedAvi<'a> {

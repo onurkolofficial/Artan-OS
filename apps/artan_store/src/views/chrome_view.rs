@@ -13,6 +13,20 @@ use crate::id;
 use crate::models::store_model::*;
 
 impl StoreWindow {
+    pub(crate) fn dev_badge_rect(&self) -> Option<Rect> {
+        if !self.dev_session.logged_in {
+            return None;
+        }
+        let lbl = format!("@{}", self.dev_session.handle);
+        let pw = (Canvas::measure_text_px(&lbl, 13) + 28).clamp(84, 180);
+        let pr = Rect::new(self.width - 118 - pw, 9, pw, 26);
+        if pr.x > 200 {
+            Some(pr)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn draw_topbar(&self, canvas: &mut Canvas<'_>, theme: &Theme) {
         let w = canvas.width();
         let bg = if theme.is_light {
@@ -38,28 +52,44 @@ impl StoreWindow {
         canvas.draw_text(48, 14, &title, theme.text_primary, 220);
 
         // Signed-in developer badge pill on right side of CSD header
-        if self.dev_session.logged_in {
+        if let Some(pr) = self.dev_badge_rect() {
             let lbl = format!("@{}", self.dev_session.handle);
-            let pw = (Canvas::measure_text_px(&lbl, 13) + 28).clamp(84, 180);
-            let pr = Rect::new(w - 118 - pw, 9, pw, 26);
-            if pr.x > 200 {
-                let pbg = if theme.is_light {
-                    Color::rgb(255, 255, 255).with_alpha(178)
+            let hovered = self.ui.is_hovered(id::DEV_BADGE);
+            let active = self.ui.is_active(id::DEV_BADGE);
+            let pbg = if active {
+                theme.accent.with_alpha(if theme.is_light { 52 } else { 64 })
+            } else if hovered {
+                if theme.is_light {
+                    Color::rgb(255, 255, 255).with_alpha(220)
                 } else {
-                    theme.surface_alt.with_alpha(138)
-                };
-                canvas.fill_rounded_rect(pr, 8, pbg);
-                canvas.stroke_rounded_rect(pr, 8, theme.accent.with_alpha(96));
-                canvas.fill_circle(pr.x + 11, pr.y + 13, 3, Color::rgb(52, 211, 153));
-                canvas.draw_text_px(
-                    pr.x + 20,
-                    pr.y + 6,
-                    &lbl,
-                    theme.text_primary,
-                    13,
-                    pr.w - 24,
-                );
-            }
+                    theme.surface_alt.lighten(14).with_alpha(178)
+                }
+            } else if theme.is_light {
+                Color::rgb(255, 255, 255).with_alpha(178)
+            } else {
+                theme.surface_alt.with_alpha(138)
+            };
+            let prim = if hovered || active {
+                theme.accent.with_alpha(168)
+            } else {
+                theme.accent.with_alpha(96)
+            };
+            canvas.fill_rounded_rect(pr, 8, pbg);
+            canvas.stroke_rounded_rect(pr, 8, prim);
+            let dot_col = if self.server_offline {
+                theme.danger_red
+            } else {
+                theme.ok_green
+            };
+            canvas.fill_circle(pr.x + 11, pr.y + 13, 3, dot_col);
+            canvas.draw_text_px(
+                pr.x + 20,
+                pr.y + 6,
+                &lbl,
+                theme.text_primary,
+                13,
+                pr.w - 24,
+            );
         }
 
         CsdState::draw_window_controls(canvas, theme, &self.ui);
@@ -135,10 +165,12 @@ impl StoreWindow {
                 Color::rgba(255, 255, 255, 18)
             },
         );
-        let dot_col = if self.last_error.is_empty() {
-            Color::rgb(52, 211, 153)
+        let dot_col = if self.pending_job.is_some() {
+            theme.accent
+        } else if !self.server_offline && self.last_error.is_empty() {
+            theme.ok_green
         } else {
-            Color::rgb(248, 113, 113)
+            theme.danger_red
         };
         canvas.fill_circle(16, r.y + FOOTER_H / 2, 3, dot_col);
         canvas.draw_text_px(

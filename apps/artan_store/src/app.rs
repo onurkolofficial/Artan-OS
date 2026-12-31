@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
 use libartan_ui::{
-    AppHandler, ArtanApp, ArtanWindow, Canvas, Color, CsdState, PointerEvent, ScrollState,
-    TextInput, Theme, UiState, ViewTree, WindowConfig,
+    AppHandler, ArtanApp, ArtanWindow, Canvas, Color, CsdState, DragRegionState, PointerEvent,
+    ScrollState, TextInput, Theme, UiState, ViewTree, WindowConfig,
 };
 
 use crate::layouts::store_layout::StoreLayout;
@@ -15,6 +15,7 @@ use crate::models::store_model::*;
 pub(crate) struct StoreWindow {
     pub(crate) ui: UiState,
     pub(crate) csd: CsdState,
+    pub(crate) drag: DragRegionState,
     pub(crate) loc: LocaleCatalog,
     pub(crate) tree: ViewTree,
     pub(crate) width: i32,
@@ -22,6 +23,9 @@ pub(crate) struct StoreWindow {
     pub(crate) route: StoreRoute,
     pub(crate) back_stack: Vec<StoreRoute>,
     pub(crate) server_url: String,
+    pub(crate) server_is_static: bool,
+    pub(crate) server_offline: bool,
+    pub(crate) offline_reason: String,
     pub(crate) status: String,
     pub(crate) last_error: String,
     pub(crate) search: TextInput,
@@ -36,6 +40,9 @@ pub(crate) struct StoreWindow {
     pub(crate) dev_me: Option<DeveloperPageData>,
     pub(crate) dev_my_apps: Vec<StoreAppItem>,
     pub(crate) hits: Vec<HitRect>,
+    pub(crate) pending_job: Option<(u32, PendingJobKind)>,
+    pub(crate) anim_ms: u64,
+    pub(crate) init_args: String,
 
     // Multi-step dialog wizard buffers
     pub(crate) wiz_handle: String,
@@ -61,13 +68,17 @@ impl StoreWindow {
         let mut s = Self {
             ui: UiState::new(),
             csd: CsdState::new(),
+            drag: DragRegionState::new(),
             loc,
             tree: ViewTree::new(),
             width: 1060,
             height: 660,
             route: StoreRoute::Tab(TAB_DISCOVER),
             back_stack: Vec::new(),
-            server_url: String::from("https://updates.artanos.org"),
+            server_url: String::from("https://onurkolofficial.github.io/Artan-OS"),
+            server_is_static: true,
+            server_offline: false,
+            offline_reason: String::new(),
             status,
             last_error: String::new(),
             search,
@@ -82,6 +93,9 @@ impl StoreWindow {
             dev_me: None,
             dev_my_apps: Vec::new(),
             hits: Vec::new(),
+            pending_job: None,
+            anim_ms: 0,
+            init_args: String::from(initial_args.trim()),
             wiz_handle: String::new(),
             wiz_email: String::new(),
             wiz_pass: String::new(),
@@ -92,14 +106,17 @@ impl StoreWindow {
         s.rebuild_layout();
         s.refresh_status();
         s.refresh_installed();
-        if !s.handle_launch_args(initial_args) {
-            s.refresh_catalog();
-        }
         s
     }
 
     pub(crate) fn rebuild_layout(&mut self) {
-        StoreLayout::build(&mut self.tree, self.width, self.height, &self.route);
+        StoreLayout::build(
+            &mut self.tree,
+            self.width,
+            self.height,
+            &self.route,
+            self.server_offline,
+        );
     }
 
     pub(crate) fn active_sidebar_tab(&self) -> usize {
@@ -117,6 +134,19 @@ impl AppHandler for StoreWindow {
         self.height = win.height();
         self.rebuild_layout();
         win.setTitle(&self.loc.tr("store.title", "Store"));
+        let args = core::mem::take(&mut self.init_args);
+        if !self.handle_launch_args(&args) {
+            self.refresh_catalog();
+        }
+    }
+
+    fn onTick(&mut self, _win: &mut ArtanWindow, uptime_ms: u64) -> bool {
+        self.poll_pending_job(uptime_ms)
+    }
+
+    fn onPause(&mut self, _win: &mut ArtanWindow) {
+        self.ui.hovered = None;
+        self.ui.active = None;
     }
 
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
@@ -132,6 +162,12 @@ impl AppHandler for StoreWindow {
             "store.search.placeholder",
             "Search applications or developers...",
         );
+        if self.server_offline {
+            self.status = self.loc.tr(
+                "store.offline.status",
+                "No internet connection — cannot reach Artan Store server",
+            );
+        }
         win.setTitle(&self.loc.tr("store.title", "Store"));
     }
 

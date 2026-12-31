@@ -14,14 +14,15 @@ use libartan::{
 use libartan_ui::{
     ctrl_held, keys, shift_held, AppHandler, ArtanApp, ArtanWindow, Breadcrumb, BreadcrumbAction,
     Canvas, ContextMenuState, CsdState, DragRegionState, GridView, ModalDialog, ModalResult,
-    PointerEvent, ScrollState, TabStrip, TableView, TextInput, Theme, Tooltip, UiState, ViewTree,
-    WidgetEvent, WindowConfig, CSD_HEADER_H,
+    NumberInput, PointerEvent, Rect, ScrollState, SortDirection, TabStrip, TableView, TextInput,
+    Theme, Tooltip, UiState, ViewTree, WidgetEvent, WindowConfig, CSD_HEADER_H,
 };
 
 use crate::data::fs_service::{active_user_home_and_admin, is_same_or_descendant, parent_dir_of};
 use crate::id;
 use crate::layouts::fm_layout::FmLayout;
 use crate::models::file_model::*;
+use crate::views::settings_view;
 
 pub(crate) struct FileManagerWindow {
     pub(crate) ui: UiState,
@@ -54,6 +55,14 @@ pub(crate) struct FileManagerWindow {
     pub(crate) modal: ModalDialog,
     pub(crate) loc: LocaleCatalog,
     pub(crate) settings: AppSettings,
+    pub(crate) prefs: FmPrefs,
+    pub(crate) settings_open: bool,
+    pub(crate) settings_cat: FmSettingsCat,
+    pub(crate) settings_scroll: ScrollState,
+    pub(crate) cache_cleared_note: bool,
+    pub(crate) num_grid_tile: NumberInput,
+    pub(crate) num_row_height: NumberInput,
+    pub(crate) num_cache_limit: NumberInput,
     pub(crate) internal_drag: Option<InternalDrag>,
     pub(crate) sidebar_drop_path: Option<(String, String)>,
     pub(crate) inline_rename: Option<InlineRenameState>,
@@ -66,6 +75,7 @@ pub(crate) struct FileManagerWindow {
     pub(crate) last_fop_gen: u64,
     pub(crate) had_active_fop: bool,
     pub(crate) ctx_drive_path: Option<String>,
+    pub(crate) ctx_ext_actions: Vec<(u32, String, String)>,
     pub(crate) status_note: String,
     pub(crate) width: i32,
     pub(crate) height: i32,
@@ -89,6 +99,7 @@ impl FileManagerWindow {
 
     fn new(initial_arg: &str) -> Self {
         let settings = AppSettings::load("artan.filemanager");
+        let prefs = FmPrefs::load(&settings);
         let (want_admin, clean_arg) = Self::parse_initial_args(initial_arg);
         let (home_dir, admin_active) = active_user_home_and_admin();
         let launched_as_admin = want_admin && admin_active;
@@ -96,7 +107,11 @@ impl FileManagerWindow {
         let start = if clean_arg.starts_with('/') {
             clean_arg
         } else {
-            settings.get("cwd").unwrap_or(&home_dir).into()
+            match prefs.startup_mode {
+                StartupFolderMode::Home => home_dir.clone(),
+                StartupFolderMode::System => String::from("/"),
+                StartupFolderMode::Last => settings.get("cwd").unwrap_or(&home_dir).into(),
+            }
         };
         let loc = LocaleCatalog::for_current_app("artan.filemanager");
         let empty = loc.tr("filemanager.empty_dir", "This folder is empty.");
@@ -104,6 +119,31 @@ impl FileManagerWindow {
         let mut search = TextInput::new(&ph).with_max_len(48);
         search.leading_icon = Some("search");
         search.show_clear_btn = true;
+
+        let mut table = TableView::new()
+            .with_multi_select(true)
+            .with_empty_text(empty.clone());
+        table.row_height = prefs.table_row_height;
+        table.sort_col = Some(prefs.default_sort_col.min(3));
+        table.sort_dir = if prefs.default_sort_asc {
+            SortDirection::Ascending
+        } else {
+            SortDirection::Descending
+        };
+        let grid_cell_h = (prefs.grid_tile_size * 4 / 5).max(84);
+        let grid = GridView::new()
+            .with_cell_size(prefs.grid_tile_size, grid_cell_h, 10)
+            .with_empty_text(empty);
+
+        let num_grid_tile = NumberInput::new(prefs.grid_tile_size, 96, 200)
+            .with_step(8)
+            .with_suffix("px");
+        let num_row_height = NumberInput::new(prefs.table_row_height, 28, 52)
+            .with_step(2)
+            .with_suffix("px");
+        let num_cache_limit = NumberInput::new(prefs.thumb_cache_limit, 8, 64).with_step(4);
+        let init_view_grid = prefs.default_grid_view;
+        let init_show_hidden = prefs.show_hidden;
 
         let mut s = Self {
             ui: UiState::new(),
@@ -117,17 +157,15 @@ impl FileManagerWindow {
             tab_strip: TabStrip::new(id::TAB_STRIP),
             rows: Vec::new(),
             visible_indices: Vec::new(),
-            table: TableView::new()
-                .with_multi_select(true)
-                .with_empty_text(empty.clone()),
-            grid: GridView::new().with_cell_size(128, 102, 10).with_empty_text(empty),
+            table,
+            grid,
             grid_marquee: None,
             grid_marquee_base: Vec::new(),
             grid_marquee_additive: false,
             grid_anchor: None,
             grid_pending_collapse: None,
-            view_grid: false,
-            show_hidden: false,
+            view_grid: init_view_grid,
+            show_hidden: init_show_hidden,
             breadcrumb: Breadcrumb::new().with_editable(true),
             tooltip: Tooltip::new(),
             search,
@@ -138,6 +176,14 @@ impl FileManagerWindow {
             modal: ModalDialog::new(),
             loc,
             settings,
+            prefs,
+            settings_open: false,
+            settings_cat: FmSettingsCat::Appearance,
+            settings_scroll: ScrollState::new(),
+            cache_cleared_note: false,
+            num_grid_tile,
+            num_row_height,
+            num_cache_limit,
             internal_drag: None,
             sidebar_drop_path: None,
             inline_rename: None,
@@ -150,6 +196,7 @@ impl FileManagerWindow {
             last_fop_gen: file_op_status().map(|s| s.1).unwrap_or(0),
             had_active_fop: false,
             ctx_drive_path: None,
+            ctx_ext_actions: Vec::new(),
             status_note: String::new(),
             width: 940,
             height: 580,
@@ -185,6 +232,36 @@ impl FileManagerWindow {
         let in_tr = self.in_trash();
         let badge_w = self.admin_badge_width();
         FmLayout::build(&mut self.tree, self.width, self.height, in_tr, badge_w);
+    }
+
+    #[inline]
+    pub(crate) fn settings_area(&self) -> Rect {
+        Rect::new(
+            10,
+            CSD_HEADER_H + 8,
+            (self.width - 20).max(160),
+            (self.height - CSD_HEADER_H - 16).max(120),
+        )
+    }
+
+    pub(crate) fn apply_prefs_live(&mut self) {
+        self.view_grid = self.prefs.default_grid_view;
+        self.show_hidden = self.prefs.show_hidden;
+        self.table.row_height = self.prefs.table_row_height.clamp(28, 52);
+        self.grid.min_cell_w = self.prefs.grid_tile_size.clamp(96, 200);
+        self.grid.cell_h = (self.grid.min_cell_w * 4 / 5).max(84);
+        self.table.sort_col = Some(self.prefs.default_sort_col.min(3));
+        self.table.sort_dir = if self.prefs.default_sort_asc {
+            SortDirection::Ascending
+        } else {
+            SortDirection::Descending
+        };
+        let cap = self.prefs.thumb_cache_limit.clamp(8, 64) as usize;
+        while self.thumb_cache.len() > cap {
+            self.thumb_cache.remove(0);
+        }
+        self.prefs.save(&mut self.settings);
+        self.refresh();
     }
 }
 
@@ -233,7 +310,12 @@ impl AppHandler for FileManagerWindow {
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, left_held: bool) -> bool {
-        if left_held && !self.modal.open && !self.ctx_menu.open && self.inline_rename.is_none() {
+        if left_held
+            && !self.settings_open
+            && !self.modal.open
+            && !self.ctx_menu.open
+            && self.inline_rename.is_none()
+        {
             if let Some(ref mut drag) = self.internal_drag {
                 drag.cur_x = x;
                 drag.cur_y = y;
@@ -453,6 +535,7 @@ impl AppHandler for FileManagerWindow {
     fn onMouseDown(&mut self, win: &mut ArtanWindow, x: i32, y: i32, button: u8) -> bool {
         let dirty = self.dispatch_pointer(win, PointerEvent::Down { x, y, button });
         if button == 1
+            && !self.settings_open
             && !ctrl_held()
             && !shift_held()
             && !self.modal.open
@@ -540,6 +623,25 @@ impl AppHandler for FileManagerWindow {
                 y,
                 delta_y,
             );
+        }
+        if self.settings_open {
+            let area = self.settings_area();
+            let (dirty, prefs_changed) = settings_view::scroll_settings_wheel(
+                area,
+                self.settings_cat,
+                &mut self.prefs,
+                &mut self.num_grid_tile,
+                &mut self.num_row_height,
+                &mut self.num_cache_limit,
+                &mut self.settings_scroll,
+                x,
+                y,
+                delta_y,
+            );
+            if prefs_changed {
+                self.apply_prefs_live();
+            }
+            return dirty;
         }
         let side = self.tree.rectOf(id::SIDEBAR);
         if side.w > 0 && side.contains(x, y) {
@@ -653,6 +755,35 @@ impl AppHandler for FileManagerWindow {
                 ModalResult::Cancelled => return true,
                 _ => return dirty,
             }
+        }
+
+        if ch == ',' && ctrl_held() {
+            self.settings_open = !self.settings_open;
+            self.cache_cleared_note = false;
+            self.internal_drag = None;
+            return true;
+        }
+
+        if self.settings_open {
+            let (consumed, prefs_changed) = settings_view::handle_settings_key(
+                &mut self.prefs,
+                self.settings_cat,
+                &mut self.num_grid_tile,
+                &mut self.num_row_height,
+                &mut self.num_cache_limit,
+                ch,
+            );
+            if prefs_changed {
+                self.apply_prefs_live();
+            }
+            if consumed {
+                return true;
+            }
+            if ch == keys::ESC {
+                self.settings_open = false;
+                return true;
+            }
+            return false;
         }
 
         if self.inline_rename.is_some() {

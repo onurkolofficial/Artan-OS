@@ -11,7 +11,7 @@ This document summarizes the visual identity, desktop interaction, and security 
 
 ## 3. Phase 8B — Desktop Shortcuts, Marquee Selection & Context Menus
 - **`kernel/src/ui/surface.rs`:** Draggable `86x90`-grid shortcuts persisted in `/Data/Artan/desktop_icons.cfg`, live rubber-band **Marquee selection rectangle**, double-click/`Enter` launch, and `Delete` removal.
-- **`kernel/src/ui/context_menu.rs`:** Frosted-glass `40px` outline SVG right-click menus with cascading submenus, upward-anchored menus (`open_above_anchor`, used by the Launcher Power menu), and **`disabled` item states** (`ContextMenuItem::with_disabled`, automatically disabling Desktop `Paste`/`Cut`/`Copy` when no copied/cut file paths exist in the clipboard).
+- **`kernel/src/ui/context_menu.rs`:** Frosted-glass `38px` outline SVG right-click menus with cascading submenus, SDK context-menu extension actions (`libartan::ctx_menu`), upward-anchored menus (`open_above_anchor`, used by the Launcher Power menu), and **`disabled` item states** (`ContextMenuItem::with_disabled`, automatically disabling Desktop `Paste`/`Cut`/`Copy` when no copied/cut file paths exist in the clipboard).
 
 ## 4. Phase 9 — Artan UI Modal Dialogs (`Layer 5`)
 - **`kernel/src/ui/dialog.rs`:** Reusable `Layer 5` frosted-glass modal dialogs built with unified `artan-ui` widgets (`Button`, `TextInput`, `Breadcrumb`, `SegmentedControl`, `ColorPicker`) and exposed to Ring 3 via `SYS_DIALOG (53)`:

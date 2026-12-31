@@ -24,6 +24,7 @@ impl MonitorWindow {
         samples_tenths: &[u16],
         peak_pct: u16,
         accent: Color,
+        show_grid: bool,
         footer_cols: [(&str, String); 3],
     ) {
         draw_card(canvas, theme, rect, 12);
@@ -76,17 +77,19 @@ impl MonitorWindow {
             },
         );
 
-        let grid_col = if theme.is_light {
-            Color::rgba(0, 0, 0, 18)
-        } else {
-            Color::rgba(255, 255, 255, 16)
-        };
-        let mid_y = plot.y + plot.h / 2;
-        canvas.fill_rect(Rect::new(plot.x + 6, mid_y, plot.w - 12, 1), grid_col);
+        if show_grid {
+            let grid_col = if theme.is_light {
+                Color::rgba(0, 0, 0, 18)
+            } else {
+                Color::rgba(255, 255, 255, 16)
+            };
+            let mid_y = plot.y + plot.h / 2;
+            canvas.fill_rect(Rect::new(plot.x + 6, mid_y, plot.w - 12, 1), grid_col);
 
-        canvas.draw_text_px(plot.x + 8, plot.y + 6, "100%", theme.text_muted, 11, 36);
-        canvas.draw_text_px(plot.x + 8, mid_y - 6, "50%", theme.text_muted, 11, 36);
-        canvas.draw_text_px(plot.x + 8, plot.bottom() - 16, "0%", theme.text_muted, 11, 36);
+            canvas.draw_text_px(plot.x + 8, plot.y + 6, "100%", theme.text_muted, 11, 36);
+            canvas.draw_text_px(plot.x + 8, mid_y - 6, "50%", theme.text_muted, 11, 36);
+            canvas.draw_text_px(plot.x + 8, plot.bottom() - 16, "0%", theme.text_muted, 11, 36);
+        }
 
         let peak_lbl = format!("60s Peak: {}%", peak_pct);
         let pw = Canvas::measure_text_px(&peak_lbl, 11);
@@ -187,6 +190,7 @@ impl MonitorWindow {
         let up_s = self.snap.uptime_ms / 1000;
         let up_str = format!("{:02}:{:02}:{:02}", up_s / 3600, (up_s % 3600) / 60, up_s % 60);
 
+        let show_grid = self.prefs.show_chart_grid;
         let cpu_peak = self.cpu_hist[..n].iter().copied().max().unwrap_or(0) / 10;
         Self::draw_telemetry_card(
             canvas,
@@ -199,6 +203,7 @@ impl MonitorWindow {
             &self.cpu_hist[..n],
             cpu_peak,
             Color::rgb(56, 189, 248),
+            show_grid,
             [
                 ("Processes", format!("{}", self.tasks.len())),
                 ("Cores", format!("{} SMP", self.snap.cpu_cores)),
@@ -220,6 +225,7 @@ impl MonitorWindow {
             &self.ram_hist[..n],
             ram_peak,
             Color::rgb(52, 211, 153),
+            show_grid,
             [
                 ("Used", format!("{} MB", used_mb)),
                 ("Available", format!("{} MB", avail_mb)),
@@ -240,6 +246,7 @@ impl MonitorWindow {
             &gpu_tenths_hist,
             gpu_peak,
             Color::rgb(192, 132, 252),
+            show_grid,
             [
                 ("Resolution", self.hw.display_res.clone()),
                 ("Backend", self.hw.display_backend.clone()),
@@ -260,6 +267,7 @@ impl MonitorWindow {
             &disk_tenths_hist,
             disk_peak,
             Color::rgb(251, 191, 36),
+            show_grid,
             [
                 ("Filesystem", String::from("AFS (WAL)")),
                 ("Writes", format!("{} sect", self.snap.disk_writes)),

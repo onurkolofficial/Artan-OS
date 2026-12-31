@@ -28,7 +28,7 @@ Artan OS, üretici yazılımından (UEFI) günlük masaüstü uygulamalarına ka
 ### Çekirdek, SMP ve Güvenlik
 - **Özel UEFI Önyükleyici (`artan-boot`):** GOP doğrusal çerçeve arabelleği, ACPI `RSDP` v1.0/v2.0 algılama, 4 seviyeli sayfalama (`HHDM` + üst-yarı ELF64) ve **El Torito UEFI Live ISO** RAM diski önyükleme destekli saf Rust `x86_64-unknown-uefi` bootloader.
 - **Çok Çekirdekli SMP ve Donanım Zamanlayıcıları:** ACPI `MADT` çözümleme, Local APIC / x2APIC, I/O APIC, HPET nanosaniye zamanlayıcısı ve **`MAX_CPUS = 16`** çekirdeğe kadar gerçek `INIT-SIPI-SIPI` SMP desteği.
-- **Bellek ve Yalıtım:** 4 KiB bitmap fiziksel çerçeve yöneticisi, dinamik çekirdek yığını (`1 MiB → 128 MiB`), `W^X`, donanım `NX/XD`, 4 KiB yığın koruma sayfaları, ASLR, paylaşımlı bellek IPC ve **`SYS_DIALOG = 53`**, **`SYS_INPUT_POLL = 54`**, **`SYS_FS_OP = 55`**, **`SYS_CAMERA_OP = 56`** ile çok kanallı **`SYS_AUDIO_OP = 47`** dâhil **56 tanımlı sistem çağrısı**.
+- **Bellek ve Yalıtım:** 4 KiB bitmap fiziksel çerçeve yöneticisi, dinamik çekirdek yığını (`1 MiB → 128 MiB`), `W^X`, donanım `NX/XD`, 4 KiB yığın koruma sayfaları, ASLR, paylaşımlı bellek IPC ve **`SYS_DIALOG = 53`**, **`SYS_INPUT_POLL = 54`**, **`SYS_FS_OP = 55`**, **`SYS_CAMERA_OP = 56`**, **`SYS_LOCATION_OP = 57`**, **`SYS_WIN_PRESENT_RECT = 58`**, **`SYS_CAPTURE_CTL (SET_CONFIG)`** ile çok kanallı **`SYS_AUDIO_OP = 47`** dâhil **57 tanımlı sistem çağrısı**.
 - **Kurtarma ve Güvenlik:** Çoklu kullanıcı oturum yönetimi, **Yönetici Olarak Çalıştır (UAC)** parola doğrulama, Güvenli Mod (`F8`), Kurtarma Ortamı (`F9`), animasyonlu Önyükleme/Hoş Geldiniz/Güç ekranları ve `/Data/Logs/System/` çökme günlüğü kaydı.
 
 ### Depolama, Ağ ve Kriptografi
@@ -38,22 +38,22 @@ Artan OS, üretici yazılımından (UEFI) günlük masaüstü uygulamalarına ka
 
 ### Artan UI ve Hibrit Masaüstü Kabuğu
 - **Buzlu Cam Masaüstü:** Paneller, Pencereler ve Başlatıcı için ayrı bulanıklık/saydamlık ayarları; Açık/Koyu temalar ve canlı özel Vurgu Renkleri (`ColorPicker`); Güç Tasarrufu modunda ağır görsel efektlerin otomatik kapatılması.
-- **Hibrit Ring 3 Kabuk (`desktop.artapp` + `shell.artapp`):** Üst/Alt/Çift panel modları, sürükleyip sıralanabilir ve çoklu pencere gruplamalı Dockbar, 2 modlu Başlatıcı (Panel ve Tam Ekran, Izgara/A-Z Liste), **her yerde `40px` kenarlıklı SVG Bağlam Menüleri**, **Katman 5 `Fn+` Ses/Parlaklık OSD**, pencere/panel **Tooltip** ipuçları, **Panel Sistem Tepsisi API'si**, **`F2` yerinde yeniden adlandırma & uygulamalar arası DnD**, durum kapsülünde canlı Kulaklık/Mikrofon/Kamera gizlilik simgeleri ve özelleştirilebilir **Hızlı Ayarlar** (1/2/3 sütun, `Wi-Fi`, `Bluetooth`, `Ekran`, `Güç` ve **`Ses & Mikser`** alt menüleri).
-- **Birleşik `artan-ui` Bileşen Kiti (32 Bileşen Modülü):** `Breadcrumb`, `Button`, `Card`, `ColorPicker`, `ContextMenu`, `Dialog`, `GridView`, `ImageView`, `Label`, `Layout`, `ListView`, `ModalDialog`, `OptionList`, `OptionRow`, `OsdOverlay`, `ProgressBar`, `ScrollView`, `SegmentedControl`, `SelectBox`, `Sidebar` (`Card` & `Dock`), `Slider`, `SnapFlyout` (standart + CSD), `SubPage`, `TabBar`, `TableView`, `TextBox`, `TextInput`, `TextView`, `Tile`, `Toast`, `ToggleSwitch`, `Tooltip`.
-- **Tipografi, Simgeler ve Medya:** 5 ağırlıklı **Artan Sans** TrueType varsayılan yazı tipi (tam Türkçe UTF-8), **98 semantik `IconId`** + tema uyumlu `draw_outline_icon` + Artan Vektör Paketi simgeleri, premultiplied-alpha ölçekleme, **PNG/JPEG/BMP/GIF/WebP** desteği, **RIFF AVI MJPEG** video kayıt/oynatma, gerçek sabit noktalı **`MP3` Layer III & `Ogg Vorbis I`** ses oynatma, **8 kanallı uygulama bazlı PCM mikseri**, **Intel HDA kulaklık/mikrofon jak algılama & Input Stream 0 DMA mikrofon yakalama**, canlı **Kamera (`camera_uvc.artdrv` + `camera.artapp`)**, **F11 Tam Ekran** ve **Oyun Girdi Temeli** (`SYS_INPUT_POLL` + Fare Kilidi).
+- **Hibrit Ring 3 Kabuk (`desktop.artapp` + `shell.artapp`):** Üst/Alt/Çift panel modları, sürükleyip sıralanabilir ve çoklu pencere gruplamalı Dockbar, 2 modlu Başlatıcı (Panel ve Tam Ekran, Izgara/A-Z Liste), **her yerde `38px` kenarlıklı SVG Bağlam Menüleri** (Ring 3 basamaklı alt menüler ve SDK bağlam menüsü eklenti kaydı `libartan::ctx_menu`), **Katman 5 `Fn+` Ses/Parlaklık OSD**, pencere/panel **Tooltip** ipuçları, **Panel Sistem Tepsisi API'si**, **`F2` yerinde yeniden adlandırma & uygulamalar arası DnD**, durum kapsülünde canlı Kulaklık/Mikrofon/Kamera/Konum gizlilik simgeleri ve özelleştirilebilir **Hızlı Ayarlar** (1/2/3 sütun, `Wi-Fi`, `Bluetooth`, `Konum`, `Ekran`, `Güç` ve **`Ses & Mikser`** alt menüleri).
+- **Birleşik `artan-ui` Bileşen Kiti (39 Bileşen Modülü):** `Breadcrumb`, `Button`, `Card`, `Checkbox`, `ColorPicker`, `ContextMenu`, `Dialog`, `GridView`, `ImageView`, `Label`, `Layout`, `ListView`, `ModalDialog`, `NumberInput`, `OptionList`, `OptionRow`, `OsdOverlay`, `ProgressBar`, `RadioButton`, `ScrollView`, `SegmentedControl`, `SelectBox`, `Sidebar` (`Card` & `Dock`), `Slider`, `SnapFlyout` (standart + CSD), `Spinner`, `SplitPane`, `StackedBar`, `SubPage`, `TabBar`, `TableView`, `TabStrip`, `TextBox`, `TextInput`, `TextView`, `Tile`, `Toast`, `ToggleSwitch`, `Tooltip`.
+- **Tipografi, Simgeler ve Medya:** 5 ağırlıklı **Artan Sans** TrueType varsayılan yazı tipi (tam Türkçe UTF-8), **105 semantik `IconId`** (`IconId::Rename` + geliştirilmiş `edit.png`/`rename.png` dâhil) + tema uyumlu `draw_outline_icon` + **240** Artan Vektör Paketi PNG simgesi, premultiplied-alpha ölçekleme, **PNG/JPEG/BMP/GIF/WebP** desteği, özel kayıt klasörlü **PNG/JPEG/BMP** ekran görüntüsü ve **RIFF AVI / Ham MJPEG** ekran kaydı (`capture_cmd::SET_CONFIG`), gerçek sabit noktalı **`MP3` Layer III & `Ogg Vorbis I`** ses oynatma, **8 kanallı uygulama bazlı PCM mikseri**, **Intel HDA kulaklık/mikrofon jak algılama & Input Stream 0 DMA mikrofon yakalama**, canlı **Kamera (`camera_uvc.artdrv` + `camera.artapp`)**, **F11 Tam Ekran** ve **Oyun Girdi Temeli** (`SYS_INPUT_POLL` + Fare Kilidi).
 
 ---
 
 ## Yerleşik Uygulamalar ve Modüler Sürücüler
 
-### Ring 3 `.artapp` Uygulamaları (21 paket: 18 GUI + 3 CLI)
+### Ring 3 `.artapp` Uygulamaları (20 paket: 19 Sistem + 1 Çökme Testi, ayrıca `.artsc` CLI betikleri)
 | Kategori | Uygulamalar |
 | :--- | :--- |
-| **Kabuk ve Sistem Hizmetleri** | `desktop.artapp` (Katman 1 masaüstü, `F2` adlandırma, DnD), `shell.artapp` (Panel, Dock, Başlatıcı ve Hızlı Ayarlar Mikser), `installer.artapp` (Paket Kurucu) |
-| **Sistem Yönetimi** | `settings.artapp` (Sistem Ayarları: `SubPage`, `OptionList`, Çoklu Monitör ve Ses Mikseri), `monitor.artapp` (Sistem İzleyici `TableView` ve `[SVC]` Yönetimi), `devices.artapp` (Donanım Yöneticisi), `terminal.artapp` (Boru `\|`, `>`, `>>`, Tab tamamlama, geçmiş) |
-| **Üretkenlik** | `filemanager.artapp` (Çok sekmeli, `Breadcrumb`, Marquee seçim, `F2` adlandırma, uygulamalar arası DnD, Çöp Kutusu), `notepad.artapp`, `calculator.artapp`, `clock.artapp`, `archive.artapp` |
-| **Medya ve Yakalama** | `capture.artapp` (3 Kipli Fotoğraf PNG / Ekran Videosu AVI + Mikrofon / Sesli Mikrofon WAV), `camera.artapp` (Canlı Kamera Fotoğraf ve Video), `photos.artapp`, `video.artapp`, `media.artapp` (WAV/FLAC/MP3/Ogg Vorbis) |
-| **UI Vitrini ve CLI Araçları** | `uikit.artapp`, `sysinfo.artapp`, `listdir.artapp`, `crashtest.artapp` (`/Artan/Apps/` altında çökme yalıtım testi) |
+| **Kabuk ve Sistem Hizmetleri** | `desktop.artapp` (Katman 1 masaüstü, `F2` adlandırma, DnD), `shell.artapp` (Panel, Dock, Başlatıcı, Eşzamansız Dosya İlerleme ve Hızlı Ayarlar Mikser), `installer.artapp` (Paket Kurucu), `store.artapp` (GitHub Pages/Releases Uygulama Mağazası ve Geliştirici Stüdyosu; çevrimdışı ekranı ve pencereyi kilitlemeyen Yeniden Dene desteği) |
+| **Sistem Yönetimi** | `settings.artapp` (Sistem Ayarları: kaydırılabilir Ana Sayfa, `SubPage`, `OptionList`, OTA Güncelleme, Kurtarma Yedekleme ve Ses Mikseri), `monitor.artapp` (Sistem İzleyici: Disk % sütunu, Yeni İşlem Başlat, `[SVC]` Yönetimi ve kategorize Ayarlar), `devices.artapp` (Donanım ve `.artdrv` Yöneticisi), `terminal.artapp` (Boru `\|`, `>`, `>>`, Tab tamamlama, geçmiş ve sol menülü Ayarlar) |
+| **Üretkenlik** | `filemanager.artapp` (Çok sekmeli, `Breadcrumb`, Marquee seçim, `F2` adlandırma, DnD, Çöp Kutusu ve kategorize Ayarlar), `notepad.artapp` (Zengin biçimlendirme çubuğu, Markdown önizleme ve kategorize Ayarlar), `calculator.artapp` (Standart/Gelişmiş bilimsel kip ve tam ekran tıklanabilir Geçmiş), `clock.artapp` (Sidebar menülü ana arayüz ve kategorize Ayarlar), `archive.artapp` (ZIP/DEFLATE, TAR, ISO, RAR, şifreli arşivler, bağlam menüsü eklentileri ve alt köşe ilerleme) |
+| **Medya ve Yakalama** | `capture.artapp` (3 Kipli Fotoğraf PNG/JPG/BMP, Ekran Videosu AVI/MJPEG + Mikrofon, Sesli Mikrofon WAV + format ve kayıt klasörü seçimi sunan özel Ayarlar penceresi), `camera.artapp` (Stüdyo Vizör, Sığdır/Doldur ölçekleme, kompozisyon kılavuzları, canlı filtre çubuğu ve Ayarlar), `photos.artapp`, `video.artapp`, `media.artapp` (WAV/FLAC/MP3/Ogg Vorbis) |
+| **Rehber ve Tanılama** | `uikit.artapp` (`apps/artan_guide` — Artan Rehber ve UI Stüdyosu), `crashtest.artapp` (`/Artan/Apps/` altında çökme yalıtım testi; `sysinfo` ve `listdir` `/System/Scripts/*.artsc` altındadır) |
 
 ### Ring 3 `.artdrv` Sürücüleri (12 paket: 11 Sistem + 1 3. Parti)
 - **Sistem Sürücüleri (`/System/Drivers/`):** `display_modeset.artdrv`, `gpu.artdrv`, `audio_hda.artdrv` *(HDA jak algılama + Input Stream 0 mikrofon DMA)*, `camera_uvc.artdrv` *(`drv_class::CAMERA = 12`)*, `net_e1000.artdrv`, `net_virtio.artdrv`, `net_rtl81xx.artdrv`, `usb_xhci.artdrv`, `battery.artdrv`, `bluetooth.artdrv`, `sys_telemetry.artdrv` *(+ gömülü `telemetry.fw`)*
@@ -103,15 +103,17 @@ scripts\build.bat --release --run
 
 ```text
 Artan OS Core/
+├── .github/      # GitHub Actions iş akışları (Mağaza PR doğrulama & Pages/OTA yayını)
 ├── boot/         # Özel 64-bit UEFI önyükleyici (artan-boot)
 ├── kernel/       # Üst-yarı #![no_std] x86_64 çekirdek, VFS, SMP, TCP/TLS, bileşimleyici
-├── shared/       # Sıfır-alloc ABI tipleri, sistem çağrısı kimlikleri, .artapp / .artdrv
-├── artan-ui/     # Ring 0 ve Ring 3 arasında paylaşılan tek kaynaklı UI bileşen kiti
-├── sdk/          # libartan, libartan-ui ve libartan-drv geliştirici SDK crate'leri
-├── apps/         # 19 bağımsız Ring 3 uygulama crate'i (21 .artapp paketi)
+├── shared/       # Sıfır-alloc ABI tipleri, sistem çağrısı kimlikleri, .artapp/.artdrv/.artupd
+├── artan-ui/     # Ring 0 ve Ring 3 arasında paylaşılan 39 modüllü UI bileşen kiti
+├── sdk/          # libartan (ctx_menu dâhil), libartan-ui ve libartan-drv SDK crate'leri
+├── apps/         # 20 bağımsız Ring 3 uygulama crate'i (19 Sistem + crashtest)
 ├── drivers/      # 12 bağımsız Ring 3 .artdrv sürücü crate'i (11 Sistem + 1 3. Parti)
-├── assets/       # Artan Sans/OFL yazı tipleri, 231 vektör simge, duvar kağıtları, .artloc
-├── scripts/      # Çapraz platform derleyiciler (build.py, .ps1, .sh, .bat, build-app.*)
+├── store/        # GitHub Pages / Releases Mağaza kataloğu (apps.json, developers.json) & OTA kanalları
+├── assets/       # Artan Sans/OFL yazı tipleri, 240 vektör simge, duvar kağıtları, .artloc
+├── scripts/      # Derleyici ve araçlar (build.py/.ps1/.sh/.bat, build-app.*, build-update.py, build-github-repo.py, new-app.py)
 ├── tools/        # Yerel artapp-pack paketleyici aracı
 ├── docs/         # Çift dilli belgeler (en/ ve tr/ altında birebir aynı İngilizce dosya adları)
 ├── REQUIREMENTS.md
@@ -138,6 +140,3 @@ Tüm kategorilere ayrılmış belgeler için [`docs/README.md`](docs/README.md) 
 - **Kaynak Kod:** **MIT Lisansı** kapsamındadır — bkz. [`LICENSE`](LICENSE).
 - **Marka Varlıkları:** `assets/Images/logo.png` ve `assets/Images/artan-icon.png` Artan OS projesine ait tescilli görsellerdir (Tüm Hakları Saklıdır).
 - **Yazı Tipleri ve Duvar Kağıtları:** Gömülü `.ttf` yazı tipleri **SIL Open Font License 1.1** (`assets/Fonts/OFL.txt`), duvar kağıtları ise **Unsplash Lisansı** kapsamındadır. Tam atıflar için [`docs/LICENSES.md`](docs/LICENSES.md) dosyasına bakın.
-
-
-.

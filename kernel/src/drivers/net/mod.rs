@@ -1245,11 +1245,22 @@ fn send_arp_request_locked(st: &mut NetState, target_ip: [u8; 4]) -> Result<(), 
 pub fn resolve_next_hop_mac(target_ip: [u8; 4]) -> Result<[u8; 6], &'static str> {
     let next_hop = {
         let st = NET.lock();
-        if st.nic.is_none() {
+        let Some(ref nic) = st.nic else {
             return Err("No active network adapter found (start net_e1000/net_virtio/net_rtl81xx)");
-        }
+        };
         let same_subnet =
             (0..4).all(|i| (target_ip[i] & st.netmask[i]) == (st.ip[i] & st.netmask[i]));
+        if target_ip != [127, 0, 0, 1] {
+            if !nic.link_up {
+                return Err("Network link is down (offline)");
+            }
+            if st.ip == [0, 0, 0, 0] {
+                return Err("No IPv4 address assigned (offline)");
+            }
+            if !same_subnet && st.gateway == [0, 0, 0, 0] {
+                return Err("No default gateway configured (offline)");
+            }
+        }
         if same_subnet { target_ip } else { st.gateway }
     };
 

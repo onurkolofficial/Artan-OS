@@ -555,7 +555,7 @@ impl TerminalWindow {
     }
 
     pub(crate) fn push_line(&mut self, text: String, tone: u8) {
-        let max_lines = self.settings.max_lines.clamp(250, 1000);
+        let max_lines = self.settings.max_lines.clamp(100, 5000);
         let auto_scroll = self.settings.auto_scroll;
         let tab = self.cur_mut();
         tab.lines.push(TermLine { text, tone });
@@ -942,16 +942,20 @@ impl TerminalWindow {
         let area = self.tree.rectOf(id::TERM_AREA);
         if self.settings_open {
             let theme = libartan_ui::current_theme();
-            let (s_dirty, close_set, clr_hist) = settings_view::handle_settings_pointer(
-                win,
-                area,
-                &mut self.ui,
-                &mut self.settings,
-                &mut self.settings_scroll,
-                &self.loc,
-                ev,
-                &theme,
-            );
+            let (s_dirty, over_ibeam, close_set, clr_hist) =
+                settings_view::handle_settings_pointer(
+                    win,
+                    area,
+                    &mut self.ui,
+                    &mut self.settings,
+                    &mut self.settings_cat,
+                    &mut self.num_font,
+                    &mut self.num_scrollback,
+                    &mut self.settings_scroll,
+                    &self.loc,
+                    ev,
+                    &theme,
+                );
             if close_set {
                 self.settings_open = false;
             }
@@ -959,7 +963,9 @@ impl TerminalWindow {
                 self.clear_history();
             }
             dirty |= s_dirty;
-            if self.ui.hovered.is_some() {
+            if over_ibeam {
+                win.setCursor(cursor_kind::IBEAM);
+            } else if self.ui.hovered.is_some() {
                 win.setCursor(cursor_kind::HAND);
             } else {
                 win.setCursor(cursor_kind::ARROW);

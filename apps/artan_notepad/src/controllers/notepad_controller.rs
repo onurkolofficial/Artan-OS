@@ -1,7 +1,8 @@
 //! # Notepad Action Controller (`src/controllers/notepad_controller.rs`)
 //!
 //! Mediates all [`NotepadAction`] intents, keyboard shortcuts, system dialogs,
-//! drag-and-drop file opens, context menu selections, and unsaved-close guards.
+//! drag-and-drop file opens, context menu selections, formatting toolbar commands,
+//! categorized Settings updates, and unsaved-close guards.
 
 use alloc::format;
 use alloc::string::String;
@@ -15,11 +16,12 @@ use libartan_ui::{
 
 use crate::data::file_store;
 use crate::models::document::DocTab;
-use crate::models::notepad_model::{NotepadModel, PendingClose};
+use crate::models::notepad_model::{DefaultAlign, NotepadModel, PendingClose, SettingsCat};
 
 pub const TAG_OPEN: u32 = 1;
 pub const TAG_SAVE_AS: u32 = 2;
 pub const TAG_CONFIRM_CLOSE: u32 = 3;
+pub const TAG_INSERT_LINK: u32 = 4;
 
 const CTX_CUT: u32 = 1;
 const CTX_COPY: u32 = 2;
@@ -33,9 +35,11 @@ const CTX_CLOSE_TAB: u32 = 9;
 const CTX_UNDO: u32 = 10;
 const CTX_REDO: u32 = 11;
 const CTX_FIND: u32 = 12;
-const CTX_LINE_NUMS: u32 = 13;
-const CTX_WORD_WRAP: u32 = 14;
-const CTX_CASE_SENSITIVE: u32 = 15;
+const CTX_FORMAT_BAR: u32 = 16;
+const CTX_RICH_RENDER: u32 = 17;
+const CTX_MD_PREVIEW: u32 = 18;
+
+const CTRL_B: char = '\x02';
 
 #[derive(Clone)]
 pub enum NotepadAction {
@@ -51,9 +55,31 @@ pub enum NotepadAction {
     Redo,
     ToggleFind,
     CloseFind,
+    ToggleFormatBar,
+    ToggleRichRender,
+    ToggleMdPreview,
+    ToggleSettings,
+    SelectSettingsCat(SettingsCat),
     ToggleLineNumbers,
     ToggleWordWrap,
     ToggleCaseSensitive,
+    ToggleStatusBar,
+    ToggleAutoIndent,
+    SetFontSizePx(i32),
+    SetDefaultAlign(usize),
+    SetTabSpaces(usize),
+    FmtBold,
+    FmtItalic,
+    FmtUnderline,
+    FmtStrike,
+    FmtHeading,
+    FmtAlign(u8),
+    FmtBullet,
+    FmtNumbered,
+    FmtChecklist,
+    FmtInlineCode,
+    PromptInsertLink,
+    InsertLink(String),
     FindPrev,
     FindNext,
     ReplaceOne,
@@ -65,7 +91,6 @@ pub enum NotepadAction {
     OpenContextMenu { x: i32, y: i32, win_w: i32, win_h: i32 },
     OpenFileMenu { x: i32, y: i32, win_w: i32, win_h: i32 },
     OpenEditMenu { x: i32, y: i32, win_w: i32, win_h: i32 },
-    OpenSettingsMenu { right_x: i32, y: i32, win_w: i32, win_h: i32 },
 }
 
 pub struct NotepadController {
@@ -96,11 +121,14 @@ impl NotepadController {
     pub fn dispatch(&mut self, win: &mut ArtanWindow, action: NotepadAction) -> bool {
         match action {
             NotepadAction::NewTab => {
+                self.model.show_settings = false;
                 self.new_tab();
                 true
             }
             NotepadAction::SelectTab(i) => {
+                self.model.show_settings = false;
                 self.model.active_tab = i.min(self.model.tabs.len().saturating_sub(1));
+                self.model.preview_scroll.offset = 0;
                 true
             }
             NotepadAction::RequestCloseTab(i) => {
@@ -111,7 +139,10 @@ impl NotepadController {
                 self.prompt_open(win);
                 true
             }
-            NotepadAction::OpenPath(p) => self.open_path(&p),
+            NotepadAction::OpenPath(p) => {
+                self.model.show_settings = false;
+                self.open_path(&p)
+            }
             NotepadAction::SaveCurrent => self.save_current(win),
             NotepadAction::PromptSaveAs => {
                 self.prompt_save_as(win);
@@ -121,6 +152,7 @@ impl NotepadController {
             NotepadAction::Undo => self.model.cur_mut().editor.undo(),
             NotepadAction::Redo => self.model.cur_mut().editor.redo(),
             NotepadAction::ToggleFind => {
+                self.model.show_settings = false;
                 self.model.show_find = !self.model.show_find;
                 if self.model.show_find {
                     self.model.find_input.focused = true;
@@ -139,21 +171,148 @@ impl NotepadController {
                 self.model.cur_mut().editor.find_query.clear();
                 true
             }
+            NotepadAction::ToggleFormatBar => {
+                self.model.show_format_bar = !self.model.show_format_bar;
+                if self.model.show_format_bar {
+                    self.model.show_settings = false;
+                }
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::ToggleRichRender => {
+                self.model.rich_render = !self.model.rich_render;
+                if self.model.rich_render {
+                    self.model.md_preview = false;
+                }
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::ToggleMdPreview => {
+                self.model.md_preview = !self.model.md_preview;
+                if self.model.md_preview {
+                    self.model.show_settings = false;
+                    self.model.preview_scroll.offset = 0;
+                }
+                true
+            }
+            NotepadAction::ToggleSettings => {
+                self.model.show_settings = !self.model.show_settings;
+                true
+            }
+            NotepadAction::SelectSettingsCat(cat) => {
+                self.model.settings_cat = cat;
+                true
+            }
             NotepadAction::ToggleLineNumbers => {
-                let ln = !self.model.cur().editor.show_line_numbers;
-                self.model.cur_mut().editor.show_line_numbers = ln;
+                self.model.show_line_numbers = !self.model.show_line_numbers;
+                self.model.apply_prefs_to_all();
+                self.model.save_prefs();
                 true
             }
             NotepadAction::ToggleWordWrap => {
-                let w = !self.model.cur().editor.word_wrap;
-                let ed = &mut self.model.cur_mut().editor;
-                ed.word_wrap = w;
-                ed.ensure_cursor_visible();
+                self.model.word_wrap = !self.model.word_wrap;
+                self.model.apply_prefs_to_all();
+                self.model.cur_mut().editor.ensure_cursor_visible();
+                self.model.save_prefs();
                 true
             }
             NotepadAction::ToggleCaseSensitive => {
-                let cs = !self.model.cur().editor.case_sensitive;
-                self.model.cur_mut().editor.case_sensitive = cs;
+                self.model.case_sensitive = !self.model.case_sensitive;
+                self.model.apply_prefs_to_all();
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::ToggleStatusBar => {
+                self.model.show_status_bar = !self.model.show_status_bar;
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::ToggleAutoIndent => {
+                self.model.auto_indent = !self.model.auto_indent;
+                self.model.apply_prefs_to_all();
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::SetFontSizePx(px) => {
+                self.model.font_size_px = px.clamp(12, 36);
+                self.model.num_font_size.set_value(self.model.font_size_px);
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::SetDefaultAlign(idx) => {
+                self.model.default_align = DefaultAlign::from_usize(idx);
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::SetTabSpaces(n) => {
+                self.model.tab_spaces = n.clamp(1, 8);
+                self.model.num_tab_size.set_value(self.model.tab_spaces as i32);
+                self.model.apply_prefs_to_all();
+                self.model.save_prefs();
+                true
+            }
+            NotepadAction::FmtBold => {
+                self.model.md_preview = false;
+                let ph = self.loc.tr("notepad.fmt.bold_ph", "bold");
+                self.model.cur_mut().editor.wrap_selection("**", "**", &ph);
+                true
+            }
+            NotepadAction::FmtItalic => {
+                self.model.md_preview = false;
+                let ph = self.loc.tr("notepad.fmt.italic_ph", "italic");
+                self.model.cur_mut().editor.wrap_selection("*", "*", &ph);
+                true
+            }
+            NotepadAction::FmtUnderline => {
+                self.model.md_preview = false;
+                let ph = self.loc.tr("notepad.fmt.underline_ph", "underline");
+                self.model.cur_mut().editor.wrap_selection("__", "__", &ph);
+                true
+            }
+            NotepadAction::FmtStrike => {
+                self.model.md_preview = false;
+                let ph = self.loc.tr("notepad.fmt.strike_ph", "strikethrough");
+                self.model.cur_mut().editor.wrap_selection("~~", "~~", &ph);
+                true
+            }
+            NotepadAction::FmtHeading => {
+                self.model.md_preview = false;
+                self.model.cur_mut().editor.cycle_heading();
+                true
+            }
+            NotepadAction::FmtAlign(align) => {
+                self.model.md_preview = false;
+                self.model.cur_mut().editor.set_line_alignment(align);
+                true
+            }
+            NotepadAction::FmtBullet => {
+                self.model.md_preview = false;
+                self.model.cur_mut().editor.toggle_line_prefix("- ");
+                true
+            }
+            NotepadAction::FmtNumbered => {
+                self.model.md_preview = false;
+                self.model.cur_mut().editor.toggle_line_prefix("1. ");
+                true
+            }
+            NotepadAction::FmtChecklist => {
+                self.model.md_preview = false;
+                self.model.cur_mut().editor.toggle_line_prefix("- [ ] ");
+                true
+            }
+            NotepadAction::FmtInlineCode => {
+                self.model.md_preview = false;
+                let ph = self.loc.tr("notepad.fmt.code_ph", "code");
+                self.model.cur_mut().editor.wrap_selection("`", "`", &ph);
+                true
+            }
+            NotepadAction::PromptInsertLink => {
+                self.model.md_preview = false;
+                self.prompt_insert_link(win);
+                true
+            }
+            NotepadAction::InsertLink(url) => {
+                self.model.cur_mut().editor.insert_link(&url);
                 true
             }
             NotepadAction::FindPrev => {
@@ -217,15 +376,6 @@ impl NotepadController {
                 self.open_edit_menu(x, y, win_w, win_h);
                 true
             }
-            NotepadAction::OpenSettingsMenu {
-                right_x,
-                y,
-                win_w,
-                win_h,
-            } => {
-                self.open_settings_menu(right_x, y, win_w, win_h);
-                true
-            }
         }
     }
 
@@ -243,9 +393,9 @@ impl NotepadController {
             CTX_UNDO => NotepadAction::Undo,
             CTX_REDO => NotepadAction::Redo,
             CTX_FIND => NotepadAction::ToggleFind,
-            CTX_LINE_NUMS => NotepadAction::ToggleLineNumbers,
-            CTX_WORD_WRAP => NotepadAction::ToggleWordWrap,
-            CTX_CASE_SENSITIVE => NotepadAction::ToggleCaseSensitive,
+            CTX_FORMAT_BAR => NotepadAction::ToggleFormatBar,
+            CTX_RICH_RENDER => NotepadAction::ToggleRichRender,
+            CTX_MD_PREVIEW => NotepadAction::ToggleMdPreview,
             _ => return false,
         };
         self.dispatch(win, act)
@@ -264,6 +414,9 @@ impl NotepadController {
             ModalResult::Confirmed(TAG_CONFIRM_CLOSE, _) => {
                 self.fulfill_pending_close(win);
                 true
+            }
+            ModalResult::Confirmed(TAG_INSERT_LINK, val) => {
+                self.dispatch(win, NotepadAction::InsertLink(val))
             }
             ModalResult::Cancelled => {
                 self.model.pending_close = None;
@@ -294,6 +447,7 @@ impl NotepadController {
         match tag {
             TAG_OPEN => self.dispatch(win, NotepadAction::OpenPath(String::from(value))),
             TAG_SAVE_AS => self.dispatch(win, NotepadAction::SaveToPath(String::from(value))),
+            TAG_INSERT_LINK => self.dispatch(win, NotepadAction::InsertLink(String::from(value))),
             _ => false,
         }
     }
@@ -332,6 +486,30 @@ impl NotepadController {
             return dirty;
         }
 
+        if self.model.show_settings {
+            let (consumed, act) = crate::views::settings_view::handle_key(&mut self.model, ch);
+            if let Some(a) = act {
+                return self.dispatch(win, a);
+            }
+            if consumed {
+                return true;
+            }
+        }
+
+        if ch == keys::ESC {
+            if self.model.show_settings {
+                self.model.show_settings = false;
+                return true;
+            }
+            if self.model.md_preview {
+                self.model.md_preview = false;
+                return true;
+            }
+            if self.model.show_find {
+                return self.dispatch(win, NotepadAction::CloseFind);
+            }
+        }
+
         match ch {
             keys::CTRL_S => return self.dispatch(win, NotepadAction::SaveCurrent),
             keys::CTRL_O => return self.dispatch(win, NotepadAction::PromptOpen),
@@ -341,15 +519,20 @@ impl NotepadController {
                 return self.dispatch(win, NotepadAction::RequestCloseTab(idx));
             }
             keys::CTRL_F | keys::CTRL_H => {
+                self.model.show_settings = false;
                 self.model.show_find = true;
                 self.model.find_input.focused = true;
                 self.model.replace_input.focused = false;
                 return true;
             }
-            keys::ESC if self.model.show_find => {
-                return self.dispatch(win, NotepadAction::CloseFind);
+            CTRL_B if !self.model.show_settings && !self.model.md_preview => {
+                return self.dispatch(win, NotepadAction::FmtBold);
             }
             _ => {}
+        }
+
+        if self.model.show_settings || self.model.md_preview {
+            return false;
         }
 
         if self.model.show_find && self.model.find_input.focused {
@@ -374,7 +557,8 @@ impl NotepadController {
         if self.model.tabs.len() >= 8 {
             return;
         }
-        let t = DocTab::untitled(self.model.next_untitled, &self.loc);
+        let mut t = DocTab::untitled(self.model.next_untitled, &self.loc);
+        self.model.apply_prefs_to_tab(&mut t);
         self.model.next_untitled += 1;
         self.model.tabs.push(t);
         self.model.active_tab = self.model.tabs.len() - 1;
@@ -430,6 +614,23 @@ impl NotepadController {
         }
     }
 
+    fn prompt_insert_link(&mut self, win: &ArtanWindow) {
+        let title = self.loc.tr("notepad.link.title", "Insert Link");
+        let body = self.loc.tr("notepad.link.prompt", "Enter destination URL:");
+        let initial = "https://";
+        if !win.inputDialog(TAG_INSERT_LINK, 0, &title, &body, initial) {
+            let ok = self.loc.tr("notepad.link.insert", "Insert");
+            self.modal.open_prompt(
+                TAG_INSERT_LINK,
+                &title,
+                &body,
+                initial,
+                "https://example.com",
+                &ok,
+            );
+        }
+    }
+
     fn fulfill_pending_close(&mut self, win: &mut ArtanWindow) {
         if let Some(target) = self.model.pending_close.take() {
             match target {
@@ -465,7 +666,8 @@ impl NotepadController {
         } else if self.model.tabs.len() >= 8 {
             self.model.tabs.len() - 1
         } else {
-            let t = DocTab::untitled(self.model.next_untitled, &self.loc);
+            let mut t = DocTab::untitled(self.model.next_untitled, &self.loc);
+            self.model.apply_prefs_to_tab(&mut t);
             self.model.next_untitled += 1;
             self.model.tabs.push(t);
             self.model.tabs.len() - 1
@@ -632,6 +834,9 @@ impl NotepadController {
         let l_paste = self.loc.tr("common.paste", "Paste");
         let l_selall = self.loc.tr("common.select_all", "Select All");
         let l_find = self.loc.tr("notepad.find_replace", "Find & Replace");
+        let l_fmt = self.loc.tr("notepad.settings.show_fmt_bar", "Formatting Toolbar");
+        let l_rich = self.loc.tr("notepad.mode.rich_toggle", "Rich Formatting");
+        let l_md = self.loc.tr("notepad.settings.md_preview", "Markdown Preview");
         self.ctx_menu.show(
             x,
             y,
@@ -661,39 +866,15 @@ impl NotepadController {
                     .with_icon(IconId::Search)
                     .with_shortcut("Ctrl+F")
                     .with_divider(),
-            ],
-        );
-    }
-
-    fn open_settings_menu(&mut self, right_x: i32, y: i32, win_w: i32, win_h: i32) {
-        let show_ln = self.model.cur().editor.show_line_numbers;
-        let word_wrap = self.model.cur().editor.word_wrap;
-        let case_sens = self.model.cur().editor.case_sensitive;
-        let l_ln = self.loc.tr("notepad.show_line_nums", "Show Line Numbers");
-        let l_wrap = self.loc.tr("notepad.word_wrap", "Word Wrap");
-        let l_case = self
-            .loc
-            .tr("notepad.case_sensitive", "Case-Sensitive Search");
-        let l_find = self.loc.tr("notepad.find_replace", "Find & Replace");
-        self.ctx_menu.show_anchored_right(
-            right_x,
-            y,
-            win_w,
-            win_h,
-            vec![
-                MenuEntry::item(CTX_LINE_NUMS, &l_ln)
-                    .with_icon(IconId::ListView)
-                    .with_checked(show_ln),
-                MenuEntry::item(CTX_WORD_WRAP, &l_wrap)
-                    .with_icon(IconId::Sliders)
-                    .with_checked(word_wrap),
-                MenuEntry::item(CTX_CASE_SENSITIVE, &l_case)
-                    .with_icon(IconId::Search)
-                    .with_checked(case_sens),
-                MenuEntry::item(CTX_FIND, &l_find)
-                    .with_icon(IconId::Search)
-                    .with_shortcut("Ctrl+F")
-                    .with_divider(),
+                MenuEntry::item(CTX_FORMAT_BAR, &l_fmt)
+                    .with_icon(IconId::Font)
+                    .with_checked(self.model.show_format_bar),
+                MenuEntry::item(CTX_RICH_RENDER, &l_rich)
+                    .with_icon(IconId::Sparkles)
+                    .with_checked(self.model.rich_render),
+                MenuEntry::item(CTX_MD_PREVIEW, &l_md)
+                    .with_icon(IconId::Eye)
+                    .with_checked(self.model.md_preview),
             ],
         );
     }

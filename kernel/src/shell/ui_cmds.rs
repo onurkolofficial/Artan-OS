@@ -207,7 +207,7 @@ pub(super) fn try_exec(
                 "clock" => Some(apps.CLOCK),
                 "video" => Some(apps.VIDEO),
                 "media" | "music" => Some(apps.MEDIA),
-                "archive" | "zip" | "tar" => Some(apps.ARCHIVE),
+                "archive" | "zip" | "tar" | "unzip" => Some(apps.ARCHIVE),
                 "capture" => Some(apps.CAPTURE),
                 "camera" | "cam" => Some("/System/Apps/camera.artapp"),
                 "calculator" | "calc" => Some("/System/Apps/calculator.artapp"),
@@ -267,7 +267,15 @@ pub(super) fn try_exec(
                     Some((apps.VIDEO, path.as_str()))
                 } else if crate::audio::is_audio_extension(&path) {
                     Some((apps.MEDIA, path.as_str()))
-                } else if low.ends_with(".zip") || low.ends_with(".tar") {
+                } else if low.ends_with(".zip")
+                    || low.ends_with(".tar")
+                    || low.ends_with(".tgz")
+                    || low.ends_with(".tar.gz")
+                    || low.ends_with(".gz")
+                    || low.ends_with(".iso")
+                    || low.ends_with(".rar")
+                    || low.ends_with(".cpio")
+                {
                     Some((apps.ARCHIVE, path.as_str()))
                 } else if fs::read_file(&path).is_ok() {
                     Some((apps.NOTEPAD, path.as_str()))

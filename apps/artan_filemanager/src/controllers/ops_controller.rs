@@ -548,6 +548,9 @@ impl FileManagerWindow {
                 );
             }
         }
+        if self.settings_open {
+            return self.tooltip.clear();
+        }
         let (_, nav, _, _, right_btns, _) = self.toolbar_rects();
         let targets: [(WidgetId, Rect, &str, &str, Option<&str>); 7] = [
             (id::BTN_BACK, nav[0], "filemanager.tip.back", "Back", None),
@@ -578,6 +581,7 @@ impl FileManagerWindow {
         let l_s_size = self.loc.tr("filemanager.menu.sort_size", "Sort by Size");
         let l_hidden = self.loc.tr("filemanager.menu.show_hidden", "Show Hidden Files");
         let l_term = self.loc.tr("filemanager.ctx.open_terminal", "Open This Folder in Terminal");
+        let l_set = self.loc.tr("filemanager.settings.menu_item", "Settings...");
 
         let mut v = vec![
             MenuEntry::item(CTX_NEW_DIR, &l_new_dir)
@@ -605,6 +609,10 @@ impl FileManagerWindow {
                 .with_checked(self.show_hidden)
                 .with_divider(),
             MenuEntry::item(CTX_OPEN_TERMINAL, &l_term).with_icon(IconId::Terminal),
+            MenuEntry::item(CTX_OPEN_SETTINGS, &l_set)
+                .with_icon(IconId::Settings)
+                .with_shortcut("Ctrl+,")
+                .with_divider(),
         ];
         if in_tr {
             let l_empty = self.loc.tr("filemanager.empty_trash", "Empty Trash");
@@ -700,8 +708,11 @@ impl FileManagerWindow {
                 return true;
             }
         }
-        self.pending_deletes = targets;
         let permanent = self.in_trash();
+        if !permanent && !self.prefs.confirm_trash {
+            return self.submit_delete_or_trash(targets);
+        }
+        self.pending_deletes = targets;
         let cnt_s = format!("{}", entries.len());
         let (title, body, ok_lbl) = if permanent {
             let t = if entries.len() == 1 {
@@ -795,7 +806,8 @@ impl FileManagerWindow {
         }
     }
 
-    pub(crate) fn build_item_context_menu(&self, ent: &VfsEntry) -> Vec<MenuEntry> {
+    pub(crate) fn build_item_context_menu(&mut self, ent: &VfsEntry) -> Vec<MenuEntry> {
+        self.ctx_ext_actions.clear();
         if self.in_trash() {
             return vec![
                 MenuEntry::item(CTX_RESTORE, "Restore").with_icon(IconId::Refresh),
@@ -845,6 +857,63 @@ impl FileManagerWindow {
                 }
             }
         }
+
+        // Dynamic & Manifest-Declared SDK Application Context-Menu Extensions
+        let mut sel_entries = self.selected_entries();
+        if sel_entries.is_empty() {
+            sel_entries.push(ent.clone());
+        }
+        let mut sel_pairs: Vec<(String, bool)> = Vec::with_capacity(sel_entries.len());
+        let mut sel_paths: Vec<String> = Vec::with_capacity(sel_entries.len());
+        for se in &sel_entries {
+            let full = self.join_path(&se.name);
+            sel_pairs.push((full.clone(), se.is_dir));
+            sel_paths.push(full);
+        }
+        let ext_groups = libartan::ctx_menu::query_context_menu_groups(&sel_pairs);
+        let mut next_ext_id = CTX_EXT_BASE;
+        let mut added_ext_divider = false;
+        for group in ext_groups {
+            if !group.group_label.is_empty() {
+                let mut children = Vec::with_capacity(group.items.len());
+                for item in group.items {
+                    let cmd_id = next_ext_id;
+                    next_ext_id += 1;
+                    let args =
+                        libartan::ctx_menu::format_context_args(&item.args_template, &sel_paths);
+                    self.ctx_ext_actions.push((cmd_id, item.app_path, args));
+                    children.push(
+                        MenuEntry::item(cmd_id, &item.label)
+                            .with_icon(libartan_ui::icon_from_name(&item.item_icon)),
+                    );
+                }
+                if !children.is_empty() {
+                    let mut sub = MenuEntry::submenu(&group.group_label, children)
+                        .with_icon(libartan_ui::icon_from_name(&group.group_icon));
+                    if !added_ext_divider {
+                        sub = sub.with_divider();
+                        added_ext_divider = true;
+                    }
+                    v.push(sub);
+                }
+            } else {
+                for item in group.items {
+                    let cmd_id = next_ext_id;
+                    next_ext_id += 1;
+                    let args =
+                        libartan::ctx_menu::format_context_args(&item.args_template, &sel_paths);
+                    self.ctx_ext_actions.push((cmd_id, item.app_path, args));
+                    let mut me = MenuEntry::item(cmd_id, &item.label)
+                        .with_icon(libartan_ui::icon_from_name(&item.item_icon));
+                    if !added_ext_divider {
+                        me = me.with_divider();
+                        added_ext_divider = true;
+                    }
+                    v.push(me);
+                }
+            }
+        }
+
         v.push(
             MenuEntry::item(CTX_CUT, &l_cut)
                 .with_icon(IconId::Cut)
@@ -864,7 +933,7 @@ impl FileManagerWindow {
         );
         v.push(
             MenuEntry::item(CTX_RENAME, &l_rename)
-                .with_icon(IconId::Edit)
+                .with_icon(IconId::Rename)
                 .with_shortcut("F2")
                 .with_divider(),
         );

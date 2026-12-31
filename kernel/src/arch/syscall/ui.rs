@@ -525,6 +525,19 @@ pub(super) fn handle(f: &mut InterruptFrame) -> bool {
                     }
                 }
                 shell_op::OPEN_DESKTOP_MENU => {
+                    let selected_paths = if desc.in_ptr != 0 && desc.in_len > 0 {
+                        read_in_str(desc.in_ptr, desc.in_len, 4096)
+                            .map(|raw| {
+                                raw.lines()
+                                    .map(str::trim)
+                                    .filter(|l| l.starts_with('/'))
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        alloc::vec::Vec::new()
+                    };
                     crate::ui::shell_svc::queue_action(
                         crate::ui::shell_svc::ShellPendingAction::OpenDesktopMenu {
                             x: desc.a,
@@ -532,6 +545,7 @@ pub(super) fn handle(f: &mut InterruptFrame) -> bool {
                             on_shortcut: (desc.c & 1) != 0,
                             can_edit: (desc.c & 2) != 0,
                             can_open_with: (desc.c & 4) != 0,
+                            selected_paths,
                         },
                     );
                     true
@@ -670,6 +684,25 @@ pub(super) fn handle(f: &mut InterruptFrame) -> bool {
                         0
                     };
                     true
+                }
+                shell_op::LIST_CONTEXT_MENUS => {
+                    let clean = |s: &str| s.replace('|', "/").replace('\n', " ");
+                    let mut out = String::new();
+                    for ent in crate::task::artapp::list_context_menu_entries() {
+                        out.push_str(&format!(
+                            "{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+                            clean(&ent.app_id),
+                            clean(&ent.app_path),
+                            clean(&ent.group_label),
+                            clean(&ent.group_icon),
+                            clean(&ent.item_id),
+                            clean(&ent.target),
+                            clean(&ent.item_icon),
+                            clean(&ent.label),
+                            clean(&ent.args_template),
+                        ));
+                    }
+                    write_out_str(&mut desc, &out, 16384)
                 }
                 _ => false,
             };

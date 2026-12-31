@@ -2,20 +2,31 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use libartan::locale::LocaleCatalog;
+use libartan::settings::AppSettings;
 use libartan::{datetime, notify, notify_tone, RtcDateTime};
 use libartan_ui::{
-    AppHandler, AppRouter, ArtanApp, ArtanWindow, Canvas, CsdState, DragRegionState, ListView,
-    PointerEvent, Rect, Theme, UiState, ViewTree, WindowConfig, CSD_HEADER_H,
+    ctrl_held, keys, AppHandler, AppRouter, ArtanApp, ArtanWindow, Canvas, CsdState,
+    DragRegionState, ListView, NumberInput, PointerEvent, Rect, ScrollState, Theme, UiState,
+    ViewTree, WindowConfig,
 };
 
+use crate::id;
 use crate::layouts::clock_layout::ClockLayout;
-use crate::models::clock_model::{AlarmEntry, ClockTab};
+use crate::models::clock_model::{AlarmEntry, ClockPrefs, ClockSettingsCat, ClockTab};
+use crate::views::settings_view;
 
 pub(crate) struct ClockApp {
     pub(crate) loc: LocaleCatalog,
     pub(crate) ui: UiState,
     pub(crate) csd: CsdState,
     pub(crate) drag: DragRegionState,
+    pub(crate) settings_store: AppSettings,
+    pub(crate) prefs: ClockPrefs,
+    pub(crate) settings_open: bool,
+    pub(crate) settings_cat: ClockSettingsCat,
+    pub(crate) settings_scroll: ScrollState,
+    pub(crate) num_timer_mins: NumberInput,
+    pub(crate) num_alarm_step: NumberInput,
     pub(crate) tab: usize,
     pub(crate) now_dt: RtcDateTime,
     // Stopwatch
@@ -31,6 +42,7 @@ pub(crate) struct ClockApp {
     pub(crate) tm_last_ms: u64,
     // Alarms
     pub(crate) alarms: Vec<AlarmEntry>,
+    pub(crate) alarms_scroll: ScrollState,
     pub(crate) new_hour: u8,
     pub(crate) new_min: u8,
     pub(crate) win_w: i32,
@@ -41,45 +53,68 @@ pub(crate) struct ClockApp {
 
 impl ClockApp {
     fn new() -> Self {
+        let loc = LocaleCatalog::for_current_app("artan.clock");
+        let settings_store = AppSettings::load("artan.clock");
+        let prefs = ClockPrefs::load(&settings_store);
         let now_dt = datetime().unwrap_or(RtcDateTime {
             year: 2026,
             month: 12,
-            day: 20,
+            day: 31,
             hour: 12,
             minute: 0,
             second: 0,
-            weekday: 7,
+            weekday: 4,
             tz_offset_mins: 180,
             _pad: 0,
         });
+        let init_tab = prefs.default_tab.min(3);
+        let init_tm_ms = (prefs.default_timer_mins.clamp(1, 120) as u64) * 60_000;
+        let num_timer_mins = NumberInput::new(prefs.default_timer_mins, 1, 120)
+            .with_step(1)
+            .with_suffix("m");
+        let num_alarm_step = NumberInput::new(prefs.alarm_min_step, 1, 15)
+            .with_step(1)
+            .with_suffix("m");
+        let empty_laps = loc.tr(
+            "clock.no_laps",
+            "Press Lap while running to record split times.",
+        );
+
         let mut app = Self {
-            loc: LocaleCatalog::for_current_app("artan.clock"),
+            loc,
             ui: UiState::new(),
             csd: CsdState::new(),
             drag: DragRegionState::new(),
-            tab: 0,
+            settings_store,
+            prefs,
+            settings_open: false,
+            settings_cat: ClockSettingsCat::Display,
+            settings_scroll: ScrollState::new(),
+            num_timer_mins,
+            num_alarm_step,
+            tab: init_tab,
             now_dt,
             sw_running: false,
             sw_accum_ms: 0,
             sw_start_ms: 0,
             sw_laps: Vec::new(),
-            sw_list: ListView::new().with_empty_text("Press Lap while running to record split times"),
-            tm_total_ms: 60_000,
-            tm_remain_ms: 60_000,
+            sw_list: ListView::new().with_empty_text(&empty_laps),
+            tm_total_ms: init_tm_ms,
+            tm_remain_ms: init_tm_ms,
             tm_running: false,
             tm_last_ms: 0,
             alarms: Vec::new(),
+            alarms_scroll: ScrollState::new(),
             new_hour: (now_dt.hour + 1) % 24,
             new_min: 0,
-            win_w: 660,
-            win_h: 470,
-            router: AppRouter::new(ClockTab::World),
+            win_w: 780,
+            win_h: 520,
+            router: AppRouter::new(ClockTab::from_index(init_tab)),
             tree: ViewTree::new(),
         };
         app.load_alarms();
         app
     }
-
 
     pub(crate) fn rebuild_layout(&mut self) {
         ClockLayout::build(&mut self.tree, self.win_w, self.win_h);
@@ -92,8 +127,7 @@ impl AppHandler for ClockApp {
         self.win_h = win.height();
         self.rebuild_layout();
         win.setTitle(&self.loc.tr("clock.title", "Clock"));
-        let tip = self.tray_tooltip();
-        let _ = win.registerTrayIcon("clock", &tip);
+        self.sync_tray(win);
     }
 
     fn onResize(&mut self, _win: &mut ArtanWindow, width: i32, height: i32) {
@@ -105,8 +139,7 @@ impl AppHandler for ClockApp {
     fn onLanguageChanged(&mut self, win: &mut ArtanWindow) {
         self.loc.reload();
         win.setTitle(&self.loc.tr("clock.title", "Clock"));
-        let tip = self.tray_tooltip();
-        let _ = win.registerTrayIcon("clock", &tip);
+        self.sync_tray(win);
     }
 
     fn onMouseMove(&mut self, win: &mut ArtanWindow, x: i32, y: i32, _left_held: bool) -> bool {
@@ -121,13 +154,98 @@ impl AppHandler for ClockApp {
         self.handle_pointer(win, PointerEvent::Up { x, y, button })
     }
 
-    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, _x: i32, _y: i32, delta_y: i32) -> bool {
+    fn onMouseScroll(&mut self, _win: &mut ArtanWindow, x: i32, y: i32, delta_y: i32) -> bool {
+        if self.settings_open {
+            let area = self.settings_area();
+            let (dirty, changed) = settings_view::scroll_settings_wheel(
+                area,
+                self.settings_cat,
+                &mut self.prefs,
+                &mut self.num_timer_mins,
+                &mut self.num_alarm_step,
+                &mut self.settings_scroll,
+                x,
+                y,
+                delta_y,
+            );
+            if changed {
+                self.save_prefs();
+            }
+            return dirty;
+        }
+        let body = self.tree.rectOf(id::CONTENT);
         if self.tab == 1 {
-            let body = Rect::new(14, CSD_HEADER_H + 12, self.win_w - 28, self.win_h - CSD_HEADER_H - 24);
-            let list_r = Rect::new(body.x + 14, body.y + 138, body.w - 28, (body.h - 150).max(80));
+            let list_r = Rect::new(
+                body.x + 14,
+                body.y + 138,
+                body.w - 28,
+                (body.h - 150).max(80),
+            );
             return self.sw_list.on_scroll(list_r, delta_y);
         }
+        if self.tab == 3 && body.contains(x, y) {
+            return self.alarms_scroll.scroll_wheel(delta_y, 38);
+        }
         false
+    }
+
+    fn onKey(&mut self, _win: &mut ArtanWindow, ch: char) -> bool {
+        if ctrl_held() && ch == ',' {
+            self.toggle_settings();
+            return true;
+        }
+        if self.settings_open {
+            if ch == keys::ESC {
+                self.toggle_settings();
+                return true;
+            }
+            let (consumed, changed) = settings_view::handle_settings_key(
+                &mut self.prefs,
+                self.settings_cat,
+                &mut self.num_timer_mins,
+                &mut self.num_alarm_step,
+                ch,
+            );
+            if changed {
+                self.save_prefs();
+            }
+            return consumed;
+        }
+
+        match ch {
+            '1' => {
+                self.set_tab(0);
+                true
+            }
+            '2' => {
+                self.set_tab(1);
+                true
+            }
+            '3' => {
+                self.set_tab(2);
+                true
+            }
+            '4' => {
+                self.set_tab(3);
+                true
+            }
+            ' ' => {
+                if self.tab == 1 {
+                    self.toggle_sw();
+                    return true;
+                }
+                if self.tab == 2 {
+                    self.toggle_timer();
+                    return true;
+                }
+                false
+            }
+            'l' | 'L' if self.tab == 1 && self.sw_running => {
+                self.record_lap();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn onTick(&mut self, win: &mut ArtanWindow, now_ms: u64) -> bool {
@@ -139,11 +257,12 @@ impl AppHandler for ClockApp {
                     tray_dirty = true;
                 }
                 self.now_dt = dt;
-                if self.tab == 0 {
+                if !self.settings_open && (self.tab == 0 || self.prefs.show_seconds) {
                     dirty = true;
                 }
-                // Check alarms once per minute
-                let day_min = (dt.day as u32) * 1440 + (dt.hour as u32) * 60 + (dt.minute as u32);
+                let day_min =
+                    (dt.day as u32) * 1440 + (dt.hour as u32) * 60 + (dt.minute as u32);
+                let mut fired: Vec<(u8, u8)> = Vec::new();
                 for a in &mut self.alarms {
                     if a.enabled
                         && a.hour == dt.hour
@@ -151,23 +270,29 @@ impl AppHandler for ClockApp {
                         && a.last_fired_day_min != day_min
                     {
                         a.last_fired_day_min = day_min;
-                        Self::play_chime();
+                        fired.push((a.hour, a.minute));
+                    }
+                }
+                for (h, m) in fired {
+                    if self.prefs.play_chime {
+                        self.play_chime();
+                    }
+                    if self.prefs.desktop_notify {
                         let _ = notify(
                             &self.loc.tr("clock.title", "Clock"),
                             &format!(
-                                "{} {:02}:{:02}",
+                                "{} {}",
                                 self.loc.tr("clock.alarm_ring", "Alarm Ringing!"),
-                                a.hour,
-                                a.minute
+                                self.format_hm(h, m)
                             ),
                             notify_tone::WARNING,
                         );
-                        dirty = true;
                     }
+                    dirty = true;
                 }
             }
         }
-        if self.sw_running {
+        if self.sw_running && !self.settings_open {
             dirty = true;
         }
         if self.tm_running {
@@ -177,12 +302,16 @@ impl AppHandler for ClockApp {
                 self.tm_remain_ms = 0;
                 self.tm_running = false;
                 tray_dirty = true;
-                Self::play_chime();
-                let _ = notify(
-                    &self.loc.tr("clock.title", "Clock"),
-                    &self.loc.tr("clock.timer_done", "Countdown Timer Finished!"),
-                    notify_tone::SUCCESS,
-                );
+                if self.prefs.play_chime {
+                    self.play_chime();
+                }
+                if self.prefs.desktop_notify {
+                    let _ = notify(
+                        &self.loc.tr("clock.title", "Clock"),
+                        &self.loc.tr("clock.timer_done", "Countdown Timer Finished!"),
+                        notify_tone::SUCCESS,
+                    );
+                }
             } else {
                 let prev_s = self.tm_remain_ms / 1000;
                 self.tm_remain_ms -= dt_ms;
@@ -192,7 +321,7 @@ impl AppHandler for ClockApp {
             }
             dirty = true;
         }
-        if tray_dirty {
+        if tray_dirty && self.prefs.show_tray_icon {
             let tip = self.tray_tooltip();
             let _ = win.registerTrayIcon("clock", &tip);
         }
@@ -200,6 +329,7 @@ impl AppHandler for ClockApp {
     }
 
     fn onRender(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
+        self.rebuild_layout();
         self.render_main(canvas, theme);
     }
 }
@@ -211,10 +341,10 @@ pub fn run(_args: &str) -> i32 {
         WindowConfig {
             app_id: "artan.clock",
             title: &title,
-            width: 660,
-            height: 470,
-            min_width: 540,
-            min_height: 380,
+            width: 780,
+            height: 520,
+            min_width: 640,
+            min_height: 440,
         },
         ClockApp::new(),
     )

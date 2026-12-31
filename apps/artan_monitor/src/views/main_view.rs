@@ -10,12 +10,35 @@ use libartan_ui::{
 use crate::app::MonitorWindow;
 use crate::id;
 use crate::models::monitor_model::*;
+use crate::views::settings_view;
 
 impl MonitorWindow {
     pub(crate) fn render_main(&mut self, canvas: &mut Canvas<'_>, theme: &Theme) {
         canvas.clear(Color::TRANSPARENT);
 
         self.draw_topbar(canvas, theme);
+
+        if self.settings_open {
+            let area = self.settings_area();
+            settings_view::render_settings(
+                canvas,
+                theme,
+                &self.ui,
+                area,
+                &self.prefs,
+                self.settings_cat,
+                &self.num_refresh_ms,
+                &self.num_row_height,
+                &mut self.settings_scroll,
+                &self.loc,
+            );
+            if self.modal.open {
+                self.modal.draw(canvas, theme, &self.ui);
+            }
+            self.ctx_menu.draw(canvas, theme);
+            return;
+        }
+
         self.draw_sidebar(canvas, theme);
 
         let c = self.tree.rectOf(id::CONTENT);
@@ -41,13 +64,15 @@ impl MonitorWindow {
                 let lbls = self.app_col_labels();
                 let cols = [
                     TableColSpec::flex(&lbls[0]),
-                    TableColSpec::new(&lbls[1], 68, true, true),
-                    TableColSpec::new(&lbls[2], 92, false, true),
-                    TableColSpec::new(&lbls[3], 80, true, true),
-                    TableColSpec::new(&lbls[4], 88, true, true),
+                    TableColSpec::new(&lbls[1], 64, true, true),
+                    TableColSpec::new(&lbls[2], 86, false, true),
+                    TableColSpec::new(&lbls[3], 72, true, true),
+                    TableColSpec::new(&lbls[4], 76, true, true),
+                    TableColSpec::new(&lbls[5], 72, true, true),
                 ];
                 self.app_table.draw(canvas, theme, tr, &cols);
                 let ref_lbl = self.loc.tr("common.refresh", "Refresh");
+                let new_lbl = self.loc.tr("monitor.new_task_btn", "Run New Task");
                 let end_lbl = self.loc.tr("monitor.apps.end_btn", "End Application");
                 draw_button(
                     canvas,
@@ -57,6 +82,16 @@ impl MonitorWindow {
                     self.tree.rectOf(id::BTN_APP_REFRESH),
                     &ref_lbl,
                     ButtonVariant::Standard,
+                    1,
+                );
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    id::BTN_NEW_TASK,
+                    self.tree.rectOf(id::BTN_NEW_TASK),
+                    &new_lbl,
+                    ButtonVariant::Primary,
                     1,
                 );
                 draw_button(
@@ -79,14 +114,26 @@ impl MonitorWindow {
                 let lbls = self.proc_col_labels();
                 let cols = [
                     TableColSpec::flex(&lbls[0]),
-                    TableColSpec::new(&lbls[1], 64, true, true),
-                    TableColSpec::new(&lbls[2], 76, false, true),
-                    TableColSpec::new(&lbls[3], 88, false, true),
-                    TableColSpec::new(&lbls[4], 76, true, true),
-                    TableColSpec::new(&lbls[5], 84, true, true),
+                    TableColSpec::new(&lbls[1], 58, true, true),
+                    TableColSpec::new(&lbls[2], 68, false, true),
+                    TableColSpec::new(&lbls[3], 82, false, true),
+                    TableColSpec::new(&lbls[4], 68, true, true),
+                    TableColSpec::new(&lbls[5], 72, true, true),
+                    TableColSpec::new(&lbls[6], 68, true, true),
                 ];
                 self.proc_table.draw(canvas, theme, tr, &cols);
+                let new_lbl = self.loc.tr("monitor.new_task_btn", "Run New Task");
                 let kill_lbl = self.loc.tr("monitor.kill_btn", "End Task");
+                draw_button(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    id::BTN_NEW_TASK,
+                    self.tree.rectOf(id::BTN_NEW_TASK),
+                    &new_lbl,
+                    ButtonVariant::Primary,
+                    1,
+                );
                 draw_button(
                     canvas,
                     theme,

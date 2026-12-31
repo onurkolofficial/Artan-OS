@@ -2,6 +2,7 @@
 /target/
 **/target/
 /build/
+/dist/
 **/*.rs.bk
 .DS_Store
 Thumbs.db
@@ -9,4 +10,3 @@ Thumbs.db
 /assets/Fonts/local/
 __pycache__/
 *.pyc
-/services/artan_cloud/data/

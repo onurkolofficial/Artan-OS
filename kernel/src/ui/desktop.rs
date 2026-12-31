@@ -2101,8 +2101,16 @@ impl ArtanDesktop {
                     on_shortcut,
                     can_edit,
                     can_open_with,
+                    selected_paths,
                 } => {
-                    self.open_desktop_context_menu(x, y, on_shortcut, can_edit, can_open_with);
+                    self.open_desktop_context_menu(
+                        x,
+                        y,
+                        on_shortcut,
+                        can_edit,
+                        can_open_with,
+                        &selected_paths,
+                    );
                 }
                 crate::ui::shell_svc::ShellPendingAction::TriggerAction(code) => {
                     use artan_shared::shell_action;
@@ -2995,7 +3003,7 @@ impl ArtanDesktop {
             return desktop_dirty;
         }
         if just_right_pressed {
-            self.open_desktop_context_menu(mouse.x, mouse.y, false, false, false);
+            self.open_desktop_context_menu(mouse.x, mouse.y, false, false, false, &[]);
             return true;
         }
         desktop_dirty
@@ -3025,6 +3033,7 @@ impl ArtanDesktop {
         on_shortcut: bool,
         can_edit: bool,
         can_open_with: bool,
+        selected_paths: &[String],
     ) {
         let (clip_text, clip_mime, _) = crate::ui::ipc::clipboard_get();
         let has_file_clip = !clip_text.trim().is_empty()
@@ -3057,6 +3066,58 @@ impl ArtanDesktop {
                 crate::i18n::tr("desktop.ctx.run_admin", "Run as Administrator"),
                 ContextMenuCommand::RunSelectedAsAdmin,
             ));
+            if !selected_paths.is_empty() {
+                let mut pairs: Vec<(String, bool)> = Vec::with_capacity(selected_paths.len());
+                for p in selected_paths {
+                    let is_dir = crate::fs::stat(p, false)
+                        .map(|m| m.kind == crate::fs::VfsNodeKind::Directory)
+                        .unwrap_or(false);
+                    pairs.push((p.clone(), is_dir));
+                }
+                let groups = crate::task::artapp::matching_context_menu_groups(&pairs);
+                if !groups.is_empty() {
+                    items.push(ContextMenuItem::Separator);
+                    for g in groups {
+                        if !g.group_label.is_empty() {
+                            let mut children = Vec::with_capacity(g.items.len());
+                            for it in g.items {
+                                let args = crate::task::artapp::format_ctx_args(
+                                    &it.args_template,
+                                    selected_paths,
+                                );
+                                children.push(ContextMenuItem::action(
+                                    artan_ui::icon_from_name(&it.item_icon),
+                                    it.label,
+                                    ContextMenuCommand::LaunchAppWithArgs {
+                                        app_path: it.app_path,
+                                        args,
+                                    },
+                                ));
+                            }
+                            items.push(ContextMenuItem::Submenu {
+                                icon: artan_ui::icon_from_name(&g.group_icon),
+                                label: g.group_label,
+                                children,
+                            });
+                        } else {
+                            for it in g.items {
+                                let args = crate::task::artapp::format_ctx_args(
+                                    &it.args_template,
+                                    selected_paths,
+                                );
+                                items.push(ContextMenuItem::action(
+                                    artan_ui::icon_from_name(&it.item_icon),
+                                    it.label,
+                                    ContextMenuCommand::LaunchAppWithArgs {
+                                        app_path: it.app_path,
+                                        args,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             items.push(ContextMenuItem::Separator);
             items.push(
                 ContextMenuItem::action(
@@ -3084,7 +3145,7 @@ impl ArtanDesktop {
             );
             items.push(ContextMenuItem::Separator);
             items.push(ContextMenuItem::action(
-                IconId::Edit,
+                IconId::Rename,
                 crate::i18n::tr("common.rename", "Rename"),
                 ContextMenuCommand::DesktopRenameSelected,
             ));
@@ -3588,6 +3649,12 @@ impl ArtanDesktop {
                 self.process_actions(vec![DesktopAction::LaunchArtApp {
                     path,
                     args: String::new(),
+                }]);
+            }
+            ContextMenuCommand::LaunchAppWithArgs { app_path, args } => {
+                self.process_actions(vec![DesktopAction::LaunchArtApp {
+                    path: app_path,
+                    args,
                 }]);
             }
             ContextMenuCommand::LauncherRunAsAdmin { path, name } => {

@@ -272,6 +272,7 @@ impl FileManagerWindow {
             return;
         }
         self.save_active_tab_view();
+        self.settings_open = false;
         self.inline_rename = None;
         self.grid_marquee = None;
         self.tabs.push(FmTab::new(dir));
@@ -292,6 +293,7 @@ impl FileManagerWindow {
             return;
         }
         self.save_active_tab_view();
+        self.settings_open = false;
         self.inline_rename = None;
         self.grid_marquee = None;
         self.active_tab = idx;
@@ -457,12 +459,15 @@ impl FileManagerWindow {
     pub(crate) fn sort_and_filter(&mut self) {
         let asc = self.table.sort_dir == SortDirection::Ascending;
         let col = self.table.sort_col.unwrap_or(0);
+        let folders_first = self.prefs.folders_first;
         self.rows.sort_by(|a, b| {
-            // Keep directories grouped cleanly on top
-            match (a.entry.is_dir, b.entry.is_dir) {
-                (true, false) => return core::cmp::Ordering::Less,
-                (false, true) => return core::cmp::Ordering::Greater,
-                _ => {}
+            // Keep directories grouped cleanly on top when enabled
+            if folders_first {
+                match (a.entry.is_dir, b.entry.is_dir) {
+                    (true, false) => return core::cmp::Ordering::Less,
+                    (false, true) => return core::cmp::Ordering::Greater,
+                    _ => {}
+                }
             }
             let ord = match col {
                 1 => a
@@ -589,7 +594,8 @@ impl FileManagerWindow {
             return None;
         }
         let px = buf[..n].to_vec();
-        while self.thumb_cache.len() >= 24 {
+        let cap = self.prefs.thumb_cache_limit.clamp(8, 64) as usize;
+        while self.thumb_cache.len() >= cap {
             self.thumb_cache.remove(0);
         }
         self.thumb_cache
@@ -604,7 +610,7 @@ impl FileManagerWindow {
         for &orig in &vis {
             let row = self.rows[orig].clone();
             let full = self.join_path(&row.entry.name);
-            if !row.entry.is_dir && is_image_extension(&row.entry.name) {
+            if self.prefs.show_thumbnails && !row.entry.is_dir && is_image_extension(&row.entry.name) {
                 if let Some((tw, th, px)) = self.lookup_thumb(&full) {
                     grid_items.push(GridItem::thumb(orig as u32, row.entry.name, tw, th, px));
                     continue;

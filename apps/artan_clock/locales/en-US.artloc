@@ -6,18 +6,56 @@
 
 [clock]
 title=Clock
+sidebar.heading=CLOCK
+sidebar.settings=Settings
 tab.world=World Clock
+tab.world_short=World
 tab.stopwatch=Stopwatch
 tab.timer=Timer
 tab.alarms=Alarms
+local=Local
 start=Start
 pause=Pause
 resume=Resume
 reset=Reset
 lap=Lap
 add_alarm=Add Alarm
+test_chime=Test
 delete=Delete
 timer_done=Countdown Timer Finished!
 alarm_ring=Alarm Ringing!
 no_laps=Press Lap while running to record split times.
 no_alarms=No alarms configured yet.
+sc_tabs=Switch Sidebar Section
+sc_space=Start / Pause Stopwatch or Timer
+sc_lap=Record Stopwatch Lap
+sc_settings=Open / Close Settings
+sc_esc=Close Settings
+
+[clock.settings]
+title=SETTINGS
+back=Back
+reset=Reset Defaults
+cat_display=Display
+cat_alerts=Alerts & Timer
+cat_shortcuts=Shortcuts
+display_sub=Customize 12h/24h time format, analog dial, startup view, and tray icon.
+alerts_sub=Configure default timer length, chime tone, notifications, and alarm stepping.
+shortcuts_sub=Keyboard shortcuts and Artan Clock version details.
+time_format=Time Format
+fmt_24h=24-Hour
+fmt_12h=12-Hour
+startup_view=Startup View
+show_seconds=Show Seconds on Clock
+show_analog=Show Analog Clock Dial
+show_tray=Show Clock Icon in System Tray
+default_timer=Default Timer Duration
+alarm_step=Alarm Minute Step
+chime_tone=Chime Tone
+tone_classic=Classic
+tone_bright=Bright
+tone_soft=Soft
+preview_chime=Chime Preview
+play_chime=Play Chime Sound for Alarms & Timer
+desktop_notify=Show Desktop Notifications
+about=Artan Clock v1.0.0  -  World Clock, Stopwatch, Timer & Alarms

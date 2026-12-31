@@ -15,6 +15,7 @@ undo=Geri Al
 redo=Yinele
 find=Bul
 replace=Değiştir
+all=Tümü
 next=Sonraki
 replace_all=Tümünü Değiştir
 line_nums=Satır #
@@ -38,3 +39,53 @@ unsaved_title=Kaydedilmemiş Değişiklikler
 unsaved_window=Bir veya daha fazla sekmede kaydedilmemiş değişiklik var. Değişiklikler silinip kapatılsın mı?
 unsaved_tab='{name}' sekmesinde kaydedilmemiş değişiklik var. Değişiklikler silinip kapatılsın mı?
 discard=Vazgeç
+
+[notepad.mode]
+rich=Zengin
+md=MD Önizleme
+plain=Düz
+rich_toggle=Zengin Metin Görünümü
+
+[notepad.fmt]
+rich=Zengin
+md=MD
+bold=Kalın
+bold_ph=kalın metin
+italic_ph=eğik metin
+underline_ph=altı çizili
+strike_ph=üstü çizili
+code_ph=kod
+
+[notepad.align]
+left=Sol
+center=Orta
+right=Sağ
+
+[notepad.link]
+title=Bağlantı Ekle
+prompt=Hedef URL adresini girin:
+insert=Ekle
+
+[notepad.settings]
+title=AYARLAR
+cat_appearance=Görünüm
+cat_format=Biçimlendirme
+cat_editor=Düzenleyici
+cat_shortcuts=Kısayollar
+back=Geri
+appearance_sub=Görünüm seçeneklerini, yazı boyutunu ve durum çubuğunu özelleştirin.
+format_sub=İsteğe bağlı işlev çubuğunu, zengin metin görünümünü ve Markdown önizlemeyi yönetin.
+editor_sub=Arama hassasiyetini, akıllı girintilemeyi ve sekme genişliğini yapılandırın.
+shortcuts_sub=Klavye kısayolları ve uygulama sürüm bilgileri.
+status_bar=Durum Çubuğunu Göster
+font_size=Yazı Boyutu
+show_fmt_bar=Biçimlendirme İşlev Çubuğunu Göster
+rich_render=Zengin Metin Görünümü (Kalın, Boyut, Bağlantı)
+md_preview=Markdown Önizleme Modu
+default_align=Varsayılan Hizalama
+auto_indent=Akıllı Girinti ve Liste Devamı
+tab_size=Sekme Genişliği
+tab_2=2 Boşluk
+tab_4=4 Boşluk
+esc_hint=Bul, Önizleme veya Ayarları Kapat
+about=Artan Not Defteri v1.0.0  •  Zengin Metin ve Markdown Sürümü

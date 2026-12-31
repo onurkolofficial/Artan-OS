@@ -640,7 +640,7 @@ pub const CATEGORIES: [CategoryDef; PAGE_COUNT] = [
         title_key: "settings.cat.update.title",
         title_def: "System Update",
         desc_key: "settings.cat.update.desc",
-        desc_def: "OTA updates, Cloud Run server, release channel and history",
+        desc_def: "OTA updates, GitHub / HTTPS server, release channel and history",
         icon: IconId::Download,
     },
     CategoryDef {

@@ -60,31 +60,33 @@ impl MonitorWindow {
             Color::rgba(255, 255, 255, 28)
         };
 
-        if cpu_r.x > 220 {
-            canvas.fill_rounded_rect(cpu_r, 8, pill_bg);
-            canvas.stroke_rounded_rect(cpu_r, 8, pill_rim);
-            canvas.fill_circle(cpu_r.x + 11, cpu_r.y + 13, 3, Color::rgb(56, 189, 248));
-            canvas.draw_text_px(
-                cpu_r.x + 19,
-                cpu_r.y + 6,
-                &cpu_txt,
-                theme.text_primary,
-                13,
-                cpu_r.w - 22,
-            );
-        }
-        if ram_r.x > 220 {
-            canvas.fill_rounded_rect(ram_r, 8, pill_bg);
-            canvas.stroke_rounded_rect(ram_r, 8, pill_rim);
-            canvas.fill_circle(ram_r.x + 11, ram_r.y + 13, 3, Color::rgb(52, 211, 153));
-            canvas.draw_text_px(
-                ram_r.x + 19,
-                ram_r.y + 6,
-                &ram_txt,
-                theme.text_primary,
-                13,
-                ram_r.w - 22,
-            );
+        if self.prefs.show_topbar_pills {
+            if cpu_r.x > 220 {
+                canvas.fill_rounded_rect(cpu_r, 8, pill_bg);
+                canvas.stroke_rounded_rect(cpu_r, 8, pill_rim);
+                canvas.fill_circle(cpu_r.x + 11, cpu_r.y + 13, 3, Color::rgb(56, 189, 248));
+                canvas.draw_text_px(
+                    cpu_r.x + 19,
+                    cpu_r.y + 6,
+                    &cpu_txt,
+                    theme.text_primary,
+                    13,
+                    cpu_r.w - 22,
+                );
+            }
+            if ram_r.x > 220 {
+                canvas.fill_rounded_rect(ram_r, 8, pill_bg);
+                canvas.stroke_rounded_rect(ram_r, 8, pill_rim);
+                canvas.fill_circle(ram_r.x + 11, ram_r.y + 13, 3, Color::rgb(52, 211, 153));
+                canvas.draw_text_px(
+                    ram_r.x + 19,
+                    ram_r.y + 6,
+                    &ram_txt,
+                    theme.text_primary,
+                    13,
+                    ram_r.w - 22,
+                );
+            }
         }
 
         CsdState::draw_window_controls(canvas, theme, &self.ui);

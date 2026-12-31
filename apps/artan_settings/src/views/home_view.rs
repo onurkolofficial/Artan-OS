@@ -12,6 +12,8 @@ use crate::id;
 use crate::models::settings_model::*;
 
 enum HomeEntryKind {
+    Hero,
+    SettingsTitle,
     Header(usize),
     Card(usize),
 }
@@ -40,9 +42,22 @@ impl SettingsWindow {
         let matching = self.matching_categories();
         let cards_w = (viewport.w - HOME_SCROLLBAR_W).max(120);
         let col_w = ((cards_w - HOME_CELL_GAP) / 2).max(80);
+        let hero_h = self.home_hero_rect().h.max(96);
         let mut entries = Vec::new();
         let start_y = viewport.y - offset;
         let mut y = start_y;
+
+        entries.push(HomeEntry {
+            kind: HomeEntryKind::Hero,
+            rect: Rect::new(viewport.x, y, cards_w, hero_h),
+        });
+        y += hero_h + 18;
+
+        entries.push(HomeEntry {
+            kind: HomeEntryKind::SettingsTitle,
+            rect: Rect::new(viewport.x + 2, y, cards_w, 24),
+        });
+        y += 30;
 
         for group in 0..GROUPS.len() {
             let in_group: Vec<usize> = matching
@@ -170,20 +185,9 @@ impl SettingsWindow {
     }
 
     pub(crate) fn draw_home(&mut self, canvas: &mut libartan_ui::Canvas<'_>, theme: &Theme) {
-        let hero = self.home_hero_rect();
         let viewport = self.home_viewport_rect();
-        self.draw_hero(canvas, theme, hero);
-
+        let hero_h = self.home_hero_rect().h.max(96);
         let heading = self.loc.tr("settings.home.settings", "Settings");
-        if viewport.y >= 30 {
-            canvas.draw_text(
-                viewport.x + 2,
-                viewport.y - 31,
-                &heading,
-                theme.text_primary,
-                300,
-            );
-        }
 
         let matching = self.matching_categories();
         let (_, total_h) = self.layout_home_entries(viewport, 0);
@@ -197,6 +201,18 @@ impl SettingsWindow {
                 continue;
             }
             match entry.kind {
+                HomeEntryKind::Hero => {
+                    self.draw_hero(canvas, theme, entry.rect);
+                }
+                HomeEntryKind::SettingsTitle => {
+                    canvas.draw_text(
+                        entry.rect.x,
+                        entry.rect.y,
+                        &heading,
+                        theme.text_primary,
+                        entry.rect.w.min(300),
+                    );
+                }
                 HomeEntryKind::Header(group) => {
                     let label = group_title(&self.loc, group);
                     canvas.fill_circle(
@@ -236,7 +252,13 @@ impl SettingsWindow {
                 "settings.home.no_results",
                 "No settings match your search",
             );
-            let box_r = Rect::new(viewport.x, viewport.y + 46, viewport.w, 64);
+            let cards_w = (viewport.w - HOME_SCROLLBAR_W).max(120);
+            let box_r = Rect::new(
+                viewport.x,
+                viewport.y + hero_h + 56 - self.home_scroll.offset,
+                cards_w,
+                64,
+            );
             canvas.fill_rounded_rect(
                 box_r,
                 14,

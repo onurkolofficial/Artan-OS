@@ -5,7 +5,7 @@ use core::mem::size_of;
 
 use artan_shared::{
     audio_op, camera_op, capture_cmd, image_op, video_op, AudioOpDesc, CameraOpDesc,
-    CaptureActionDesc, CaptureStatusDesc, ImageOpDesc, VideoOpDesc,
+    CaptureActionDesc, CaptureConfigDesc, CaptureStatusDesc, ImageOpDesc, VideoOpDesc,
 };
 
 use crate::arch::idt::InterruptFrame;
@@ -158,6 +158,34 @@ pub(super) fn handle(f: &mut InterruptFrame) -> bool {
                 }
                 capture_cmd::CLEAR_REGION => {
                     video::clear_selected_region();
+                    f.rax = 0;
+                }
+                capture_cmd::SET_CONFIG => {
+                    if !vmm::is_user_range_accessible(arg1, size_of::<CaptureConfigDesc>(), false) {
+                        f.rax = SYSCALL_ERR;
+                        return true;
+                    }
+                    let cfg = unsafe { core::ptr::read_unaligned(arg1 as *const CaptureConfigDesc) };
+                    let read_user_dir = |ptr: u64, len: u64| -> String {
+                        let n = (len as usize).min(256);
+                        if n == 0 || ptr == 0 || !vmm::is_user_range_accessible(ptr, n, false) {
+                            return String::new();
+                        }
+                        let bytes = unsafe { core::slice::from_raw_parts(ptr as *const u8, n) };
+                        core::str::from_utf8(bytes)
+                            .map(String::from)
+                            .unwrap_or_default()
+                    };
+                    let img_dir = read_user_dir(cfg.image_dir_ptr, cfg.image_dir_len);
+                    let vid_dir = read_user_dir(cfg.video_dir_ptr, cfg.video_dir_len);
+                    video::set_output_config(
+                        cfg.image_format,
+                        cfg.video_format,
+                        cfg.jpeg_quality,
+                        cfg.video_max_w,
+                        &img_dir,
+                        &vid_dir,
+                    );
                     f.rax = 0;
                 }
                 _ => {

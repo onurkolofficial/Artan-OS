@@ -6,7 +6,8 @@ Examples:
         --add-file /System/Languages/tr-TR.artloc=assets/Languages/tr-TR.artloc
 
     python scripts/build-update.py --version 1.0.0.2702 --from-build \\
-        --summary "Artan OS Cumulative Update" --out-dir services/artan_cloud/releases
+        --summary "Artan OS Cumulative Update" --github-release-tag os-v1.0.0.2702 \\
+        --out-dir store/updates
 """
 
 from __future__ import annotations
@@ -165,12 +166,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="",
         help="Optional external CDN/R2/GCS base URL for package_url inside manifest.cfg.",
     )
+    parser.add_argument(
+        "--package-url",
+        default="",
+        help="Exact package_url to embed inside the signed manifest.cfg (overrides --package-url-prefix).",
+    )
+    parser.add_argument(
+        "--github-release-tag",
+        default="",
+        help="GitHub Release tag (e.g. os-v1.0.0.2702) to emit a flat GitHub Releases download URL.",
+    )
+    parser.add_argument(
+        "--github-repo",
+        default="onurkolofficial/Artan-OS",
+        help="GitHub owner/repo used with --github-release-tag (default: onurkolofficial/Artan-OS).",
+    )
     parser.add_argument("--key", default="", help="Optional 64-hex Ed25519 signing seed.")
     parser.add_argument("--unsigned", action="store_true", help="Emit an unsigned package (testing only).")
     parser.add_argument(
         "--out-dir",
-        default=str(REPO_ROOT / "services" / "artan_cloud" / "releases"),
-        help="Output releases directory.",
+        default=str(REPO_ROOT / "store" / "updates"),
+        help="Output updates directory.",
     )
     args = parser.parse_args(argv)
 
@@ -225,6 +241,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         signing_seed = DEFAULT_SIGNING_SEED
 
+    package_url_override: Optional[str] = args.package_url.strip() or None
+    if not package_url_override and args.github_release_tag.strip():
+        repo = args.github_repo.strip().strip("/")
+        tag = args.github_release_tag.strip()
+        pkg_name = f"artan-os-{args.version.strip()}.artupd"
+        package_url_override = f"https://github.com/{repo}/releases/download/{tag}/{pkg_name}"
+
     info = write_release_bundle(
         out_dir=args.out_dir,
         channel=args.channel,
@@ -235,6 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         entries=entries,
         signing_seed=signing_seed,
         package_url_prefix=args.package_url_prefix.strip() or None,
+        package_url_override=package_url_override,
     )
     sig_label = "Unsigned" if signing_seed is None else ("Custom-Ed25519" if args.key.strip() else "Artan-Official-Ed25519")
     print(f"[ARTUPD] Built {info['package_path']} ({info['package_size']} bytes, {len(entries)} entries, {sig_label})")

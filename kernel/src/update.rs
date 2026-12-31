@@ -50,8 +50,8 @@ pub const OS_RELEASE_PATH: &str = "/Data/System/os_release.cfg";
 pub const UPDATE_HISTORY_PATH: &str = "/Data/Logs/update_history.log";
 /// Single-update detailed summary log (shared with `boot_splash`).
 pub const LAST_UPDATE_LOG_PATH: &str = "/Data/Logs/last_update.log";
-/// Default configurable Cloud Run update endpoint.
-pub const DEFAULT_SERVER_URL: &str = "https://updates.artanos.org";
+/// Default configurable GitHub Pages / Artan Cloud update endpoint.
+pub const DEFAULT_SERVER_URL: &str = "https://onurkolofficial.github.io/Artan-OS";
 
 const MAX_UPDATE_PKG_BYTES: usize = 24 * 1024 * 1024;
 
@@ -207,6 +207,22 @@ fn is_signature_accepted(sig: &SignatureStatus, cfg: &UpdateConfig) -> bool {
         SignatureStatus::TrustedCustom(_) => cfg.allow_custom_keys,
         _ => false,
     }
+}
+
+/// Returns `true` when `url` targets a static GitHub Pages / Raw GitHub host.
+pub fn is_static_host(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host = authority.split(':').next().unwrap_or(authority);
+    let low = host.to_ascii_lowercase();
+    low.ends_with(".github.io")
+        || low == "github.io"
+        || low == "raw.githubusercontent.com"
+        || low == "github.com"
 }
 
 fn extract_origin(url: &str) -> String {
@@ -456,15 +472,30 @@ pub fn status() -> UpdateStatus {
 pub fn check_for_updates() -> Result<UpdateManifestInfo, &'static str> {
     let cfg = load_config();
     let cur = current_os_version();
-    let url = format!(
+    let base = cfg.server_url.trim_end_matches('/');
+    let static_url = format!("{}/v1/updates/{}/manifest.cfg", base, cfg.channel);
+    let dynamic_url = format!(
         "{}/v1/updates/manifest?channel={}&version={}&arch=x86_64",
-        cfg.server_url.trim_end_matches('/'),
-        cfg.channel,
-        cur
+        base, cfg.channel, cur
     );
-    serial_println!("[UPDATE] Checking manifest at {}", url);
 
-    let resp = http::get(&url)?;
+    let resp = if is_static_host(&cfg.server_url) {
+        serial_println!("[UPDATE] Checking static manifest at {}", static_url);
+        http::get(&static_url)?
+    } else {
+        serial_println!("[UPDATE] Checking manifest at {}", dynamic_url);
+        let primary = http::get(&dynamic_url)?;
+        if matches!(primary.status, 404 | 405) {
+            serial_println!(
+                "[UPDATE] Dynamic endpoint returned {}; trying static manifest at {}",
+                primary.status,
+                static_url
+            );
+            http::get(&static_url)?
+        } else {
+            primary
+        }
+    };
     if resp.status == 404 {
         return Err("No update release published for this channel");
     }

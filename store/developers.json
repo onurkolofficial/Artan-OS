@@ -1,0 +1,14 @@
+{
+  "developers": [
+    {
+      "handle": "artan",
+      "display_name": "Artan OS Team",
+      "verified": true,
+      "country": "TR",
+      "bio": "Official Artan OS Core System & Native Applications",
+      "website": "https://github.com/onurkolofficial/Artan-OS",
+      "ed25519_pubkey": "5b6cbcfc102d421709f8374f8468d2da42a397f4d47f61bf5ec0d0803b571ffb",
+      "created_at": "2026-01-01"
+    }
+  ]
+}
