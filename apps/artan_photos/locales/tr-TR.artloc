@@ -6,13 +6,94 @@
 
 [photos]
 title=Fotoğraflar
+no_media=Fotoğraf Yok
+count_unit=fotoğraf
 open=Aç
+open_title=Görsel Aç
+open_cta=Görsel Aç...
+open_prompt=Görsel dosya veya klasör yolunu girin:
 prev=Önceki
 next=Sonraki
 fit=Sığdır
 slideshow=Slayt
 stop=Durdur
 set_wallpaper=Duvar Kağıdı Yap
+wp_short=Duvar Kağıdı
 wallpaper_done=Masaüstü duvar kağıdı güncellendi
-open_prompt=Görsel dosya veya klasör yolunu girin:
-empty=Görsel bulunamadı — Aç'a tıklayın veya bir görsel sürükleyin.
+path_copied=Görsel yolu panoya kopyalandı
+empty_title=Fotoğraf Bulunamadı
+empty=Aç'a tıklayın veya bir görsel dosyasını buraya sürükleyin.
+grid_empty=Klasörde görsel bulunamadı
+info_title=Fotoğraf Bilgisi
+exit_fs=Tam Ekrandan Çık
+mode_single=Tek Fotoğraf
+mode_grid=Galeri Izgarası
+home.welcome=Fotoğraflar Kitaplığı
+home.sub=Klasörlerinizde {n} fotoğraf bulundu — PNG, JPEG, GIF, WebP, BMP ve daha fazlası
+home.recent=Kitaplık Fotoğrafları
+home.empty=Standart klasörlerde fotoğraf bulunamadı — Görsel Aç'a tıklayın veya dosya sürükleyin.
+
+[photos.info]
+file=Dosya
+folder=Klasör
+format=Biçim
+dimensions=Boyutlar
+alpha=Saydamlık
+animation=Animasyon
+transform=Dönüşüm
+original=Özgün
+size=Dosya Boyutu
+modified=Değiştirilme
+copy_path=Dosya Yolunu Kopyala
+
+[photos.ctx]
+wp=Masaüstü Duvar Kağıdı Yap
+rot_cw=Saat Yönünde 90° Döndür
+rot_ccw=Saat Yönü Tersine 90° Döndür
+flip_h=Yatay Çevir
+flip_v=Dikey Çevir
+fit=Yakınlaştırmayı Sıfırla (Sığdır)
+single=Tek Fotoğraf Görünümü
+grid=Galeri Izgara Görünümü
+info=Fotoğraf Bilgisi
+fs=Tam Ekran (F11)
+open=Görsel Aç...
+
+[photos.sc]
+nav=Önceki / Sonraki Fotoğraf
+zoom=Yakınlaştır / Uzaklaştır / Sığdır
+rotate=Saat Yönünde / Tersine 90° Döndür
+flip=Yatay / Dikey Çevir
+grid=Galeri Izgara Görünümü
+info=Fotoğraf Bilgisi Paneli
+slide=Slayt Gösterisini Başlat / Durdur
+open=Görsel veya Klasör Aç
+settings=Ayarları Aç / Kapat
+
+[photos.settings]
+title=AYARLAR
+back=Geri
+reset=Varsayılanlar
+cat_viewing=Görüntüleme
+cat_gallery=Galeri ve Slayt
+cat_shortcuts=Kısayollar
+viewing_sub=Varsayılan klasör, başlangıç modu, yakınlaştırma adımı ve bilgi paneli.
+gallery_sub=Slayt süresi, küçük resim boyutu ve duvar kağıdı bildirimleri.
+shortcuts_sub=Klavye kısayolları ve Fotoğraflar sürüm bilgileri.
+default_dir=Varsayılan Başlangıç Klasörü
+dir_pictures=Resimler
+dir_wallpapers=Duvar Kağıtları
+dir_sys_images=Sistem Görselleri
+dir_screenshots=Ekran Görüntüleri
+start_mode=Başlangıç Görünüm Modu
+zoom_step=Fare Tekerleği Yakınlaştırma Adımı
+checkerboard=Saydam Görsellerde Dama Desenini Göster
+start_info=Başlangıçta Fotoğraf Bilgisi Panelini Aç
+slide_secs=Slayt Gösterisi Süresi
+slide_loop=Slayt Gösterisini Sürekli Döngüle
+thumb_size=Galeri Küçük Resim Boyutu
+thumb_s=Küçük
+thumb_m=Orta
+thumb_l=Büyük
+wp_notify=Duvar Kağıdı Değiştirildiğinde Bildirim Göster
+about=Artan Fotoğraflar v1.0.0  -  8 Biçimli Stüdyo Görüntüleyici ve Galeri

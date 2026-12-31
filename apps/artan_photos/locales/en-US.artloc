@@ -6,13 +6,94 @@
 
 [photos]
 title=Photos
+no_media=No Photos
+count_unit=photos
 open=Open
+open_title=Open Image
+open_cta=Open Image...
+open_prompt=Enter image file or folder path:
 prev=Prev
 next=Next
 fit=Fit
 slideshow=Slideshow
 stop=Stop
 set_wallpaper=Set Wallpaper
+wp_short=Wallpaper
 wallpaper_done=Desktop wallpaper updated
-open_prompt=Enter image file or folder path:
-empty=No images found — click Open or drop an image file here.
+path_copied=Image path copied to clipboard
+empty_title=No Photos Found
+empty=Click Open or drag and drop an image file here.
+grid_empty=No images in folder
+info_title=Photo Info
+exit_fs=Exit Fullscreen
+mode_single=Single Photo
+mode_grid=Gallery Grid
+home.welcome=Photos Library
+home.sub={n} photos across your folders — PNG, JPEG, GIF, WebP, BMP & more
+home.recent=Library Photos
+home.empty=No photos found in standard folders — click Open Image or drop a file here.
+
+[photos.info]
+file=File
+folder=Folder
+format=Format
+dimensions=Dimensions
+alpha=Transparency
+animation=Animation
+transform=Transform
+original=Original
+size=File Size
+modified=Modified
+copy_path=Copy File Path
+
+[photos.ctx]
+wp=Set as Desktop Wallpaper
+rot_cw=Rotate 90° Clockwise
+rot_ccw=Rotate 90° Counter-Clockwise
+flip_h=Flip Horizontal
+flip_v=Flip Vertical
+fit=Reset Zoom to Fit
+single=Single Photo View
+grid=Gallery Grid View
+info=Photo Info
+fs=Toggle Fullscreen (F11)
+open=Open Image...
+
+[photos.sc]
+nav=Previous / Next Photo
+zoom=Zoom In / Out / Reset Fit
+rotate=Rotate 90° CW / CCW
+flip=Flip Horizontal / Vertical
+grid=Toggle Gallery Grid View
+info=Toggle Photo Info Inspector
+slide=Start / Stop Slideshow
+open=Open Image or Folder
+settings=Open / Close Settings
+
+[photos.settings]
+title=SETTINGS
+back=Back
+reset=Reset Defaults
+cat_viewing=Viewing
+cat_gallery=Gallery & Slideshow
+cat_shortcuts=Shortcuts
+viewing_sub=Default folder, startup mode, zoom step, checkerboard, and inspector panel.
+gallery_sub=Configure slideshow timing, gallery thumbnail density, and wallpaper alerts.
+shortcuts_sub=Keyboard shortcuts and Photos Studio version details.
+default_dir=Default Startup Folder
+dir_pictures=Pictures
+dir_wallpapers=Wallpapers
+dir_sys_images=System Images
+dir_screenshots=Screenshots
+start_mode=Startup View Mode
+zoom_step=Zoom Wheel Step
+checkerboard=Show Transparency Checkerboard
+start_info=Open Photo Info Panel on Startup
+slide_secs=Slideshow Interval
+slide_loop=Loop Slideshow Continuously
+thumb_size=Gallery Thumbnail Size
+thumb_s=Small
+thumb_m=Medium
+thumb_l=Large
+wp_notify=Show Notification When Setting Wallpaper
+about=Artan Photos v1.0.0  -  8-Format Studio Lightbox & Gallery

@@ -15,13 +15,15 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "scripts" / "lib"))
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-from artapp_packer import DEFAULT_SIGNING_SEED  # noqa: E402
-from artupd_packer import (  # noqa: E402
+from lib.artapp_packer import DEFAULT_SIGNING_SEED  # noqa: E402
+from lib.artupd_packer import (  # noqa: E402
     ACTION_DELETE_FILE,
     ACTION_WRITE_FILE,
     UpdateEntrySpec,
@@ -29,6 +31,36 @@ from artupd_packer import (  # noqa: E402
     VOL_ROOT_VFS,
     write_release_bundle,
 )
+
+PS_FLAG_ALIASES: Dict[str, str] = {
+    "-version": "--version",
+    "-minversion": "--min-version",
+    "-channel": "--channel",
+    "-summary": "--summary",
+    "-notes": "--notes",
+    "-addfile": "--add-file",
+    "-addefi": "--add-efi",
+    "-deletefile": "--delete-file",
+    "-frombuild": "--from-build",
+    "-includekernel": "--include-kernel",
+    "-packageurlprefix": "--package-url-prefix",
+    "-packageurl": "--package-url",
+    "-githubreleasetag": "--github-release-tag",
+    "-githubrepo": "--github-repo",
+    "-key": "--key",
+    "-unsigned": "--unsigned",
+    "-outdir": "--out-dir",
+    "-help": "--help",
+    "-?": "--help",
+}
+
+
+def _normalize_argv(argv: Sequence[str]) -> List[str]:
+    out: List[str] = []
+    for arg in argv:
+        mapped = PS_FLAG_ALIASES.get(arg.lower())
+        out.append(mapped if mapped is not None else arg)
+    return out
 
 
 def _parse_mapping(raw: str) -> tuple[str, Path]:
@@ -188,7 +220,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=str(REPO_ROOT / "store" / "updates"),
         help="Output updates directory.",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_argv(sys.argv[1:] if argv is None else argv))
 
     entries: List[UpdateEntrySpec] = []
     if args.from_build:

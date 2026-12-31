@@ -120,6 +120,21 @@ pub enum IconId {
     Code,
     ExternalOpen,
     Location,
+    RotateLeft,
+    RotateRight,
+    FlipHorizontal,
+    FlipVertical,
+    ZoomIn,
+    ZoomOut,
+    Play,
+    Pause,
+    Stop,
+    SkipBack,
+    SkipForward,
+    StepBack,
+    StepForward,
+    Repeat,
+    ExitFullscreen,
 }
 
 #[inline]
@@ -329,6 +344,21 @@ pub fn icon_asset_spec(theme: &Theme, id: IconId) -> (&'static str, Option<Color
         IconId::Code => ("code", Some(fg)),
         IconId::ExternalOpen => ("folder_open", Some(fg)),
         IconId::Location => ("location", Some(accent)),
+        IconId::RotateLeft => ("rotate_left", Some(fg)),
+        IconId::RotateRight => ("rotate_right", Some(fg)),
+        IconId::FlipHorizontal => ("split_horizontal", Some(fg)),
+        IconId::FlipVertical => ("split_vertical", Some(fg)),
+        IconId::ZoomIn => ("zoom_in", Some(fg)),
+        IconId::ZoomOut => ("zoom_out", Some(fg)),
+        IconId::Play => ("play", Some(fg)),
+        IconId::Pause => ("pause", Some(fg)),
+        IconId::Stop => ("stop", Some(fg)),
+        IconId::SkipBack => ("skip_back", Some(fg)),
+        IconId::SkipForward => ("skip_forward", Some(fg)),
+        IconId::StepBack => ("backward", Some(fg)),
+        IconId::StepForward => ("forward", Some(fg)),
+        IconId::Repeat => ("repeat", Some(fg)),
+        IconId::ExitFullscreen => ("exit-fullscreen", Some(fg)),
     }
 }
 
@@ -435,6 +465,21 @@ pub fn outline_icon_asset_name(id: IconId) -> Option<&'static str> {
         IconId::SortAlpha => Some("sort_alpha"),
         IconId::Code => Some("code"),
         IconId::Location => None,
+        IconId::RotateLeft => Some("rotate_left"),
+        IconId::RotateRight => Some("rotate_right"),
+        IconId::FlipHorizontal => None,
+        IconId::FlipVertical => None,
+        IconId::ZoomIn => Some("zoom_in"),
+        IconId::ZoomOut => Some("zoom_out"),
+        IconId::Play => Some("play"),
+        IconId::Pause => Some("pause"),
+        IconId::Stop => Some("stop"),
+        IconId::SkipBack => Some("skip_back"),
+        IconId::SkipForward => Some("skip_forward"),
+        IconId::StepBack => Some("backward"),
+        IconId::StepForward => Some("forward"),
+        IconId::Repeat => Some("repeat"),
+        IconId::ExitFullscreen => Some("exit-fullscreen"),
     }
 }
 
@@ -562,6 +607,89 @@ pub fn draw_outline_icon<P: UiPainter>(
             painter.fill_rounded_rect(
                 Rect::new(cx - inner_r, cy - inner_r, inner_r * 2 + 1, inner_r * 2 + 1),
                 inner_r,
+                c,
+            );
+        }
+        IconId::FlipHorizontal => {
+            // Crisp vertical mirror axis + solid left triangle & stroked right mirror triangle
+            let cx = x + size / 2;
+            let top = y + 2;
+            let bot = y + size - 2;
+            let mut dy = top;
+            while dy < bot {
+                painter.fill_rect(Rect::new(cx, dy, 1, 2.min(bot - dy)), c);
+                dy += 3;
+            }
+            let hh = ((size - 6) / 2).clamp(3, 7);
+            let cy = y + size / 2;
+            let tw = (size / 3).clamp(3, 6);
+            // Left filled triangle pointing left
+            for row in -hh..=hh {
+                let w = ((hh - row.abs()) * tw) / hh.max(1);
+                if w > 0 {
+                    painter.fill_rect(Rect::new(cx - 2 - w, cy + row, w, 1), c);
+                }
+            }
+            // Right stroked triangle pointing right
+            painter.fill_rect(Rect::new(cx + 2, cy - hh, 1, hh * 2 + 1), c);
+            for row in -hh..=hh {
+                let w = ((hh - row.abs()) * tw) / hh.max(1);
+                painter.fill_rect(Rect::new(cx + 2 + w, cy + row, 1, 1), c);
+            }
+        }
+        IconId::FlipVertical => {
+            // Crisp horizontal mirror axis + solid top triangle & stroked bottom mirror triangle
+            let cy = y + size / 2;
+            let left = x + 2;
+            let right = x + size - 2;
+            let mut dx = left;
+            while dx < right {
+                painter.fill_rect(Rect::new(dx, cy, 2.min(right - dx), 1), c);
+                dx += 3;
+            }
+            let hw = ((size - 6) / 2).clamp(3, 7);
+            let cx = x + size / 2;
+            let th = (size / 3).clamp(3, 6);
+            // Top filled triangle pointing up
+            for col in -hw..=hw {
+                let h = ((hw - col.abs()) * th) / hw.max(1);
+                if h > 0 {
+                    painter.fill_rect(Rect::new(cx + col, cy - 2 - h, 1, h), c);
+                }
+            }
+            // Bottom stroked triangle pointing down
+            painter.fill_rect(Rect::new(cx - hw, cy + 2, hw * 2 + 1, 1), c);
+            for col in -hw..=hw {
+                let h = ((hw - col.abs()) * th) / hw.max(1);
+                painter.fill_rect(Rect::new(cx + col, cy + 2 + h, 1, 1), c);
+            }
+        }
+        IconId::Play => {
+            let hh = ((size - 4) / 2).clamp(3, 7);
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            let w = hh * 2 - 1;
+            let x0 = cx - w / 2 + 1;
+            for dy in -hh..=hh {
+                let span = ((hh - dy.abs()) * w) / hh.max(1);
+                if span > 0 {
+                    painter.fill_rect(Rect::new(x0, cy + dy, span.max(1), 1), c);
+                }
+            }
+        }
+        IconId::Pause => {
+            let hh = ((size - 4) / 2).clamp(3, 7);
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            let bw = (hh / 2).clamp(2, 4);
+            painter.fill_rounded_rect(Rect::new(cx - bw - 1, cy - hh, bw, hh * 2), 1, c);
+            painter.fill_rounded_rect(Rect::new(cx + 2, cy - hh, bw, hh * 2), 1, c);
+        }
+        IconId::Stop => {
+            let m = (size / 4).max(3);
+            painter.fill_rounded_rect(
+                Rect::new(x + m, y + m, (size - m * 2).max(4), (size - m * 2).max(4)),
+                2,
                 c,
             );
         }
@@ -905,8 +1033,23 @@ pub fn draw_icon<P: UiPainter>(
             icon_rect(painter, x, y, size, 3, 4, 10, 8, 2, white, alpha);
             icon_rect(painter, x, y, size, 6, 6, 4, 4, 1, purple, alpha);
         }
-        IconId::Location => {
-            draw_outline_icon(painter, IconId::Location, x, y, size, accent, alpha);
+        IconId::Location
+        | IconId::FlipHorizontal
+        | IconId::FlipVertical
+        | IconId::RotateLeft
+        | IconId::RotateRight
+        | IconId::ZoomIn
+        | IconId::ZoomOut
+        | IconId::Play
+        | IconId::Pause
+        | IconId::Stop
+        | IconId::SkipBack
+        | IconId::SkipForward
+        | IconId::StepBack
+        | IconId::StepForward
+        | IconId::Repeat
+        | IconId::ExitFullscreen => {
+            draw_outline_icon(painter, id, x, y, size, fg, alpha);
         }
         _ => {
             icon_rect(painter, x, y, size, 2, 2, 12, 12, 3, accent, alpha);

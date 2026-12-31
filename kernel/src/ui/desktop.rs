@@ -17,7 +17,7 @@ use crate::arch::power;
 use crate::drivers::{
     keyboard::{
         KEY_ALT_F4, KEY_ALT_RELEASE, KEY_ALT_SHIFT_TAB, KEY_ALT_TAB, KEY_BRIGHT_DOWN,
-        KEY_BRIGHT_UP, KEY_DOWN, KEY_F11, KEY_LEFT, KEY_PRINTSCREEN, KEY_RIGHT,
+        KEY_BRIGHT_UP, KEY_DOWN, KEY_F11, KEY_F9, KEY_LEFT, KEY_PRINTSCREEN, KEY_RIGHT,
         KEY_SHIFT_PRINTSCREEN, KEY_SNAP_DOWN, KEY_SNAP_LEFT, KEY_SNAP_RIGHT, KEY_SNAP_UP,
         KEY_SUPER_D, KEY_SUPER_L, KEY_SUPER_TAP, KEY_UP, KEY_VOL_DOWN, KEY_VOL_MUTE, KEY_VOL_UP,
         KEY_WS_1, KEY_WS_2, KEY_WS_3, KEY_WS_4, KEY_WS_MOVE_1, KEY_WS_MOVE_2, KEY_WS_MOVE_3,
@@ -2255,9 +2255,19 @@ impl ArtanDesktop {
             return true;
         }
 
-        // Global PrintScreen / Shift+PrintScreen -> open Artan Capture (Screenshot + Screen Video Recorder).
+        // Global F9 -> stop active screen recording immediately (works even when Capture bar is hidden).
+        if ch == KEY_F9 && crate::video::is_recording() {
+            crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
+            return true;
+        }
+
+        // Global PrintScreen / Shift+PrintScreen -> stop active recording, or open Artan Capture.
         if ch == KEY_PRINTSCREEN {
-            self.open_capture_app("");
+            if crate::video::is_recording() {
+                crate::video::queue_request(crate::video::CaptureRequest::StopRecording);
+            } else {
+                self.open_capture_app("");
+            }
             return true;
         }
         if ch == KEY_SHIFT_PRINTSCREEN {

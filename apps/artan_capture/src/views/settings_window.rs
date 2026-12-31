@@ -13,12 +13,12 @@ use libartan::cursor_kind;
 use libartan::locale::LocaleCatalog;
 use libartan::settings::AppSettings;
 use libartan_ui::{
-    draw_button, draw_card, draw_divider, draw_icon, draw_option_row, draw_outline_icon,
-    draw_section_header, draw_segmented_control, draw_sidebar_item_styled,
-    draw_sidebar_panel_styled, draw_sidebar_section_styled, draw_toggle, keys, AppHandler,
-    ArtanApp, ArtanWindow, ButtonVariant, Canvas, Color, CsdState, IconId, NumberInput,
-    PointerEvent, Rect, ScrollState, SegmentedControl, SidebarStyle, TextInput, Theme, UiState,
-    WidgetId, WindowConfig, CSD_HEADER_H, NUMBER_INPUT_HEIGHT, SIDEBAR_ITEM_HEIGHT,
+    draw_button, draw_card, draw_divider, draw_icon, draw_option_row, draw_section_header,
+    draw_segmented_control, draw_sidebar_item_styled, draw_sidebar_panel_styled,
+    draw_sidebar_section_styled, draw_toggle, keys, AppHandler, ArtanApp, ArtanWindow,
+    ButtonVariant, Canvas, Color, CsdState, IconId, NumberInput, PointerEvent, Rect, ScrollState,
+    SegmentedControl, SidebarStyle, TextInput, Theme, UiState, WidgetId, WindowConfig,
+    CSD_HEADER_H, NUMBER_INPUT_HEIGHT, SIDEBAR_ITEM_HEIGHT,
 };
 
 use crate::data::capture_service;
@@ -37,7 +37,6 @@ const TAG_BROWSE_AUD: u32 = 103;
 
 struct LayoutRects {
     sidebar: Rect,
-    close_rect: Rect,
     cat_formats: Rect,
     cat_paths: Rect,
     cat_behavior: Rect,
@@ -54,8 +53,7 @@ fn compute_layout(area: Rect) -> LayoutRects {
     let sidebar = Rect::new(area.x, area.y, sb_w, area.h);
     let item_x = sidebar.x + 10;
     let item_w = (sidebar.w - 20).max(60);
-    let close_rect = Rect::new(item_x, sidebar.y + 10, item_w, 32);
-    let cat_formats = Rect::new(item_x, sidebar.y + 82, item_w, SIDEBAR_ITEM_HEIGHT);
+    let cat_formats = Rect::new(item_x, sidebar.y + 40, item_w, SIDEBAR_ITEM_HEIGHT);
     let cat_paths = Rect::new(item_x, cat_formats.bottom() + 6, item_w, SIDEBAR_ITEM_HEIGHT);
     let cat_behavior = Rect::new(item_x, cat_paths.bottom() + 6, item_w, SIDEBAR_ITEM_HEIGHT);
 
@@ -90,7 +88,6 @@ fn compute_layout(area: Rect) -> LayoutRects {
 
     LayoutRects {
         sidebar,
-        close_rect,
         cat_formats,
         cat_paths,
         cat_behavior,
@@ -107,7 +104,7 @@ fn category_content_h(cat: CaptureSettingsCat) -> i32 {
     match cat {
         CaptureSettingsCat::Formats => 10 + (ROW_H + GAP) * 6 + 14,
         CaptureSettingsCat::Paths => 10 + (PATH_CARD_H + 10) * 3 + 12,
-        CaptureSettingsCat::Behavior => 10 + (TOG_H + GAP) * 3 + (4 * 30 + 14) + GAP + 38 + 14,
+        CaptureSettingsCat::Behavior => 10 + (TOG_H + GAP) * 4 + (5 * 30 + 14) + GAP + 38 + 14,
     }
 }
 
@@ -135,58 +132,6 @@ fn interact_segmented(
         }
     }
     None
-}
-
-fn draw_sidebar_close_pill(
-    canvas: &mut Canvas<'_>,
-    theme: &Theme,
-    ui: &UiState,
-    wid: WidgetId,
-    rect: Rect,
-    label: &str,
-) {
-    let hov = ui.is_hovered(wid);
-    let act = ui.is_active(wid);
-    let bg = if act {
-        theme.accent.with_alpha(54)
-    } else if hov {
-        theme.accent.with_alpha(34)
-    } else if theme.is_light {
-        Color::rgba(0, 0, 0, 10)
-    } else {
-        Color::rgba(255, 255, 255, 14)
-    };
-    let rim = if hov || act {
-        theme.accent.with_alpha(135)
-    } else if theme.is_light {
-        theme.border.with_alpha(64)
-    } else {
-        Color::rgba(255, 255, 255, 22)
-    };
-    canvas.fill_rounded_rect(rect, 9, bg);
-    canvas.stroke_rounded_rect(rect, 9, rim);
-    let fg = if hov || act {
-        theme.accent
-    } else {
-        theme.text_primary
-    };
-    draw_outline_icon(
-        canvas,
-        IconId::ChevronLeft,
-        rect.x + 10,
-        rect.y + (rect.h - 16) / 2,
-        16,
-        fg,
-        255,
-    );
-    canvas.draw_text_px(
-        rect.x + 30,
-        rect.y + (rect.h - 14) / 2,
-        label,
-        fg,
-        14,
-        (rect.w - 38).max(16),
-    );
 }
 
 fn parent_dir_from_dialog(path: &str) -> Option<String> {
@@ -513,13 +458,6 @@ impl CaptureSettingsWindow {
         let mut over_ibeam = false;
         let (mx, my) = ev.coords();
 
-        if self.ui.interact(id::SET_CLOSE, l.close_rect, ev) {
-            self.commit_editors();
-            win.requestClose();
-            let _ = self.ui.finish(ev);
-            return true;
-        }
-
         for (cid, rect, target) in [
             (id::SET_CAT_FORMATS, l.cat_formats, CaptureSettingsCat::Formats),
             (id::SET_CAT_PATHS, l.cat_paths, CaptureSettingsCat::Paths),
@@ -740,6 +678,13 @@ impl CaptureSettingsWindow {
                     }
                     y += TOG_H + GAP;
 
+                    if self.ui.interact(id::SET_TOG_HIDE_REC, row_at(y, TOG_H), ev) {
+                        self.prefs.hide_bar_on_record = !self.prefs.hide_bar_on_record;
+                        self.save_and_sync();
+                        dirty = true;
+                    }
+                    y += TOG_H + GAP;
+
                     if self.ui.interact(id::SET_TOG_AUTO_CLOSE, row_at(y, TOG_H), ev) {
                         self.prefs.auto_close_after_capture = !self.prefs.auto_close_after_capture;
                         self.save_and_sync();
@@ -919,22 +864,13 @@ impl AppHandler for CaptureSettingsWindow {
         let l = compute_layout(area);
         self.scroll.set_bounds(category_content_h(self.cat), l.viewport.h);
 
-        // 1. Left Sidebar Card
+        // 1. Left Sidebar Card (no redundant Back pill — window has native CSD close)
         draw_sidebar_panel_styled(canvas, theme, l.sidebar, SidebarStyle::Card);
-        let close_lbl = self.loc.tr("capture.settings.close", "Close");
-        draw_sidebar_close_pill(canvas, theme, &self.ui, id::SET_CLOSE, l.close_rect, &close_lbl);
-        draw_divider(
-            canvas,
-            theme,
-            l.sidebar.x + 12,
-            l.sidebar.y + 48,
-            (l.sidebar.w - 24).max(16),
-        );
         let sec_lbl = self.loc.tr("capture.settings.title", "SETTINGS");
         draw_sidebar_section_styled(
             canvas,
             theme,
-            Rect::new(l.sidebar.x + 6, l.sidebar.y + 54, l.sidebar.w - 12, 24),
+            Rect::new(l.sidebar.x + 6, l.sidebar.y + 12, l.sidebar.w - 12, 24),
             &sec_lbl,
             SidebarStyle::Card,
         );
@@ -1174,7 +1110,7 @@ impl AppHandler for CaptureSettingsWindow {
 
                 let l_hide = self.loc.tr(
                     "capture.settings.hide_bar",
-                    "Hide Capture Bar During Screenshot",
+                    "Hide 'Screen Capture' Bar in Screenshots",
                 );
                 draw_toggle(
                     canvas,
@@ -1184,6 +1120,21 @@ impl AppHandler for CaptureSettingsWindow {
                     row_at(y, TOG_H),
                     &l_hide,
                     self.prefs.hide_bar_on_screenshot,
+                );
+                y += TOG_H + GAP;
+
+                let l_hrec = self.loc.tr(
+                    "capture.settings.hide_rec_bar",
+                    "Hide Capture Bar While Recording Video",
+                );
+                draw_toggle(
+                    canvas,
+                    theme,
+                    &self.ui,
+                    id::SET_TOG_HIDE_REC,
+                    row_at(y, TOG_H),
+                    &l_hrec,
+                    self.prefs.hide_bar_on_record,
                 );
                 y += TOG_H + GAP;
 
@@ -1204,6 +1155,7 @@ impl AppHandler for CaptureSettingsWindow {
 
                 let entries = [
                     ("Enter", self.loc.tr("capture.sc_capture", "Capture / Start-Stop Recording")),
+                    ("F9 / PrintScreen", self.loc.tr("capture.sc_stop_rec", "Stop Active Screen Recording")),
                     ("1 / 2 / 3", self.loc.tr("capture.sc_modes", "Switch Photo, Video, or Voice Mode")),
                     ("PrintScreen", self.loc.tr("capture.sc_prtsc", "Open Screen Capture Bar")),
                     ("Esc", self.loc.tr("capture.sc_esc", "Stop Recording & Close")),

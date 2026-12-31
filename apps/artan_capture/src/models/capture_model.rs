@@ -32,6 +32,7 @@ pub struct CapturePrefs {
     pub video_width_idx: usize,
     pub mic_with_video: bool,
     pub hide_bar_on_screenshot: bool,
+    pub hide_bar_on_record: bool,
     pub auto_close_after_capture: bool,
     pub image_dir: String,
     pub video_dir: String,
@@ -48,6 +49,7 @@ impl CapturePrefs {
             video_width_idx: 0,
             mic_with_video: false,
             hide_bar_on_screenshot: true,
+            hide_bar_on_record: true,
             auto_close_after_capture: true,
             image_dir: String::new(),
             video_dir: String::new(),
@@ -77,6 +79,7 @@ impl CapturePrefs {
             mic_with_video: store.get_bool("mic_with_video", d.mic_with_video),
             hide_bar_on_screenshot: store
                 .get_bool("hide_bar_on_screenshot", d.hide_bar_on_screenshot),
+            hide_bar_on_record: store.get_bool("hide_bar_on_record", d.hide_bar_on_record),
             auto_close_after_capture: store
                 .get_bool("auto_close_after_capture", d.auto_close_after_capture),
             image_dir: store.get("image_dir").map(String::from).unwrap_or_default(),
@@ -107,6 +110,14 @@ impl CapturePrefs {
         store.set(
             "hide_bar_on_screenshot",
             if self.hide_bar_on_screenshot {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        store.set(
+            "hide_bar_on_record",
+            if self.hide_bar_on_record {
                 "true"
             } else {
                 "false"

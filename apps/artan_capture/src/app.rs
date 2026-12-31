@@ -25,6 +25,7 @@ pub(crate) struct CaptureBar {
     pub(crate) status: CaptureStatusDesc,
     pub(crate) last_sig: (u32, u32, u32, u32, u32),
     pub(crate) close_after_save: bool,
+    pub(crate) pending_close_at_ms: Option<u64>,
     pub(crate) pulse_tick: u32,
     pub(crate) prefs_poll_tick: u32,
     pub(crate) tree: ViewTree,
@@ -61,6 +62,7 @@ impl CaptureBar {
             status,
             last_sig: (0, 0, 0, 0, 0),
             close_after_save: false,
+            pending_close_at_ms: None,
             pulse_tick: 0,
             prefs_poll_tick: 0,
             tree: ViewTree::new(),
@@ -130,7 +132,14 @@ impl AppHandler for CaptureBar {
         }
     }
 
-    fn onTick(&mut self, win: &mut ArtanWindow, _now_ms: u64) -> bool {
+    fn onTick(&mut self, win: &mut ArtanWindow, now_ms: u64) -> bool {
+        if let Some(close_at) = self.pending_close_at_ms {
+            if now_ms >= close_at {
+                self.pending_close_at_ms = None;
+                win.requestClose();
+                return true;
+            }
+        }
         let mut dirty = false;
         if let Some(st) = capture_status() {
             let was_rec = self.status.recording != 0;
@@ -140,6 +149,10 @@ impl AppHandler for CaptureBar {
             if sig != self.last_sig {
                 self.last_sig = sig;
                 dirty = true;
+            }
+            if self.prefs.hide_bar_on_record && st.recording != 0 && !self.voice_recording {
+                win.requestClose();
+                return true;
             }
             if self.close_after_save
                 && ((was_rec && st.recording == 0)

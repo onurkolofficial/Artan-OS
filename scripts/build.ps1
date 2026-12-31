@@ -1,16 +1,19 @@
 <#
 .SYNOPSIS
-    Builds the Artan OS bootloader, kernel, and Ring 3 user-space apps, stages
-    the native Artan OS filesystem hierarchy + assets into a persistent 64 MiB
-    MBR+FAT16 disk image (`build\artan-disk.img`), and optionally launches QEMU.
+    Builds the Artan OS bootloader, kernel, and Ring 3 user-space apps/drivers,
+    stages the native Artan OS filesystem hierarchy + assets into a persistent
+    256 MiB 3-partition Hybrid UEFI ESP + Native AFS + Hidden Recovery disk image
+    (`build\artan-disk.img`), and optionally launches QEMU.
 
 .DESCRIPTION
     1. Compiles `artan-boot` (x86_64-unknown-uefi).
     2. Compiles `artan-kernel` (x86_64-unknown-none, higher-half) using `kernel/.cargo/config.toml`.
-    3. Compiles all standalone Ring 3 `.artapp` GUI apps, Setup Wizard (`installer`), and CLI apps (`apps/artan_cli`) using `sdk/libartan`.
-    4. Stages `/Boot`, `/Artan`, `/Data`, and `/System` (including branding, wallpapers, fonts, and sample `.artapp` installer),
-       preserving existing persistent user files from `build\artan-disk.img` unless `-ResetDisk` is given.
-    5. Builds `build\artan-disk.img` (64 MiB MBR + VFAT FAT16) and boots QEMU when `-Run` or `-BootOnly` is passed.
+    3. Compiles all standalone Ring 3 `.artapp` apps and `.artdrv` modular drivers using `sdk/`.
+    4. Stages `/Boot`, `/Artan`, `/Data`, and `/System` (including branding, wallpapers, fonts,
+       languages, and security roots), preserving existing persistent user files and recovery
+       snapshots from `build\artan-disk.img` unless `-ResetDisk` is given.
+    5. Builds `build\artan-disk.img` (256 MiB Hybrid UEFI ESP + Native AFS + Hidden Recovery,
+       zero-Python via `scripts/dotnet/AfsDiskBuilder.cs`) and optionally boots QEMU.
 #>
 param(
     [switch]$Release,
@@ -18,6 +21,7 @@ param(
     [switch]$ResetDisk,
     [switch]$BootOnly,
     [switch]$Iso,
+    [switch]$Uninstalled,
     [switch]$SoftwareTcg,
     [string]$Memory = "4G",
     [int]$Cpus = 6,
@@ -188,6 +192,15 @@ if (-not $BootOnly) {
     }
     $FatBuilderType = $FatBuilderTypeName -as [type]
 
+    $afsCsPath = Join-Path $DotNetDir "AfsDiskBuilder.cs"
+    $afsHash = (Get-FileHash -Path $afsCsPath -Algorithm SHA256).Hash.Substring(0, 8)
+    $AfsBuilderTypeName = "AfsDiskBuilder_$afsHash"
+    if (-not ($AfsBuilderTypeName -as [type])) {
+        $afsSrc = [System.IO.File]::ReadAllText($afsCsPath, [System.Text.Encoding]::UTF8) -replace "public static class AfsDiskBuilder\b", "public static class $AfsBuilderTypeName"
+        Add-Type -TypeDefinition $afsSrc
+    }
+    $AfsBuilderType = $AfsBuilderTypeName -as [type]
+
     $isoCsPath = Join-Path $DotNetDir "IsoImageBuilder.cs"
     $isoHash = (Get-FileHash -Path $isoCsPath -Algorithm SHA256).Hash.Substring(0, 8)
     $IsoBuilderTypeName = "IsoImageBuilder_$isoHash"
@@ -306,7 +319,7 @@ if (-not $BootOnly) {
     }
 
     # Stage default Artan OS configuration, language, and UI theme files (factory defaults).
-    $DefaultBootCfg = "kernel=/Boot/kernel.elf`ngfx_mode=1280x720`nroot_layout=ArtanNative`npersistent_fat=true`n"
+    $DefaultBootCfg = "kernel=/Boot/kernel.elf`ngfx_mode=1280x720`nroot_layout=ArtanNative`nroot_fs=afs`npersistent_afs=true`n"
     $DefaultUserReadme = "Artan OS Persistent Storage Layout`n- User Homes  : /Artan/Users/<user>/{Desktop,Documents,Downloads,Pictures}`n- App Data    : /Data/Apps/<app.id>/*`n- App Logs    : /Data/Logs/<app.id>/log.txt`n- System Logs : /Data/Logs/System/crash*`n"
     $DefaultAutostartCfg = "# Artan OS Autostart Applications Configuration`n# Format: enabled|disabled ; <package_path> ; <optional_args> ; <label>`ndisabled;/System/Apps/terminal.artapp;;Artan Terminal`ndisabled;/System/Apps/monitor.artapp;;System Monitor`ndisabled;/System/Apps/filemanager.artapp;;File Manager`n"
 
@@ -365,26 +378,31 @@ if (-not $BootOnly) {
         }
     }
 
-    # Preserve persistent user/data files from existing `artan-disk.img` (supports AFS and auto-migrates FAT16).
-    $PythonCmd = Get-Command "python" -ErrorAction SilentlyContinue
-    if (-not $PythonCmd) { $PythonCmd = Get-Command "py" -ErrorAction SilentlyContinue }
-    $AfsScript = Join-Path $PSScriptRoot "lib\afs_disk.py"
+    # Stage factory-clean Hidden Recovery Partition (`ARTAN_RECOVERY`, 64 MiB AFS) BEFORE merging local state.
+    $RecoveryRoot = Join-Path $RootDir "build\esp_recovery"
+    $InstalledCfgPath = Join-Path $EspRoot "Data\System\installed.cfg"
+    if (-not $Uninstalled) {
+        [System.IO.File]::WriteAllText($InstalledCfgPath, "installed=true`nversion=1.0.0.2701`n", (New-Object System.Text.UTF8Encoding($false)))
+    } else {
+        Remove-Item -Force $InstalledCfgPath -ErrorAction SilentlyContinue
+    }
+    $factoryStats = $AfsBuilderType::StageFactoryRecoveryDir($EspRoot, $RecoveryRoot, "1.0.0.2701")
+    $FactoryFiles = $factoryStats[0]
+    $FactoryBytes = $factoryStats[1]
+    $PreservedSnaps = 0
+    if ((Test-Path $DiskImgPath) -and (-not $ResetDisk)) {
+        $PreservedSnaps = $AfsBuilderType::PreserveRecoverySnapshots($DiskImgPath, $RecoveryRoot)
+    }
+
+    # Preserve persistent user/data files from existing `artan-disk.img` (pure .NET AFS reader + legacy FAT16 auto-migration).
+    $PreserveSubtrees = @("Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
     $PreservedCount = 0
     if ((Test-Path $DiskImgPath) -and (-not $ResetDisk)) {
-        if ($PythonCmd -and (Test-Path $AfsScript)) {
-            $pyArgs = if ($PythonCmd.Name -ieq "py.exe" -or $PythonCmd.Name -ieq "py") {
-                @("-3", $AfsScript, "preserve", $DiskImgPath, $EspRoot, "Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
-            } else {
-                @($AfsScript, "preserve", $DiskImgPath, $EspRoot, "Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
-            }
-            $outNum = & $PythonCmd.Source @pyArgs
-            if ($LASTEXITCODE -eq 0 -and $outNum) { $PreservedCount = [int]($outNum | Select-Object -Last 1) }
+        if ($AfsBuilderType::HasAfsPartition($DiskImgPath)) {
+            $PreservedCount = $AfsBuilderType::PreserveSubtrees($DiskImgPath, $EspRoot, $PreserveSubtrees)
+            if ($PreservedCount -lt 0) { $PreservedCount = 0 }
         } else {
-            $PreservedCount = $FatBuilderType::PreserveSubtrees(
-                $DiskImgPath,
-                $EspRoot,
-                @("Artan/Users", "Data/Apps", "Data/Artan", "Data/Logs", "Data/System", "System/Logs")
-            )
+            $PreservedCount = $FatBuilderType::PreserveSubtrees($DiskImgPath, $EspRoot, $PreserveSubtrees)
         }
     }
 
@@ -529,26 +547,28 @@ if (-not $BootOnly) {
         }
     }
 
-    if ($PythonCmd -and (Test-Path $AfsScript)) {
-        $EfiRoot = Join-Path $RootDir "build\esp_efi"
-        if (Test-Path $EfiRoot) { Remove-Item -Recurse -Force $EfiRoot }
-        New-Item -ItemType Directory -Force -Path (Join-Path $EfiRoot "EFI\BOOT") | Out-Null
-        New-Item -ItemType Directory -Force -Path (Join-Path $EfiRoot "Boot") | Out-Null
-        Copy-Item -Force (Join-Path $EspRoot "EFI\BOOT\BOOTX64.EFI") (Join-Path $EfiRoot "EFI\BOOT\BOOTX64.EFI")
-        Copy-Item -Force (Join-Path $EspRoot "Boot\kernel.elf") (Join-Path $EfiRoot "Boot\kernel.elf")
-        Copy-Item -Force (Join-Path $EspRoot "Boot\boot.cfg") (Join-Path $EfiRoot "Boot\boot.cfg")
-        $pyBuildArgs = if ($PythonCmd.Name -ieq "py.exe" -or $PythonCmd.Name -ieq "py") {
-            @("-3", $AfsScript, "build", $EfiRoot, $EspRoot, $DiskImgPath)
-        } else {
-            @($AfsScript, "build", $EfiRoot, $EspRoot, $DiskImgPath)
-        }
-        & $PythonCmd.Source @pyBuildArgs
-        if ($LASTEXITCODE -ne 0) { throw "AFS disk build failed." }
-        Write-Host "[Artan OS] Built persistent 256 MiB Hybrid UEFI+AFS+Recovery SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+    if (-not $Uninstalled) {
+        [System.IO.File]::WriteAllText($InstalledCfgPath, "installed=true`nversion=1.0.0.2701`n", (New-Object System.Text.UTF8Encoding($false)))
     } else {
-        $FatBuilderType::BuildFromDirectory($EspRoot, $DiskImgPath)
-        Write-Host "[Artan OS] Built persistent 64 MiB SATA image at build\artan-disk.img (preserved $PreservedCount user/log files)" -ForegroundColor Green
+        Remove-Item -Force $InstalledCfgPath -ErrorAction SilentlyContinue
     }
+
+    # Stage minimal UEFI EFI System Partition (Part 1: 60 MiB FAT16) + Full AFS Root (Part 2: ARTAN_OS) + Hidden AFS Recovery (Part 3: ARTAN_RECOVERY).
+    $EfiRoot = Join-Path $RootDir "build\esp_efi"
+    if (Test-Path $EfiRoot) { Remove-Item -Recurse -Force $EfiRoot }
+    New-Item -ItemType Directory -Force -Path (Join-Path $EfiRoot "EFI\BOOT") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $EfiRoot "Boot") | Out-Null
+    Copy-Item -Force (Join-Path $EspRoot "EFI\BOOT\BOOTX64.EFI") (Join-Path $EfiRoot "EFI\BOOT\BOOTX64.EFI")
+    Copy-Item -Force (Join-Path $EspRoot "Boot\kernel.elf") (Join-Path $EfiRoot "Boot\kernel.elf")
+    Copy-Item -Force (Join-Path $EspRoot "Boot\boot.cfg") (Join-Path $EfiRoot "Boot\boot.cfg")
+    if (-not $Uninstalled) {
+        [System.IO.File]::WriteAllText((Join-Path $EfiRoot "Boot\installed.flag"), "ARTAN_INSTALLED=1`n", (New-Object System.Text.UTF8Encoding($false)))
+    }
+
+    $EfiPartBytes = $FatBuilderType::BuildRawFat16Partition($EfiRoot, $AfsBuilderType::EfiSectors, "ARTAN_EFI")
+    $AfsBuilderType::BuildHybridDisk($EfiPartBytes, $EspRoot, $DiskImgPath, $RecoveryRoot)
+    $factoryKiB = [Math]::Floor($FactoryBytes / 1024)
+    Write-Host "[Artan OS] Built persistent 256 MiB Hybrid UEFI+AFS+Recovery SATA image at build\artan-disk.img (preserved $PreservedCount user/log, $PreservedSnaps recovery snapshot, $FactoryFiles factory files / $factoryKiB KiB)" -ForegroundColor Green
 }
 
 # 3. Optionally boot inside QEMU using OVMF UEFI firmware (`artan-disk.img` or `-Iso` CD-ROM).

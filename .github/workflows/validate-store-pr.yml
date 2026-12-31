@@ -5,6 +5,7 @@ on:
     paths:
       - "store/**"
       - "scripts/build-github-repo.py"
+      - "scripts/lib/github_repo.py"
 
 permissions:
   contents: read

@@ -29,6 +29,7 @@ impl CaptureBar {
             || fresh.video_width_idx != self.prefs.video_width_idx
             || fresh.mic_with_video != self.prefs.mic_with_video
             || fresh.hide_bar_on_screenshot != self.prefs.hide_bar_on_screenshot
+            || fresh.hide_bar_on_record != self.prefs.hide_bar_on_record
             || fresh.auto_close_after_capture != self.prefs.auto_close_after_capture
             || fresh.image_dir != self.prefs.image_dir
             || fresh.video_dir != self.prefs.video_dir
@@ -87,7 +88,7 @@ impl CaptureBar {
                 } else {
                     let _ = capture_take_screenshot(false, hide);
                     if self.prefs.auto_close_after_capture {
-                        win.requestClose();
+                        self.pending_close_at_ms = Some(uptime_ms() + 220);
                     }
                 }
             }
@@ -97,9 +98,12 @@ impl CaptureBar {
                 }
                 if self.use_region {
                     let _ = capture_clear_region();
-                    let _ = capture_select_region(2, fps, false);
+                    let _ = capture_select_region(2, fps, self.prefs.hide_bar_on_record);
                 } else {
                     let _ = capture_start_recording(false, fps);
+                    if self.prefs.hide_bar_on_record {
+                        win.requestClose();
+                    }
                 }
             }
             CaptureMode::Voice => {

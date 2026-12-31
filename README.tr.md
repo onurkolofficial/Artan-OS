@@ -113,7 +113,7 @@ Artan OS Core/
 ├── drivers/      # 12 bağımsız Ring 3 .artdrv sürücü crate'i (11 Sistem + 1 3. Parti)
 ├── store/        # GitHub Pages / Releases Mağaza kataloğu (apps.json, developers.json) & OTA kanalları
 ├── assets/       # Artan Sans/OFL yazı tipleri, 240 vektör simge, duvar kağıtları, .artloc
-├── scripts/      # Derleyici ve araçlar (build.py/.ps1/.sh/.bat, build-app.*, build-update.py, build-github-repo.py, new-app.py)
+├── scripts/      # Python ve sıfır-Python .NET araçları (build*, new-app*, lib/, dotnet/)
 ├── tools/        # Yerel artapp-pack paketleyici aracı
 ├── docs/         # Çift dilli belgeler (en/ ve tr/ altında birebir aynı İngilizce dosya adları)
 ├── REQUIREMENTS.md

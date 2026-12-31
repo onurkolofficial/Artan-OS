@@ -15,7 +15,10 @@ from pathlib import Path
 import struct
 from typing import List, Optional, Sequence, Tuple, Union
 
-from artapp_packer import DEFAULT_SIGNING_SEED, crc32, ed25519_sign_pair
+try:
+    from .artapp_packer import DEFAULT_SIGNING_SEED, crc32, ed25519_sign_pair
+except ImportError:
+    from artapp_packer import DEFAULT_SIGNING_SEED, crc32, ed25519_sign_pair  # type: ignore
 
 ARTUPD_MAGIC = b"ARTUPD\x00\x01"
 ARTUPD_VERSION = 1

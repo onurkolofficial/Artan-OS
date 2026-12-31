@@ -166,6 +166,7 @@ pub struct WindowDiagnostic {
 
 /// Ephemeral visual shell rendered while a closed or newly-minimized window animates out.
 struct WindowGhost {
+    app_id: String,
     title: String,
     was_focused: bool,
     rect_tween: RectTween,
@@ -1172,14 +1173,17 @@ impl WindowManager {
 
         {
             let win = &mut self.windows[idx];
-            let cur_vis = win.rect_tween.value(now);
-            let target_box = scaled_centered_rect(cur_vis, 40, 80);
-            self.ghosts.push(WindowGhost {
-                title: win.title.clone(),
-                was_focused,
-                rect_tween: RectTween::animate(cur_vis, target_box, now, 16, Easing::CubicIn),
-                opacity_tween: ScalarTween::animate(235, 16, now, 16, Easing::SmoothStep),
-            });
+            if !win.borderless {
+                let cur_vis = win.rect_tween.value(now);
+                let target_box = scaled_centered_rect(cur_vis, 40, 80);
+                self.ghosts.push(WindowGhost {
+                    app_id: String::from(win.app.app_id()),
+                    title: win.title.clone(),
+                    was_focused,
+                    rect_tween: RectTween::animate(cur_vis, target_box, now, 16, Easing::CubicIn),
+                    opacity_tween: ScalarTween::animate(235, 16, now, 16, Easing::SmoothStep),
+                });
+            }
 
             let was_maximized = win.win_state.is_maximized();
             if win.win_state == WindowState::Normal {
@@ -1383,10 +1387,11 @@ impl WindowManager {
         }
         let now = timer::ticks();
         let removed = self.windows.remove(idx);
-        if !removed.win_state.is_minimized() {
+        if !removed.win_state.is_minimized() && !removed.borderless {
             let cur_vis = removed.rect_tween.value(now);
             let shrink_to = scaled_centered_rect(cur_vis, 86, 10);
             self.ghosts.push(WindowGhost {
+                app_id: String::from(removed.app.app_id()),
                 title: removed.title.clone(),
                 was_focused,
                 rect_tween: RectTween::animate(cur_vis, shrink_to, now, 14, Easing::CubicIn),
@@ -2241,6 +2246,11 @@ impl WindowManager {
         }
 
         for ghost in &self.ghosts {
+            if let Some(ex) = self.exclude_render_app {
+                if ghost.app_id == ex {
+                    continue;
+                }
+            }
             self.render_ghost(comp, theme, ghost, tick);
         }
     }

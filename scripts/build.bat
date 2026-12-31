@@ -26,6 +26,7 @@ if /I "%ARG%"=="--run"          (set "ARG=-Run")          else ^
 if /I "%ARG%"=="--reset-disk"   (set "ARG=-ResetDisk")    else ^
 if /I "%ARG%"=="--boot-only"    (set "ARG=-BootOnly")     else ^
 if /I "%ARG%"=="--iso"          (set "ARG=-Iso")          else ^
+if /I "%ARG%"=="--uninstalled"  (set "ARG=-Uninstalled")  else ^
 if /I "%ARG%"=="--software-tcg" (set "ARG=-SoftwareTcg")  else ^
 if /I "%ARG%"=="--memory"       (set "ARG=-Memory")       else ^
 if /I "%ARG%"=="--cpus"         (set "ARG=-Cpus")         else ^
@@ -45,6 +46,7 @@ echo.
 echo Options:
 echo   --release      / -Release      Release LTO build
 echo   --iso          / -Iso          Build bootable UEFI Live ISO (build\artan-os.iso)
+echo   --uninstalled  / -Uninstalled  Build disk without installed markers (Live Welcome)
 echo   --run          / -Run          Launch QEMU after building
 echo   --boot-only    / -BootOnly     Boot existing image in QEMU without rebuilding
 echo   --reset-disk   / -ResetDisk    Rebuild disk without preserving user/log files

@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
     Scaffolds a new standalone Artan OS MVC application project ready for build-app.
+    Runs natively on Windows PowerShell with zero Python required via `scripts/dotnet/NewAppGenerator.cs`.
 
 .EXAMPLE
     .\scripts\new-app.ps1 notes -Layout csd -Title "Quick Notes"
@@ -20,19 +21,31 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$PyScript = Join-Path $PSScriptRoot "new-app.py"
+$RootDir = Split-Path -Parent $PSScriptRoot
 
-$PyArgs = @($PyScript, $Name, "--layout", $Layout, "--category", $Category, "--author", $Author, "--out-dir", $OutDir)
-if ($Id -ne "")    { $PyArgs += @("--id", $Id) }
-if ($Title -ne "") { $PyArgs += @("--title", $Title) }
-if ($Force)        { $PyArgs += "--force" }
-
-if (Get-Command py -ErrorAction SilentlyContinue) {
-    & py -3 @PyArgs
-    exit $LASTEXITCODE
-} elseif (Get-Command python -ErrorAction SilentlyContinue) {
-    & python @PyArgs
-    exit $LASTEXITCODE
-} else {
-    throw "Python 3.8+ is required to run scripts\new-app.ps1."
+$csPath = Join-Path $PSScriptRoot "dotnet\NewAppGenerator.cs"
+$genHash = (Get-FileHash -Path $csPath -Algorithm SHA256).Hash.Substring(0, 8)
+$GenTypeName = "NewAppGenerator_$genHash"
+if (-not ($GenTypeName -as [type])) {
+    $src = [System.IO.File]::ReadAllText($csPath, [System.Text.Encoding]::UTF8) -replace "public static class NewAppGenerator\b", "public static class $GenTypeName"
+    Add-Type -TypeDefinition $src
 }
+$GenType = $GenTypeName -as [type]
+
+$slug = $GenType::SanitizeSlug($Name)
+$resolvedId = if ($Id.Trim() -ne "") { $Id.Trim() } else { "com.example.$slug" }
+$resolvedTitle = if ($Title.Trim() -ne "") { $Title.Trim() } else { $GenType::DefaultTitle($slug) }
+
+$outBase = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $RootDir $OutDir }
+$targetPreview = [System.IO.Path]::GetFullPath((Join-Path $outBase "artan_$slug"))
+Write-Host "[Artan SDK] Scaffolding '$resolvedTitle' ($resolvedId, layout=$Layout) -> $targetPreview" -ForegroundColor Cyan
+
+$appDir = $GenType::Scaffold($RootDir, $Name, $Layout, $resolvedId, $resolvedTitle, $Category, $Author, $OutDir, [bool]$Force)
+$relHint = if ($appDir.StartsWith($RootDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $GenType::RelPosix($appDir, $RootDir).Replace('/', '\')
+} else {
+    $appDir
+}
+
+Write-Host "[Artan SDK] Created Artan MVC app at $appDir" -ForegroundColor Green
+Write-Host "Next step: .\scripts\build-app.ps1 $relHint -Release" -ForegroundColor Yellow

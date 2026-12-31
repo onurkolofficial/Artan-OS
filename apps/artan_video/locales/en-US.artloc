@@ -6,10 +6,88 @@
 
 [video]
 title=Video Player
+no_media=No Video
 play=Play
 pause=Pause
 loop=Loop
+scale_fit=Fit
+scale_fill=Fill
 open=Open
+open_title=Open Video
+open_cta=Open Video...
 open_prompt=Enter VFS video file path (.avi, .mjpeg, .y4m, .artvid, .mp4):
-empty=No video loaded — record one with PrtSc Capture or click Open.
+empty_title=No Video Loaded
+empty=Record a clip with PrtSc Capture, drop a file here, or click Open.
 meta_only=Container metadata probed (software decoder supports AVI/MJPEG/Y4M/ARTVid).
+playlist_title=Playlist
+playlist_empty=No videos in folder
+info_title=Media Info
+exit_fs=Exit Fullscreen
+path_copied=Video path copied to clipboard
+count_unit=videos
+home.welcome=Video Library
+home.sub={n} videos ready — AVI, MJPEG, Y4M, ARTVid & container metadata
+home.dir_videos=Videos
+home.dir_desktop=Desktop
+home.dir_downloads=Downloads
+home.recent=Available Videos
+home.empty=No videos found yet — record one with PrtSc Capture or click Open Video.
+
+[video.info]
+file=File
+folder=Folder
+codec=Codec
+resolution=Resolution
+fps=Frame Rate
+frames=Frames
+duration=Duration
+decoder=Playback
+playable=Software Decoder
+meta_only_tag=Metadata Only
+size=File Size
+modified=Modified
+copy_path=Copy File Path
+
+[video.ctx]
+play=Play Video
+pause=Pause Video
+loop_on=Enable Loop
+loop_off=Disable Loop
+speed=Cycle Playback Speed
+scale=Toggle Fit / Fill
+playlist=Toggle Playlist
+info=Media Info
+fullscreen=Toggle Fullscreen (F11)
+open=Open Video File...
+
+[video.sc]
+play=Play / Pause Video
+step=Step Frames Backward / Forward
+playlist_nav=Previous / Next Video
+loop=Toggle Loop Playback
+speed=Cycle Playback Speed
+scale=Toggle Fit / Fill Scaling
+panels=Toggle Playlist / Media Info
+open=Open Video File
+settings=Open / Close Settings
+
+[video.settings]
+title=SETTINGS
+back=Back
+reset=Reset Defaults
+cat_playback=Playback
+cat_display=Display & HUD
+cat_shortcuts=Shortcuts
+playback_sub=Default playback speed, looping, playlist advancing, and frame stepping.
+display_sub=Customize cinema aspect scaling, viewport OSD overlay, and drawer defaults.
+shortcuts_sub=Keyboard shortcuts and Video Player version details.
+default_speed=Default Playback Speed
+autoplay=Auto-Play Video on Open
+loop=Loop Playback by Default
+auto_next=Auto-Advance to Next Video in Folder
+seek_step=Frame Seek Step (Arrow Keys)
+scale_mode=Video Scaling Mode
+show_osd=Show Viewport Telemetry HUD
+start_pl=Open Playlist Drawer on Startup
+frame_cnt=Show Frame Counter in Transport Bar
+about=Artan Video Player v1.0.0  -  AVI, MJPEG, Y4M & ARTVid Cinema Engine

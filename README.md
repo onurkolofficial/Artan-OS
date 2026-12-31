@@ -113,7 +113,7 @@ Artan OS Core/
 ├── drivers/      # 12 standalone Ring 3 .artdrv driver crates (11 System + 1 3rd-Party)
 ├── store/        # GitHub Pages / Releases Store catalog (apps.json, developers.json) & OTA channels
 ├── assets/       # Artan Sans/OFL fonts, 240 vector icons, wallpapers, .artloc packs
-├── scripts/      # Builders & tools (build.py/.ps1/.sh/.bat, build-app.*, build-update.py, build-github-repo.py, new-app.py)
+├── scripts/      # Python & zero-Python .NET builders (build*, new-app*, lib/, dotnet/)
 ├── tools/        # Native artapp-pack CLI packer
 ├── docs/         # Bilingual documentation (en/ & tr/ with identical English filenames)
 ├── REQUIREMENTS.md

@@ -6,10 +6,88 @@
 
 [video]
 title=Video Oynatıcı
+no_media=Video Yok
 play=Oynat
 pause=Duraklat
 loop=Döngü
+scale_fit=Sığdır
+scale_fill=Doldur
 open=Aç
+open_title=Video Aç
+open_cta=Video Aç...
 open_prompt=VFS video dosya yolunu girin (.avi, .mjpeg, .y4m, .artvid, .mp4):
-empty=Video yüklü değil — PrtSc ile ekran kaydedin veya Aç'a tıklayın.
+empty_title=Video Yüklü Değil
+empty=PrtSc ile ekran kaydedin, buraya dosya sürükleyin veya Aç'a tıklayın.
 meta_only=Kapsayıcı meta verisi okundu (yazılım çözücü AVI/MJPEG/Y4M/ARTVid destekler).
+playlist_title=Oynatma Listesi
+playlist_empty=Klasörde video bulunamadı
+info_title=Medya Bilgisi
+exit_fs=Tam Ekrandan Çık
+path_copied=Video yolu panoya kopyalandı
+count_unit=video
+home.welcome=Video Kitaplığı
+home.sub={n} video hazır — AVI, MJPEG, Y4M, ARTVid ve kapsayıcı meta verisi
+home.dir_videos=Videolar
+home.dir_desktop=Masaüstü
+home.dir_downloads=İndirilenler
+home.recent=Mevcut Videolar
+home.empty=Henüz video bulunamadı — PrtSc ile ekran kaydedin veya Video Aç'a tıklayın.
+
+[video.info]
+file=Dosya
+folder=Klasör
+codec=Kodek
+resolution=Çözünürlük
+fps=Kare Hızı
+frames=Toplam Kare
+duration=Süre
+decoder=Oynatma
+playable=Yazılım Çözücü
+meta_only_tag=Yalnızca Meta Veri
+size=Dosya Boyutu
+modified=Değiştirilme
+copy_path=Dosya Yolunu Kopyala
+
+[video.ctx]
+play=Videoyu Oynat
+pause=Videoyu Duraklat
+loop_on=Döngüyü Etkinleştir
+loop_off=Döngüyü Kapat
+speed=Oynatma Hızını Değiştir
+scale=Sığdır / Doldur Değiştir
+playlist=Oynatma Listesini Aç / Kapat
+info=Medya Bilgisi
+fullscreen=Tam Ekran (F11)
+open=Video Dosyası Aç...
+
+[video.sc]
+play=Oynat / Duraklat
+step=Kare Geri / İleri Sar
+playlist_nav=Önceki / Sonraki Video
+loop=Döngüyü Aç / Kapat
+speed=Oynatma Hızını Değiştir
+scale=Sığdır / Doldur Değiştir
+panels=Oynatma Listesi / Medya Bilgisi
+open=Video Dosyası Aç
+settings=Ayarları Aç / Kapat
+
+[video.settings]
+title=AYARLAR
+back=Geri
+reset=Varsayılanlar
+cat_playback=Oynatma
+cat_display=Görünüm ve HUD
+cat_shortcuts=Kısayollar
+playback_sub=Varsayılan oynatma hızı, döngü, sonraki videoya geçiş ve kare adımı.
+display_sub=Sinema ölçekleme, üst bilgi katmanı ve oynatma listesi başlangıç ayarı.
+shortcuts_sub=Klavye kısayolları ve Video Oynatıcı sürüm bilgileri.
+default_speed=Varsayılan Oynatma Hızı
+autoplay=Açıldığında Otomatik Oynat
+loop=Varsayılan Olarak Döngüde Oynat
+auto_next=Bitince Klasördeki Sonraki Videoya Geç
+seek_step=Kare Atlama Adımı (Ok Tuşları)
+scale_mode=Video Ölçekleme Modu
+show_osd=Görüntü Üstü Bilgi Katmanını Göster
+start_pl=Başlangıçta Oynatma Listesini Aç
+frame_cnt=Denetim Çubuğunda Kare Sayacını Göster
+about=Artan Video Oynatıcı v1.0.0  -  AVI, MJPEG, Y4M ve ARTVid Sinema Motoru

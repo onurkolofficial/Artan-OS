@@ -1394,18 +1394,22 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
             }
             video::CaptureRequest::StartRecording { region, fps } => {
                 video::begin_recording(region, fps, now_ticks);
+                desktop.publish_panel_state(true);
                 notifications::push(
                     "Capture",
                     &crate::i18n::tr("capture.rec_started_title", "Screen Recording Started"),
                     &crate::i18n::tr(
                         "capture.rec_started_body",
-                        "Click REC in top bar or Stop in Capture to save .avi",
+                        "Click REC in panel or press F9 / PrintScreen to stop recording",
                     ),
                     notifications::NotifyTone::Info,
                 );
                 scene_dirty = true;
             }
             video::CaptureRequest::StopRecording => {
+                if crate::drivers::audio::is_mic_recording() {
+                    let _ = crate::drivers::audio::save_mic_recording_wav(None);
+                }
                 match video::finish_and_save_recording() {
                     Ok((out_path, frames, bytes_len)) => {
                         let short_label = out_path.rsplit('/').next().unwrap_or(&out_path);
@@ -1426,6 +1430,7 @@ pub fn run_desktop(mut fb_info: FramebufferInfo) -> ! {
                         );
                     }
                 }
+                desktop.publish_panel_state(true);
                 scene_dirty = true;
             }
             video::CaptureRequest::SelectRegion {
